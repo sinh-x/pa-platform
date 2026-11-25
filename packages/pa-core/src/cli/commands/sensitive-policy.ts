@@ -1,0 +1,74 @@
+import { operatorTerminal, type OperatorTerminal } from "../../operator-terminal.js";
+import { assertUnmanagedOperator } from "../../operator-origin.js";
+import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
+import { parseSensitiveRules, ProjectSensitivePolicyAuthority, SensitivePolicyError } from "../../project-sensitive-policy.js";
+import { parseReviewEvidenceJson } from "../../validation/review-contract.js";
+import { workflowObject } from "../../deploy/prepared-workflow.js";
+import type { CliIo } from "../utils.js";
+
+/** Trusted native CLI test seam only; never supplied by argv/tool JSON. */
+export interface SensitivePolicyCliHost {
+  authority?: ProjectSensitivePolicyAuthority;
+  terminal?: OperatorTerminal;
+  assertOperator?: () => void;
+}
+const reasons: Record<string, string> = {
+  POLICY_REQUEST: "The bounded pattern, permission, version or request grammar is invalid.",
+  POLICY_OPERATOR: "A managed agent or descendant cannot change operator policy.",
+  POLICY_CONTEXT: "Registered canonical project identity could not be established.",
+  POLICY_STALE: "Another policy version won; this replacement was not published.",
+  POLICY_REPLAY: "This durable request identity already names a different intent.",
+  POLICY_UNAVAILABLE: "Protected state is unavailable or publication is uncertain. Preserve the original request and inspect it before retrying.",
+};
+/** Pure public diagnostic: no exception prose, paths, rules, IO or probes. */
+export function sensitivePolicyDiagnostic(error: unknown): string {
+  let code = "POLICY_UNAVAILABLE";
+  try {
+    if (error instanceof SensitivePolicyError) {
+      const candidate = Object.getOwnPropertyDescriptor(error, "code")?.value;
+      if (typeof candidate === "string" && Object.hasOwn(reasons, candidate)) code = candidate;
+    }
+  } catch { /* Hostile unknown errors cannot become public cause text. */ }
+  const headline = "Sensitive-file policy could not be confirmed.\n";
+  return headline + formatBoundedFiveFieldDiagnostic({
+    condition: `The policy request was rejected or its publication is uncertain (${code})`,
+    source: "Native project-sensitive policy owner",
+    reason: reasons[code]!,
+    correction: "Ask the operator/security owner to inspect the same project, version and original request. Impact: read-only. Actor: operator. New approval: not required to inspect; policy changes require foreground confirmation. Prerequisite: preserve existing evidence and do not change guards",
+    resumeAction: "After owner reconciliation, inspect current policy and the original request before proposing a replacement. Any replacement is rechecked and requires exact foreground confirmation; do not blindly replay an uncertain effect",
+  }, 2000 - headline.length);
+}
+export async function runSensitivePolicyCommand(args: string[], io: Required<CliIo>, host: SensitivePolicyCliHost = {}): Promise<number> {
+  if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) {
+    io.stdout("sensitive-policy status <registered-project-key> [original-request-id]\nsensitive-policy replace <registered-project-key> <expected-version> <request-id> <rules-json>\nRules: [{\"id\":\"test-env\",\"pattern\":\"**/test.env\",\"permissions\":[\"read\",\"write\"]}]. No default rules. [] removes all rules. Persistent across sessions until human replacement. Operator terminal confirmation only; no --yes or approval prefix. Foundation only: file and command effects remain unavailable through this policy.");
+    return 0;
+  }
+  try {
+    if (!(args[0] === "status" && [2, 3].includes(args.length)) && !(args[0] === "replace" && args.length === 5)) throw new SensitivePolicyError("POLICY_REQUEST");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(args[1]!)) throw new SensitivePolicyError("POLICY_REQUEST");
+    const authority = host.authority ?? new ProjectSensitivePolicyAuthority();
+    if (args[0] === "status") {
+      io.stdout(JSON.stringify({ project: authority.identify(args[1]!), current: authority.inspect(args[1]!),
+        ...(args[2] ? { originalRequest: authority.inspectRequest(args[1]!, args[2]) } : {}), effectsEnabled: false })); return 0;
+    }
+    try { (host.assertOperator ?? assertUnmanagedOperator)(); } catch { throw new SensitivePolicyError("POLICY_OPERATOR"); }
+    if (!/^[a-f0-9]{64}$/.test(args[2]!) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(args[3]!) || Buffer.byteLength(args[4]!) > 32768) throw new SensitivePolicyError("POLICY_REQUEST");
+    let rules;
+    try {
+      const wrapped = workflowObject(parseReviewEvidenceJson(Buffer.from(`{"rules":${args[4]!}}`), "sensitive policy rules"), ["rules"]);
+      rules = parseSensitiveRules(wrapped.rules);
+    }
+    catch { throw new SensitivePolicyError("POLICY_REQUEST"); }
+    const current = authority.inspect(args[1]!);
+    if (current.version !== args[2]) throw new SensitivePolicyError("POLICY_STALE");
+    const terminal = host.terminal ?? operatorTerminal(); terminal.assertAvailable();
+    const project = authority.identify(args[1]!);
+    terminal.display(`Project: ${project.key}\nCanonical project root: ${project.root}\nCurrent policy version: ${current.version}\nOriginal request: ${args[3]}\nReplacement rules:\n${JSON.stringify(rules, null, 2)}\nPatterns are anchored to each authenticated project worktree. A globstar directory prefix matches zero or more directories, including root and future matching files. Read includes metadata, filtered content and qualified env consumption. Write does not imply read; inspecting edits require both. No delete, rename, staging, execution or unfiltered disclosure. Rules persist without TTL until human change/removal. Already-admitted effects are not undone by removal.\nIMPORTANT: This is the policy foundation only; no file or command effect consumer is enabled. Existing guards remain active.\n`);
+    if (!await terminal.confirm("Type REPLACE to persist exactly this replacement (CANCEL otherwise): ", "REPLACE")) {
+      io.stdout("Policy replacement cancelled; previous rules retained."); return 1;
+    }
+    // Native identity/version/origin is rechecked after the human decision.
+    const saved = authority.replace(args[1]!, args[2]!, args[3]!, rules, project);
+    io.stdout(JSON.stringify({ ...saved, effectsEnabled: false })); return 0;
+  } catch (error) { io.stderr(sensitivePolicyDiagnostic(error)); return 1; }
+}

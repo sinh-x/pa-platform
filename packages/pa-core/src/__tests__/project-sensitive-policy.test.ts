@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { compileSensitivePattern, evaluateSensitiveMembership, parseSensitiveRules, ProjectSensitivePolicyAuthority, SensitivePolicyError, type SensitiveProject } from "../project-sensitive-policy.js";
+import { runCoreCommand } from "../cli/core-command.js";
+import { sensitivePolicyDiagnostic } from "../cli/commands/sensitive-policy.js";
+import type { OperatorTerminal } from "../operator-terminal.js";
+import { ProtectedWorkflowStore } from "../deploy/prepared-workflow.js";
+import { classifyShellCommand } from "../safety-policy.js";
+
+const rules = [{ id: "test-env", pattern: "**/test.env", permissions: ["read", "write"] }];
+function fixture<T>(run: (f: { root: string; project: SensitiveProject; authority: ProjectSensitivePolicyAuthority; fresh: () => ProjectSensitivePolicyAuthority }) => T): T {
+  const root = fs.mkdtempSync(join(tmpdir(), "pap335-policy-")), project = { key: "fixture-a", root: join(root, "project") };
+  fs.mkdirSync(project.root);
+  const fresh = () => new ProjectSensitivePolicyAuthority({ root: join(root, "authority"), assertOperator: () => {}, resolveProject: key => {
+    assert.equal(key, project.key); return project;
+  } });
+  try {
+    const result = run({ root, project, authority: fresh(), fresh });
+    if (result && typeof (result as { then?: unknown }).then === "function") return Promise.resolve(result).finally(() => fs.rmSync(root, { recursive: true, force: true })) as T;
+    fs.rmSync(root, { recursive: true, force: true }); return result;
+  } catch (error) { fs.rmSync(root, { recursive: true, force: true }); throw error; }
+}
+const code = (expected: string) => (error: unknown) => error instanceof SensitivePolicyError && error.code === expected;
+
+test("anchored globstar includes zero and multiple directories; literals remain narrow", () => {
+  const generic = compileSensitivePattern("**/test.env"), literal = compileSensitivePattern("backend/test.env");
+  for (const path of ["test.env", "backend/test.env", "frontend/test.env", "one/two/test.env"]) assert.equal(generic.test(path), true);
+  for (const path of [".env.production", "test.env.production", "backend/other.env", "a/test.env/extra", "TEST.env", "/test.env"]) assert.equal(generic.test(path), false, path);
+  assert.equal(literal.test("backend/test.env"), true); assert.equal(literal.test("test.env"), false);
+  assert.equal(compileSensitivePattern("a/?est*.env").test("a/test-fixture.env"), true);
+  for (const invalid of ["", "/test.env", "../test.env", "a/../test.env", "./test.env", "a//test.env", "a/**", "a**/test.env", "!test.env", "{a,b}/test.env", "[ab]/test.env", "a\\test.env", ".git/test.env", ".pa/test.env", "x\ntest.env"]) assert.throws(() => compileSensitivePattern(invalid), code("POLICY_REQUEST"));
+});
+
+test("rules reject unsupported permissions, duplicate IDs/keys and malformed shapes", () => {
+  assert.deepEqual(parseSensitiveRules([]), []);
+  for (const invalid of [null, {}, [null], [{ ...rules[0], permissions: [] }], [{ ...rules[0], permissions: ["delete"] }],
+    [{ ...rules[0], permissions: ["read", "read"] }], [rules[0], rules[0]], [{ ...rules[0], approved: true }], Array(65).fill(rules[0])]) assert.throws(() => parseSensitiveRules(invalid), code("POLICY_REQUEST"));
+  assert.equal(Object.isFrozen(parseSensitiveRules(rules)[0]!.permissions), true);
+});
+
+test("native policy persists across instances, removes immediately and reconciles original request without regrant", () => fixture(({ authority, fresh }) => {
+  const empty = authority.inspect("fixture-a"); assert.equal(empty.policy, null);
+  const added = authority.replace("fixture-a", empty.version, "add-r1", rules);
+  assert.deepEqual(fresh().inspect("fixture-a"), added);
+  const removed = fresh().replace("fixture-a", added.version, "remove-r1", []);
+  assert.deepEqual(authority.inspect("fixture-a"), removed);
+  assert.deepEqual(authority.replace("fixture-a", empty.version, "add-r1", rules), added);
+  assert.deepEqual(authority.inspectRequest("fixture-a", "add-r1"), added);
+  assert.equal(authority.inspectRequest("fixture-a", "absent"), null);
+  assert.deepEqual(authority.inspect("fixture-a"), removed, "historical replay must never restore rules");
+  assert.throws(() => authority.replace("fixture-a", empty.version, "add-r1", []), code("POLICY_REPLAY"));
+  assert.throws(() => authority.replace("fixture-a", added.version, "stale", rules), code("POLICY_STALE"));
+}));
+
+test("two sessions use fresh versions; stale writers cannot overwrite a winner", () => fixture(({ authority, fresh }) => {
+  const other = fresh(), empty = authority.inspect("fixture-a");
+  const winner = other.replace("fixture-a", empty.version, "winner", rules);
+  assert.throws(() => authority.replace("fixture-a", empty.version, "loser", []), code("POLICY_STALE"));
+  assert.deepEqual(authority.inspect("fixture-a"), winner);
+}));
+
+test("membership has an explicit permission matrix and is not execution authority", () => fixture(({ authority, project }) => {
+  const context = { ...project, worktreeRoot: project.root }, target = join(project.root, "backend/test.env");
+  for (const permissions of [["read"], ["write"], ["read", "write"]]) {
+    const state = authority.replace(project.key, authority.inspect(project.key).version, `set-${permissions.join("-")}`, [{ ...rules[0], permissions }]);
+    for (const operation of ["metadata", "read", "consume-env", "write", "edit"]) {
+      const expected = operation === "edit" ? permissions.length === 2 : permissions.includes(operation === "write" ? "write" : "read");
+      const result = evaluateSensitiveMembership(state, context, target, operation);
+      assert.equal(result.eligible, expected, `${permissions}:${operation}`);
+      assert.equal("allowed" in result, false, "membership cannot be mistaken for a bound effect allow");
+    }
+    for (const operation of ["delete", "rename", "stage", "execute"]) assert.equal(evaluateSensitiveMembership(state, context, target, operation).reason, "unsupported-operation");
+    assert.equal(evaluateSensitiveMembership(state, { ...context, key: "foreign" }, target, "read").reason, "context");
+    assert.equal(evaluateSensitiveMembership(state, context, join(project.root, "../test.env"), "read").reason, "context");
+    assert.equal(evaluateSensitiveMembership(state, context, join(project.root, ".git/test.env"), "read").reason, "context");
+    assert.equal(evaluateSensitiveMembership(state, context, join(project.root, ".env.production"), "read").reason, "no-rule");
+  }
+}));
+
+test("unsafe, corrupt, missing-successor and linked authority records fail closed", () => {
+  for (const change of ["corrupt", "mode", "symlink", "gap"] as const) fixture(({ root, authority }) => {
+    const empty = authority.inspect("fixture-a"); authority.replace("fixture-a", empty.version, "first", rules);
+    const store = join(root, "authority"), name = fs.readdirSync(store).find(name => name.endsWith(".json"))!, path = join(store, name);
+    if (change === "corrupt") fs.writeFileSync(path, "{broken");
+    if (change === "mode") fs.chmodSync(path, 0o644);
+    if (change === "symlink") { fs.renameSync(path, join(root, "old.json")); fs.symlinkSync(join(root, "old.json"), path); }
+    if (change === "gap") fs.renameSync(path, join(store, name.replace(".intent.json", ".transaction-1.json")));
+    assert.throws(() => authority.inspect("fixture-a"), code("POLICY_UNAVAILABLE"));
+  });
+});
+
+test("managed native mutation rejects before creating state; policy path remains protected", () => fixture(({ root, project }) => {
+  const authority = new ProjectSensitivePolicyAuthority({ root: join(root, "denied"), assertOperator: () => { throw new Error("managed"); }, resolveProject: () => project });
+  assert.throws(() => authority.replace(project.key, "0".repeat(64), "forged", rules), code("POLICY_OPERATOR"));
+  assert.equal(fs.existsSync(join(root, "denied")), false);
+  const production = new ProjectSensitivePolicyAuthority(), previousDeployment = process.env.PA_DEPLOYMENT_ID;
+  process.env.PA_DEPLOYMENT_ID = "d-fixture";
+  try { assert.throws(() => production.replace(project.key, "0".repeat(64), "forged", rules), code("POLICY_OPERATOR")); }
+  finally { if (previousDeployment === undefined) delete process.env.PA_DEPLOYMENT_ID; else process.env.PA_DEPLOYMENT_ID = previousDeployment; }
+  const protectedPath = "/home/operator/.local/share/pa-platform/prepared-autonomy/project-sensitive-policy/file.json";
+  assert.equal(classifyShellCommand(`cat ${protectedPath}`).allowed, false);
+}));
+
+test("foreground CLI cancel preserves state; confirm shows canonical root and future-match scope", () => fixture(async ({ authority, project }) => {
+  const stdout: string[] = [], stderr: string[] = [], displayed: string[] = [];
+  const io = { stdout: (text: string) => stdout.push(text), stderr: (text: string) => stderr.push(text) };
+  let confirm = false;
+  const terminal: OperatorTerminal = { assertAvailable() {}, display(text) { displayed.push(text); }, async confirm() { return confirm; }, async secret() { throw new Error("no password transport required"); } };
+  const opts = { binaryName: "ppa", io, sensitivePolicyHost: { authority, terminal, assertOperator() {} } };
+  const empty = authority.inspect(project.key), args = ["sensitive-policy", "replace", project.key, empty.version, "foreground", JSON.stringify(rules)];
+  assert.equal(await runCoreCommand(args, opts), 1);
+  assert.deepEqual(authority.inspect(project.key), empty);
+  assert.equal(displayed.length, 1, stderr.join("\n")); assert.ok(displayed[0]!.includes(project.root)); assert.ok(displayed[0]!.includes("future matching files"));
+  assert.ok(displayed[0]!.includes("no file or command effect consumer is enabled"));
+  confirm = true;
+  assert.equal(await runCoreCommand(args, opts), 0); assert.equal(stderr.length, 0);
+  assert.equal(JSON.parse(stdout.at(-1)!).effectsEnabled, false);
+  assert.equal(await runCoreCommand(["sensitive-policy", "status", project.key, "foreground"], opts), 0);
+  assert.equal(JSON.parse(stdout.at(-1)!).originalRequest.policy.requestId, "foreground");
+  assert.equal(await runCoreCommand(["sensitive-policy", "replace", "--yes"], opts), 1);
+  assert.equal(await runCoreCommand(args, { ...opts, binaryName: "opa" }), 1);
+}));
+
+test("lost publication acknowledgement retains one original effect and inspects before replay", t => fixture(({ authority }) => {
+  const empty = authority.inspect("fixture-a"), publish = ProtectedWorkflowStore.prototype.publish;
+  t.mock.method(ProtectedWorkflowStore.prototype, "publish", function (this: ProtectedWorkflowStore, ...args: Parameters<typeof publish>) {
+    publish.apply(this, args); throw new Error("inert acknowledgement loss after durable publication");
+  });
+  assert.throws(() => authority.replace("fixture-a", empty.version, "lost-ack", rules), code("POLICY_UNAVAILABLE"));
+  t.mock.restoreAll();
+  const original = authority.inspectRequest("fixture-a", "lost-ack"); assert.ok(original);
+  assert.deepEqual(authority.replace("fixture-a", empty.version, "lost-ack", rules), original);
+  assert.equal(authority.inspect("fixture-a").policy!.sequence, 1);
+}));
+
+test("post-confirm project-root drift does not publish authority to a different project", () => fixture(({ authority, project }) => {
+  const empty = authority.inspect(project.key);
+  assert.throws(() => authority.replace(project.key, empty.version, "wrong-root", rules, { ...project, root: join(project.root, "different") }), code("POLICY_CONTEXT"));
+  assert.deepEqual(authority.inspect(project.key), empty);
+}));
+
+test("public diagnostics are bounded, safe, pure text and retain typed causes", () => {
+  for (const cause of ["POLICY_OPERATOR", "POLICY_STALE", "POLICY_UNAVAILABLE"] as const) {
+    const output = sensitivePolicyDiagnostic(new SensitivePolicyError(cause));
+    assert.ok(output.length <= 2000); assert.ok(output.includes(cause));
+    for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(output.split(label).length - 1, 1);
+  }
+  assert.ok(!sensitivePolicyDiagnostic(new Error("unsafe exception text")).includes("unsafe exception text"));
+});
