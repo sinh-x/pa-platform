@@ -19,6 +19,7 @@ const reasons: Record<string, string> = {
   POLICY_STALE: "Another policy version won; this replacement was not published.",
   POLICY_REPLAY: "This durable request identity already names a different intent.",
   POLICY_TERMINAL: "An interactive native operator terminal is required. This attempt did not begin publication.",
+  POLICY_LIMIT: "The journal cannot accept this replacement: its final slot is reserved for full removal; a retired empty journal supports inspection/replay only. Preserve history and inspect current state before requesting owner reconciliation.",
   POLICY_UNAVAILABLE: "Protected state is unavailable or publication is uncertain. Preserve the original request and inspect it before retrying.",
 };
 /** Pure public diagnostic: no exception prose, paths, rules, IO or probes. */
@@ -85,11 +86,12 @@ export async function runSensitivePolicyCommand(args: string[], io: Required<Cli
     }
     const current = authority.inspect(args[1]!);
     if (current.version !== args[2]) throw new SensitivePolicyError("POLICY_STALE");
+    if (current.policy && (current.policy.sequence >= 1000 || (current.policy.sequence === 999 && rules.length !== 0))) throw new SensitivePolicyError("POLICY_LIMIT");
     const terminal = host.terminal ?? operatorTerminal();
     let confirmed: boolean;
     try {
       terminal.assertAvailable();
-      terminal.display(`Project: ${project.key}\nCanonical project root: ${project.root}\nCurrent policy version: ${current.version}\nOriginal request: ${args[3]}\nReplacement rules:\n${JSON.stringify(rules, null, 2)}\nPatterns are anchored to each authenticated project worktree. A globstar directory prefix matches zero or more directories, including root and future matching files. Read includes metadata, filtered content and qualified env consumption. Write does not imply read; inspecting edits require both. No delete, rename, staging, execution or unfiltered disclosure. Rules persist without TTL until human change/removal. Already-admitted effects are not undone by removal.\nIMPORTANT: This is the policy foundation only; no file or command effect consumer is enabled. Existing guards remain active.\n`);
+      terminal.display(`Project: ${project.key}\nCanonical project root: ${project.root}\nCurrent policy version: ${current.version}\nJournal sequence: ${current.policy?.sequence ?? 0}/1000. The final slot is reserved for full removal; a retired empty journal accepts no new replacements.\nOriginal request: ${args[3]}\nReplacement rules:\n${JSON.stringify(rules, null, 2)}\nPatterns are anchored to each authenticated project worktree. A globstar directory prefix matches zero or more directories, including root and future matching files. Read includes metadata, filtered content and qualified env consumption. Write does not imply read; inspecting edits require both. No delete, rename, staging, execution or unfiltered disclosure. Rules persist without TTL until human change/removal. Already-admitted effects are not undone by removal.\nIMPORTANT: This is the policy foundation only; no file or command effect consumer is enabled. Existing guards remain active.\n`);
       confirmed = await terminal.confirm("Type REPLACE to persist exactly this replacement (CANCEL otherwise): ", "REPLACE");
     } catch { throw new SensitivePolicyError("POLICY_TERMINAL"); }
     if (!confirmed) {

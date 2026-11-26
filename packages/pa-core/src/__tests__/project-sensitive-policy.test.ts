@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,6 +164,34 @@ test("per-project stores do not share the primitive's global record-count ceilin
   for (let index = 0; index < 4097; index++) fs.mkdirSync(join(parent, String(index).padStart(64, "0")), { mode: 0o700 });
   const saved = authority.replace("fixture-a", empty.version, "independent-bucket", rules);
   assert.deepEqual(authority.inspect("fixture-a"), saved);
+}));
+
+test("capacity reserves full human removal instead of stranding active rules", () => fixture(async ({ authority, project, root }) => {
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  let snapshot = authority.replace(project.key, authority.inspect(project.key).version, "first", rules);
+  const parent = join(root, "authority"), bucket = join(parent, fs.readdirSync(parent)[0]!);
+  const firstName = fs.readdirSync(bucket)[0]!, id = firstName.split(".")[0]!;
+  // Synthetic valid historical fixture, not 998 live human decisions.
+  for (let sequence = 2; sequence <= 999; sequence++) {
+    const requestId = `fixture-${sequence}`, previous = snapshot.policy!;
+    const next = { ...previous, sequence, previousVersion: snapshot.version, requestId,
+      intentSha256: hash([project, snapshot.version, requestId, previous.rules]) };
+    fs.writeFileSync(join(bucket, `${id}.transaction-${sequence - 1}.json`), JSON.stringify(next), { mode: 0o600 });
+    snapshot = { version: hash(next), policy: next };
+  }
+  assert.throws(() => authority.replace(project.key, snapshot.version, "cannot-strand", rules), code("POLICY_LIMIT"));
+  let terminalCalls = 0; const errors: string[] = [];
+  const terminal: OperatorTerminal = { assertAvailable() { terminalCalls++; }, display() { terminalCalls++; }, async confirm() { terminalCalls++; return true; }, async secret() { throw new Error("unreachable"); } };
+  assert.equal(await runCoreCommand(["sensitive-policy", "replace", project.key, snapshot.version, "preflight-limit", JSON.stringify(rules)], {
+    binaryName: "ppa", io: { stdout() {}, stderr(text) { errors.push(text); } }, sensitivePolicyHost: { authority, terminal, assertOperator() {} },
+  }), 1);
+  assert.equal(terminalCalls, 0, "known capacity failure must not ask for another unchanged approval");
+  assert.ok(errors[0]!.includes("POLICY_LIMIT"));
+  const removed = authority.replace(project.key, snapshot.version, "final-removal", []);
+  assert.equal(removed.policy!.sequence, 1000); assert.deepEqual(removed.policy!.rules, []);
+  assert.deepEqual(authority.inspect(project.key), removed);
+  assert.deepEqual(authority.replace(project.key, snapshot.version, "final-removal", []), removed);
+  assert.throws(() => authority.replace(project.key, removed.version, "retired", rules), code("POLICY_LIMIT"));
 }));
 
 test("replay reaffirms directory durability and bootstrap syncs new ancestor entries", t => fixture(({ authority, project }) => {

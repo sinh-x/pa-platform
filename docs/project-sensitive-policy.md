@@ -72,8 +72,12 @@ filesystem or certify symlink, inode, parent or worktree safety.
 The fixed native store is outside Git at
 `~/.local/share/pa-platform/prepared-autonomy/project-sensitive-policy`, within an
 existing protected authority-path class. Each canonical project identity has its
-own hashed journal directory, capped at 1,000 immutable updates; other projects
-do not share the record primitive's per-directory count ceiling. Newly created
+own hashed journal directory, capped at 1,000 immutable updates. The final slot
+is reserved for full human removal so ordinary capacity exhaustion cannot strand
+active rules. After that final empty state, the journal supports inspection and
+original-request replay, not new replacements; extending capacity requires its
+own reviewed owner change, never history deletion. Other projects do not share
+the record primitive's per-directory count ceiling. Newly created
 ancestor entries are directory-synchronized before durable success. Unreleased
 flat-journal layouts are preserved and rejected, never silently migrated or
 interpreted as empty policy. No environment or CLI store override is

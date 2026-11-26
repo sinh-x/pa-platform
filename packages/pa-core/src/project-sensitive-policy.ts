@@ -19,7 +19,7 @@ export interface SensitivePolicy {
   readonly rules: readonly SensitiveRule[];
 }
 export interface SensitivePolicySnapshot { readonly version: string; readonly policy: SensitivePolicy | null }
-export type SensitivePolicyCode = "POLICY_REQUEST" | "POLICY_OPERATOR" | "POLICY_CONTEXT" | "POLICY_STALE" | "POLICY_REPLAY" | "POLICY_TERMINAL" | "POLICY_UNAVAILABLE";
+export type SensitivePolicyCode = "POLICY_REQUEST" | "POLICY_OPERATOR" | "POLICY_CONTEXT" | "POLICY_STALE" | "POLICY_REPLAY" | "POLICY_TERMINAL" | "POLICY_LIMIT" | "POLICY_UNAVAILABLE";
 export class SensitivePolicyError extends Error {
   constructor(readonly code: SensitivePolicyCode) { super(code); }
 }
@@ -99,6 +99,7 @@ function parsePolicy(value: unknown, expected: SensitiveProject): SensitivePolic
     || !Number.isSafeInteger(row.sequence) || Number(row.sequence) < 1 || Number(row.sequence) > 1000
     || (row.previousVersion !== null && !hex(row.previousVersion)) || !identifier(row.requestId) || !hex(row.intentSha256)) return fail("POLICY_UNAVAILABLE");
   const rules = parseSensitiveRules(row.rules);
+  if (row.sequence === 1000 && rules.length !== 0) return fail("POLICY_UNAVAILABLE");
   if (row.intentSha256 !== digest([owner, row.previousVersion ?? EMPTY_VERSION, row.requestId, rules])) return fail("POLICY_UNAVAILABLE");
   return Object.freeze({ schemaVersion: "project-sensitive-policy/v1", project: owner, sequence: Number(row.sequence), previousVersion: row.previousVersion,
     requestId: row.requestId, intentSha256: row.intentSha256, rules });
@@ -225,7 +226,9 @@ export class ProjectSensitivePolicyAuthority {
     if ((previous ? digest(previous) : EMPTY_VERSION) !== expectedVersion) return fail("POLICY_STALE");
     const row: SensitivePolicy = Object.freeze({ schemaVersion: "project-sensitive-policy/v1", project: owner, sequence: rows.length + 1,
       previousVersion: previous ? digest(previous) : null, requestId, intentSha256, rules });
-    if (row.sequence > 1000) return fail("POLICY_UNAVAILABLE");
+    // Reserve the final immutable slot for full human removal. Normal capacity
+    // exhaustion must never strand active rules without a removal operation.
+    if (row.sequence > 1000 || (row.sequence === 1000 && rules.length !== 0)) return fail("POLICY_LIMIT");
     try {
       this.#operator();
       if (digest(this.#identity(key)) !== digest(owner)) return fail("POLICY_CONTEXT");
