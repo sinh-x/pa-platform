@@ -90,6 +90,14 @@ rather than a session cache. Replacement/removal does not undo in-flight effects
 Full admission/use/denial audit and ordering against effect start still require an
 actual effect owner; a policy version alone proves neither execution nor UAT.
 
+The interaction catalogue separately classifies PPA help/status as reads and
+replacement as sensitive/operator-only, with no native/delegation/schema binding.
+Semantic reconciliation renews only the changed core dispatcher hash and adds
+explicit hashes for the new CLI/policy owner plus the reused operator-origin,
+operator-terminal and immutable-store dependencies. Negative catalogue tests
+reject downgrading replacement to read/native-supported or omitting it. This is
+source reconciliation, not installed exposure, effect admission or approval.
+
 ## Remaining integration work
 
 P1's Linux/Node probes are executable investigation, not feature acceptance:

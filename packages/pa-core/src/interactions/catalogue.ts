@@ -270,6 +270,11 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     ["review.status", ["artifact review status"], "read", "owner"], ["review.stop", ["artifact review stop"], "resource", "owner"],
     ["review.feedback", ["artifact review feedback"], "write", "owner"],
   ]),
+  ...family("sensitive-policy", "PPA project-sensitive policy foundation", [
+    ["help", ["sensitive-policy --help", "sensitive-policy -h"], "read", "native", { reason: "PPA-only source metadata for an inactive policy foundation. No installed availability, native binding or sensitive-file effect is established." }],
+    ["status", ["sensitive-policy status <registered-project-key>", "sensitive-policy status <registered-project-key> <original-request-id>"], "read", "native", { reason: "PPA-only existing-state policy inspection and original-request observation. No initialization, foreground confirmation, rule change, file effect or native tool binding." }],
+    ["replace", ["sensitive-policy replace <registered-project-key> <expected-version> <request-id> <rules-json>"], "sensitive", "operator", { reason: "PPA-only unmanaged native foreground confirmation of persistent project rules, with expected version and original-request reconciliation. Historical replay reaffirms durability without regrant. The inactive foundation reports effectsEnabled=false; no file/command effect consumer or AgentKit integration is enabled. No model confirmation, prefix, --yes, native tool or installed-qualification claim." }],
+  ]),
   ...family("repo-setup", "unmanaged operator credential and catalogue", [
     ["credential.init", ["repo-setup credential init"], "sensitive", "operator"],
     ["credential.rotate", ["repo-setup credential rotate"], "sensitive", "operator"],
@@ -331,6 +336,7 @@ const mustNotRead = new Set(["health.save", "status.wait", "deploy.preview", "ev
 // Exact closure for reconciled finite variants, including reads. This is an
 // independent semantic guard, not an executable admission/dispatch table.
 const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze({
+  "sensitive-policy.help": "read", "sensitive-policy.status": "read", "sensitive-policy.replace": "sensitive",
   "ticket.native.inspect": "read", "ticket.native.create": "write", "ticket.native.update": "write",
   "ticket.native.set-status": "write", "ticket.native.comment": "write",
   "ticket.status.inspect": "read", "ticket.status.set": "write",
@@ -342,7 +348,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "phase-report.attach-actual": "write", "phase-report.observe-actual": "write", "ticket.planned-actual": "read", "resource.selected.read": "read",
 });
 const operatorFamilies = new Set(["signal", "repo-setup", "schedule"]);
-const operatorOperations = new Set(["serve.start", "serve.restart"]);
+const operatorOperations = new Set(["serve.start", "serve.restart", "sensitive-policy.replace"]);
 export function validateInteractionCatalogue(rows: readonly CatalogueEntry[]): string[] {
   const issues = new Set<string>();
   const ids = new Set<string>();

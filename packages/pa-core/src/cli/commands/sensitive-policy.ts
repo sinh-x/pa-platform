@@ -22,7 +22,7 @@ const reasons: Record<string, string> = {
   POLICY_UNAVAILABLE: "Protected state is unavailable or publication is uncertain. Preserve the original request and inspect it before retrying.",
 };
 /** Pure public diagnostic: no exception prose, paths, rules, IO or probes. */
-export function sensitivePolicyDiagnostic(error: unknown): string {
+export function sensitivePolicyDiagnostic(error: unknown, operation: "status" | "replace" = "replace"): string {
   let code = "POLICY_UNAVAILABLE";
   try {
     if (error instanceof SensitivePolicyError) {
@@ -30,6 +30,18 @@ export function sensitivePolicyDiagnostic(error: unknown): string {
       if (typeof candidate === "string" && Object.hasOwn(reasons, candidate)) code = candidate;
     }
   } catch { /* Hostile unknown errors cannot become public cause text. */ }
+  if (operation === "status") {
+    const reason = code === "POLICY_CONTEXT" ? "Registered canonical project identity could not be established"
+      : code === "POLICY_REQUEST" ? "The read-only project/request grammar is invalid"
+        : "Protected policy state or the inspection outcome could not be established; no replacement was requested";
+    return "Sensitive-file policy inspection did not complete.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: `Read-only policy inspection is incomplete (${code})`,
+      source: "Native project-sensitive policy reader",
+      reason,
+      correction: "Ask the operator/security owner to inspect registered project identity and protected-state availability. Impact: read-only. Actor: operator. New approval: not required for inspection. Prerequisite: preserve existing history and do not change guards",
+      resumeAction: "After owner correction, repeat read-only policy inspection. Inspection does not change rules, grant access or request a replacement",
+    }, 1900);
+  }
   const terminal = code === "POLICY_TERMINAL";
   const uncertain = code === "POLICY_UNAVAILABLE";
   const headline = uncertain ? "Sensitive-file policy outcome is unavailable.\n" : "Sensitive-file policy replacement was not published.\n";
@@ -81,10 +93,10 @@ export async function runSensitivePolicyCommand(args: string[], io: Required<Cli
       confirmed = await terminal.confirm("Type REPLACE to persist exactly this replacement (CANCEL otherwise): ", "REPLACE");
     } catch { throw new SensitivePolicyError("POLICY_TERMINAL"); }
     if (!confirmed) {
-      io.stdout("Policy replacement cancelled; previous rules retained."); return 1;
+      io.stdout("This replacement was cancelled; it did not publish a policy."); return 1;
     }
     // Native identity/version/origin is rechecked after the human decision.
     const saved = authority.replace(args[1]!, args[2]!, args[3]!, rules, project);
     io.stdout(JSON.stringify({ ...saved, effectsEnabled: false })); return 0;
-  } catch (error) { io.stderr(sensitivePolicyDiagnostic(error)); return 1; }
+  } catch (error) { io.stderr(sensitivePolicyDiagnostic(error, args[0] === "status" ? "status" : "replace")); return 1; }
 }

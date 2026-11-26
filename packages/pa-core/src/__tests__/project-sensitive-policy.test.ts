@@ -193,11 +193,38 @@ test("CLI terminal failures are pre-publication causes, not uncertain policy eff
   assert.deepEqual(authority.inspect(project.key), empty);
 }));
 
+test("CLI status failures describe read-only inspection, not policy replacement", () => fixture(async ({ authority }) => {
+  const errors: string[] = [];
+  assert.equal(await runCoreCommand(["sensitive-policy", "status", "foreign-project"], {
+    binaryName: "ppa", io: { stdout() {}, stderr(text) { errors.push(text); } }, sensitivePolicyHost: { authority },
+  }), 1);
+  assert.ok(errors[0]!.startsWith("Sensitive-file policy inspection did not complete."));
+  assert.ok(errors[0]!.includes("POLICY_CONTEXT"));
+  assert.ok(!errors[0]!.includes("replacement was not published"));
+  assert.ok(errors[0]!.includes("repeat read-only policy inspection"));
+}));
+
+test("CLI cancellation does not claim concurrent operator updates retained the displayed prior state", () => fixture(async ({ authority, project }) => {
+  const stdout: string[] = [], empty = authority.inspect(project.key);
+  const terminal: OperatorTerminal = {
+    assertAvailable() {}, display() {}, async secret() { throw new Error("unreachable"); },
+    async confirm() { authority.replace(project.key, empty.version, "concurrent", rules); return false; },
+  };
+  assert.equal(await runCoreCommand(["sensitive-policy", "replace", project.key, empty.version, "cancelled", "[]"], {
+    binaryName: "ppa", io: { stdout(text) { stdout.push(text); }, stderr() {} }, sensitivePolicyHost: { authority, terminal, assertOperator() {} },
+  }), 1);
+  assert.equal(stdout.at(-1), "This replacement was cancelled; it did not publish a policy.");
+  assert.equal(authority.inspect(project.key).policy!.requestId, "concurrent");
+  assert.equal(authority.inspectRequest(project.key, "cancelled"), null);
+}));
+
 test("public diagnostics are bounded, safe, pure text and retain typed causes", () => {
   for (const cause of ["POLICY_OPERATOR", "POLICY_STALE", "POLICY_UNAVAILABLE"] as const) {
-    const output = sensitivePolicyDiagnostic(new SensitivePolicyError(cause));
-    assert.ok(output.length <= 2000); assert.ok(output.includes(cause));
-    for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(output.split(label).length - 1, 1);
+    for (const operation of ["status", "replace"] as const) {
+      const output = sensitivePolicyDiagnostic(new SensitivePolicyError(cause), operation);
+      assert.ok(output.length <= 2000); assert.ok(output.includes(cause));
+      for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(output.split(label).length - 1, 1);
+    }
   }
   assert.ok(!sensitivePolicyDiagnostic(new Error("unsafe exception text")).includes("unsafe exception text"));
   const hostile = new Proxy({}, { getPrototypeOf() { throw new Error("hostile exception"); } });
