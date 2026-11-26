@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import fs, { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { ProtectedWorkflowStore, withPreparedWorkflowLocks, workflowObject } from "./deploy/prepared-workflow.js";
@@ -19,7 +19,7 @@ export interface SensitivePolicy {
   readonly rules: readonly SensitiveRule[];
 }
 export interface SensitivePolicySnapshot { readonly version: string; readonly policy: SensitivePolicy | null }
-export type SensitivePolicyCode = "POLICY_REQUEST" | "POLICY_OPERATOR" | "POLICY_CONTEXT" | "POLICY_STALE" | "POLICY_REPLAY" | "POLICY_UNAVAILABLE";
+export type SensitivePolicyCode = "POLICY_REQUEST" | "POLICY_OPERATOR" | "POLICY_CONTEXT" | "POLICY_STALE" | "POLICY_REPLAY" | "POLICY_TERMINAL" | "POLICY_UNAVAILABLE";
 export class SensitivePolicyError extends Error {
   constructor(readonly code: SensitivePolicyCode) { super(code); }
 }
@@ -72,12 +72,12 @@ export function compileSensitivePattern(value: unknown): { test(path: string): b
 export function parseSensitiveRules(value: unknown): readonly SensitiveRule[] {
   if (!Array.isArray(value) || value.length > 64) return fail("POLICY_REQUEST");
   const ids = new Set<string>();
-  const rules = value.map(entry => {
+  const rules = Array.from(value, entry => {
     const row = object(entry, ["id", "pattern", "permissions"]);
     if (!identifier(row.id) || ids.has(row.id)) return fail("POLICY_REQUEST");
     ids.add(row.id); compileSensitivePattern(row.pattern);
     if (!Array.isArray(row.permissions) || !row.permissions.length || row.permissions.length > 2
-      || row.permissions.some(permission => permission !== "read" && permission !== "write")
+      || Array.from(row.permissions).some(permission => permission !== "read" && permission !== "write")
       || new Set(row.permissions).size !== row.permissions.length) return fail("POLICY_REQUEST");
     return Object.freeze({ id: row.id, pattern: row.pattern as string,
       permissions: Object.freeze([...(row.permissions as SensitivePermission[])].sort()) });
@@ -116,6 +116,14 @@ function bootstrap(root: string): void {
     }
   }
   for (const path of missing.reverse()) mkdirSync(path, { mode: 0o700 });
+  // Also reaffirm existing ancestors after an interrupted bootstrap. Directory
+  // entry durability is separate from the record's own file/directory fsync.
+  for (let path = root; ; path = dirname(path)) {
+    if (realpathSync(path) !== path) return fail("POLICY_UNAVAILABLE");
+    const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { fs.fsyncSync(fd); } finally { closeSync(fd); }
+    if (dirname(path) === path) break;
+  }
 }
 
 /** Native owner, outside Git under the existing protected-authority path class.
@@ -144,7 +152,7 @@ export class ProjectSensitivePolicyAuthority {
       return result;
     } catch { return fail("POLICY_CONTEXT"); }
   }
-  #store(create = false): ProtectedWorkflowStore | null {
+  #store(owner: SensitiveProject, create = false): ProtectedWorkflowStore | null {
     try {
       try { lstatSync(this.#root); }
       catch (error) {
@@ -152,11 +160,22 @@ export class ProjectSensitivePolicyAuthority {
         if (!create) return null;
         bootstrap(this.#root);
       }
-      return new ProtectedWorkflowStore(this.#root);
+      // Validate the shared parent without enumerating it through the record
+      // primitive's per-journal 4096-entry limit. Old flat journals are retained
+      // and fail closed; this unreleased foundation never migrates authority.
+      new ProtectedWorkflowStore(this.#root);
+      if (readdirSync(this.#root).some(name => name.endsWith(".json"))) return fail("POLICY_UNAVAILABLE");
+      const root = join(this.#root, digest(["project-sensitive-policy/v1", owner]));
+      if (create) bootstrap(root);
+      else {
+        try { lstatSync(root); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+      }
+      return new ProtectedWorkflowStore(root);
     } catch { return fail("POLICY_UNAVAILABLE"); }
   }
   #history(owner: SensitiveProject): SensitivePolicy[] {
-    const store = this.#store(); if (!store) return [];
+    const store = this.#store(owner); if (!store) return [];
     try {
       const id = digest(["project-sensitive-policy/v1", owner]);
       const names = store.records().filter(name => name.startsWith(`${id}.`));
@@ -194,7 +213,12 @@ export class ProjectSensitivePolicyAuthority {
     const rows = this.#history(owner), prior = rows.find(row => row.requestId === requestId);
     if (prior) {
       if (prior.intentSha256 !== intentSha256) return fail("POLICY_REPLAY");
+      // A lost fsync acknowledgement is not durable success until reaffirmed.
       // Return the original result, never imply it is still the current policy.
+      try {
+        const store = this.#store(owner, true)!;
+        withPreparedWorkflowLocks({ repository: run => run(), worktree: run => run() }, scope => store.reaffirm(scope));
+      } catch { return fail("POLICY_UNAVAILABLE"); }
       return Object.freeze({ version: digest(prior), policy: prior });
     }
     const previous = rows.at(-1) ?? null;
@@ -205,7 +229,7 @@ export class ProjectSensitivePolicyAuthority {
     try {
       this.#operator();
       if (digest(this.#identity(key)) !== digest(owner)) return fail("POLICY_CONTEXT");
-      const store = this.#store(true)!;
+      const store = this.#store(owner, true)!;
       withPreparedWorkflowLocks({ repository: run => run(), worktree: run => run() }, scope => {
         if (this.inspect(key).version !== expectedVersion) return fail("POLICY_STALE");
         store.publish(scope, recordName(digest(["project-sensitive-policy/v1", owner]), row.sequence), row);

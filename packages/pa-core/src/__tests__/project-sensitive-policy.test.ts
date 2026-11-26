@@ -36,7 +36,7 @@ test("anchored globstar includes zero and multiple directories; literals remain 
 
 test("rules reject unsupported permissions, duplicate IDs/keys and malformed shapes", () => {
   assert.deepEqual(parseSensitiveRules([]), []);
-  for (const invalid of [null, {}, [null], [{ ...rules[0], permissions: [] }], [{ ...rules[0], permissions: ["delete"] }],
+  for (const invalid of [null, {}, [null], Array(1), [{ ...rules[0], permissions: Array(1) }], [{ ...rules[0], permissions: [] }], [{ ...rules[0], permissions: ["delete"] }],
     [{ ...rules[0], permissions: ["read", "read"] }], [rules[0], rules[0]], [{ ...rules[0], approved: true }], Array(65).fill(rules[0])]) assert.throws(() => parseSensitiveRules(invalid), code("POLICY_REQUEST"));
   assert.equal(Object.isFrozen(parseSensitiveRules(rules)[0]!.permissions), true);
 });
@@ -83,7 +83,8 @@ test("membership has an explicit permission matrix and is not execution authorit
 test("unsafe, corrupt, missing-successor and linked authority records fail closed", () => {
   for (const change of ["corrupt", "mode", "symlink", "gap"] as const) fixture(({ root, authority }) => {
     const empty = authority.inspect("fixture-a"); authority.replace("fixture-a", empty.version, "first", rules);
-    const store = join(root, "authority"), name = fs.readdirSync(store).find(name => name.endsWith(".json"))!, path = join(store, name);
+    const parent = join(root, "authority"), store = join(parent, fs.readdirSync(parent)[0]!);
+    const name = fs.readdirSync(store).find(name => name.endsWith(".json"))!, path = join(store, name);
     if (change === "corrupt") fs.writeFileSync(path, "{broken");
     if (change === "mode") fs.chmodSync(path, 0o644);
     if (change === "symlink") { fs.renameSync(path, join(root, "old.json")); fs.symlinkSync(join(root, "old.json"), path); }
@@ -118,8 +119,21 @@ test("foreground CLI cancel preserves state; confirm shows canonical root and fu
   confirm = true;
   assert.equal(await runCoreCommand(args, opts), 0); assert.equal(stderr.length, 0);
   assert.equal(JSON.parse(stdout.at(-1)!).effectsEnabled, false);
+  const displaysBeforeReplay = displayed.length;
+  assert.equal(await runCoreCommand(args, opts), 0);
+  assert.equal(displayed.length, displaysBeforeReplay, "successful replay must not prompt again");
+  assert.equal(JSON.parse(stdout.at(-1)!).replayed, true);
+  assert.equal(JSON.parse(stdout.at(-1)!).originalRequest.policy.sequence, 1);
   assert.equal(await runCoreCommand(["sensitive-policy", "status", project.key, "foreground"], opts), 0);
   assert.equal(JSON.parse(stdout.at(-1)!).originalRequest.policy.requestId, "foreground");
+  const removed = authority.replace(project.key, authority.inspect(project.key).version, "remove-cli", []);
+  assert.equal(await runCoreCommand(args, opts), 0);
+  assert.equal(JSON.parse(stdout.at(-1)!).current.version, removed.version);
+  assert.deepEqual(JSON.parse(stdout.at(-1)!).current.policy.rules, []);
+  assert.equal(displayed.length, displaysBeforeReplay, "historical replay after removal must not prompt or regrant");
+  const duplicateJson = '[{"id":"one","id":"two","pattern":"**/test.env","permissions":["read"]}]';
+  assert.equal(await runCoreCommand(["sensitive-policy", "replace", project.key, removed.version, "duplicate-json", duplicateJson], opts), 1);
+  assert.deepEqual(authority.inspect(project.key), removed);
   assert.equal(await runCoreCommand(["sensitive-policy", "replace", "--yes"], opts), 1);
   assert.equal(await runCoreCommand(args, { ...opts, binaryName: "opa" }), 1);
 }));
@@ -142,6 +156,43 @@ test("post-confirm project-root drift does not publish authority to a different 
   assert.deepEqual(authority.inspect(project.key), empty);
 }));
 
+test("per-project stores do not share the primitive's global record-count ceiling", () => fixture(({ root, authority }) => {
+  const empty = authority.inspect("fixture-a"), parent = join(root, "authority");
+  fs.mkdirSync(parent, { mode: 0o700 });
+  // More foreign project buckets than the immutable primitive's record bound.
+  for (let index = 0; index < 4097; index++) fs.mkdirSync(join(parent, String(index).padStart(64, "0")), { mode: 0o700 });
+  const saved = authority.replace("fixture-a", empty.version, "independent-bucket", rules);
+  assert.deepEqual(authority.inspect("fixture-a"), saved);
+}));
+
+test("replay reaffirms directory durability and bootstrap syncs new ancestor entries", t => fixture(({ authority, project }) => {
+  const synced: string[] = [], original = fs.fsyncSync;
+  t.mock.method(fs, "fsyncSync", (fd: number) => { synced.push(fs.realpathSync(`/proc/self/fd/${fd}`)); original(fd); });
+  const empty = authority.inspect(project.key), added = authority.replace(project.key, empty.version, "durable", rules);
+  assert.ok(synced.some(path => path.endsWith("/authority")), "new project bucket parent entry is synchronized");
+  assert.ok(synced.some(path => path === project.root.slice(0, project.root.lastIndexOf("/"))), "authority parent entry is synchronized");
+  let reaffirmed = 0;
+  const reaffirm = ProtectedWorkflowStore.prototype.reaffirm;
+  t.mock.method(ProtectedWorkflowStore.prototype, "reaffirm", function (this: ProtectedWorkflowStore, ...args: Parameters<typeof reaffirm>) { reaffirmed++; return reaffirm.apply(this, args); });
+  assert.deepEqual(authority.replace(project.key, empty.version, "durable", rules), added);
+  assert.equal(reaffirmed, 1);
+  t.mock.method(ProtectedWorkflowStore.prototype, "reaffirm", () => { throw new Error("inert directory fsync failure"); });
+  assert.throws(() => authority.replace(project.key, empty.version, "durable", rules), code("POLICY_UNAVAILABLE"));
+  assert.deepEqual(authority.inspectRequest(project.key, "durable"), added);
+  t.mock.restoreAll();
+}));
+
+test("CLI terminal failures are pre-publication causes, not uncertain policy effects", () => fixture(async ({ authority, project }) => {
+  const errors: string[] = [], empty = authority.inspect(project.key);
+  const terminal: OperatorTerminal = { assertAvailable() { throw new Error("no terminal"); }, display() { throw new Error("unreachable"); }, async confirm() { throw new Error("unreachable"); }, async secret() { throw new Error("unreachable"); } };
+  const result = await runCoreCommand(["sensitive-policy", "replace", project.key, empty.version, "no-terminal", JSON.stringify(rules)], {
+    binaryName: "ppa", io: { stdout() {}, stderr(text) { errors.push(text); } }, sensitivePolicyHost: { authority, terminal, assertOperator() {} },
+  });
+  assert.equal(result, 1); assert.ok(errors[0]!.includes("POLICY_TERMINAL"));
+  assert.ok(errors[0]!.includes("did not begin publication")); assert.ok(!errors[0]!.includes("publication is uncertain"));
+  assert.deepEqual(authority.inspect(project.key), empty);
+}));
+
 test("public diagnostics are bounded, safe, pure text and retain typed causes", () => {
   for (const cause of ["POLICY_OPERATOR", "POLICY_STALE", "POLICY_UNAVAILABLE"] as const) {
     const output = sensitivePolicyDiagnostic(new SensitivePolicyError(cause));
@@ -149,4 +200,9 @@ test("public diagnostics are bounded, safe, pure text and retain typed causes", 
     for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(output.split(label).length - 1, 1);
   }
   assert.ok(!sensitivePolicyDiagnostic(new Error("unsafe exception text")).includes("unsafe exception text"));
+  const hostile = new Proxy({}, { getPrototypeOf() { throw new Error("hostile exception"); } });
+  assert.ok(sensitivePolicyDiagnostic(hostile).includes("POLICY_UNAVAILABLE"));
+  const accessor = new SensitivePolicyError("POLICY_REQUEST");
+  Object.defineProperty(accessor, "code", { get() { throw new Error("getter must not execute"); } });
+  assert.ok(sensitivePolicyDiagnostic(accessor).includes("POLICY_UNAVAILABLE"));
 });

@@ -40,8 +40,11 @@ Example proposal (not an active rule):
 
 Each replacement uses a durable request ID. Inspect the same project/request
 after an uncertain result before repeating any effect. An identical request
-returns its original historical result, not a claim that the result is still
-current. A request ID cannot name a different intent; a stale version cannot
+returns its original historical result without another confirmation prompt,
+not a claim that the result is still current. CLI replay JSON labels
+`originalRequest`, `current` and `replayed: true`; original bytes are revalidated
+and directory durability is reaffirmed before success. A request ID cannot name
+a different intent; a stale version cannot
 overwrite a winner. Sequence publication is immutable and no-clobber. There is no
 automatic cleanup or recovery of corrupt/uncertain records.
 
@@ -68,7 +71,12 @@ filesystem or certify symlink, inode, parent or worktree safety.
 
 The fixed native store is outside Git at
 `~/.local/share/pa-platform/prepared-autonomy/project-sensitive-policy`, within an
-existing protected authority-path class. No environment or CLI store override is
+existing protected authority-path class. Each canonical project identity has its
+own hashed journal directory, capped at 1,000 immutable updates; other projects
+do not share the record primitive's per-directory count ceiling. Newly created
+ancestor entries are directory-synchronized before durable success. Unreleased
+flat-journal layouts are preserved and rejected, never silently migrated or
+interpreted as empty policy. No environment or CLI store override is
 supported. Policy history contains project identity, rules, sequence, previous
 version and original request identity/hash, not file contents or credentials.
 The journal reuses `ProtectedWorkflowStore` and its owner-only, single-link,

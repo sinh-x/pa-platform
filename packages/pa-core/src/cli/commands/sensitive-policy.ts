@@ -18,6 +18,7 @@ const reasons: Record<string, string> = {
   POLICY_CONTEXT: "Registered canonical project identity could not be established.",
   POLICY_STALE: "Another policy version won; this replacement was not published.",
   POLICY_REPLAY: "This durable request identity already names a different intent.",
+  POLICY_TERMINAL: "An interactive native operator terminal is required. This attempt did not begin publication.",
   POLICY_UNAVAILABLE: "Protected state is unavailable or publication is uncertain. Preserve the original request and inspect it before retrying.",
 };
 /** Pure public diagnostic: no exception prose, paths, rules, IO or probes. */
@@ -29,13 +30,19 @@ export function sensitivePolicyDiagnostic(error: unknown): string {
       if (typeof candidate === "string" && Object.hasOwn(reasons, candidate)) code = candidate;
     }
   } catch { /* Hostile unknown errors cannot become public cause text. */ }
-  const headline = "Sensitive-file policy could not be confirmed.\n";
+  const terminal = code === "POLICY_TERMINAL";
+  const uncertain = code === "POLICY_UNAVAILABLE";
+  const headline = uncertain ? "Sensitive-file policy outcome is unavailable.\n" : "Sensitive-file policy replacement was not published.\n";
   return headline + formatBoundedFiveFieldDiagnostic({
-    condition: `The policy request was rejected or its publication is uncertain (${code})`,
+    condition: uncertain ? `Publication is unproven; inspect the original request (${code})` : `This replacement attempt did not publish a policy (${code})`,
     source: "Native project-sensitive policy owner",
     reason: reasons[code]!,
-    correction: "Ask the operator/security owner to inspect the same project, version and original request. Impact: read-only. Actor: operator. New approval: not required to inspect; policy changes require foreground confirmation. Prerequisite: preserve existing evidence and do not change guards",
-    resumeAction: "After owner reconciliation, inspect current policy and the original request before proposing a replacement. Any replacement is rechecked and requires exact foreground confirmation; do not blindly replay an uncertain effect",
+    correction: terminal
+      ? "Use an interactive native operator terminal outside managed agents. Impact: none. Actor: operator. New approval: not required to open the terminal; replacement needs exact confirmation. Prerequisite: supported foreground terminal and unmanaged origin"
+      : "Ask the operator/security owner to inspect the same project, version and original request. Impact: read-only. Actor: operator. New approval: not required to inspect; policy changes require foreground confirmation. Prerequisite: preserve existing evidence and do not change guards",
+    resumeAction: terminal
+      ? "In that terminal, inspect current policy and the original request first. A not-yet-published replacement is rechecked and requires foreground confirmation; a historical result must not be regranted"
+      : "After owner reconciliation, inspect current policy and the original request before proposing a replacement. Any replacement is rechecked and requires exact foreground confirmation; do not blindly replay an uncertain effect",
   }, 2000 - headline.length);
 }
 export async function runSensitivePolicyCommand(args: string[], io: Required<CliIo>, host: SensitivePolicyCliHost = {}): Promise<number> {
@@ -59,12 +66,21 @@ export async function runSensitivePolicyCommand(args: string[], io: Required<Cli
       rules = parseSensitiveRules(wrapped.rules);
     }
     catch { throw new SensitivePolicyError("POLICY_REQUEST"); }
+    const project = authority.identify(args[1]!);
+    if (authority.inspectRequest(args[1]!, args[3]!)) {
+      const originalRequest = authority.replace(args[1]!, args[2]!, args[3]!, rules, project);
+      io.stdout(JSON.stringify({ originalRequest, current: authority.inspect(args[1]!), replayed: true, effectsEnabled: false })); return 0;
+    }
     const current = authority.inspect(args[1]!);
     if (current.version !== args[2]) throw new SensitivePolicyError("POLICY_STALE");
-    const terminal = host.terminal ?? operatorTerminal(); terminal.assertAvailable();
-    const project = authority.identify(args[1]!);
-    terminal.display(`Project: ${project.key}\nCanonical project root: ${project.root}\nCurrent policy version: ${current.version}\nOriginal request: ${args[3]}\nReplacement rules:\n${JSON.stringify(rules, null, 2)}\nPatterns are anchored to each authenticated project worktree. A globstar directory prefix matches zero or more directories, including root and future matching files. Read includes metadata, filtered content and qualified env consumption. Write does not imply read; inspecting edits require both. No delete, rename, staging, execution or unfiltered disclosure. Rules persist without TTL until human change/removal. Already-admitted effects are not undone by removal.\nIMPORTANT: This is the policy foundation only; no file or command effect consumer is enabled. Existing guards remain active.\n`);
-    if (!await terminal.confirm("Type REPLACE to persist exactly this replacement (CANCEL otherwise): ", "REPLACE")) {
+    const terminal = host.terminal ?? operatorTerminal();
+    let confirmed: boolean;
+    try {
+      terminal.assertAvailable();
+      terminal.display(`Project: ${project.key}\nCanonical project root: ${project.root}\nCurrent policy version: ${current.version}\nOriginal request: ${args[3]}\nReplacement rules:\n${JSON.stringify(rules, null, 2)}\nPatterns are anchored to each authenticated project worktree. A globstar directory prefix matches zero or more directories, including root and future matching files. Read includes metadata, filtered content and qualified env consumption. Write does not imply read; inspecting edits require both. No delete, rename, staging, execution or unfiltered disclosure. Rules persist without TTL until human change/removal. Already-admitted effects are not undone by removal.\nIMPORTANT: This is the policy foundation only; no file or command effect consumer is enabled. Existing guards remain active.\n`);
+      confirmed = await terminal.confirm("Type REPLACE to persist exactly this replacement (CANCEL otherwise): ", "REPLACE");
+    } catch { throw new SensitivePolicyError("POLICY_TERMINAL"); }
+    if (!confirmed) {
       io.stdout("Policy replacement cancelled; previous rules retained."); return 1;
     }
     // Native identity/version/origin is rechecked after the human decision.
