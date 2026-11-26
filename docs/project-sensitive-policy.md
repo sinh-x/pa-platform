@@ -105,3 +105,92 @@ another tool or guard disablement is permitted. Registered-worktree consumers,
 all-operand admission, removal ordering, secret-free use audit, output protection,
 independent review and separately authorized installed foreground qualification
 remain unproven. Historical MVM incident root cause remains unconfirmed.
+
+## Reopened binding design (proposal, not approved effect behavior)
+
+Sinh explicitly requested reopening the binding design after the P1 findings.
+The mechanism below addresses immutable env consumption, **not** namespace-safe
+writes. It is a proposed continuation, not a new access rule or permission to
+install a helper. Production effects remain disabled.
+
+### Candidate read/consume route: sealed snapshot, not a regular source FD
+
+1. The native PAP owner authenticates the canonical project and registered
+   physical worktree. It classifies all path operands, resolves env-option values
+   against the actual effective cwd, and rejects dynamic/unsupported invocation
+   forms. No child starts while an operand is denied or unsupported.
+2. Current human-approved read membership permits the private ingress owner to
+   acquire bounded regular/single-link bytes through no-follow descriptors.
+   Recheck source and parent association, inode, size, mode, owner, link count and
+   nanosecond change metadata around the complete copy. Observed mutation aborts
+   before child start. This step must preserve all non-overridable authority and
+   output protections; it must not be exposed as a caller-selected bypass flag.
+3. The effect owner creates an anonymous Linux memfd, copies exactly the checked
+   bytes and installs **WRITE + GROW + SHRINK + SEAL** seals. Verify all seals
+   before child start. `F_SEAL_FUTURE_WRITE` alone is insufficient because
+   pre-existing writable mappings can still change bytes. A missing primitive,
+   failed seal or failed source revalidation returns unsupported/denied, not a
+   regular-file fallback. Do not put the snapshot in a named spill file.
+4. Recheck/record admission against the current native policy. A proposed shared
+   ordered admission/removal journal must settle which version admitted the
+   operation; a cache or a check immediately before spawn is not sufficient to
+   establish that ordering. A committed admission before removal is in-flight;
+   removal rejects subsequent admissions and cannot pretend to undo the former.
+5. Only the separately admitted executable/argv/cwd may receive inherited sealed
+   FDs. Rewrite each parsed env value to its own inherited descriptor, preserving
+   Node's option order and env precedence. The native owner must also qualify
+   environment-driven Node behavior such as `NODE_OPTIONS`, cancellation, FD
+   lifetime/closure, startup errors, all-operand failure and output filtering.
+   A model-supplied `allowed` field, descriptor spelling or helper command is not
+   native authority. A helper must have a pinned maintained build and private
+   transport; the Python probe below is not that helper.
+
+The new inert Python/Node probe demonstrates 24 assertions within one Node test:
+root/backend/deep-nested selection, both option forms, actual cwd, unchanged
+snapshot consumption after source overwrite/replacement, kernel rejection of
+writes/growth/shrink/seal changes through original/duplicate/reopened descriptors,
+multiple-env-file precedence, process-env priority and literal argument retention.
+It never prints fixture values. It deliberately sets
+`productionBindingQualified: false`: source ingress, current-policy admission,
+real guards, Node option safety and the installed foreground flow are not tested
+by this mechanism probe. Run it through the existing feasibility test command.
+
+### Mutation disposition: still unresolved, not solved by sealing
+
+Sealing freezes input bytes; it does not freeze a pathname or directory namespace.
+Opening with `O_NOFOLLOW`, holding a parent FD and checking an inode before a
+write do not atomically condition that write on continued pathname association.
+The deterministic P1 counterexamples remain required negative evidence.
+
+An atomic rename is not an inode-conditional compare-and-swap:
+`RENAME_NOREPLACE` only checks destination absence; `RENAME_EXCHANGE` swaps whatever
+occupies the destination. Exchanging first and inspecting/rolling back later can
+already have changed an unintended target, and rollback can itself race. Neither
+is selected as a repair for the current guarantee.
+
+Two materially different directions need security-owner investigation and an
+exact scope decision before implementation:
+
+- **Retain the original pathname-race guarantee.** Qualify an enforceable native
+  namespace/serialization owner that covers every relevant mutation during the
+  effect, with an explicit supported concurrency boundary. A cooperative mutex
+  is insufficient against uncoordinated renames; file modes and a read-only
+  mount in one process are not proof of exclusion from another writer. Stronger
+  isolation may require runtime/host changes and separately authorized rollout.
+- **Revise the contract explicitly.** A separately reviewed object-bound or
+  staged-proposal workflow could have different guarantees, but is not the
+  approved pathname-bound automatic write/edit/create behavior. Do not silently
+  substitute it, call post-effect detection prevention, or mark AC3/AC4 passed.
+
+The next unproven action belongs to the PAP security/runtime owner: specify and
+qualify the namespace invariant for write/create/edit, or return a revised exact
+requirements/design subject for Sinh's decision. This implementation session
+selects neither a weaker contract nor an unverified isolation mechanism.
+
+### Mechanism references
+
+Read during the reopening; documentation is not installed verification:
+
+- [Linux memfd creation and lifetime](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+- [Linux file-sealing semantics](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
+- [Linux rename and renameat2 semantics](https://man7.org/linux/man-pages/man2/rename.2.html)

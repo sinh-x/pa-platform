@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const linuxOnly = { skip: process.platform !== "linux" ? "Linux descriptor route required" : false };
 function fixture(run) {
@@ -35,6 +36,20 @@ function withDescriptor(path, run) {
   const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try { run(fd); } finally { fs.closeSync(fd); }
 }
+
+test("P3 design probe: sealed snapshots withstand source and descriptor mutation while preserving Node env semantics", linuxOnly, () => {
+  const result = spawnSync("python3", [fileURLToPath(new URL("./fixtures/project-sensitive-sealed-env-probe.py", import.meta.url)), process.execPath], {
+    env: { PATH: process.env.PATH ?? "" }, timeout: 15000, encoding: "utf8",
+  });
+  assert.equal(result.error, undefined, "Linux probe requires an available Python with memfd/sealing support");
+  assert.equal(result.signal, null, "mechanism probe must not time out");
+  assert.equal(result.status, 0, "sealing mechanism failed; raw subprocess output withheld");
+  assert.equal(result.stderr, "", "probe must not disclose child output");
+  const outcome = JSON.parse(result.stdout);
+  assert.equal(outcome.checks, 24);
+  assert.equal(outcome.contentsDisplayed, false);
+  assert.equal(outcome.productionBindingQualified, false);
+});
 
 test("P1 mechanism: Node consumes inherited file descriptors with both env option forms and actual cwd", linuxOnly, () => fixture(({ root, backend, target }) => {
   for (const form of ["equals", "space"]) {
