@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertPlainTree, boundaryExitCode, type BoundaryReport } from "./probe-implement-boundary.mts";
+import { assertPlainTree, boundaryExitCode, trashFixture, type BoundaryReport } from "./probe-implement-boundary.mts";
+import { TrashStore } from "../../packages/pa-core/src/trash/index.js";
+import { getTrashDir } from "../../packages/pa-core/src/paths.js";
 
 // Portable source tests do not execute the host-dependent proof or confer
 // runtime qualification. Run verify:implement-boundary separately for effects.
 function fixture(run: (root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), "pap353-proof-source-"));
-  try { run(root); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { run(root); } finally { trashFixture(root); }
 }
 const report = (state: BoundaryReport["state"], unproved: readonly string[] = []): BoundaryReport => ({
   schemaVersion: "pap353-executor-investigation/v1", state, fixtureOnly: true, qualification: "not-qualified", organizerEnabled: false,
@@ -56,7 +58,12 @@ test("P0 source: symlink files, symlink directories and symlink roots are never 
   symlinkSync(actual, alias);
   assert.throws(() => assertPlainTree(alias), /Nonphysical root/);
   assert.throws(() => assertPlainTree(root), /Unsupported alias/);
-  rmSync(alias); symlinkSync(join(actual, "owned.txt"), join(actual, "alias.txt"));
+  assert.equal(readFileSync(join(actual, "owned.txt"), "utf8"), "first writer\n");
+}));
+
+test("P0 source: file symlinks are independently rejected without deleting directory aliases", () => fixture(root => {
+  writeFileSync(join(root, "owned.txt"), "first writer\n");
+  symlinkSync(join(root, "owned.txt"), join(root, "alias.txt"));
   assert.throws(() => assertPlainTree(root), /Unsupported alias/);
 }));
 
@@ -67,6 +74,36 @@ test("P0 source: pathname service bridges are unsupported even on a read-only tr
     assert.throws(() => assertPlainTree(root), /Unsupported alias/);
   } finally {
     if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    rmSync(root, { recursive: true, force: true });
+    trashFixture(root);
   }
+});
+
+test("P0 source: cleanup uses native PA trash and retains recoverable fixture bytes", () => {
+  const root = mkdtempSync(join(tmpdir(), "pap353-proof-trash-"));
+  try {
+    writeFileSync(join(root, "retained.txt"), "recoverable fixture\n");
+    const entry = trashFixture(root);
+    assert.equal(existsSync(root), false);
+    assert.equal(entry.status, "trashed");
+    assert.equal(new TrashStore().get(entry.id)?.originalPath, root);
+    assert.equal(readFileSync(join(getTrashDir(), "files", entry.trashPath, "retained.txt"), "utf8"), "recoverable fixture\n");
+  } finally { if (existsSync(root)) trashFixture(root); }
+});
+
+test("P0 source: cleanup refuses nonfixture roots without touching their contents", () => fixture(root => {
+  const unrelated = join(root, "not-a-fixture-root"); mkdirSync(unrelated);
+  writeFileSync(join(unrelated, "retained.txt"), "untouched\n");
+  assert.throws(() => trashFixture(unrelated), /Not a PAP-353 disposable fixture root/);
+  assert.throws(() => trashFixture(process.cwd()), /Not a PAP-353 disposable fixture root/);
+  assert.equal(readFileSync(join(unrelated, "retained.txt"), "utf8"), "untouched\n");
+}));
+
+test("P0 source: trash failure propagates without a permanent-delete fallback", t => {
+  const root = mkdtempSync(join(tmpdir(), "pap353-proof-trash-"));
+  writeFileSync(join(root, "retained.txt"), "retained after failure\n");
+  const mock = t.mock.method(TrashStore.prototype, "move", () => { throw new Error("fixture trash unavailable"); });
+  try {
+    assert.throws(() => trashFixture(root), /fixture trash unavailable/);
+    assert.equal(readFileSync(join(root, "retained.txt"), "utf8"), "retained after failure\n");
+  } finally { mock.mock.restore(); trashFixture(root); }
 });

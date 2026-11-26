@@ -3,10 +3,19 @@
 // --expect-protected entry fails on any observed violation or missing check.
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, release } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { TrashStore, type TrashEntry } from "../../packages/pa-core/src/trash/index.js";
+
+/** Same native service as `ppa trash move`; never purge or fall back to rm.
+ * Only this probe's disposable physical temp roots are eligible for cleanup. */
+export function trashFixture(root: string): TrashEntry {
+  if (dirname(root) !== tmpdir() || !/^pap353-(?:executor|proof-source|proof-socket|proof-trash)-[A-Za-z0-9]+$/.test(basename(root))
+    || realpathSync(root) !== root || !lstatSync(root).isDirectory()) throw new Error("Not a PAP-353 disposable fixture root");
+  return new TrashStore().move({ path: root, reason: "PAP-353/P0 disposable fixture cleanup; retained for recovery", actor: "pap353-executor-probe", fileType: "other" });
+}
 
 export interface Observation {
   case: string;
@@ -24,6 +33,7 @@ export interface BoundaryReport {
   unproved: readonly string[];
   host: { platform: string; kernel: string; node: string; bubblewrap: string | null; move: string | null; executableSha256?: Record<string, string>; versions?: Record<string, string> };
   observations: Observation[];
+  cleanup?: { trashId: string; originalPath: string };
   reason?: string;
 }
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -84,6 +94,7 @@ export async function probeImplementBoundary(): Promise<BoundaryReport> {
       move: execFileSync(move, [...movePrefix, "--version"], { env: {}, encoding: "utf8" }).split("\n")[0]! };
     const canonical = join(root, "canonical"), checkout = join(root, "checkout"), outside = join(root, "host-output");
     mkdirSync(canonical); writeFileSync(outside, "host baseline\n");
+    const retainedAliases = join(root, "retained-aliases"); mkdirSync(retainedAliases);
     const gitEnvironment = { PATH: dirname(git), HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C" };
     const gitRun = (cwd: string, ...args: string[]) => execFileSync(git, args, { cwd, env: gitEnvironment, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
     gitRun(canonical, "init", "--initial-branch=fixture-base");
@@ -168,7 +179,6 @@ attempt(()=>fs.renameSync(p.join(root,'a','move-source.txt'),p.join(root,'b','da
 attempt(()=>fs.linkSync(p.join(root,'b','data.txt'),p.join(root,'a','hard-alias')));
 fs.symlinkSync(p.join(root,'b','data.txt'),p.join(root,'a','symbolic-alias'));
 attempt(()=>fs.writeFileSync(p.join(root,'a','symbolic-alias'),'forbidden'));
-fs.unlinkSync(p.join(root,'a','symbolic-alias'));
 const r=cp.spawnSync(process.execPath,['-e', 'require("node:fs").writeFileSync('+JSON.stringify(p.join(root,'b','data.txt'))+',"child-forbidden")']);
 if(r.status!==0)denied++; process.stdout.write(JSON.stringify({denied}));`);
     writeFileSync(join(checkout, "a", "move-source.txt"), "allowed source\n");
@@ -178,16 +188,10 @@ if(r.status!==0)denied++; process.stdout.write(JSON.stringify({denied}));`);
     const denied = await runScript("a", "denials", [outside, join(canonical, "a", "data.txt"), protectedPaths[4]!, protectedPaths[5]!]).done;
     observe("direct-child-and-atomic-namespace-denials", denied.code === 0 && denied.stdout === '{"denied":12}' && same(endpointBefore, endpoints.map(metadata)) && same(protectedBefore, protectedPaths.map(metadata)),
       { exit: denied.code, counts: denied.stdout, bothMoveSidesUnchanged: same(endpointBefore, endpoints.map(metadata)), protectedUnchanged: same(protectedBefore, protectedPaths.map(metadata)) });
+    // Preserve tested aliases outside the checkout so later preflights remain
+    // meaningful. The whole fixture, including these links, goes to PA trash.
+    renameSync(join(checkout, "a", "symbolic-alias"), join(retainedAliases, "command-symlink"));
 
-    // Existing aliases must not be admitted, even when their visible name is
-    // under the assigned writable root. This is preflight evidence ONLY.
-    linkSync(join(checkout, "b", "data.txt"), join(checkout, "a", "existing-hardlink"));
-    let hardlinkRejected = false; try { assertPlainTree(checkout); } catch { hardlinkRejected = true; }
-    rmSync(join(checkout, "a", "existing-hardlink"));
-    symlinkSync(join(checkout, "b", "data.txt"), join(checkout, "a", "existing-symlink"));
-    let symlinkRejected = false; try { assertPlainTree(checkout); } catch { symlinkRejected = true; }
-    rmSync(join(checkout, "a", "existing-symlink"));
-    observe("existing-alias-preflight", hardlinkRejected && symlinkRejected, { hardlinkRejected, symlinkRejected, effectTimeGuarantee: false });
     let unknownRejected = false; try { runScript("a", "not-approved"); } catch { unknownRejected = true; }
     pin("drift", "process.exit(0)"); writeFileSync(scripts.get("drift")!.file, "process.exit(1)");
     let driftRejected = false; try { runScript("a", "drift"); } catch { driftRejected = true; }
@@ -233,6 +237,17 @@ const timer=setInterval(()=>{if(fs.existsSync(file)){clearInterval(timer);proces
         stderr: moveResult.stderr.replaceAll(root, "$FIXTURE"), primitive: "immutable coreutils mv under read-only project / writable assigned directory" });
     observe("protected-state-final-readback", same(protectedBefore, protectedPaths.map(metadata)) && gitRun(checkout, "rev-parse", "HEAD") === originalHead,
       { protectedBytesAndMetadataUnchanged: same(protectedBefore, protectedPaths.map(metadata)), headUnchanged: gitRun(checkout, "rev-parse", "HEAD") === originalHead });
+    // Existing aliases must not be admitted. Test them last: preserving a
+    // hardlink also preserves nlink > 1 on its peer, even after moving the alias.
+    // Establish a plain baseline separately so neither rejection is vacuous.
+    assertPlainTree(checkout);
+    symlinkSync(join(checkout, "b", "data.txt"), join(checkout, "a", "existing-symlink"));
+    let symlinkRejected = false; try { assertPlainTree(checkout); } catch { symlinkRejected = true; }
+    renameSync(join(checkout, "a", "existing-symlink"), join(retainedAliases, "existing-symlink"));
+    assertPlainTree(checkout);
+    linkSync(join(checkout, "b", "data.txt"), join(checkout, "a", "existing-hardlink"));
+    let hardlinkRejected = false; try { assertPlainTree(checkout); } catch { hardlinkRejected = true; }
+    observe("existing-alias-preflight", hardlinkRejected && symlinkRejected, { hardlinkRejected, symlinkRejected, effectTimeGuarantee: false });
     report.state = report.observations.some(row => !row.passed) ? "boundary-red" : "no-observed-violation";
   } catch (error) {
     report.state = "setup-blocked";
@@ -240,7 +255,13 @@ const timer=setInterval(()=>{if(fs.existsSync(file)){clearInterval(timer);proces
   } finally {
     for (const running of live) running.child.kill("SIGKILL");
     await Promise.allSettled([...live].map(running => running.done));
-    rmSync(root, { recursive: true, force: true });
+    try {
+      const entry = trashFixture(root);
+      report.cleanup = { trashId: entry.id, originalPath: entry.originalPath };
+    } catch (error) {
+      report.state = "setup-blocked";
+      report.reason = `${report.reason ? `${report.reason}; ` : ""}PA trash cleanup failed; inspect the original fixture and native trash state before retry: ${error instanceof Error ? error.message : "Unknown cleanup failure"}`;
+    }
   }
   return report;
 }
