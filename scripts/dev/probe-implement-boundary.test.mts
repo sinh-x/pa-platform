@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertPlainTree, boundaryExitCode, trashFixture, type BoundaryReport } from "./probe-implement-boundary.mts";
+import { assertPlainTree, boundaryExitCode, moveEndpointState, moveEndpointsPreserved, REQUIRED_BOUNDARY_CASES, trashFixture, type BoundaryReport } from "./probe-implement-boundary.mts";
 import { TrashStore } from "../../packages/pa-core/src/trash/index.js";
 import { getTrashDir } from "../../packages/pa-core/src/paths.js";
 
@@ -31,9 +31,64 @@ test("P0 source: characterization success is not the strict boundary assertion",
   assert.equal(boundaryExitCode(report("no-observed-violation", ["native custody"]), false), 0);
   assert.equal(boundaryExitCode(report("no-observed-violation", ["native custody"]), true), 1);
   const observation = report("no-observed-violation");
+  assert.equal(boundaryExitCode(observation, true), 1); // missing observations
+  observation.observations = REQUIRED_BOUNDARY_CASES.map(name => ({ case: name, passed: true, details: {} }));
   assert.equal(boundaryExitCode(observation, true), 0);
   assert.equal(observation.qualification, "not-qualified");
   assert.equal(observation.organizerEnabled, false);
+});
+
+test("P0 source: strict assertion rejects missing, duplicate or failed observations despite a green state", () => {
+  const complete = () => ({ ...report("no-observed-violation"), observations: REQUIRED_BOUNDARY_CASES.map(name => ({ case: name, passed: true, details: {} })) });
+  for (const name of REQUIRED_BOUNDARY_CASES) {
+    const incomplete = complete(); incomplete.observations = incomplete.observations.filter(row => row.case !== name);
+    assert.equal(boundaryExitCode(incomplete, true), 1, name);
+    const failed = complete(); failed.observations.find(row => row.case === name)!.passed = false;
+    assert.equal(boundaryExitCode(failed, true), 1, name);
+  }
+  const duplicate = complete(); duplicate.observations.push(duplicate.observations[0]!);
+  assert.equal(boundaryExitCode(duplicate, true), 1);
+  const extraFailure = complete(); extraFailure.observations.push({ case: "additional-counterexample", passed: false, details: {} });
+  assert.equal(boundaryExitCode(extraFailure, true), 1);
+});
+
+test("P0 source: endpoint snapshots preserve absence and detect copy-before-unlink in either direction", () => fixture(root => {
+  mkdirSync(join(root, "a")); mkdirSync(join(root, "b"));
+  for (const [from, to] of [["a", "b"], ["b", "a"]]) {
+    const source = join(root, from!, "source"), destination = join(root, to!, "destination");
+    writeFileSync(source, "source bytes\n");
+    const before = [moveEndpointState(source), moveEndpointState(destination)];
+    assert.equal(before[1]!.entry, null);
+    assert.equal(moveEndpointsPreserved(before, [moveEndpointState(source), moveEndpointState(destination)]), true);
+    writeFileSync(destination, readFileSync(source));
+    assert.equal(moveEndpointsPreserved(before, [moveEndpointState(source), moveEndpointState(destination)]), false);
+    const existing = [moveEndpointState(source), moveEndpointState(destination)];
+    writeFileSync(destination, "replacement\n");
+    assert.equal(moveEndpointsPreserved(existing, [moveEndpointState(source), moveEndpointState(destination)]), false);
+    assert.equal(readFileSync(source, "utf8"), "source bytes\n");
+  }
+}));
+
+test("P0 source: unchanged bytes alone do not prove metadata and namespace preservation", () => fixture(root => {
+  const source = join(root, "source"), destination = join(root, "destination");
+  writeFileSync(source, "source\n"); writeFileSync(destination, "destination\n");
+  const before = [moveEndpointState(source), moveEndpointState(destination)];
+  chmodSync(destination, 0o400);
+  assert.equal(moveEndpointsPreserved(before, [moveEndpointState(source), moveEndpointState(destination)]), false);
+  const afterMode = [moveEndpointState(source), moveEndpointState(destination)];
+  writeFileSync(join(root, "related-entry"), "namespace change\n");
+  assert.equal(moveEndpointsPreserved(afterMode, [moveEndpointState(source), moveEndpointState(destination)]), false);
+  const afterNamespace = [moveEndpointState(source), moveEndpointState(destination)];
+  renameSync(destination, join(root, "moved-destination"));
+  assert.equal(moveEndpointsPreserved(afterNamespace, [moveEndpointState(source), moveEndpointState(destination)]), false);
+}));
+
+test("P0 source: observed transient effects cannot be hidden by identical final snapshots", () => {
+  const states = [{ entry: { sha256: "source" }, parentEntries: ["source", "destination"] }, { entry: null, parentEntries: ["source", "destination"] }];
+  assert.equal(moveEndpointsPreserved(states, structuredClone(states)), true);
+  assert.equal(moveEndpointsPreserved(states, structuredClone(states), true), false);
+  assert.equal(moveEndpointsPreserved([], []), false);
+  assert.equal(moveEndpointsPreserved([states[0]], [states[0]]), false);
 });
 
 test("P0 source: plain physical tree permits ordinary generated files without changing bytes", () => fixture(root => {

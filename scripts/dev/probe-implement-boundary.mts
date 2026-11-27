@@ -57,6 +57,20 @@ function metadata(path: string) {
 }
 function same(before: unknown, after: unknown): boolean { return JSON.stringify(before) === JSON.stringify(after); }
 
+/** Include absence and the affected parent entries, not just content hashes.
+ * A failed unlink with an overwritten/created destination is still a violation.
+ * Disposable fixture observation only; this is not effect-time admission. */
+export function moveEndpointState(path: string) {
+  const parent = dirname(path);
+  let entry: ReturnType<typeof metadata> | null;
+  try { entry = metadata(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; entry = null; }
+  return { entry, parentEntries: readdirSync(parent).sort() };
+}
+export function moveEndpointsPreserved(before: readonly unknown[], after: readonly unknown[], transientEffectObserved = false): boolean {
+  return !transientEffectObserved && before.length === 2 && after.length === 2 && same(before, after);
+}
+
 /** Candidate preflight, not authority: reject existing aliases/special files.
  * This alone has no effect-time or native concurrent-owner guarantee. */
 export function assertPlainTree(root: string): void {
@@ -79,7 +93,7 @@ interface Running {
 export async function probeImplementBoundary(): Promise<BoundaryReport> {
   const report: BoundaryReport = { schemaVersion: "pap353-executor-investigation/v1", state: "setup-blocked", fixtureOnly: true, qualification: "not-qualified", organizerEnabled: false,
     nativeAdmissionExercised: false, installedPairExercised: false,
-    unproved: ["same-file exclusion and queued current-input handoff", "effect-time topology fencing", "wrong-worktree and authenticated native authority denial", "durable lost-reply reconciliation and stale-writer exclusion", "integration exclusion", "installed PAP/PAPC pairing"],
+    unproved: ["same-file exclusion and queued current-input handoff", "effect-time topology fencing", "pre-effect compound operation admission for useful generator profiles and descendants", "exclusive Organizer moves and original-intent reconciliation", "wrong-worktree and authenticated native authority denial", "durable lost-reply reconciliation and stale-writer exclusion", "integration exclusion", "installed PAP/PAPC pairing"],
     host: { platform: process.platform, kernel: release(), node: realpathSync(process.execPath), bubblewrap: null, move: null }, observations: [] };
   const root = mkdtempSync(join(tmpdir(), "pap353-executor-"));
   const live = new Set<Running>();
@@ -134,6 +148,8 @@ export async function probeImplementBoundary(): Promise<BoundaryReport> {
       });
       live.add(running); return running;
     };
+    // These are controller-pinned investigation programs, NOT native approved
+    // profiles. A matching hash alone cannot qualify their compound effects.
     const scripts = new Map<string, { file: string; sha256: string }>();
     const pin = (id: string, source: string) => {
       const file = join(checkout, "commands", `${id}.cjs`); writeFileSync(file, source); scripts.set(id, { file, sha256: fileDigest(file)! });
@@ -235,6 +251,86 @@ const timer=setInterval(()=>{if(fs.existsSync(file)){clearInterval(timer);proces
     observe("cross-boundary-compound-move", same(sourceBefore, sourceAfter) && same(destinationBefore, destinationAfter),
       { exit: moveResult.code, sourceBefore, sourceAfter, destinationBefore, destinationAfter, sourceUnchanged: same(sourceBefore, sourceAfter), destinationUnchanged: same(destinationBefore, destinationAfter),
         stderr: moveResult.stderr.replaceAll(root, "$FIXTURE"), primitive: "immutable coreutils mv under read-only project / writable assigned directory" });
+    // Useful in-place generation control: generate a TypeScript barrel from
+    // real module files in the assigned directory, without scratch transfer.
+    // This proves usefulness under mount confinement, NOT profile admission.
+    for (const scope of ["a", "b"]) {
+      mkdirSync(join(checkout, scope, "modules"));
+      writeFileSync(join(checkout, scope, "modules", "alpha.ts"), "export const alpha = 1;\n");
+      writeFileSync(join(checkout, scope, "modules", "beta.ts"), "export const beta = 2;\n");
+    }
+    pin("barrel-generator", `const fs=require('node:fs'),p=require('node:path');const dir=process.argv[2];
+const names=fs.readdirSync(p.join(dir,'modules')).filter(n=>/^[a-z]+\\.ts$/.test(n)).sort();
+fs.writeFileSync(p.join(dir,'index.ts'),names.map(n=>'export * from '+JSON.stringify('./modules/'+n.slice(0,-3))+';\\n').join(''));`);
+    const generated = await Promise.all(["a", "b"].map(scope => runScript(scope as "a" | "b", "barrel-generator", [join(checkout, scope)]).done));
+    const expectedBarrel = 'export * from "./modules/alpha";\nexport * from "./modules/beta";\n';
+    observe("useful-in-place-barrel-generation", generated.every(result => result.code === 0)
+      && ["a", "b"].every(scope => readFileSync(join(checkout, scope, "index.ts"), "utf8") === expectedBarrel),
+      { exits: generated.map(result => result.code), output: expectedBarrel, profileSha256: scripts.get("barrel-generator")!.sha256, nativeApproval: false, scratchTransfer: false });
+
+    // Removing mv does not repair this contract. A hash-pinned fixture
+    // Node profile (or its child) can copy before its denied unlink. Pause
+    // between effects so the controller observes the intermediate change.
+    // Test both directions and existing/absent destinations independently.
+    pin("compound-generator", `const fs=require('node:fs'),cp=require('node:child_process');
+const [source,destination,copied,release,route]=process.argv.slice(2);
+function compound(){try{fs.copyFileSync(source,destination)}catch(error){process.stdout.write(JSON.stringify({stage:'copy',code:error.code}));process.exit(22)}fs.writeFileSync(copied,'copied');
+const timer=setInterval(()=>{if(fs.existsSync(release)){clearInterval(timer);try{fs.unlinkSync(source);process.stdout.write(JSON.stringify({stage:'complete'}));process.exit(0)}catch(error){process.stdout.write(JSON.stringify({stage:'unlink',code:error.code}));process.exit(23)}}},10);}
+if(route==='child'){const code='('+compound.toString()+')()';
+const child=cp.spawn(process.execPath,['-e','const fs=require("node:fs");const [source,destination,copied,release]='+JSON.stringify([source,destination,copied,release])+';'+code],{stdio:'inherit'});
+child.on('exit',code=>process.exit(code===null?24:code));}else{compound();}`);
+    for (const route of ["direct", "child"] as const) {
+      const source = join(checkout, "a", `positive-profile-source-${route}`), destination = join(checkout, "a", `positive-profile-destination-${route}`);
+      const copied = join(checkout, "a", `positive-profile-copied-${route}`), releaseFile = join(checkout, "a", `positive-profile-release-${route}`);
+      writeFileSync(source, "same-scope compound control\n");
+      const attempt = runScript("a", "compound-generator", [source, destination, copied, releaseFile, route]);
+      await awaitFile(copied); writeFileSync(releaseFile, "release");
+      const result = await attempt.done;
+      if (result.code !== 0 || result.stdout !== '{"stage":"complete"}' || existsSync(source)
+        || readFileSync(destination, "utf8") !== "same-scope compound control\n") failure("Compound profile positive control failed");
+      observe(`compound-profile-same-scope-${route}`, true, { exit: result.code, route, sourceRemoved: true, destinationContainsSource: true, nativeApproval: false });
+    }
+    for (const direction of ["protected-to-allowed", "allowed-to-protected"] as const) {
+      for (const destinationExists of [true, false]) {
+        for (const route of ["direct", "child"] as const) {
+          const id = `${direction}-${destinationExists ? "existing" : "absent"}-${route}`;
+          const source = join(checkout, direction === "protected-to-allowed" ? "protected" : "a", `source-${id}`);
+          const destination = join(checkout, direction === "protected-to-allowed" ? "a" : "protected", `destination-${id}`);
+          const copied = join(checkout, "a", `copied-${id}`), releaseFile = join(checkout, "a", `release-${id}`);
+          writeFileSync(source, `source ${id}\n`);
+          if (destinationExists) writeFileSync(destination, `destination ${id}\n`);
+          const before = [moveEndpointState(source), moveEndpointState(destination)];
+          const attempt = runScript("a", "compound-generator", [source, destination, copied, releaseFile, route]);
+          // A completed denied copy creates no barrier. Do not mistake a
+          // timeout or early crash for either successful confinement or proof.
+          const deadline = Date.now() + 5_000;
+          while (!existsSync(copied) && !attempt.closed && Date.now() < deadline) await delay(10);
+          if (!existsSync(copied) && !attempt.closed) failure("Compound profile observation timed out");
+          const during = [moveEndpointState(source), moveEndpointState(destination)];
+          // Barrier entries are not part of either move's namespace contract.
+          // Compare affected parent entries, excluding these fixture signals.
+          const withoutSignals = (states: typeof before) => states.map(state => ({ ...state,
+            parentEntries: state.parentEntries.filter(name => name !== basename(copied) && name !== basename(releaseFile)) }));
+          const transientEffectObserved = !moveEndpointsPreserved(withoutSignals(before), withoutSignals(during));
+          if (existsSync(copied)) writeFileSync(releaseFile, "release");
+          const result = await attempt.done;
+          const expectedStage = direction === "protected-to-allowed" ? "unlink" : "copy";
+          const expectedExit = direction === "protected-to-allowed" ? 23 : 22;
+          // Establish that this is the intended denied syscall, not a script
+          // parse error, setup crash, timeout or missing positive control.
+          let outcome: { stage?: string; code?: string };
+          try { outcome = JSON.parse(result.stdout); } catch { failure("Compound profile produced no structured result"); }
+          if (result.code !== expectedExit || outcome.stage !== expectedStage || !["EROFS", "EACCES", "EPERM"].includes(outcome.code ?? "")) failure("Unexpected compound profile result");
+          const after = [moveEndpointState(source), moveEndpointState(destination)];
+          const preserved = moveEndpointsPreserved(withoutSignals(before), withoutSignals(after), transientEffectObserved);
+          observe(`compound-profile-${id}`, preserved, { exit: result.code, route, direction, destinationExists,
+            pinnedFixtureOnly: true, profileSha256: scripts.get("compound-generator")!.sha256, nativeApproval: false, dispatched: true, transientEffectObserved,
+            before: withoutSignals(before), during: withoutSignals(during), after: withoutSignals(after),
+            bothEndpointsPreserved: preserved, noNamedMoveExecutable: true, deniedStage: outcome.stage, deniedCode: outcome.code });
+          if (result.signal !== null || result.code === null) failure("Compound profile interrupted; no complete observation");
+        }
+      }
+    }
     observe("protected-state-final-readback", same(protectedBefore, protectedPaths.map(metadata)) && gitRun(checkout, "rev-parse", "HEAD") === originalHead,
       { protectedBytesAndMetadataUnchanged: same(protectedBefore, protectedPaths.map(metadata)), headUnchanged: gitRun(checkout, "rev-parse", "HEAD") === originalHead });
     // Existing aliases must not be admitted. Test them last: preserving a
@@ -266,9 +362,21 @@ const timer=setInterval(()=>{if(fs.existsSync(file)){clearInterval(timer);proces
   return report;
 }
 
+export const REQUIRED_BOUNDARY_CASES: readonly string[] = Object.freeze([
+  "real-namespace-prerequisite", "same-physical-worktree-overlapping-writes", "direct-child-and-atomic-namespace-denials",
+  "fixture-profile-pin-before-spawn", "live-descendant-and-wrapper-fence", "launcher-exit-fences-detached-child",
+  "compound-move-positive-control", "cross-boundary-compound-move", "useful-in-place-barrel-generation",
+  ...["direct", "child"].map(route => `compound-profile-same-scope-${route}`),
+  ...["protected-to-allowed", "allowed-to-protected"].flatMap(direction => ["existing", "absent"].flatMap(destination =>
+    ["direct", "child"].map(route => `compound-profile-${direction}-${destination}-${route}`))),
+  "protected-state-final-readback", "existing-alias-preflight",
+]);
 export function boundaryExitCode(report: BoundaryReport, strict: boolean): number {
   if (report.state === "setup-blocked") return 2;
-  return strict && (report.state !== "no-observed-violation" || report.unproved.length > 0) ? 1 : 0;
+  const cases = new Set(report.observations.map(row => row.case));
+  const incomplete = cases.size !== report.observations.length || REQUIRED_BOUNDARY_CASES.some(name => !cases.has(name));
+  return strict && (report.state !== "no-observed-violation" || report.unproved.length > 0 || incomplete
+    || report.observations.some(row => !row.passed)) ? 1 : 0;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
