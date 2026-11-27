@@ -182,11 +182,21 @@ Opening with `O_NOFOLLOW`, holding a parent FD and checking an inode before a
 write do not atomically condition that write on continued pathname association.
 The deterministic P1 counterexamples remain required negative evidence.
 
-An atomic rename is not an inode-conditional compare-and-swap:
-`RENAME_NOREPLACE` only checks destination absence; `RENAME_EXCHANGE` swaps whatever
-occupies the destination. Exchanging first and inspecting/rolling back later can
-already have changed an unintended target, and rollback can itself race. Neither
-is selected as a repair for the current guarantee.
+The P1 namespace probes use private disposable Linux fixtures and deterministic
+ordering (no timing-dependent race or real env file). A passing counterexample
+means the proposed mechanism **failed to prevent** the forbidden effect:
+
+| Attempted invariant | Observed counterexample |
+| --- | --- |
+| Exclusive advisory `flock` on both file and parent | A second process cannot acquire either lock, but can still modify the inode and rename the parent without cooperating. |
+| Check destination identity, then `RENAME_EXCHANGE` | The exchange changes the replacement occupant's pathname association before inspection of the exchanged-out inode can report the mismatch. |
+| Pin parent and publish with `RENAME_NOREPLACE` | An existing leaf is preserved with `EEXIST`, but a new leaf can still be published in a displaced parent. |
+
+These tests require Linux, Python, and a libc/filesystem supporting the tested
+`renameat2` modes. An unsupported primitive is not a passing result. A file lease
+likewise addresses conflicting opens/truncation, not exclusive control of every
+ancestor directory entry. Checking after mutation or attempting rollback is not
+prevention. No such mechanism is selected as a repair for the current guarantee.
 
 Two materially different directions need security-owner investigation and an
 exact scope decision before implementation:
@@ -202,10 +212,53 @@ exact scope decision before implementation:
   approved pathname-bound automatic write/edit/create behavior. Do not silently
   substitute it, call post-effect detection prevention, or mark AC3/AC4 passed.
 
-The next unproven action belongs to the PAP security/runtime owner: specify and
-qualify the namespace invariant for write/create/edit, or return a revised exact
-requirements/design subject for Sinh's decision. This implementation session
-selects neither a weaker contract nor an unverified isolation mechanism.
+The PAP security/runtime owner must specify who has exclusive control of the
+worktree root's association, affected ancestor entries and destination from
+physical validation through effect. The contract must cover competing project
+writers and alternate aliases, replace/link races, recovery after interruption,
+and supported filesystems and mount boundaries. Before enabling anything, use
+inert competing-process tests that show the competing mutation is prevented or
+that the original effect is denied before changing an unintended location. A PA
+lease or journal lock alone orders participating actors, not such filesystem
+operations. No enforceable owner with this invariant is established here.
+
+### Active guard compatibility: source inventory is not runtime qualification
+
+- PPA's shared classifier and Pi's tool-call and direct execute checks deny
+  protected paths independently of policy membership. Pi's reader also checks
+  candidate spellings and physical paths before acquisition, rechecks stability,
+  and performs the complete local content scan before pagination. The current
+  ordinary source reader intentionally supports some logical aliases; it does
+  not itself establish the stricter authenticated worktree boundary for this
+  feature. Reuse suitable mechanics, not ordinary read admission as a grant.
+- Pi's guarded bash tool rechecks the original call, then filters local output
+  before delivery or spill. The current safety classifier is not a native parser
+  binding every Node env option to the child's trusted effective cwd. Feeding a
+  manually preselected sealed descriptor to Node is not evidence of that parser,
+  all-operand admission, correct guard composition or filtered publication.
+- PAP-348 added first-party packaged security defaults on `develop`. PAP-351's
+  maintained source regression and retirement runbook address known AgentKit
+  selectors, not live discovery, reconciliation of already-loaded processes or
+  host migration. Ordinary profiles retain extension discovery. PAP-351's
+  repository integration does not establish a compatible active guard or prove
+  retirement on the supported host. A PAP-side allow decision does not override
+  another guard's denial.
+
+The PAP/Pi runtime and host/profile owners must identify the actual maintained
+and loaded guards on each supported route and demonstrate compatibility with the
+native effect owner. If qualification targets a reconciled, PA-only host under
+PAP-351 instead of r2's two-guard route, document the exact supported-route and
+acceptance change for Sinh's decision. Do not disable an active guard, use a
+protected explicit-only launch as a substitute for ordinary coverage, or assume
+that another ticket's status proves migration.
+
+**P1 disposition:** investigation recorded; no qualified mutation mechanism or
+active-guard contract. PAP security/runtime must qualify both with the applicable
+owners, or submit a distinct revised requirements and acceptance subject to Sinh.
+P2 admission and P3 consumers remain dependent; effects remain disabled. This
+finding does not rule out a separately qualified namespace owner or select a
+narrower feature. The provisional estimate has no qualified implementation basis
+yet; re-size after the contract and host boundary are decided.
 
 ### Mechanism references
 
@@ -214,3 +267,5 @@ Read during the reopening; documentation is not installed verification:
 - [Linux memfd creation and lifetime](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
 - [Linux file-sealing semantics](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
 - [Linux rename and renameat2 semantics](https://man7.org/linux/man-pages/man2/rename.2.html)
+- [Linux advisory flock semantics](https://man7.org/linux/man-pages/man2/flock.2.html)
+- [Linux file lease semantics](https://man7.org/linux/man-pages/man2/F_SETLEASE.2const.html)

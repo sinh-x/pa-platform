@@ -51,6 +51,25 @@ test("P3 design probe: sealed snapshots withstand source and descriptor mutation
   assert.equal(outcome.productionBindingQualified, false);
 });
 
+for (const [scenario, claim] of [
+  ["advisory-locks", "file and parent flock do not exclude an uncoordinated process"],
+  ["exchange", "RENAME_EXCHANGE changes a replaced destination before identity can be checked"],
+  ["noreplace-parent", "RENAME_NOREPLACE can publish into a displaced pinned parent"],
+]) {
+  test(`P1 counterexample: ${claim}`, linuxOnly, () => {
+    const result = spawnSync("python3", [fileURLToPath(new URL("./fixtures/project-sensitive-namespace-probe.py", import.meta.url)), scenario], {
+      env: { PATH: process.env.PATH ?? "" }, timeout: 10000, encoding: "utf8",
+    });
+    assert.equal(result.error, undefined, "Linux namespace probe requires Python and libc renameat2 support");
+    assert.equal(result.signal, null, "namespace probe must not time out");
+    assert.equal(result.status, 0, "counterexample failed; raw subprocess output withheld");
+    assert.equal(result.stderr, "", "probe must not disclose child output");
+    assert.deepEqual(JSON.parse(result.stdout), {
+      scenario, counterexampleObserved: true, contentsDisplayed: false, productionBindingQualified: false,
+    });
+  });
+}
+
 test("P1 mechanism: Node consumes inherited file descriptors with both env option forms and actual cwd", linuxOnly, () => fixture(({ root, backend, target }) => {
   for (const form of ["equals", "space"]) {
     withDescriptor(target, fd => {
