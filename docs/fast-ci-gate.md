@@ -13,10 +13,13 @@ bump or release writer changes accompany this shadow implementation.
    steps use YAML anchors, so commands and budgets cannot drift independently.
    The source suites remain serial inside each job; separate hosted runners
    compare the two lanes. Extra runner use/queue time is a shadow cost.
-2. **Qualify:** use an owner-authorized disposable repository with equivalent
-   rules/actors. Collect at least five paired hosted samples over at least three
-   exact candidate tuples. Test the negative cases below. This has not yet been
-   established by local contract tests.
+2. **Qualify in this repository:** use draft PRs for paired full/shadow hosted
+   runs; keep all source work in the PAP-360 ticket worktree. Collect at least
+   five paired samples over at least three exact candidate tuples. Any later
+   enforcement fixtures need explicitly authorized isolated test refs and rules
+   that cannot affect live `develop`/`main` or release writers. Do not create
+   another repository. Test the negative cases below; local contract tests and
+   ordinary shadow runs do not establish active-policy enforcement.
 3. **Cutover:** only after successful qualification, independent review and Sinh's
    separate exact approval. A positive owner-controlled verdict/merge boundary
    and pre-effect release hold must be proven first. Candidate-controlled
@@ -133,8 +136,13 @@ coverage is the proposed deferral path only after approval; scheduled runs are
 telemetry (can miss superseded SHAs), pre-release alone is too late to detect
 integration defects, and local checks cannot replace hosted evidence. Until
 trusted enforcement and publication controls are proven compatible with existing
-automation, remain shadow-only. A disposable repository, its actors/refs and
-hosted mutation scope require owner selection before running those scenarios.
+automation, remain shadow-only. Sinh selected a single-repository continuation:
+ordinary draft PR/Actions shadow evidence can proceed here. Test-only rule,
+merge-path and tag/publication scenarios still need an explicit safe scope and
+owner approval before effects; the instruction to stay in one repository is not
+approval to alter live policy or publish a test release. If an equivalent,
+non-live test cannot be isolated here, record that criterion as unverified and
+keep activation blocked rather than create another repository or waive it.
 
 ## What ticket owners may do now
 
