@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, getDb } from "../registry/db.js";
+import { beginPiLaunchLifecycle, inspectTerminalDeployment, reconcileTerminalDeployment } from "../registry/launch-lifecycle.js";
 import { emitStartedEvent, emitPidEvent, emitCompletedEvent } from "../deploy/events.js";
 import { TicketStore } from "../tickets/store.js";
 import { TicketStatusError } from "../tickets/status-intent.js";
@@ -68,6 +69,20 @@ test("custody cause: active registry, terminal without PID, present/reused PID a
     }
   });
 });
+test("native no-start release unblocks status/admin only; unconfirmed and changed proof stays blocked", () => fixture((root, store) => {
+  emitStartedEvent({ deploymentId: "d-359001", team: "rogue-one", mode: "rogue-one", runtime: "pi", binary: "ppa", rogueOne: true,
+    invocationChannel: "cli", ticketId: "EX-1", repo: root, repoRoot: root, worktreeRoot: root });
+  const scope = { deploymentId: "d-359001", ticket: "EX-1", repoRoot: root }, owner = beginPiLaunchLifecycle(scope);
+  emitCompletedEvent({ deploymentId: scope.deploymentId, team: "rogue-one", status: "failed" }); owner.noStart();
+  denied(() => assertTicketAdminOwner(store, "EX-1", caller), "no usable process ID");
+  const observation = inspectTerminalDeployment(scope);
+  assert.equal(reconcileTerminalDeployment(scope, observation.observationDigest!, () => "a".repeat(64)).outcome, "reconciled");
+  assert.doesNotThrow(() => assertTicketAdminOwner(store, "EX-1", caller));
+  assert.doesNotThrow(() => assertTicketStatusOwner(store, "EX-1", caller));
+  getDb().prepare("UPDATE deployments SET summary = 'post-release drift' WHERE deployment_id = ?").run(scope.deploymentId);
+  denied(() => assertTicketAdminOwner(store, "EX-1", caller), "no usable process ID");
+}));
+
 test("custody cause: unreadable proc is unknown and active deployment short circuits proc", () => {
   for (const active of [false, true]) fixture((_root, store) => {
     competing(active ? "running" : "partial", process.pid);

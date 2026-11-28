@@ -573,7 +573,11 @@ test("a later extension session lazily reopens the registry singleton after shut
     const replacementDb = getDb();
     assert.notEqual(replacementDb, outgoingDb);
     assert.equal(replacementDb.open, true);
-    assert.deepEqual(replacementDb.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get(), { value: "22" });
+    assert.deepEqual(replacementDb.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get(), { value: "23" });
+    for (const table of ["deployment_launch_lifecycle", "deployment_process_releases"]) {
+      assert.ok(replacementDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+      assert.equal((replacementDb.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 0);
+    }
     const replacement = captureExtension();
     await replacement.events.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, {});
     assert.equal(replacementDb.open, false);

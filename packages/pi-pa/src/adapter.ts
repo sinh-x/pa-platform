@@ -194,6 +194,13 @@ export class PiAdapter implements RuntimeAdapter {
   private readonly secretValues: string[];
   private readonly supervision: PiSupervisionOptions;
   private readonly protectedValidationLaunches = new Map<string, PiProtectedValidationLaunch>();
+  private readonly launchBoundaries = new Map<string, () => void>();
+
+  /** Native launcher closure only, never an environment or model parameter. */
+  registerLaunchBoundary(deploymentId: string, boundary: () => void): void {
+    if (this.launchBoundaries.has(deploymentId)) throw new Error("duplicate native launch boundary");
+    this.launchBoundaries.set(deploymentId, boundary);
+  }
 
   constructor(options: PiAdapterOptions = {}) {
     this.cwd = options.cwd ?? process.cwd(); this.env = withoutParentLeaseCapability(options.env ?? process.env);
@@ -256,6 +263,8 @@ export class PiAdapter implements RuntimeAdapter {
     return id;
   }
   private async run(opts: SpawnOpts, resumeId?: string, resumedFromDeploymentId?: string): Promise<SpawnResult> {
+    const beforeProcessSpawn = this.launchBoundaries.get(opts.deployId);
+    this.launchBoundaries.delete(opts.deployId);
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
     let id: string;
@@ -362,9 +371,9 @@ export class PiAdapter implements RuntimeAdapter {
         : failure(piPromptDiagnostic()); }
     }
     const result = this.runCommand
-      ? await finishPiPromptLifecycle(Promise.resolve().then(() => this.runCommand!(args, { cwd, env: piEnv })), args, dirname(opts.primerPath))
+      ? await finishPiPromptLifecycle(Promise.resolve().then(() => { beforeProcessSpawn?.(); return this.runCommand!(args, { cwd, env: piEnv }); }), args, dirname(opts.primerPath))
       : interactive
-        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup)
+        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, beforeProcessSpawn)
         : opts.mode === "background"
           ? await launchPiBackgroundRunner({ cwd, env, opts, id, model: normalized.model, provider: normalized.provider, secrets, supervision: this.supervision, protectedValidationLaunch, startup })
           : await runPiManagedProcess(args, cwd, piEnv, opts, id, secrets, this.supervision, startup);
@@ -1244,7 +1253,7 @@ function boundedRunnerDiagnostic(error: unknown, _secrets: string[]): string { r
 
 function readableIsFlowing(input: NodeJS.ReadStream): boolean { return input.readableFlowing === true; }
 
-async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext): Promise<PiCommandResult> {
+async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, beforeProcessSpawn?: () => void): Promise<PiCommandResult> {
   const deployDir = dirname(opts.primerPath);
   let terminalAtLaunch: ReturnType<typeof readPiTerminalStatus>;
   let selected: ReturnType<typeof resolveSelectedPiLaunch>;
@@ -1262,6 +1271,7 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     let childEnv = selected ? selectedPiEnvironment(selected, env) : gate?.env ?? env;
     herdrExitCleanup = await createHerdrExitCleanup(childEnv);
     childEnv = herdrExitCleanup?.environment ?? childEnv;
+    beforeProcessSpawn?.();
     spawnAttempted = true;
     pty = (supervision.spawnPty ?? spawnPty)(selected?.entryFile ?? gate?.file ?? "pi", selected ? ["--pa-managed-child", ...args] : gate?.args ?? args,
       { name: "xterm-256color", cols: supervision.columns ?? process.stdout.columns ?? 80, rows: supervision.rows ?? process.stdout.rows ?? 24, cwd, env: childEnv });
