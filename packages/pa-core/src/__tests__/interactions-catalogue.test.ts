@@ -504,6 +504,17 @@ test("Rogue-One configured retention preserves the launch form, native exception
   assert.match(row.reason, /cannot reclassify a protected retained resume/);
 });
 
+test("PAP-359 exact no-start inspection and native reconciliation retain separate effects and no tool grant", () => {
+  const inspect = operation("pi.reconcile-terminal.inspect"), apply = operation("pi.reconcile-terminal.apply");
+  assert.equal(inspect.effectClass, "read"); assert.equal(apply.effectClass, "write");
+  assert.deepEqual(inspect.cliForms, ["pi reconcile-terminal"]);
+  assert.deepEqual(apply.cliForms, ["pi reconcile-terminal --apply"]);
+  assert.deepEqual(apply.nativeForms, []); assert.equal(apply.nativeBinding, null);
+  assert.match(apply.reason, /Shell\/model apply refuses/);
+  assert.match(apply.reason, /durable original no-start proof and registry CAS/);
+  assert.match(apply.reason, /Spawned\/uncertain histories remain blocked/);
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";

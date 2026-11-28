@@ -282,6 +282,8 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   entry("review.preflight", ["review preflight"], "read", "native", `${pi}review-preflight.ts`, "protected review preflight"),
   entry("pi.status", ["pi status", "pi status --local"], "read", "native", `${pi}cli.ts`, "Pi setup metadata"),
   ...["preflight", "smoke-tools", "teardown-smoke", "setup", "remove"].map(action => entry(`pi.${action}`, [`pi ${action}`], "resource", "operator", `${pi}cli.ts`, "Pi host operator")),
+  entry("pi.reconcile-terminal.inspect", ["pi reconcile-terminal"], "read", "native", `${pi}terminal-reconciliation.ts`, "native terminal launch inspection", { reason: "Existing-only exact registered tuple; absent, legacy and attempted-spawn proof remains unknown. No backfill or process-release effects." }),
+  entry("pi.reconcile-terminal.apply", ["pi reconcile-terminal --apply"], "write", "owner", `${pi}terminal-reconciliation.ts`, "native foreground terminal no-start reconciliation", { reason: "Shell/model apply refuses. Direct interactive foreground rogue-one Pi identity and exact operator confirmation are required; durable original no-start proof and registry CAS are rechecked. Preserves original outcome/association; no workflow, execution, checkout or lease grant. Spawned/uncertain histories remain blocked." }),
   entry("pi.inspect-recovery", ["pi inspect-recovery"], "read", "native", `${pi}ticket-recovery.ts`, "read-only retained ticket execution diagnosis"),
   entry("pi.ticket-worktree.inspect", ["pi ticket-worktree inspect"], "read", "native", `${pi}ticket-worktree-recovery.ts`, "read-only existing checkout and linked-HEAD diagnosis"),
   entry("pi.ticket-worktree.refresh-head", ["pi ticket-worktree refresh-head --expected-observation"], "write", "operator", `${pi}ticket-worktree-recovery.ts`, "existing ticket linked-HEAD and audit owner", { reason: "Metadata-only conditional HEAD refresh; does not settle execution claims, return leases or launch work. No native tool binding is added." }),
@@ -329,7 +331,7 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
 ]);
 
 /** Independent high-risk invariants complement (not replace) semantic source review. */
-const mustNotRead = new Set(["health.save", "status.wait", "deploy.preview", "evaluate.preview", "pi.reconcile-child.apply", "pi.ticket-worktree.refresh-head", "operation.run", "serve.status", "serve.start", "serve.restart", "auto.scan", "auto.foreground", "auto.tick", "auto.shortlist.foreground", "auto.policy.review", "document.review.stdin", "document.review.serve", "handoff.request", "handoff.decide", "handoff.refresh"]);
+const mustNotRead = new Set(["health.save", "status.wait", "deploy.preview", "evaluate.preview", "pi.reconcile-child.apply", "pi.reconcile-terminal.apply", "pi.ticket-worktree.refresh-head", "operation.run", "serve.status", "serve.start", "serve.restart", "auto.scan", "auto.foreground", "auto.tick", "auto.shortlist.foreground", "auto.policy.review", "document.review.stdin", "document.review.serve", "handoff.request", "handoff.decide", "handoff.refresh"]);
 // Exact closure for reconciled finite variants, including reads. This is an
 // independent semantic guard, not an executable admission/dispatch table.
 const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze({

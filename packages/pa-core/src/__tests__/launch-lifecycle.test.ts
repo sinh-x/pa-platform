@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, getDb } from "../registry/db.js";
@@ -53,6 +54,23 @@ test("wrong tuple, stale CAS, failed authentication and forged release cannot se
   getDb().prepare("INSERT INTO deployment_process_releases VALUES (?, ?)").run(scope.deploymentId, JSON.stringify({ version: 1, observationDigest: view.observationDigest }));
   assert.equal(terminalDeploymentReleased(scope), false);
 }));
+test("two real native writers serialize exact reconciliation and retain one disposition", () => fixture(scope => {
+  const owner = beginPiLaunchLifecycle(scope); complete(scope); owner.noStart();
+  const expected = inspectTerminalDeployment(scope).observationDigest!;
+  const worker = `import { reconcileTerminalDeployment } from ${JSON.stringify(new URL("../registry/launch-lifecycle.ts", import.meta.url).href)}; console.log(JSON.stringify(reconcileTerminalDeployment(${JSON.stringify(scope)}, ${JSON.stringify(expected)}, () => 'a'.repeat(64))));`;
+  const coordinator = `import { spawn } from 'node:child_process'; const results = await Promise.all([1,2].map(() => new Promise((resolve,reject) => { const p = spawn(process.execPath, ['--import=tsx','--input-type=module','--eval',${JSON.stringify(worker)}], {stdio:['ignore','pipe','pipe']}); let out='',err=''; p.stdout.on('data', x => out+=x); p.stderr.on('data', x => err+=x); p.on('error',reject); p.on('close',code=>code===0 ? resolve(JSON.parse(out)) : reject(Error(err))); }))); console.log(JSON.stringify(results));`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", coordinator], { env: process.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).map((r: { outcome: string }) => r.outcome), ["reconciled", "reconciled"]);
+  assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM deployment_process_releases").get()!.n, 1);
+}));
+test("closed checkpoint inspection creates no missing registry sidecars", () => fixture(scope => {
+  const owner = beginPiLaunchLifecycle(scope); complete(scope); owner.noStart(); closeDb();
+  const root = process.env.PA_AI_USAGE_HOME!, before = readdirSync(root).sort();
+  assert.equal(inspectTerminalDeployment(scope).outcome, "eligible");
+  assert.deepEqual(readdirSync(root).sort(), before);
+}));
+
 test("PID evidence including live, reused or unreadable identities conflicts with no-start without any process probe", () => {
   for (const pid of [process.pid, 2147483647, -1]) fixture(scope => {
     const owner = beginPiLaunchLifecycle(scope); complete(scope); owner.noStart();

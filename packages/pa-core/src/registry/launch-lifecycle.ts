@@ -40,10 +40,10 @@ function facts(db: Database.Database, id: string): LaunchFact[] {
   const result = entries.map((e, i) => {
     if (e.sequence !== i || e.body.length > 4096) fail();
     const f = JSON.parse(e.body) as LaunchFact;
-    if (!f || Object.keys(f).sort().join() !== "launcher,start,state,version" || f.version !== 1 || !/^[a-f0-9]{64}$/.test(f.start)
+    if (!f || JSON.stringify(f) !== e.body || Object.keys(f).sort().join() !== "launcher,start,state,version" || f.version !== 1 || !/^[a-f0-9]{64}$/.test(f.start)
       || !f.launcher || Object.keys(f.launcher).sort().join() !== "bootId,pid,startTimeTicks"
       || !Number.isSafeInteger(f.launcher.pid) || f.launcher.pid <= 0 || !/^[0-9]{1,30}$/.test(f.launcher.startTimeTicks)
-      || !/^[a-f0-9-]{36}$/.test(f.launcher.bootId)) fail();
+      || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(f.launcher.bootId)) fail();
     return f;
   });
   if (result[0]!.state !== "prepared" || (result[1] && (!["attempting", "no-start"].includes(result[1].state)
@@ -101,7 +101,8 @@ function observe(db: Database.Database, scope: TerminalDeploymentScope): Termina
   if (stored) {
     if (stored.body.length > 4096) fail();
     const release = JSON.parse(stored.body) as Record<string, unknown>;
-    if (Object.keys(release).sort().join() !== "actor,observationDigest,scope,version" || release.version !== 1
+    if (JSON.stringify(release) !== stored.body || Object.keys(release).sort().join() !== "actor,observationDigest,reconciledAt,scope,version" || release.version !== 1
+      || typeof release.reconciledAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(release.reconciledAt)
       || release.observationDigest !== observationDigest || digest(release.scope) !== digest(scope) || typeof release.actor !== "string" || !/^[a-f0-9]{64}$/.test(release.actor)) fail();
   }
   return { schemaVersion: "pa-terminal-deployment/v1", outcome: stored ? "reconciled" : "eligible", cause: "no-start", observationDigest };
@@ -126,7 +127,7 @@ export function reconcileTerminalDeployment(scope: TerminalDeploymentScope, expe
       if (observation.observationDigest !== expected) fail();
       if (observation.outcome === "reconciled") return observation;
       db.prepare("INSERT INTO deployment_process_releases (deployment_id, body) VALUES (?, ?)").run(scope.deploymentId,
-        JSON.stringify({ version: 1, scope, observationDigest: expected, actor }));
+        JSON.stringify({ version: 1, scope, observationDigest: expected, actor, reconciledAt: new Date().toISOString() }));
       return observe(db, scope);
     }).immediate(); } finally { db.close(); }
   } catch { return blocked(); }

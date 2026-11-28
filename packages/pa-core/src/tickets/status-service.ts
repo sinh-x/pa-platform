@@ -116,7 +116,7 @@ function assertTicketCompetingDeployments(ticket: string, caller: TicketStatusCa
   if (others.length > 256) return statusFail("TICKET_STATUS_OWNER", "deployment-limit");
   for (const other of others) {
     if (!["success", "partial", "failed", "crashed", "dead"].includes(other.status)) return statusFail("TICKET_STATUS_OWNER", "deployment-active", other.deploy_id);
-    if (!other.pid) {
+    if (typeof other.pid !== "number" || !Number.isSafeInteger(other.pid) || other.pid <= 0) {
       // Under the caller's shared ticket mutex, consume only durable native
       // release proof bound to the exact registered project and original start.
       // Failed inspection, legacy history or changed evidence stays blocking.
