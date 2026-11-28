@@ -1,6 +1,6 @@
 {
   "name": "@pa-platform/opencode-pa",
-  "version": "0.1.195",
+  "version": "0.1.196",
   "type": "module",
   "description": "opencode runtime adapter for PA platform",
   "bin": {
