@@ -7,6 +7,7 @@ import { lstatSync } from "node:fs";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { modeCapabilitySessionMatches, capabilityToolSelected, parseModeCapabilityBinding, type ModeCapabilityBinding } from "../mode-capabilities.js";
 import { getDeploymentsByTicketId } from "../registry/index.js";
+import { terminalDeploymentReleased } from "../registry/launch-lifecycle.js";
 import { openReadonlyRegistryDatabase } from "../registry/db.js";
 import { RegistryDocumentJournal, documentPending } from "../registry/documents.js";
 import { getRegistryDbPath } from "../paths.js";
@@ -115,7 +116,18 @@ function assertTicketCompetingDeployments(ticket: string, caller: TicketStatusCa
   if (others.length > 256) return statusFail("TICKET_STATUS_OWNER", "deployment-limit");
   for (const other of others) {
     if (!["success", "partial", "failed", "crashed", "dead"].includes(other.status)) return statusFail("TICKET_STATUS_OWNER", "deployment-active", other.deploy_id);
-    if (!other.pid) return statusFail("TICKET_STATUS_OWNER", "process-missing", other.deploy_id);
+    if (typeof other.pid !== "number" || !Number.isSafeInteger(other.pid) || other.pid <= 0) {
+      // Under the caller's shared ticket mutex, consume only durable native
+      // release proof bound to the exact registered project and original start.
+      // Failed inspection, legacy history or changed evidence stays blocking.
+      let released = false;
+      try {
+        const repoRoot = loadReposYaml()[caller.repoKey]?.path;
+        if (repoRoot) released = terminalDeploymentReleased({ deploymentId: other.deploy_id, ticket, repoRoot });
+      } catch { /* Unknown release remains unknown, not an absent owner. */ }
+      if (released) continue;
+      return statusFail("TICKET_STATUS_OWNER", "process-missing", other.deploy_id);
+    }
     try { lstatSync(`/proc/${other.pid}`); }
     catch (error) {
       if (!missingEntry(error)) return statusFail("TICKET_STATUS_OWNER", "process-unreadable", other.deploy_id);

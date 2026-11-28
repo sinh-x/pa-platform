@@ -1126,7 +1126,18 @@ test("registry schema-v13 migration expands the production event constraint with
     const db = getDb();
     const eventColumns = db.prepare("PRAGMA table_info(registry_events)").all() as Array<{ name: string }>;
     const deploymentColumns = db.prepare("PRAGMA table_info(deployments)").all() as Array<{ name: string }>;
-    assert.deepEqual(db.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get(), { value: "22" });
+    assert.deepEqual(db.prepare("SELECT value FROM _meta WHERE key = 'schema_version'").get(), { value: "23" });
+    // PAP-359 adds separate owner journals, never retrospective lifecycle or
+    // process-release evidence for pre-existing deployment history.
+    for (const [table, expectedColumns] of [
+      ["deployment_launch_lifecycle", ["deployment_id", "sequence", "body"]],
+      ["deployment_process_releases", ["deployment_id", "body"]],
+    ] as const) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; pk: number }>;
+      assert.deepEqual(columns.map(column => column.name), expectedColumns);
+      assert.deepEqual(columns.filter(column => column.pk > 0).map(column => column.name), expectedColumns.slice(0, -1));
+      assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 0);
+    }
     const control = new RegistryAutoJournal(db).control();
     assert.equal(control.scansEnabled, false); assert.equal(control.dispatchEnabled, false); assert.equal(control.paused, true);
     for (const table of ["auto_items", "auto_effect_claims", "auto_control", "auto_wake", "auto_notice_state", "auto_notices"]) {
