@@ -47,7 +47,7 @@ test('only duplicate runs of the exact PR head share a key; stale reruns cannot 
 });
 
 test('all required checks have finite budgets, stable identity and no success-forcing skips', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['test']);
+  assert.deepEqual(Object.keys(workflow.jobs), ['test', 'fast-shadow']);
   assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.equal(job['timeout-minutes'], 90);
   for (const step of job.steps) {
