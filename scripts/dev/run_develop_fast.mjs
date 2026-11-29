@@ -29,7 +29,7 @@ export function selectDevelopFast(name, files, entries = fastEntries[name]) {
   return { selected: code.filter(path => selected.has(path)), deferred: code.filter(path => !selected.has(path)), manual };
 }
 
-function createPlan() {
+export function createDevelopFastPlan() {
   const core = selectDevelopFast('pa-core', discoverTests(workspace('pa-core')));
   const pi = selectDevelopFast('pi-pa', discoverTests(workspace('pi-pa')));
   const serial = files => ['exec', 'tsx', '--test', '--test-concurrency=1', ...files];
@@ -53,7 +53,7 @@ export async function runDevelopFast(args, { run = runIsolated, log = console.lo
     error('Use corepack pnpm test:develop-fast with no arguments to run, or --list to inspect the inventory.');
     return 1;
   }
-  const { inventories, stages } = createPlan();
+  const { inventories, stages } = createDevelopFastPlan();
   log('Develop-fast prototype: selected source checks only; not full CI or release qualification.');
   for (const [name, { selected, deferred, manual }] of Object.entries(inventories)) {
     log(`${name}: ${selected.length} selected; ${deferred.length} deferred to full code tests; ${manual.length} manual integration (not run).`);
