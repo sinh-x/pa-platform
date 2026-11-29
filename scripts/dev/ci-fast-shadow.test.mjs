@@ -115,6 +115,24 @@ test('non-success required outcomes never become a shadow completion or a full p
   assert.doesNotMatch(renderShadowSummary({ CI_HEAD_SHA: 'x\n| forged | `code`' }, {}), /\n\| forged|`code`/);
 });
 
+test('isolated rules fixture cannot trigger on live refs or grant credentials/product coverage', () => {
+  const text = read('scripts/dev/fixtures/pap360-rule-workflow.yml');
+  const fixture = load(text);
+  assert.deepEqual(fixture.on, { pull_request: { branches: ['qualification/PAP-360-base'], types: ['opened', 'synchronize', 'reopened'] } });
+  assert.deepEqual(fixture.permissions, { contents: 'read' });
+  assert.deepEqual(Object.keys(fixture.jobs), ['fixture']);
+  const job = fixture.jobs.fixture;
+  assert.equal(job.name, 'pap360-qualification');
+  assert.equal(job.if, "${{ !contains(github.event.pull_request.title, '[skip]') }}");
+  assert.equal(job.steps[0].with['persist-credentials'], false);
+  assert.ok(job.steps.every(step => step['timeout-minutes'] > 0));
+  assert.match(job.steps.at(-1).run, /test "\$mode" = success/);
+  assert.match(text, /no product coverage, merge authority or release qualification/);
+  assert.doesNotMatch(text, /secrets\.|pull_request_target|contents: write|git push|gh api|pnpm|npm install/);
+  assert.equal(fixture.concurrency['cancel-in-progress'], true);
+  for (const input of ['github.event.pull_request.number', 'github.event.pull_request.head.sha', 'github.sha']) assert.ok(fixture.concurrency.group.includes(input));
+});
+
 test('missing or invalid native evidence exits nonzero without copying arbitrary input into guidance', () => {
   const result = spawnSync(process.execPath, ['scripts/dev/ci-fast-shadow.mjs', 'inventory'], { cwd: root, env: { PATH: process.env.PATH, GITHUB_SHA: 'synthetic-private-input' }, encoding: 'utf8' });
   assert.equal(result.status, 1);

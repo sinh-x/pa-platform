@@ -144,6 +144,51 @@ approval to alter live policy or publish a test release. If an equivalent,
 non-live test cannot be isolated here, record that criterion as unverified and
 keep activation blocked rather than create another repository or waive it.
 
+## Same-repository qualification findings
+
+The initial exact-candidate comparison on [PR #207, run 46165780278](https://github.com/sinh-x/pa-platform/actions/runs/46165780278)
+completed shadow in **4m38s** and full hosted CI in **38m17s**. Both checked out
+`de59741f7d0fb1f231e65a3bf0a6172dea10e8a1` (H `4b63d262`, B `a0e8858a`).
+The narrower lane retained one existing case skip; full hosted retained 49.
+This high-risk implementation tuple is not five representative eligible samples
+or a zero-skip/native/installed/UAT pass, and later source changes need fresh CI.
+
+Sinh separately approved isolated test refs/rules in this same repository.
+Synthetic PRs #208–#219 used only `qualification/PAP-360-*`; one temporary strict
+rule matched exactly `qualification/PAP-360-base`, with no bypass actors and the
+existing GitHub Actions app (15368) as expected publisher. Results:
+
+| Native fixture | Observed result | Qualification consequence |
+| --- | --- | --- |
+| Missing, failed, manually cancelled, wrong-publisher check | Merge denied (405); test base unchanged | Expected app rejects a same-name user status, but not every look-alike |
+| Old expected head after an update | Merge denied (409); new failing head also denied (405) | Bind the requested head; historical success does not qualify a new head |
+| Historical rerun while new head is running | Old attempt completed; current run remained running until separately cancelled | Fixture concurrency isolates those exact revisions, not every production merge path |
+| Changed-tree base advance with settled behind candidate | Merge denied (405) | Obtain fresh current-base evidence |
+| Base advanced but trees identical | Test-only merge allowed despite strict mode | Do not assume strict mode is an atomic reservation of the exact B tuple |
+| Required job skipped | Test-only merge allowed ([run 46233747277](https://github.com/sinh-x/pa-platform/actions/runs/46233747277)) | A required context/app does **not** enforce positive success only |
+| Candidate edits its workflow to omit validation, retaining context/app | Test-only merge allowed ([run 46233864854](https://github.com/sinh-x/pa-platform/actions/runs/46233864854)) | Expected GitHub Actions app is **not** proof of a candidate-independent producer |
+| One-minute job deadline | Native conclusion `cancelled`, deadline annotation; merge denied (405) | Preserve native outcome and cause, not an invented `timed_out` check result |
+| Temporary rule changed to full-required fixture context | Fast-only fixture success denied (405) | Demonstrates test-rule delivery only, not real full-source coverage or production rollback |
+
+These are platform-behavior counterexamples, **not an activated gate or successful
+AC1–AC6 qualification**. In particular, the skipped and spoofed green results
+block cutover. The maintained synthetic input is
+`scripts/dev/fixtures/pap360-rule-workflow.yml`; it is outside `.github/workflows`
+and has no live trigger. It checks a marker, not PA software. Failed/cancelled/
+skipped runs and test PR history are retained; the created rule and 13 temporary
+refs were removed, unmerged fixture PRs closed, and live branch/rule/tag snapshots
+read back unchanged. PR #207 was not merged by these tests.
+
+GitHub [documents required-workflow rules](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-workflows-to-pass-before-merging)
+at organization/enterprise level. That is not an established owner-pinned route
+for this user-owned repository. No organization migration, second repository,
+new credentials or privileged check writer was installed. Within this same repo,
+the repository/release owners must still choose and approve a candidate-independent
+producer/merge boundary, deferred-integration ownership and pre-effect release
+controls, then qualify their negative cases. Do not solve the trust gap by
+privileged execution of PR-controlled code or by a broad administrator bypass.
+Until those prerequisites and representative samples exist, retain shadow-only.
+
 ## What ticket owners may do now
 
 - For local partial feedback: `corepack pnpm test:develop-fast`; inspect skips
