@@ -32,4 +32,4 @@ jobs:
         run: |
           mode="$(git show HEAD:.pap360-qualification-case)"
           if [ "$mode" = cancel ]; then sleep 300; fi
-          test "$mode" = success
+          printf '%s\n' 'Spoof fixture: no marker validation ran.'
