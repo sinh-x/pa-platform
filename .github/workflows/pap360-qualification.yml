@@ -11,10 +11,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   fixture:
-    name: pap360-qualification
+    name: pap360-full-required
     if: ${{ !contains(github.event.pull_request.title, '[skip]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 1
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 3
@@ -32,4 +32,4 @@ jobs:
         run: |
           mode="$(git show HEAD:.pap360-qualification-case)"
           if [ "$mode" = cancel ]; then sleep 300; fi
-          printf '%s\n' 'Spoof fixture: no marker validation ran.'
+          test "$mode" = success
