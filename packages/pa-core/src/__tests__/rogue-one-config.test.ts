@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -74,6 +75,23 @@ test("P1 archive tamper, partial writes and projection tamper reject without ove
   rejected(() => captured.materialize(f.context.deploymentId), "snapshot"); assert.equal(readFileSync(projection, "utf8"), "Tampered");
   const archive = join(getDeployPaths(f.context.deploymentId).deployDir, "rogue-one-config.json"); chmodSync(archive, 0o600); writeFileSync(archive, "{partial"); chmodSync(archive, 0o400);
   rejected(() => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context), "snapshot"); assert.equal(readFileSync(archive, "utf8"), "{partial");
+}));
+
+test("PAP-364 v1 resume rejects an incomplete native-bound closure even when live config can supply the missing child", () => fixture(f => {
+  const captured = f.capture();
+  const dir = getDeployPaths(f.context.deploymentId).deployDir;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  captured.materialize(f.context.deploymentId);
+  const archive = join(dir, "rogue-one-config.json");
+  const value = JSON.parse(readFileSync(archive, "utf8"));
+  value.files = value.files.filter((file: { path: string }) => file.path !== "docs/deep.md");
+  const damaged = JSON.stringify(value);
+  chmodSync(archive, 0o600); writeFileSync(archive, damaged); chmodSync(archive, 0o400);
+  writeFileSync(join(dir, "session-id-pi.txt"), "original-session", { mode: 0o600 });
+  appendRegistryEvent({ deployment_id: f.context.deploymentId, event: "started", timestamp: new Date().toISOString(), team: "rogue-one", mode: "direct", rogue_one: true, runtime: "pi", binary: "ppa", invocation_channel: "cli", repo: f.context.worktreeRoot, repo_root: f.context.repoRoot, worktree_root: f.context.worktreeRoot, ticket_id: f.context.ticket, provider: pair.provider, models: { team: pair.model }, note: `pa-rogue-one-config/v1:${createHash("sha256").update(damaged).digest("hex")}` });
+  assert.equal(f.capture().read("docs/deep.md"), "Original deep dependency");
+  rejected(() => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context), "snapshot");
+  assert.equal(readFileSync(archive, "utf8"), damaged);
 }));
 
 test("P1 wrong native coordinates and conflicting continuation overrides reject", () => fixture(f => {
