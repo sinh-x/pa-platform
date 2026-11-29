@@ -153,7 +153,7 @@ test("default PPA probes and setup ignore absent and conflicting PATH Pi; startu
   for (const path of [config, empty, conflicting]) mkdirSync(path);
   const sentinel = join(directory, "external-pi-used"), settings = join(directory, ".pi", "settings.json");
   writeFileSync(join(conflicting, "pi"), `#!/bin/sh\n: > '${sentinel}'\nexit 23\n`, { mode: 0o700 });
-  const env = { HOME: directory, TMPDIR: directory, PI_OFFLINE: "1", NO_COLOR: "1", PA_PLATFORM_CONFIG: config,
+  const env = { HOME: directory, TMPDIR: directory, PI_OFFLINE: "1", NO_COLOR: "1", PA_PLATFORM_CONFIG: config, PA_PLATFORM_CONFIG_DIR: config,
     PA_AI_USAGE_HOME: directory, PA_REGISTRY_DB: join(directory, "registry.db") };
   const run = (args, extra, input) => spawnSync(join(root, "bin", "ppa"), args, {
     cwd: directory, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 20_000,
