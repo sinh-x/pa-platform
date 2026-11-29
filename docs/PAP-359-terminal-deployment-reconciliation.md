@@ -70,29 +70,34 @@ foreground confirmation. It binds the exact captured gate observation and rechec
 caller and target under the ticket mutex and SQLite writer reservation. After an
 unconfirmed apply, inspect the same tuple before requesting another effect.
 
-Status/admin custody consumes only a reconciled disposition that still matches the
-original proof and current snapshot. The ticket mutex and a separate SQLite writer
-reservation cover the checks through final ticket/audit publication; conflicting
-registry changes must serialize before admission or after publication. This is not
-an atomic commit across SQLite and the filesystem; existing ticket intent recovery
-still owns partial effects. Pending workflow/document operations and independent
-owners still block. Comments already
-use separate append-compatibility admission; this change does not reintroduce a
-liveness requirement for comments or change their authority.
+## Ticket administration policy
 
-## Deliberately blocked histories and remaining work
+A deployment with terminal registry status (`success`, `partial`, `failed`,
+`crashed` or `dead`) and **no recorded PID** does not compete in the ticket
+status and field administration custody check. This applies to all such records,
+including legacy histories, without an age cutoff or a reconciliation command.
+It is a ticket admission rule, not proof of process exit. It records no release,
+rewrites no deployment history, and does not free any lease, checkout, capacity,
+or workflow ownership. A nonterminal status or invalid recorded PID still blocks;
+a valid recorded PID still follows the existing process-entry check.
+
+The ticket mutex and a separate SQLite writer reservation cover the checks through
+final ticket/audit publication. A late PID write must serialize before admission
+or after publication. This is not an atomic commit across SQLite and the filesystem;
+existing ticket intent recovery still owns partial effects. Pending workflow/document
+operations and independent owners still block. Comments use separate
+append-compatibility admission and are unchanged.
+
+## Limits of native process reconciliation
 
 - Legacy records without this original journal, including incident `d-e54c40`,
   cannot be backfilled from summary text, a terminal label, age or missing files.
 - Once Pi dispatch is attempted, runtime custody and delegation are not enclosed
   by this gate. Even a verified supervisor exit does not prove that a detached
   child or delegated custodian settled. Those histories remain unknown.
-- Legacy administrative retirement is unavailable. No owner-qualified cohort
-  manifest or launch-generation fence ties historical membership to immutable
-  start and terminal coordinates; session inventory is not a current custody
-  attestation. There is no policy preview, apply, or backfill for such histories.
-- Live/reused/unreadable PID evidence is never converted into no-start. Existing
-  valid-PID custody guards remain; unusable PIDs fail closed.
+- Native process proof is separate from ticket policy. Legacy and dispatched
+  histories may still return `unknown` from inspection even when they no longer
+  block a ticket write. Live, reused or unreadable PID evidence is not no-start.
 - Other teams, background/resumed sessions and protected execution owners retain
   their own settlement responsibility. Existing `inspect-recovery` and
   `reconcile-child` contracts are unchanged.
@@ -113,8 +118,12 @@ rewritten; the new command has its own `pa-terminal-deployment/v1` result, exits
 stderr usage. JSON output is not mixed with prose. Blockers use one five-field
 bounded plain-text envelope, without arbitrary exception text or process probes.
 
-Before: terminal missing-PID administration stopped with `TICKET_STATUS_OWNER` and
-no supported general reconciliation path.
+Ticket CLI/API custody diagnostics: previously, both missing and invalid PID
+records could stop the write with “A terminal deployment record has no usable
+process ID.” Now, a terminal record with no PID does not produce a custody error.
+A malformed recorded PID still blocks with “A terminal deployment has an invalid
+recorded process ID.” The existing error code, stream/HTTP conventions and owner
+inspection guidance are unchanged.
 
 After, unproven history: “Deployment reconciliation was not applied.” The reason
 states proof is unavailable; the operator is asked for read-only inspection of the

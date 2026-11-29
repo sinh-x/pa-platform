@@ -20,7 +20,7 @@ const causes = {
   "deployment-read": ["competing deployment registry lookup", "The deployment registry lookup failed. Competing ownership is unknown; no process-release check was evaluated.", "deployment registry maintainer"],
   "deployment-limit": ["competing deployment count", "The registry returned more than 256 competing records. The bounded ownership check stopped before process-release checks; ticket availability is unproven.", "deployment registry maintainer"],
   "deployment-active": ["competing deployment lifecycle", "Another deployment is registered outside the terminal release states. Concurrent ticket changes could interfere with its work. This is registry state, not verified process identity.", "owning deployment operator"],
-  "process-missing": ["terminal deployment process release", "A terminal deployment record has no usable process ID. Its terminal label alone does not prove release; process presence was not evaluated.", "deployment process maintainer"],
+  "process-missing": ["terminal deployment process release", "A terminal deployment has an invalid recorded process ID. This is not the same as no PID being recorded; process presence was not evaluated.", "deployment process maintainer"],
   "process-present": ["terminal deployment process release", "The recorded process entry still exists. The process may be the original owner or a reused ID; identity and release are unproven despite the terminal label.", "deployment process maintainer"],
   "process-unreadable": ["terminal deployment process release", "The process-entry lookup failed without proving the entry absent. Process release is unknown, not a verified live owner.", "deployment process maintainer"],
 } as const;
