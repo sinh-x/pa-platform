@@ -82,7 +82,10 @@ not verified. Existing skips are reported by their test suites.
 
 The prototype prints selected, deferred and manual-integration counts separately.
 Ordinary `test:code` still discovers and runs the full code inventory in hosted
-CI. No branch events or checks changed. `test:develop-fast` does not run the
+CI. PAP-360 adds a separate advisory `CI / fast-shadow` job with the same common
+hosted steps and exact inventory accounting; it does not change the full merge
+requirement. See [fast CI gate](fast-ci-gate.md) for phase, trust and cutover
+boundaries. `test:develop-fast` does not run the
 complete common CI checks or certify release, manual, installed or human
 qualification. Use `test:code` for the deferred code tests and the applicable
 manual gates separately. Do not call internal `:run` scripts directly.
