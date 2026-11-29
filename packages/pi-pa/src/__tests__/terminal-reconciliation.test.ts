@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendRegistryEvent, beginPiLaunchLifecycle, closeDb, getDb, getDeployPaths, getTicketsDir, inspectTerminalDeployment, queryDeploymentStatus } from "@pa-platform/pa-core";
+import { appendRegistryEvent, beginPiLaunchLifecycle, closeDb, getDb, getDeployPaths, getTicketsDir, inspectTerminalDeployment, inspectTerminalSettlement, queryDeploymentStatus, readProcessFingerprint } from "@pa-platform/pa-core";
 import { createPiSessionLifecycle, type PiRuntime } from "../pi-extension/index.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
-import { createTerminalReconciliationModule, parseTerminalReconciliationArgs, runTerminalReconciliationCommand, terminalReconciliationDiagnostic } from "../terminal-reconciliation.js";
+import { createTerminalReconciliationModule, parseTerminalReconciliationArgs, runTerminalReconciliationCommand, terminalReconciliationDiagnostic, terminalSettlementDiagnostic } from "../terminal-reconciliation.js";
 
 const args = ["--repo", "fixture", "--ticket", "EX-1", "--deployment-id", "d-359001"];
 test("strict grammar and bounded no-color messages; shell apply and missing inspection allocate no state", () => {
   for (const extra of [["--actor", "sinh"], ["--pid", "1"], ["--force"], ["--json", "--json"], ["--apply", "--apply"]]) assert.throws(() => parseTerminalReconciliationArgs([...args, ...extra]));
-  for (const text of [terminalReconciliationDiagnostic(), terminalReconciliationDiagnostic(true)]) {
+  for (const text of [terminalReconciliationDiagnostic(), terminalReconciliationDiagnostic(true), terminalSettlementDiagnostic(),
+    terminalSettlementDiagnostic("native"), terminalSettlementDiagnostic("cancelled"), terminalSettlementDiagnostic("uncertain")]) {
     assert.ok(text.length <= 2000); for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(text.split(`${label}:`).length, 2);
   }
   const root = mkdtempSync(join(tmpdir(), "terminal-missing-")), env = { ...process.env }; closeDb();
@@ -25,10 +27,15 @@ test("strict grammar and bounded no-color messages; shell apply and missing insp
     assert.equal(existsSync(join(root, "absent")), false);
     const cli = spawnSync(process.execPath, ["--import=tsx", new URL("../cli.ts", import.meta.url).pathname, "pi", "reconcile-terminal", "--help"], { encoding: "utf8" });
     assert.equal(cli.status, 0, cli.stderr); assert.match(cli.stdout, /reconcile-terminal/);
+    const settled = spawnSync(process.execPath, ["--import=tsx", new URL("../cli.ts", import.meta.url).pathname, "pi", "reconcile-terminal-settlement", ...args, "--apply", "--json"],
+      { encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+    assert.equal(settled.status, 1); assert.equal(settled.stderr, "");
+    assert.deepEqual(JSON.parse(settled.stdout), { schemaVersion: "pa-terminal-settlement/v1", outcome: "blocked", cause: "unknown" });
+    assert.equal(existsSync(join(root, "absent")), false);
   } finally { closeDb(); process.env = env; rmSync(root, { recursive: true, force: true }); }
 });
 
-for (const scenario of ["approve", "decline", "rpc", "extension", "not-idle", "session-drift", "registry-drift", "wrong-pid", "forged-env", "shutdown", "concurrent"] as const) test(`native terminal reconciliation: ${scenario}`, async () => {
+for (const settlement of [false, true]) for (const scenario of ["approve", "decline", "rpc", "extension", "not-idle", "session-drift", "registry-drift", "wrong-pid", "forged-env", "shutdown", "concurrent"] as const) test(`native terminal ${settlement ? "settlement" : "no-start"}: ${scenario}`, async () => {
   const prior = { ...process.env }, cwd = process.cwd(), root = mkdtempSync(join(tmpdir(), "terminal-native-")); closeDb();
   const lifecycle = createPiSessionLifecycle(() => {});
   try {
@@ -45,6 +52,20 @@ for (const scenario of ["approve", "decline", "rpc", "extension", "not-idle", "s
       repo, repo_root: repo, worktree_root: repo, ticket_id: "EX-1" };
     appendRegistryEvent({ ...identity, deployment_id: "d-359001", event: "started", timestamp: new Date().toISOString() });
     const target = { deploymentId: "d-359001", ticket: "EX-1", repoRoot: repo }, launch = beginPiLaunchLifecycle(target);
+    if (settlement) {
+      // Isolated consumer fixture for the adapter-only receipt; the real
+      // selected native/PTTY producer is exercised by selected-pi-host.test.
+      launch.attempting();
+      const children = Array.from({ length: 2 }, () => spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: "ignore" }));
+      const waiting = Promise.all(children.map(p => once(p, "exit")));
+      try {
+        const [supervisor, child] = children.map(p => readProcessFingerprint(p.pid!));
+        const closure = launch.bindSelectedGate(supervisor!, child!);
+        assert.throws(() => closure.settled(), /DEPLOYMENT_RELEASE_UNPROVEN/);
+        for (const p of children) p.kill();
+        await waiting; closure.settled();
+      } finally { for (const p of children) if (p.exitCode === null && p.signalCode === null) p.kill(); await waiting; }
+    }
     appendRegistryEvent({ deployment_id: target.deploymentId, team: "rogue-one", event: "completed", status: "failed", timestamp: new Date().toISOString() }); launch.noStart();
     const targetBefore = queryDeploymentStatus(target.deploymentId);
     appendRegistryEvent({ ...identity, repo: worktree, worktree_root: worktree, ticket_id: "EX-2", deployment_id: "d-359002", event: "started", timestamp: new Date().toISOString(), pid: process.pid });
@@ -66,7 +87,7 @@ for (const scenario of ["approve", "decline", "rpc", "extension", "not-idle", "s
         return scenario === "decline" ? choices[1] : choices[0];
       },
     } };
-    const event = { text: `ppa pi reconcile-terminal ${[...args, "--apply", "--json"].join(" ")}`, source: scenario === "rpc" || scenario === "extension" ? scenario : "interactive" };
+    const event = { text: `ppa pi reconcile-terminal${settlement ? "-settlement" : ""} ${[...args, "--apply", "--json"].join(" ")}`, source: scenario === "rpc" || scenario === "extension" ? scenario : "interactive" };
     const first = handler(event, context);
     if (scenario === "shutdown" || scenario === "concurrent") {
       await ready;
@@ -77,7 +98,10 @@ for (const scenario of ["approve", "decline", "rpc", "extension", "not-idle", "s
     const result = JSON.parse(out.pop()!);
     const success = scenario === "approve" || scenario === "concurrent";
     assert.equal(result.outcome, success ? "reconciled" : "blocked");
-    assert.equal(inspectTerminalDeployment(target).outcome, success ? "reconciled" : "eligible");
+    const inspect = settlement ? inspectTerminalSettlement : inspectTerminalDeployment;
+    assert.equal(inspect(target).outcome, success ? "reconciled" : "eligible");
+    const other = settlement ? inspectTerminalDeployment : inspectTerminalSettlement;
+    assert.equal(other(target).outcome, "blocked");
     assert.deepEqual(readFileSync(ticketPath), ticketBefore);
     if (scenario !== "registry-drift") assert.deepEqual(queryDeploymentStatus(target.deploymentId), targetBefore);
     if (success) { assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM deployment_process_releases").get()!.n, 1); }

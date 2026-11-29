@@ -109,6 +109,88 @@ test("native owner termination cannot strand or execute an unreleased selected r
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("journal gate proves only reaped pre-dispatch closure on the real PTY path", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-pi-journal-gate-"));
+  const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH, PI_OFFLINE: "1", NO_COLOR: "1" });
+  const ptyModule = createRequire(pathToFileURL(join(prefix, "packages", "pi-pa", "package.json")))("node-pty");
+  try {
+    for (const scenario of ["abort", "interrupt", "dispatch"]) {
+      const pty = ptyModule.spawn(selected.entryFile, [selectedModule.SELECTED_JOURNAL_ARGUMENT, "--version"],
+        { name: "xterm-256color", cols: 80, rows: 24, cwd: directory, env });
+      let output = "", exited = false;
+      pty.onData(bytes => { output += bytes; });
+      const wait = new Promise(resolve => pty.onExit(event => { exited = true; resolve(event); }));
+      const deadline = setTimeout(() => { if (!exited) pty.kill("SIGKILL"); }, 10000);
+      try {
+        const gate = await selectedModule.awaitSelectedPiChild(selected, pty.pid, true);
+        assert.equal(gate.supervisor.pid, pty.pid);
+        assert.notEqual(gate.fingerprint.pid, pty.pid);
+        if (scenario === "dispatch") gate.release();
+        else pty.kill(scenario === "abort" ? "SIGTERM" : "SIGKILL");
+        const result = await wait;
+        if (scenario === "abort") {
+          assert.equal(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.ok(!result.signal);
+          assert.equal(output, "");
+          for (const pid of [pty.pid, gate.pid]) assert.throws(() => statSync(`/proc/${pid}`), { code: "ENOENT" });
+        } else if (scenario === "interrupt") {
+          assert.equal(result.signal, 9);
+          assert.notEqual(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.equal(output, "");
+        } else {
+          assert.equal(result.exitCode, 0, output);
+          assert.match(output, /1\.4\.0/);
+        }
+      } finally {
+        clearTimeout(deadline);
+        if (!exited) { pty.kill("SIGKILL"); await wait; }
+      }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("selected foreground adapter journals a reaped gate when PID publication fails", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-pi-journal-adapter-"));
+  try {
+    const core = pathToFileURL(join(prefix, "packages", "pa-core", "dist", "index.js")).href;
+    const adapter = pathToFileURL(join(prefix, "packages", "pi-pa", "dist", "adapter.js")).href;
+    const worker = `
+      import assert from 'node:assert/strict';
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { PassThrough } from 'node:stream';
+      import { appendRegistryEvent, beginPiLaunchLifecycle, inspectTerminalSettlement, inspectTerminalDeployment, queryDeploymentStatus } from ${JSON.stringify(core)};
+      import { PiAdapter } from ${JSON.stringify(adapter)};
+      const root = process.cwd(), scope = { deploymentId: 'd-359001', ticket: 'EX-1', repoRoot: root };
+      const deployment = join(root, scope.deploymentId), primerPath = join(deployment, 'primer.md');
+      mkdirSync(deployment); writeFileSync(primerPath, 'Inert startup fixture.');
+      appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', mode: 'rogue-one', runtime: 'pi', binary: 'ppa', rogue_one: true,
+        invocation_channel: 'cli', event: 'started', timestamp: new Date().toISOString(), ticket_id: scope.ticket, repo: root, repo_root: root, worktree_root: root });
+      const owner = beginPiLaunchLifecycle(scope);
+      const adapter = new PiAdapter({ cwd: root, env: process.env, versionProbe: () => '1.4.0', nativeRegistryProbe: () => undefined,
+        supervision: { input: new PassThrough() } });
+      adapter.registerLaunchBoundary(scope.deploymentId, owner);
+      let publications = 0;
+      const result = await adapter.spawn({ primerPath, deployId: scope.deploymentId, mode: 'foreground', onPid: () => {
+        publications++; throw Error('Inert pre-publication failure.');
+      } });
+      assert.equal(publications, 1, result.errorMessage);
+      assert.notEqual(result.exitCode, 0);
+      assert.equal(inspectTerminalSettlement(scope).outcome, 'blocked', 'running projection cannot settle');
+      appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', event: 'completed', status: 'failed', timestamp: new Date().toISOString() });
+      owner.noStart();
+      assert.equal(queryDeploymentStatus(scope.deploymentId).pid, null);
+      assert.equal(inspectTerminalDeployment(scope).outcome, 'blocked');
+      assert.equal(inspectTerminalSettlement(scope).cause, 'settled-after-spawn');
+    `;
+    const result = await execute(selected.nodeFile, ["--input-type=module", "--eval", worker], {
+      HOME: directory, TMPDIR: directory, PATH: process.env.PATH, NO_COLOR: "1", PI_OFFLINE: "1",
+      PA_AI_USAGE_HOME: directory, PA_REGISTRY_DB: join(directory, "registry.db"), PA_SQLITE_NATIVE_BINDING: selected.addonFile,
+    });
+    assert.equal(result.code, 0, result.stderr);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("selected native entry rejects startup loaders, copied entry and direct Node without a read grant", { skip: !root }, async () => {
   const directory = mkdtempSync(join(tmpdir(), "selected-pi-negative-")), agent = join(directory, "agent"); mkdirSync(agent);
   const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", NO_COLOR: "1" });

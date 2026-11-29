@@ -65,9 +65,9 @@ if (process.argv[2] === "sessions") {
 } else if (process.argv[2] === "pi" && process.argv[3] === "inspect-recovery") {
   const { runTicketRecoveryInspectionCommand } = await import("./ticket-recovery.js");
   process.exitCode = runTicketRecoveryInspectionCommand(process.argv.slice(4));
-} else if (process.argv[2] === "pi" && process.argv[3] === "reconcile-terminal") {
+} else if (process.argv[2] === "pi" && ["reconcile-terminal", "reconcile-terminal-settlement"].includes(process.argv[3] ?? "")) {
   const { runTerminalReconciliationCommand } = await import("./terminal-reconciliation.js");
-  process.exitCode = runTerminalReconciliationCommand(process.argv.slice(4));
+  process.exitCode = runTerminalReconciliationCommand(process.argv.slice(4), undefined, process.argv[3] === "reconcile-terminal-settlement");
 } else if (process.argv[2] === "pi" && process.argv[3] === "reconcile-child") {
   const { runChildReconciliationCommand } = await import("./child-reconciliation.js");
   process.exitCode = runChildReconciliationCommand(process.argv.slice(4));
@@ -111,9 +111,9 @@ if (process.argv[2] === "sessions") {
     const { AUTO_USAGE } = await import("./auto-cli.js");
     const { CHILD_RECONCILIATION_USAGE } = await import("./child-reconciliation.js");
     const { TICKET_RECOVERY_USAGE } = await import("./ticket-recovery.js");
-    const { TERMINAL_RECONCILIATION_USAGE } = await import("./terminal-reconciliation.js");
+    const { TERMINAL_RECONCILIATION_USAGE, TERMINAL_SETTLEMENT_USAGE } = await import("./terminal-reconciliation.js");
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
-    process.stdout.write(`\n${AUTO_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (selected administrative status owner; no approval/effects).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
+    process.stdout.write(`\n${AUTO_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (selected administrative status owner; no approval/effects).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
   }
 }
 

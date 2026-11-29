@@ -1181,9 +1181,9 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     // Reconcile every terminal observation so a later causal failure can replace
     // success/partial while an existing failure remains sticky and exactly once.
     const authoritative = exactChild ? getDeploymentEvents(deploymentId).find((event) => event.event === "completed" || event.event === "crashed")! : reconcileTerminalRegistryEvent(requested).event;
-    // Only the original launcher can seal prepared -> no-start. Once control
-    // crossed the adapter boundary, even a missing PID or thrown start remains
-    // unknown. Never infer release from the diagnostic or terminal status.
+    // Only the original launcher can seal prepared -> no-start. A crossed
+    // boundary is never no-start. The selected adapter alone can separately
+    // record a reaped, undispatched gate; a terminal status cannot do either.
     try { launchLifecycle?.noStart(); }
     catch { appendActivity(createActivityEvent({ deployId: deploymentId, kind: "error", source: "pi", body: "Native launch evidence could not be sealed; process release remains unknown." }), env); }
     observe("registry-diagnostic", authoritative, env);
@@ -1239,7 +1239,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   try {
     if (plan.rogue_one && plan.ticket && !request.background && !request.resume && adapter instanceof PiAdapter) {
       launchLifecycle = beginPiLaunchLifecycle({ deploymentId, ticket: plan.ticket, repoRoot: plan.repoRoot });
-      adapter.registerLaunchBoundary(deploymentId, launchLifecycle.attempting);
+      adapter.registerLaunchBoundary(deploymentId, launchLifecycle);
     }
     if (!request.background) clearPiForegroundCompletion(deployDir);
     await adapter.installHooks(deployDir, { deploymentId, deploymentDir: deployDir, activityLogPath: paths.activityLogPath, env, executionPlan: plan });
