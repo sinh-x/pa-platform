@@ -355,7 +355,7 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   assert.match(launch.reason, /^Protected execution is not started\./);
   assert.match(launch.reason, /interim static fail-closed checker \(REPOSITORY_ISOLATION_UNAVAILABLE\)/);
   for (const row of [launch, resume]) {
-    assert.match(row.reason, /public Analyst in all modes, legacy requirements\/analyze and (?:the )?existing v3 pa-readonly-document\/v1/);
+    assert.match(row.reason, /public Analyst (?:outside the bounded ordinary foreground Pi analyst\/analyze route|protected history), legacy requirements\/analyze and (?:the )?existing v3 pa-readonly-document\/v1/);
     assert.match(row.reason, /no usable confined executor or scope-grant override/);
     assert.match(row.reason, /not working execution or adoption/);
     assert.match(row.reason, /not universal route qualification or installed availability/);
@@ -411,7 +411,11 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   assert.match(isolation, /assertRepositoryIsolationBindingAvailable\(JSON\.parse\(prior\.binding\)\)/);
   assert.match(isolation, /const binding = parseModeCapabilityBinding\(value\)/);
   assert.match(isolation, /const environments = \[\.\.\.sources, plan\?\.environment\]/);
-  assert.match(isolation, /if \(requiresRepositoryIsolation\(selection\)\) throw new RepositoryIsolationUnavailableError\(\)/);
+  assert.match(isolation, /requiresRepositoryIsolation\(selection\) && !\(selection\.instructionOnly === true/);
+  assert.match(isolation, /queryReadonlyOrdinaryResume\(deploymentId\)/);
+  assert.match(operation("deploy.launch").reason, /PAP-347 admits only resolved profile-free interactive analyst\/analyze through foreground Pi\/PPA/);
+  assert.match(operation("deploy.launch").reason, /Instructions can fail: no sandbox or technical write-prevention guarantee/);
+  assert.match(operation("deploy.resume").reason, /no retained binding, note or custody/);
   assert.match(isolation, /catch \{ throw new RepositoryIsolationUnavailableError\(\); \}/);
   assert.match(readFileSync(resolve(root, "packages/pa-core/src/deploy/index.ts"), "utf8"), /export \* from "\.\/repository-isolation\.js"/);
 });
@@ -494,7 +498,7 @@ test("managed Pi skills and protected-review extensions retain independent launc
   assert.match(capabilities, /return binding\?\.schemaVersion === "pa-mode-capability-binding\/v2" \|\| binding\?\.schemaVersion === "pa-mode-capability-binding\/v3";/);
 });
 
-test("Rogue-One shared guides preserve the existing launch form and add no native bindings or authority", () => {
+test("Rogue-One configured retention preserves the launch form, native exception and null native bindings", () => {
   const row = operation("deploy.rogue-one");
   assert.deepEqual(row.cliForms, ["deploy rogue-one"]);
   assert.deepEqual(row.channels, ["cli"]);
@@ -505,10 +509,25 @@ test("Rogue-One shared guides preserve the existing launch form and add no nativ
   assert.equal(row.delegationBinding, null);
   assert.equal(row.requestSchemaRef, null);
   assert.equal(row.resultSchemaRef, null);
-  assert.match(row.reason, /Pi and OpenCode bare primers include only the shared task-tracking, system-design and HTML-reporting guides/);
-  assert.match(row.reason, /without configured team\/mode guides or skills/);
+  assert.match(row.reason, /Foreground PPA CLI uses selected PAPC interactive mode\/pair\/objective\/guides\/agents\/skills/);
+  assert.match(row.reason, /does not add ordinary vacancy, Git-status, lease, workflow or final-review admission/);
+  assert.match(row.reason, /preserve original resources and effective overrides on resume/);
+  assert.match(row.reason, /without live-PAPC fallback/);
+  assert.match(row.reason, /OPA, background, Agent API deployment and WebSocket Rogue-One execution are explicitly unsupported/);
+  assert.match(row.reason, /operator API authentication still precedes rejection/);
   assert.match(row.reason, /adds no commands, aliases, native bindings, runtime permissions or approval authority/);
   assert.match(row.reason, /cannot reclassify a protected retained resume/);
+});
+
+test("PAP-359 exact no-start inspection and native reconciliation retain separate effects and no tool grant", () => {
+  const inspect = operation("pi.reconcile-terminal.inspect"), apply = operation("pi.reconcile-terminal.apply");
+  assert.equal(inspect.effectClass, "read"); assert.equal(apply.effectClass, "write");
+  assert.deepEqual(inspect.cliForms, ["pi reconcile-terminal"]);
+  assert.deepEqual(apply.cliForms, ["pi reconcile-terminal --apply"]);
+  assert.deepEqual(apply.nativeForms, []); assert.equal(apply.nativeBinding, null);
+  assert.match(apply.reason, /Shell\/model apply refuses/);
+  assert.match(apply.reason, /durable original no-start proof and registry CAS/);
+  assert.match(apply.reason, /Spawned\/uncertain histories remain blocked/);
 });
 
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
@@ -523,6 +542,20 @@ test("conservative source inventory rejects tracked changes and added CLI comman
   const baseline = readFileSync(resolve(root, "packages/pa-core/src/cli/core-command.ts"));
   const mutated = Buffer.concat([baseline, Buffer.from('\n// fixture: new unlisted dispatch\n')]);
   assert.notEqual(createHash("sha256").update(mutated).digest("hex"), manifest.sources["packages/pa-core/src/cli/core-command.ts"]);
+});
+
+test("PAP-349 dependency inventory survives release version bumps without ignoring dependency changes", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  // Version Bump owns these package versions. The lockfile already captures the
+  // core production dependency selection without pinning mutable release bytes.
+  for (const file of ["package.json", "packages/pa-core/package.json", "packages/opencode-pa/package.json", "packages/pi-pa/package.json"])
+    assert.equal(Object.hasOwn(manifest.sources, file), false, `release version file must not invalidate source inventory: ${file}`);
+  const lock = readFileSync(resolve(root, "pnpm-lock.yaml"), "utf8");
+  assert.equal(createHash("sha256").update(lock).digest("hex"), manifest.sources["pnpm-lock.yaml"]);
+  const core = JSON.parse(readFileSync(resolve(root, "packages/pa-core/package.json"), "utf8"));
+  assert.equal(typeof core.dependencies.typescript, "string", "AST parser is a production dependency");
+  assert.match(lock, /packages\/pa-core:[\s\S]*?\n      typescript:\n        specifier:/);
+  assert.notEqual(createHash("sha256").update(`${lock}\n# synthetic dependency drift\n`).digest("hex"), manifest.sources["pnpm-lock.yaml"]);
 });
 
 test("PAP-337 startup split tracks the same read-only owner without changing forms, effects or native bindings", () => {

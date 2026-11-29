@@ -1,6 +1,6 @@
 {
   "name": "@pa-platform/pa-core",
-  "version": "0.1.185",
+  "version": "0.1.198",
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
   "main": "dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./context-reader": {
+      "types": "./dist/context-reader.d.ts",
+      "import": "./dist/context-reader.js"
     },
     "./tickets/planned-actual": {
       "types": "./dist/tickets/planned-actual.d.ts",
@@ -20,7 +24,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-public-web.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-security-policy.mjs && node scripts/build-public-web.mjs",
     "test": "node ../../scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:run",
     "test:run": "node scripts/build-public-web.mjs && tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "test:source": "node ../../scripts/dev/isolated-test-env.mjs -- tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
@@ -33,11 +37,11 @@
     "better-sqlite3": "13.0.3",
     "hono": "^4.12.18",
     "js-yaml": "^4.1.0",
-    "marked": "^18.0.2"
+    "marked": "^18.0.2",
+    "typescript": "^5.7.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tsx": "^4.20.6",
-    "typescript": "^5.7.0"
+    "tsx": "^4.20.6"
   }
 }

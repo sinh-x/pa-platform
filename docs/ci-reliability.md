@@ -66,7 +66,10 @@ remain independent so manually rerunning a stale head cannot cancel the current
 head's only check. Integration/release pushes use unique run IDs so every
 integration commit is checked without cancelling another event's only check. No path filters, draft exclusions, job-level conditional skips,
 `continue-on-error` or source-test parallelization weaken coverage. Keep job ID
-`test` stable for required-check configuration. Retain serial code suites and
+`test` stable for required-check configuration. PAP-360 adds a distinct advisory
+`fast-shadow` job using shared YAML steps, not a replacement required check;
+[fast CI gate](fast-ci-gate.md) defines its empty eligibility policy, inventories
+and unqualified cutover prerequisites. Retain serial code suites and
 unchanged timing thresholds; moving provisioning earlier avoids wasting a full
 source run on an unavailable package source.
 
@@ -79,6 +82,21 @@ outcome. A skipped/cancelled/missing check remains unverified, not passed. Setup
 failures and source-check failures are separate rows; a source failure is not
 necessarily a proven defect until diagnosed. No environment dump, credentials,
 private endpoints or test-output artifacts are added.
+
+## Early PR feedback (PAP-357)
+
+After typecheck and build, `CI` / `test` runs the repository-owned pairing
+fixtures, generated completion diff, actual fish syntax and fish timing before
+starting the serial code suite. This reports short-check failures earlier and
+avoids spending the long suite's time on a candidate that already failed one of
+those checks. The goal is short-check feedback within three minutes from job
+start under comparable runner conditions, not a shorter time to a full pass.
+
+Passing those steps is partial progress, not a successful required check. If an
+early step fails, later unrun checks are not verified; the always-run summary
+reports skipped steps as skipped and missing results as unverified. The
+exact-candidate rule, commands, budgets, timing thresholds and manual
+qualification boundaries remain unchanged.
 
 ## Preserved qualification boundaries
 

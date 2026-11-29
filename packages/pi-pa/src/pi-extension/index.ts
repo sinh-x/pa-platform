@@ -27,6 +27,7 @@ import { registerGitContextUiModule } from "./git-context-ui.js";
 import { registerHerdrLifecycleModule } from "./herdr-lifecycle.js";
 import { registerDirtyBorrowApprovalModule } from "./dirty-borrow-approval.js";
 import { registerChildReconciliationModule } from "../child-reconciliation.js";
+import { registerTerminalReconciliationModule } from "../terminal-reconciliation.js";
 import { registerExecutionCustodyModule, registerPhaseReportModule, registerPreparedWorkflowModule, registerWorkflowPolicyModule } from "./prepared-workflow.js";
 import {
   registerBundledEditorsModule,
@@ -297,6 +298,7 @@ export const registerPaToolsModule: PiExtensionModule = (pi, lifecycle) => {
   for (const tool of createPaTools(lifecycle)) pi.registerTool?.(tool);
   registerDirtyBorrowApprovalModule(pi, lifecycle);
   registerChildReconciliationModule(pi, lifecycle);
+  registerTerminalReconciliationModule(pi, lifecycle);
   registerPreparedWorkflowModule(pi, lifecycle);
   registerWorkflowPolicyModule(pi, lifecycle);
   registerPhaseReportModule(pi, lifecycle);

@@ -100,12 +100,20 @@ export function selectedPiEnvironment(selected: SelectedPiLaunch, env: NodeJS.Pr
   return output;
 }
 
-interface NativeChildObservation { readonly pid: number; readonly fingerprint: ProcessFingerprint; release(): void }
+interface NativeChildObservation {
+  readonly pid: number;
+  readonly fingerprint: ProcessFingerprint;
+  readonly supervisor: ProcessFingerprint;
+  release(): void;
+}
+/** Private status of a reaped native gate, not a Pi runtime exit claim. */
+export const SELECTED_GATE_CLOSED = 193;
+export const SELECTED_JOURNAL_ARGUMENT = "--pa-managed-child-journal";
 
 /** A selected native child stops BEFORE Node executes. Admit its exact PID and
  * birth, not the supervisor's PID. Its later exec retains that incarnation, so
  * exact-PID setup owners and existing lineage owners keep their contracts. */
-export async function awaitSelectedPiChild(selected: SelectedPiLaunch, supervisorPid: number): Promise<NativeChildObservation> {
+export async function awaitSelectedPiChild(selected: SelectedPiLaunch, supervisorPid: number, journalGate = false): Promise<NativeChildObservation> {
   const parent = readProcessFingerprint(supervisorPid);
   if (!parent) throw launchError();
   const started = performance.now();
@@ -113,6 +121,12 @@ export async function awaitSelectedPiChild(selected: SelectedPiLaunch, superviso
     try {
       if (JSON.stringify(readProcessFingerprint(supervisorPid)) !== JSON.stringify(parent)
         || realpathSync(`/proc/${supervisorPid}/exe`) !== selected.entryFile) throw launchError();
+      if (journalGate) {
+        const stat = readFileSync(`/proc/${supervisorPid}/stat`, "utf8");
+        const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+        const command = readFileSync(`/proc/${supervisorPid}/cmdline`, "utf8").split("\0");
+        if (Number(fields[1]) !== process.pid || command[0] !== selected.entryFile || command[1] !== SELECTED_JOURNAL_ARGUMENT) throw launchError();
+      }
       const children = readFileSync(`/proc/${supervisorPid}/task/${supervisorPid}/children`, "utf8").trim().split(/\s+/).filter(Boolean);
       if (children.length > 1) throw launchError();
       if (children.length === 1 && /^[1-9][0-9]*$/.test(children[0]!)) {
@@ -122,7 +136,7 @@ export async function awaitSelectedPiChild(selected: SelectedPiLaunch, superviso
         if (fields[0] === "T" && Number(fields[1]) === supervisorPid && fingerprint
           && realpathSync(`/proc/${pid}/exe`) === selected.entryFile) {
           let released = false;
-          return { pid, fingerprint, release() {
+          return { pid, fingerprint, supervisor: parent, release() {
             if (released || JSON.stringify(readProcessFingerprint(pid)) !== JSON.stringify(fingerprint)
               || JSON.stringify(readProcessFingerprint(supervisorPid)) !== JSON.stringify(parent)
               || realpathSync(`/proc/${pid}/exe`) !== selected.entryFile) throw launchError();

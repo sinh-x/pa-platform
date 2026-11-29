@@ -1,5 +1,36 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-347 bounded ordinary Analyst reconciliation
+
+This supersedes only the historical blanket public-Analyst rejection below.
+`deploy.launch`/`deploy.resume` keep their existing forms, launch effect, owner
+disposition, null bindings/schema references and unproven installed availability.
+The shared PPA CLI, Pi preflight/deploy and actual adapter now distinguish resolved
+ordinary foreground Pi `analyst/analyze` from protected execution. Optional tickets
+remain correlation, not Builder custody. Force, background, API, OPA, ticket-worktree,
+legacy/profile and raw environment-only routes retain rejection. No new command,
+selector, tool grant, generic forwarding, privacy exception or native record writer
+is introduced. The primer carries no-repository/source/Git-write and no-implementation
+instructions with an explicit instruction-only, non-sandbox limit; PAP-338 remains
+future technical protection.
+
+The ordinary plan now retains its existing profile classification as
+`repositoryAdmission.plainInteractive`; the adapter requires that classification,
+foreground/non-locking/no-custody evidence and agreement of all identity sources.
+Ordinary resumes reuse raw complete ordinary lineage plus original recorded session,
+roots, ticket, Pi/PPA and role checks. Protected notes/bindings/custody and uncertain
+history reject without migration or a fresh fallback. Tests exercise ordinary
+shared CLI/hooks/actual adapter code through synthetic process/probe seams, as well
+as omitted-plan, conflicting-env, excluded-route, wrong-root/ticket/token and native
+ancestry negatives. Production PID supervision remains unchanged; the synthetic
+child fixture explicitly models the gate without claiming real PID qualification.
+
+After this forms/effects/owner reconciliation and negative coverage, six changed
+tracked source digests are renewed: core CLI deploy, repository admission/isolation,
+primer composition, Pi deploy and Pi adapter. No other tracked owner is renewed.
+This is implementer reconciliation, not independent Review, installed qualification,
+agent behavior or human acceptance. Source-inventory tests only detect byte drift.
+
 This directory contains a **partial implementation**, not the completed
 PAP-282 interface or an adopted-profile claim. Installed disposable observations
 for the existing trial are recorded in
@@ -374,6 +405,32 @@ not semantic completeness, live registration or installed provenance. Launch
 plan/control/deploy/adapter hashes are not renewed by this reconciliation; later
 changes must trigger their own semantic review.
 
+## PAP-345 — append-only compatibility, not status custody
+
+The `ticket.native.comment` forms and write effect category are unchanged.
+Both forms still authenticate the native process/session, target project and
+current caller under the shared ticket mutex, validate content/privacy and use
+the caller as comment/audit actor. Only this append route stops using competing
+deployment liveness as a refusal. It consults existing workflow/document replayers
+and the store's exact-snapshot intent/audit checks; incompatible incomplete
+creation, status, planning, handoff and auto-draft writes still defer. Known v1
+workflow owners and document publish/queue recovery use predicates unchanged by
+an append, so their pending records alone do not block comments or get settled.
+Unknown relevant evidence fails closed with a comment-specific diagnostic.
+
+Ticket and audit readback precede append success. Whole-ticket version/CAS still
+changes; status/update never silently rebase after an intervening comment. There
+is no retry identity, exactly-once claim or text deduplication for comments.
+Privileged effects retain their ownership guards. No new CLI forms, capability,
+native binding or execution/publication/custody grant is advertised.
+
+This reconciliation renews five changed tracked hashes (status-service, store,
+admin-service, ticket exports and Pi ticket tool) and explicitly inventories the
+comment diagnostic and workflow compatibility helper. See
+[the recovery-owner matrix](../../../../docs/ticket-comment-admission.md).
+Source and disposable native tests do not qualify an installed PPA/Pi pair,
+independent review or human acceptance.
+
 ## PAP-334 P2b — interim launch/resume rejection, not confinement
 
 This separate **source-only interim ingress** reconciliation supersedes historical
@@ -466,3 +523,38 @@ See [the maintained contract](../../../../docs/analyst-repository-isolation.md).
 Sinh will perform installation from the retained worktree. This integration
 instruction is not agent installation, selector activation, native-effect
 approval, worktree return, or human UAT.
+
+## PAP-349 — configured Rogue-One retention
+
+This reconciliation supersedes the earlier fixed-bare/nonselection description
+of `deploy.rogue-one`. Its CLI form, launch effect, operator-only disposition and
+null native/delegation/schema bindings are unchanged. Foreground PPA CLI now
+selects compatible PAPC modes/pairs/instructions and preserves original verified
+configuration/resources/overrides through native snapshot continuation. It keeps
+the exact native admission exception, not ordinary interactive vacancy admission.
+Protected ancestry, current credentials/privacy/hooks and native custody remain
+current; configured content is not permission. Unverifiable legacy, crossed roots,
+conflicting overrides, tamper or unsupported dependency closure reject without a
+live-PAPC fallback. OPA, background, API deployment and WebSocket Rogue-One
+execution explicitly reject until their full-retention consumers qualify. API
+operator authentication still precedes rejection. Source support is not installed
+availability, independent Review or human UAT; PAPC-110 owns configuration adoption.
+
+Implementer reconciliation inspected the changed core selection/plan/primer/CLI
+and exports, Pi/OPA launch consumers and Agent API session boundary. Focused tests
+exercise configured selection and pair causality, exact native identity, actual
+retained skill paths and selected-agent events, deletion-proof continuation,
+resource/native faults and unsupported API/OPA/WebSocket rejection. No new public
+command, flag, native grant, delegation binding or snapshot RPC was introduced.
+The manifest renews those eight changed tracked sources and explicitly adds the
+Rogue-One selection/snapshot/script owners, shared parser/agent-skill locator,
+API deployment rejection, and the lockfile's compiler dependency selection. The
+mutable core package version is intentionally not byte-pinned: automatic patch
+bumps change it without changing dependencies. Regression coverage keeps the
+production compiler declaration and lockfile guard explicit. Native Rogue-One
+originals reject cross-team continuation before adapter configuration selection;
+current filename/original-path/content privacy checks also apply to retention.
+Static selectors reject shadowing, array mutation/escape, filesystem re-exports
+and unverified CWD-relative paths instead of accepting incomplete retained bytes.
+Hash renewal follows these semantic assertions; it does not weaken the
+conservative source guard or claim complete interaction parity.

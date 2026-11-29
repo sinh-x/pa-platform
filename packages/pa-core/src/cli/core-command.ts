@@ -124,7 +124,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   if (binaryName === "ppa") {
     io.stdout("  template            Selected canonical templates (unsigned, read-only)");
     io.stdout("  sensitive-policy    Operator-managed project rules (foundation; effects unavailable)");
-    io.stdout("  sessions            List verified-open local Pi processes and scoped HerdR locations");
+    io.stdout("  sessions            List verified-open local Pi processes; dashboard --help for a local view");
   }
   io.stdout("  artifact            Render companions; owned review requires selected managed runtime");
   io.stdout("  status              Show deployment status and activity");
