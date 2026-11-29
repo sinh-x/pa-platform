@@ -89,7 +89,14 @@ export function agentCoverageMessages(view: SessionViewCapture): string[] {
   if (view.agentCoverage === "no-running-sessions") lines.push("No running local HerdR sessions were found. Verified PPA processes can still be listed.");
   if (view.agentCoverage === "incomplete") lines.push("HerdR collection was incomplete or unavailable. Missing rows and locations do not prove an agent exited.");
   if (view.agentsChanged) lines.push("Some agent reports changed or could not be rechecked; those reports are not shown.");
-  if (!view.snapshot.coverage.complete) lines.push(`Coverage details: ${view.snapshot.coverage.reasons.join(", ")}.`);
+  const { coverage } = view.snapshot;
+  if (!coverage.complete) {
+    if (coverage.reasons.some(reason => /^(process-(?:recheck-)?budget|registry-candidate|invalid-deployment)/.test(reason))) {
+      lines.push("The deployment check did not cover every candidate; more PPA processes may be open.");
+    }
+    if (coverage.reasons.includes("repository-keys-unavailable")) lines.push("Repository keys could not be read; project names may be unknown.");
+    lines.push(`Coverage details: ${coverage.reasons.join(", ")}.`);
+  }
   return lines;
 }
 

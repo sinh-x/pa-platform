@@ -97,6 +97,12 @@ test("empty/stopped and unavailable HerdR states differ and preserve verified no
   const text = formatSessions(await captureSessionView({}, host([42]), unavailable));
   assert.match(text, /incomplete or unavailable/); assert.match(text, /verified-open/);
   assert.doesNotMatch(text, /sensitive exception/);
+  const limited = host([42]);
+  const candidates = limited.candidates;
+  limited.candidates = () => ({ ...candidates(), complete: false });
+  const partial = formatSessions(await captureSessionView({}, limited, stopped));
+  assert.match(partial, /did not cover every candidate; more PPA processes may be open/);
+  assert.match(partial, /verified-open \(PID 42\)/);
 });
 
 test("hostile CWD, titles, non-PPA labels and unsupported activity cannot become display content", async () => {
