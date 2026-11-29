@@ -1,6 +1,7 @@
 import { DEFAULT_DEPLOY_TIMEOUT_SECONDS, assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, isRogueOneTeam, MAX_DEPLOY_TIMEOUT_SECONDS, MIN_DEPLOY_TIMEOUT_SECONDS, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
+import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
 import { basename, resolve } from "node:path";
@@ -205,7 +206,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // Detect raw intent before parsing: earlier invalid fields/options must not
   // escape the selection diagnostic boundary, regardless of flag order.
   const selectionIntent = argv.some((arg) => arg === "--ticket-worktree" || arg.startsWith("--ticket-worktree="));
-  const reject = (reason: string): void => io.stderr(selectionIntent ? ticketWorktreeDiagnostic({
+  const reject = (reason: string): void => io.stderr(selectionIntent && !isRogueOneCaptureDiagnostic(reason) ? ticketWorktreeDiagnostic({
     source: "CLI deploy argument parsing and validation",
     reason: reason.startsWith("Unsupported deploy option:") ? "unsupported deploy option" : reason,
     correction: "provide valid supported CLI fields without sensitive input; preserve existing checkout and authority evidence",

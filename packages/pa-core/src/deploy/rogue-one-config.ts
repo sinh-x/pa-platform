@@ -4,16 +4,16 @@ import { isAbsolute, join, posix, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getPlatformHomeDir, getSkillsDir, getTeamsDir } from "../paths.js";
 import { queryReadonlyDeploymentEvents, queryReadonlyIsolationLineage } from "../registry/index.js";
-import { findSensitiveMatch, getSensitiveFilename } from "../sensitive-patterns.js";
+import { findSensitiveMatch, getSensitiveFilename, loadSensitivePatterns } from "../sensitive-patterns.js";
 import { SecurityPolicyError } from "../security-policy.js";
-import { parseReviewEvidenceJson, readReviewEvidenceFile } from "../validation/review-contract.js";
+import { parseReviewEvidenceJson, readReviewEvidenceFile, ReviewContractError } from "../validation/review-contract.js";
 import { parseTeamYamlContent } from "../yaml-parser.js";
 import type { DeployMode, RuntimeName, TeamConfig } from "../types.js";
 import type { DeployRequest } from "./control.js";
 import type { EffectiveRuntimeConfig } from "./runtime-config.js";
 import { getDeployPaths } from "./paths.js";
 import { assertRepositoryIsolationResumeAvailable, readRecordedRuntimeSession } from "./repository-isolation.js";
-import { ConfigScriptDependencies, CONFIG_RESOURCE_PREFIX, CONFIG_RESOURCE_ROOTS } from "./config-script-dependencies.js";
+import { ConfigScriptDependencies, ConfigScriptDependencyError, CONFIG_RESOURCE_PREFIX, CONFIG_RESOURCE_ROOTS } from "./config-script-dependencies.js";
 import { Lexer, walkTokens } from "marked";
 import { agentSkillResource } from "../teams/index.js";
 
@@ -32,9 +32,34 @@ const reasons: Record<Cause, string> = {
   legacy: "The retained session has no verifiable original full-configuration snapshot; it cannot be silently migrated.",
   conflict: "The continuation request conflicts with the original configuration, runtime or repository identity.",
 };
+const captureReasons = {
+  missing: "A required configuration file is missing.",
+  unsafe: "A configuration resource did not meet the required path, file identity or privacy checks.",
+  unsupported: "A configuration resource has an unsupported format or dependency.",
+  budget: "The required configuration exceeds a resource size or inventory limit.",
+  drift: "Selected configuration changed during capture; no coherent retained configuration was established.",
+  unreadable: "A required configuration resource could not be read and verified.",
+  unknown: "The required configuration could not be captured; the exact cause was not established.",
+} as const;
+type CaptureIssue = keyof typeof captureReasons;
+type CaptureDiagnostic = { issue: CaptureIssue; locator?: string };
+const captureHeadline = "Deployment not started: Rogue-One configuration could not be retained.";
+const captureCondition = "Condition: The selected configuration must be retained and verified before Pi can start.";
+/** Preserve the owning diagnostic across the CLI's argument/selection wrapper.
+ * This checks presentation only; it is never used for admission. */
+export function isRogueOneCaptureDiagnostic(message: string): boolean {
+  return message.startsWith(`${captureHeadline}\n${captureCondition}\n`);
+}
+function formatCaptureDiagnostic({ issue, locator }: CaptureDiagnostic): string {
+  return [captureHeadline, captureCondition, "Source: Rogue-One configuration retention check.",
+    `Reason: ${captureReasons[issue]}${locator ? ` Configuration file: ${locator}.` : ""}`,
+    "Correction: Ask the configuration owner to inspect the selected input. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the selection and any retained evidence.",
+    "Resume Action: Retry the original deployment request after the owner confirms the required inputs are complete, supported and stable. Admission is checked again.",
+  ].join("\n");
+}
 export class RogueOneConfigError extends Error {
-  constructor(readonly cause: Cause, policy?: SecurityPolicyError) {
-    super(cause === "policy" && policy instanceof SecurityPolicyError ? policy.message : `Rogue-One configuration is blocked.\nCondition: Configuration validation must succeed before runtime start.\nSource: Native retained-configuration owner.\nReason: ${reasons[cause]}\nCorrection: Ask the runtime/configuration owner to inspect the original selection and retained evidence. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the original session and partial results.\nResume Action: Recheck the same request only after owner reconciliation. Admission is checked again before any runtime start.`);
+  constructor(readonly cause: Cause, policy?: SecurityPolicyError, capture?: CaptureDiagnostic) {
+    super(capture ? formatCaptureDiagnostic(capture) : cause === "policy" && policy instanceof SecurityPolicyError ? policy.message : `Rogue-One configuration is blocked.\nCondition: Configuration validation must succeed before runtime start.\nSource: Native retained-configuration owner.\nReason: ${reasons[cause]}\nCorrection: Ask the runtime/configuration owner to inspect the original selection and retained evidence. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the original session and partial results.\nResume Action: Recheck the same request only after owner reconciliation. Admission is checked again before any runtime start.`);
     this.name = "RogueOneConfigError";
   }
 }
@@ -44,19 +69,38 @@ function propagate(error: unknown, fallback: Cause): never {
   if (error instanceof SecurityPolicyError) throw new RogueOneConfigError("policy", error);
   return fail(fallback);
 }
-function path(value: string): string {
+function path(value: string, invalid = () => fail("resource")): string {
   if (typeof value !== "string" || value.length > 4096 || !/^[A-Za-z0-9_./-]+$/.test(value)
     || value.split("/").length > 16 || value.split("/").some(p => !p || p === "." || p === ".." || p.toLowerCase() === ".git")
-    || !CONFIG_RESOURCE_PREFIX.test(value)) fail("resource");
+    || !CONFIG_RESOURCE_PREFIX.test(value)) invalid();
   return value;
 }
-function guardOriginalPath(root: string, relative: string): void {
-  const original = join(root, path(relative));
-  if (findSensitiveMatch("path", original) || findSensitiveMatch("filename", getSensitiveFilename(original))) fail("resource");
+/** Only the capture owner constructs diagnostics. A withheld locator is not a
+ * failed resource check and never changes what is read, retained or admitted. */
+function captureFailure(root: string, issue: CaptureIssue, relative?: string): never {
+  let locator: string | undefined;
+  if (relative && relative.length <= 160) {
+    try {
+      path(relative);
+      const policy = loadSensitivePatterns();
+      if (!findSensitiveMatch("path", join(root, relative), policy) && !findSensitiveMatch("path", relative, policy)
+        && !relative.split("/").some(part => findSensitiveMatch("filename", part, policy) || findSensitiveMatch("content", part, policy))
+        && !findSensitiveMatch("content", relative, policy)) locator = relative;
+    } catch { /* If disclosure cannot be verified, report only the category. */ }
+  }
+  throw new RogueOneConfigError(issue === "drift" ? "drift" : "resource", undefined, { issue, locator });
 }
-function body(raw: Uint8Array): string {
-  try { const value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); if (findSensitiveMatch("content", value)) fail("resource"); return value; }
+function guardOriginalPath(root: string, relative: string, unsafe = () => fail("resource")): void {
+  const original = join(root, path(relative, unsafe));
+  if (findSensitiveMatch("path", original) || findSensitiveMatch("filename", getSensitiveFilename(original))) unsafe();
+}
+function body(raw: Uint8Array, reject: (issue: "unsupported" | "unsafe") => never = () => fail("resource")): string {
+  let value: string;
+  try { value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw); }
+  catch { return reject("unsupported"); }
+  try { if (findSensitiveMatch("content", value)) reject("unsafe"); }
   catch (error) { return propagate(error, "resource"); }
+  return value;
 }
 export function selectRogueOneMode(team: TeamConfig, requested?: string): DeployMode {
   const id = requested ?? team.default_mode, modes = team.deploy_modes?.filter(mode => mode.id === id);
@@ -70,12 +114,13 @@ export function selectRogueOneMode(team: TeamConfig, requested?: string): Deploy
 /** Literal config-owned references only. External/product/artifact links are not
  * selection authority. Bare prose references may be absent; links must resolve.
  * Static JavaScript dependencies have a separate parsing owner below. */
-function references(from: string, value: string, inline = false, instruction = true): { path: string; optional: boolean }[] {
+function references(from: string, value: string, inline = false, instruction = true,
+  unsupported = () => fail("resource"), invalidPath = () => fail("resource")): { path: string; optional: boolean }[] {
   const result = new Map<string, { path: string; optional: boolean }>();
   const add = (href: string, optional = false) => {
     const target = href.split("#")[0]!;
     if (!target || /^[a-z][a-z0-9+.-]*:|^\/|^#/i.test(target)) return;
-    const relative = path(CONFIG_RESOURCE_PREFIX.test(target) ? target : posix.normalize(posix.join(posix.dirname(from), target)));
+    const relative = path(CONFIG_RESOURCE_PREFIX.test(target) ? target : posix.normalize(posix.join(posix.dirname(from), target)), invalidPath);
     if (!result.has(relative) || !optional) result.set(relative, { path: relative, optional });
   };
   const prose = inline || /\.(?:md|txt|html)$/.test(from);
@@ -87,12 +132,12 @@ function references(from: string, value: string, inline = false, instruction = t
   const literal = new RegExp(`(?:^|[\\s\x60\"'(])(${CONFIG_RESOURCE_ROOTS}/[A-Za-z0-9_./-]+\\.[A-Za-z0-9]+)`, "gm");
   if (prose && instruction) for (const match of value.matchAll(literal)) add(match[1]!, true);
   if (from.endsWith(".html")) {
-    if (/<script\b|\bon[a-z]+\s*=/i.test(value)) fail("resource");
+    if (/<script\b|\bon[a-z]+\s*=/i.test(value)) unsupported();
     for (const match of value.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi)) add(match[1]!);
   }
   if (from.endsWith(".json")) {
     const scan = (node: unknown, depth = 0): void => {
-      if (depth > 64) fail("resource");
+      if (depth > 64) unsupported();
       if (!node || typeof node !== "object") return;
       for (const [key, child] of Object.entries(node)) { if (key === "$ref" && typeof child === "string") add(child); else scan(child, depth + 1); }
     };
@@ -108,11 +153,14 @@ interface Snapshot {
   runtimeConfig: EffectiveRuntimeConfig; files: Resource[]; absent: string[];
 }
 export interface RogueOneConfigContext { deploymentId: string; runtime: RuntimeName; repoKey: string; repoRoot: string; worktreeRoot: string; ticket?: string }
-function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (relative: string, optional: boolean) => string | null): void {
+function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (relative: string, optional: boolean) => string | null,
+  captureReject?: (issue: CaptureIssue, relative?: string) => never): void {
+  const reject = captureReject ?? (() => fail("resource"));
+  const invalidPath = (): never => reject("unsafe");
   const pending: { path: string; optional: boolean }[] = [], seen = new Set<string>();
   const scripts = new ConfigScriptDependencies(read), instructions = new Set<string>();
-  const add = (relative: string) => { instructions.add(path(relative)); pending.push({ path: relative, optional: false }); };
-  const addInline = (value: string) => { for (const reference of references("teams/rogue-one.yaml", value, true)) { instructions.add(reference.path); pending.push(reference); } };
+  const add = (relative: string) => { instructions.add(path(relative, invalidPath)); pending.push({ path: relative, optional: false }); };
+  const addInline = (value: string) => { for (const reference of references("teams/rogue-one.yaml", value, true, true, undefined, invalidPath)) { instructions.add(reference.path); pending.push(reference); } };
   const objective = mode.objective ?? team.objective;
   if (typeof objective !== "string") fail("contract");
   const objectiveFile = !objective.includes("\n") && objective.endsWith(".md");
@@ -133,33 +181,39 @@ function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (rel
   while (pending.length) {
     const next = pending.pop()!, key = `${next.path}:${next.optional}`;
     if (seen.has(key)) continue;
-    if (seen.size >= MAX_FILES * 2) fail("resource");
+    if (seen.size >= MAX_FILES * 2) reject("budget");
     seen.add(key);
     const content = read(next.path, next.optional);
-    if (content === null) { if (!next.optional) fail("resource"); continue; }
-    if (/\.(?:mjs|cjs|js)$/.test(next.path)) {
-      for (const dependency of scripts.references(next.path, content)) add(dependency);
-    } else {
-      if (!/\.(?:md|txt|json|ya?ml|html)$/.test(next.path)) fail("resource");
-      // Linked manuals/examples retain their literal links and full bytes, but
-      // do not select their bare command examples as this mode's instructions.
-      // Selected instructions and their actual helper imports still close fully.
-      pending.push(...references(next.path, content, false, instructions.has(next.path)));
+    if (content === null) { if (!next.optional) reject("missing", next.path); continue; }
+    try {
+      if (/\.(?:mjs|cjs|js)$/.test(next.path)) {
+        for (const dependency of scripts.references(next.path, content)) add(dependency);
+      } else {
+        if (!/\.(?:md|txt|json|ya?ml|html)$/.test(next.path)) reject("unsupported", next.path);
+        // Linked manuals/examples retain their literal links and full bytes, but
+        // do not select their bare command examples as this mode's instructions.
+        // Selected instructions and their actual helper imports still close fully.
+        pending.push(...references(next.path, content, false, instructions.has(next.path), () => reject("unsupported", next.path), invalidPath));
+      }
+    } catch (error) {
+      if (captureReject && error instanceof ConfigScriptDependencyError) reject("unsupported", next.path);
+      if (captureReject && error instanceof ReviewContractError) reject(error.code === "REVIEW_SIZE" ? "budget" : "unsupported", next.path);
+      throw error;
     }
   }
 }
-function physical(root: string, relative: string): string {
+function physical(root: string, relative: string, unsafe: () => never): string {
   const parts = path(relative).split("/"); let at = root;
-  if (realpathSync(root) !== root) fail("resource");
+  if (realpathSync(root) !== root) unsafe();
   for (const part of parts.slice(0, -1)) {
     at = join(at, part); const stat = lstatSync(at);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(at) !== at) fail("resource");
+    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(at) !== at) unsafe();
   }
   return join(at, parts.at(-1)!);
 }
-const fingerprint = (file: string) => {
+const fingerprint = (file: string, unsafe: () => never) => {
   const s = lstatSync(file, { bigint: true });
-  if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1n) fail("resource");
+  if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1n) unsafe();
   return [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":");
 };
 function directory(file: string): void {
@@ -224,41 +278,63 @@ export class RogueOneConfig {
     try {
       const root = getPlatformHomeDir();
       if (!isAbsolute(root) || resolve(root) !== root || getTeamsDir() !== join(root, "teams") || getSkillsDir() !== join(root, "skills/global")) fail("contract");
+      const reject = (issue: CaptureIssue, relative?: string) => captureFailure(root, issue, relative);
       const observed = new Map<string, { fingerprint: string; content: string }>(), absent = new Set<string>(); let total = 0;
-      const read = (relative: string, optional = false): string | null => {
-        guardOriginalPath(root, relative); observeResource?.(relative);
-        try {
-          const file = physical(root, relative);
-          const before = fingerprint(file), raw = readReviewEvidenceFile(file, MAX_FILE, "rogue-one selected configuration"), content = body(raw);
-          if (before !== fingerprint(file)) fail("drift");
-          const previous = observed.get(relative);
-          if (previous && (previous.fingerprint !== before || previous.content !== content)) fail("drift");
-          if (!previous) {
-            if (observed.size + absent.size >= MAX_FILES || total + raw.byteLength > MAX_TOTAL) fail("resource");
-            observed.set(relative, { fingerprint: before, content }); total += raw.byteLength;
-          }
-          return content;
-        } catch (error) {
-          if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") { if (observed.size + absent.size >= MAX_FILES) fail("resource"); absent.add(relative); return null; }
-          throw error;
+      const unsafe = (): never => reject("unsafe");
+      const read = (relative: string, optional = false, recheck = false): string | null => {
+        guardOriginalPath(root, relative, unsafe);
+        if (!recheck) {
+          // An observer interruption is not a filesystem observation.
+          try { observeResource?.(relative); } catch { return reject("unknown"); }
         }
+        const previous = observed.get(relative);
+        let file: string, before: string;
+        try {
+          file = physical(root, relative, unsafe);
+          before = fingerprint(file, unsafe);
+        } catch (error) {
+          if (error instanceof RogueOneConfigError) throw error;
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return reject("unreadable", relative);
+          if (previous) return reject("drift", relative);
+          if (!optional) return reject("missing", relative);
+          if (observed.size + absent.size >= MAX_FILES) return reject("budget");
+          absent.add(relative); return null;
+        }
+        if (absent.has(relative) || previous && previous.fingerprint !== before) return reject("drift", relative);
+        let raw: Uint8Array;
+        try { raw = readReviewEvidenceFile(file, MAX_FILE, "rogue-one selected configuration"); }
+        catch (error) {
+          return reject(error instanceof ReviewContractError && error.code === "REVIEW_SIZE" ? "budget" : "unreadable", relative);
+        }
+        const content = body(raw, issue => reject(issue, issue === "unsafe" ? undefined : relative));
+        try { if (before !== fingerprint(file, unsafe)) return reject("drift", relative); }
+        catch (error) {
+          if (error instanceof RogueOneConfigError) throw error;
+          return reject((error as NodeJS.ErrnoException).code === "ENOENT" ? "drift" : "unreadable", relative);
+        }
+        if (previous && previous.content !== content) return reject("drift", relative);
+        if (!previous) {
+          if (observed.size + absent.size >= MAX_FILES || total + raw.byteLength > MAX_TOTAL) return reject("budget");
+          observed.set(relative, { fingerprint: before, content }); total += raw.byteLength;
+        }
+        return content;
       };
       const team = parseTeamYamlContent(read("teams/rogue-one.yaml") ?? fail("resource"));
-      if (!isDeepStrictEqual(team, selected)) fail("drift");
+      if (!isDeepStrictEqual(team, selected)) reject("drift", "teams/rogue-one.yaml");
       const mode = selectRogueOneMode(team, request.mode);
-      closure(team, mode, context.repoKey, read);
+      closure(team, mode, context.repoKey, read, reject);
       const assertCurrent = () => {
-        if (getPlatformHomeDir() !== root || getTeamsDir() !== join(root, "teams") || getSkillsDir() !== join(root, "skills/global")) fail("drift");
-        for (const [relative, old] of observed) {
-          guardOriginalPath(root, relative);
-          const file = physical(root, relative);
-          if (fingerprint(file) !== old.fingerprint || body(readReviewEvidenceFile(file, MAX_FILE, "rogue-one capture recheck")) !== old.content) fail("drift");
-        }
+        if (getPlatformHomeDir() !== root || getTeamsDir() !== join(root, "teams") || getSkillsDir() !== join(root, "skills/global")) reject("drift");
+        for (const relative of observed.keys()) read(relative, false, true);
         for (const relative of absent) {
-          guardOriginalPath(root, relative);
-          try { lstatSync(physical(root, relative)); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
-          fail("drift");
+          guardOriginalPath(root, relative, unsafe);
+          try { lstatSync(physical(root, relative, unsafe)); }
+          catch (error) {
+            if (error instanceof RogueOneConfigError) throw error;
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            reject("unreadable", relative);
+          }
+          reject("drift", relative);
         }
       };
       const overrides: Snapshot["request"] = {};
@@ -266,9 +342,12 @@ export class RogueOneConfig {
       const snapshot: Snapshot = { schemaVersion: VERSION, ...context, ticket: context.ticket ?? null, configRoot: root, mode: mode.id, request: overrides, runtimeConfig,
         files: [...observed].sort(([a], [b]) => a.localeCompare(b)).map(([path, value]) => ({ path, content: value.content, sha256: hash(Buffer.from(value.content)) })), absent: [...absent].sort() };
       assertCurrent(); const raw = Buffer.from(JSON.stringify(snapshot));
-      if (raw.byteLength > MAX_ARCHIVE) fail("resource");
+      if (raw.byteLength > MAX_ARCHIVE) reject("budget");
       return new RogueOneConfig(snapshot, raw, assertCurrent);
-    } catch (error) { return propagate(error, "resource"); }
+    } catch (error) {
+      if (error instanceof RogueOneConfigError || error instanceof SecurityPolicyError) return propagate(error, "resource");
+      throw new RogueOneConfigError("resource", undefined, { issue: "unknown" });
+    }
   }
   /** Native immutable start anchors the bytes. A disk manifest/hash alone does
    * not establish native origin. Never accept a caller-supplied digest/note. */

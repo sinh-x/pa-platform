@@ -376,6 +376,43 @@ test("ticket selection authenticates only existing status and returns immutable 
   }
 });
 
+test("PAP-364 PPA ticket-worktree launch reports one config diagnostic on stderr and never starts Pi", async () => {
+  const fixture = selectionFixture();
+  const saved = { PA_PLATFORM_HOME: process.env.PA_PLATFORM_HOME, PA_PLATFORM_SKILLS: process.env.PA_PLATFORM_SKILLS, NO_COLOR: process.env.NO_COLOR };
+  try {
+    Object.assign(process.env, { PA_PLATFORM_HOME: fixture.root, PA_PLATFORM_SKILLS: join(fixture.root, "skills/global"), NO_COLOR: "1" });
+    mkdirSync(join(fixture.root, "docs"));
+    writeFileSync(join(fixture.root, "docs/guide.md"), "[Required](child.md)");
+    writeFileSync(join(fixture.root, "teams/rogue-one.yaml"), "name: rogue-one\nobjective: Fixture\nagents: []\nglobal_docs: [docs/guide.md]\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    label: Direct\n    mode_type: interactive\n    provider: openai\n    model: openai/gpt-6.2-sol\n");
+    const before = fixture.snapshot();
+    const args = ["deploy", "rogue-one", "--repo", "registered", "--ticket", "PAP-1", "--ticket-worktree"];
+    const hooks = createPiHooks(fixture.adapter, fixture.dependencies);
+    const stdout: string[] = [], stderr: string[] = [];
+    const io = { stdout: (text: string) => stdout.push(text), stderr: (text: string) => stderr.push(text) };
+    assert.equal(await runCoreCommand(args, { binaryName: "ppa", hooks, io }), 1);
+    assert.deepEqual(stdout, []);
+    assert.equal(stderr.length, 1);
+    const [diagnostic] = stderr;
+    assert.match(diagnostic!, /^Deployment not started:/);
+    assert.match(diagnostic!, /required configuration file is missing\. Configuration file: docs\/child\.md\./);
+    assert.doesNotMatch(diagnostic!, /\x1b|argument parsing|selection admission stopped/);
+    assert.ok(diagnostic!.length <= 2000 && !diagnostic!.includes(fixture.root));
+    for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(diagnostic!.split(label).length - 1, 1);
+    assert.deepEqual(fixture.counts(), { preflights: 0, spawns: 0 });
+    fixture.assertNeutral();
+    assert.deepEqual(fixture.snapshot(), before);
+
+    // The boundary may also receive an owning diagnostic via a thrown failure.
+    stderr.length = 0;
+    assert.equal(await runCoreCommand(args, { binaryName: "ppa", hooks: { ...hooks, deploy() { throw new Error(diagnostic); } }, io }), 1);
+    assert.deepEqual(stderr, [diagnostic]);
+    assert.deepEqual(stdout, []);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    fixture.dispose();
+  }
+});
+
 test("ticket selection rejects missing, duplicate, planned, legacy, malformed and wrong-repository links before preflight", async () => {
   const fixture = selectionFixture();
   try {
