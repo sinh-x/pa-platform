@@ -150,7 +150,7 @@ test("real native document publication and its own queue intent remain distinct 
   assert.equal(new TicketStore().get(id)!.status, "pending-implementation");
   assert.notEqual((await generic("Settled native queue is not a blanket stage fence")).isError, true);
 }));
-test("PAP-345 native comment forms ignore live/unproven custody, not authentication or status guards", async () => fixture(async (_root, repo, config) => {
+test("PAP-345 native comment forms stay independent; status ignores only terminal peers with no recorded PID", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 210, "coordinator", "coordinate", false), tool = createPaTicketTool(), store = new TicketStore();
   const invoke = (input: Record<string, unknown>) => tool.execute("comment-custody", input, undefined, undefined, f.context);
   const created = await invoke({ action: "create", project: "selected", requestId: "comment-custody", fields: { title: "Live-owned comment target" } });
@@ -158,8 +158,9 @@ test("PAP-345 native comment forms ignore live/unproven custody, not authenticat
   const other = "d-345001";
   emitStartedEvent({ deploymentId: other, team: "builder", mode: "implement", ticketId: id, runtime: "pi" });
   emitPidEvent({ deploymentId: other, team: "builder", pid: process.pid });
-  for (const state of ["running", "partial"] as const) {
-    if (state === "partial") getDb().prepare("UPDATE deployments SET status=?, pid=NULL WHERE deployment_id=?").run(state, other);
+  for (const state of ["running", "terminal-with-pid", "terminal-no-pid"] as const) {
+    if (state === "terminal-with-pid") getDb().prepare("UPDATE deployments SET status='partial' WHERE deployment_id=?").run(other);
+    if (state === "terminal-no-pid") getDb().prepare("UPDATE deployments SET pid=NULL WHERE deployment_id=?").run(other);
     for (const legacy of [false, true]) {
       const before = store.get(id)!, audit = store.readAudit(), custody = queryDeploymentStatus(other);
       const reply = await invoke({ action: "comment", id, ...(legacy ? { author: "coordinator/native-agent" } : { project: "selected" }), content: "Coordination only" });
@@ -170,8 +171,16 @@ test("PAP-345 native comment forms ignore live/unproven custody, not authenticat
       assert.equal(after.comments.at(-1)!.author, "coordinator/coordinate");
       assert.equal(store.readAudit().length, audit.length + 1);
       assert.deepEqual(queryDeploymentStatus(other), custody);
-      const denied = await invoke({ action: "set-status", project: "selected", id, requestId: `guard-${state}-${legacy}`, expectedVersion: JSON.parse(reply.content[0]!.text).version, status: "implementing" });
-      assert.equal(denied.details.code, "TICKET_STATUS_OWNER");
+      const status = legacy ? "implementing" : "requirement-review";
+      const changed = await invoke({ action: "set-status", project: "selected", id, requestId: `guard-${state}-${legacy}`, expectedVersion: JSON.parse(reply.content[0]!.text).version, status });
+      if (state === "terminal-no-pid") {
+        assert.notEqual(changed.isError, true, changed.content[0]!.text);
+        assert.equal(store.get(id)!.status, status);
+        assert.deepEqual(queryDeploymentStatus(other), custody);
+      } else {
+        assert.equal(changed.details.code, "TICKET_STATUS_OWNER");
+        assert.deepEqual(store.get(id), after);
+      }
     }
   }
   const before = store.get(id), audit = store.readAudit();
