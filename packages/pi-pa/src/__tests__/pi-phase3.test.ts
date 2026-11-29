@@ -87,7 +87,7 @@ test("trusted entrypoint registers only selected editors while preserving attrib
     "examples/extensions/status-line.ts",
     "examples/extensions/overlay-qa-tests.ts",
   ]);
-  assert.equal(PI_PA_MODULES.length, 13);
+  assert.equal(PI_PA_MODULES.length, 14);
   assert.ok(PI_PA_MODULES.includes(registerHerdrLifecycleModule), "default-off lifecycle is composed without adding a peer tool");
   assert.ok(PI_PA_MODULES.includes(registerLocalSourceToolsModule), "secured built-in overrides retain shared admission");
   assert.ok(PI_PA_MODULES.includes(registerLocalContentResultModule), "local result protection is a separate module, not a role grant");

@@ -9,6 +9,7 @@ List local PPA/Pi processes and HerdR reports labelled ppa-pi, sorted by project
 HerdR activity and focus are reports, not proof of deployment identity or task progress.
 Open means the process was alive. Registry status is a separate recorded fact.
 Each call reads fresh evidence. Locations describe an observation window, not a lock.
+In managed foreground Pi, press Alt+A or run /pa-agent-context for the same read-only view.
 For the separate local web dashboard: ppa sessions dashboard --help (explicit listener).
 
 Options:
