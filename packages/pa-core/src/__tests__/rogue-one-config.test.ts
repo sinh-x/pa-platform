@@ -92,6 +92,28 @@ test("P1 unanchored and legacy sessions are not upgraded using current PAPC", ()
   rejected(() => RogueOneConfig.resume("d-349ccc", { team: "rogue-one" }, f.context));
 }));
 
+test("PAP-364 no-spawn reproduction: a bare team-prose locator can activate a broken transitive link", () => fixture(f => {
+  const guide = "docs/workflow/html-reporting.md";
+  const selected = (objective: string) => yaml.replace("    objective: docs/objective.md", `    objective: ${objective}`);
+  f.file("teams/rogue-one.yaml", selected(`Follow ${guide} only when expressly requested.`));
+  // The bare locator alone is optional when absent. A present guide activates its links.
+  rejected(() => f.capture().read(guide));
+  f.file(guide, "See [template](templates/outcome-report.html).");
+  rejected(f.capture, "resource");
+  const template = "docs/workflow/templates/outcome-report.html";
+  f.file(template, "<p>Original report template</p>");
+  assert.equal(f.capture().read(template), "<p>Original report template</p>");
+  rmSync(join(f.config, template));
+  // Reference by title is not a path selection and does not open the guide.
+  f.file("teams/rogue-one.yaml", selected("Follow the HTML Outcome Reporting guide only when expressly requested."));
+  const referenceOnly = f.capture();
+  assert.equal(referenceOnly.read("docs/deep.md"), "Original deep dependency");
+  assert.ok(!referenceOnly.resources.some(resource => resource.path === guide));
+  // An explicit guide at the same path is still an instruction root.
+  f.file("teams/rogue-one.yaml", selected("Follow the selected guides.").replace("global_docs: [docs/global.md]", `global_docs: [docs/global.md, ${guide}]`));
+  rejected(f.capture, "resource");
+}));
+
 test("P1 missing, unresolved, aliased and oversized dependencies fail closed", () => fixture(f => {
   const deep = join(f.config, "docs/deep.md"); rmSync(deep); rejected(f.capture);
   f.file("docs/deep.md", "[Script](../scripts/run.js)"); f.file("scripts/run.js", "import './dynamic.js'"); rejected(f.capture, "resource");
