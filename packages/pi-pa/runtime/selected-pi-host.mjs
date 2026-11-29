@@ -87,6 +87,14 @@ async function run() {
     const args = process.argv.slice(2);
     process.env.AI_AGENT = "pi"; process.env.PI_CODING_AGENT = "true";
     if (selection.piToolsPath) process.env.PATH = `${selection.piToolsPath}${process.env.PATH ? `:${process.env.PATH}` : ""}`;
+    const toolLess = ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files",
+      "--no-approve", "--no-prompt-templates", "--no-session", "--no-themes", "--offline"];
+    if (args.length === 1 && args[0] === "--help") {
+      // Upstream help can discover and execute extensions before printing.
+      // Probe the same isolated argument envelope used by the producer.
+      await host.main([...toolLess, "--help"]);
+      return;
+    }
     if (args[0] === "--pa-tool-less") {
       // Only a pair and inert system instructions cross this private route.
       // It never loads the PA factory, source/publication owners or prompt
@@ -96,12 +104,11 @@ async function run() {
         && /^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,255}$/.test(model)
         && instructions.length > 0 && instructions.length <= 4096 && !instructions.startsWith("-"), "TOOL_LESS_ARGUMENTS");
       assertStable();
-      await host.main(["--print", "--mode", "text", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
-        "--no-context-files", "--no-approve", "--no-prompt-templates", "--no-session", "--no-themes", "--offline",
+      await host.main(["--print", "--mode", "text", ...toolLess,
         "--provider", provider, "--model", model, "--system-prompt", instructions, "--"]);
       return;
     }
-    const probe = args.length === 1 && ["--version", "--help"].includes(args[0]);
+    const probe = args.length === 1 && args[0] === "--version";
     const launchArgs = [];
     let extensionCount = 0;
     for (let index = 0; index < args.length; index++) {

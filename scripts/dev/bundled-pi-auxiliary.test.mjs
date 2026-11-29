@@ -58,6 +58,9 @@ test("the bundled tool-less producer binds the actual child before stdin and run
     process.env = { HOME: dir, PATH: bin, TMPDIR: dir, NO_COLOR: "1", PI_OFFLINE: "1", OPENAI_API_KEY: fixtureAuth,
       PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: sessions };
     const producer = nativeAutoProducerProcess();
+    assert.ok(!existsSync(resourceMarker), "the capability help probe must not execute user extensions");
+    assert.ok(!existsSync(pathMarker), "the capability probe must not execute PATH Pi");
+    assert.deepEqual(requests, [], "the capability probe must not call the provider");
     const request = { prompt: "INERT_PROMPT_VIA_STDIN", cwd: repo, provider: "openai", model: "bundled-fixture",
       deadlineAt: new Date(Date.now() + 12_000).toISOString(), onStarted(pid, proof) {
         assert.deepEqual(requests, [], "provider must not start before native custody is recorded");
@@ -77,7 +80,8 @@ test("the bundled tool-less producer binds the actual child before stdin and run
     assert.doesNotMatch(payload, /INERT_PROJECT_CONTEXT_CANARY|INERT_SKILL_CANARY|INERT_TEMPLATE_CANARY|pa_ticket/);
     assert.ok(!requests[0].tools?.length, "provider has no tool definitions");
     assert.deepEqual(readdirSync(sessions, { recursive: true }), []);
-    assert.ok(!existsSync(resourceMarker) && !existsSync(pathMarker));
+    assert.ok(!existsSync(resourceMarker), "the producer turn must not execute user/project extensions");
+    assert.ok(!existsSync(pathMarker), "the producer turn must not execute PATH Pi");
 
     const denied = await producer.invoke({ ...request, onStarted() { throw new Error("inert persistence denial"); } });
     assert.equal(denied.state, "unknown", "failed anchoring is not a known settlement");
