@@ -88,7 +88,7 @@ if (process.argv[2] === "sessions") {
       : action === "preflight"
         ? new PiAdapter().preflight().then(() => { process.stdout.write(`${JSON.stringify(probePiNativeRegistryAddon())}\n`); })
         : action === "smoke-tools"
-          ? Promise.resolve(runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
+          ? Promise.resolve().then(() => runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
           : action === "teardown-smoke"
             ? new PiAdapter().preflight().then(() => { runTeardownSmoke(process.argv.slice(4)); })
             : removePi({ local }).then((result) => { process.stdout.write(`${result.changed ? "Removed" : "Nothing removed"}: ${result.settingsPath}\n`); })

@@ -3,7 +3,7 @@ import { delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { auditPiValueFromEnvironment } from "./diagnostics.js";
-import { resolveSelectedPiLaunch, selectedPiEnvironment } from "./selected-pi-launch.js";
+import { resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, type SelectedPiLaunch } from "./selected-pi-launch.js";
 
 export const PI_REGISTRY_ADDON_ENV = "PA_PI_SQLITE_NATIVE_BINDING";
 export const REGISTRY_NATIVE_BINDING_ENV = "PA_SQLITE_NATIVE_BINDING";
@@ -52,31 +52,39 @@ export function probePiNativeRegistryAddon(
   env: NodeJS.ProcessEnv = process.env,
   secretValues: string[] = [],
 ): PiNativeHostEvidence | undefined {
-  const addonPath = env[PI_REGISTRY_ADDON_ENV]?.trim();
-  const required = env[REQUIRE_PI_REGISTRY_ADDON_ENV] === "1";
+  const selected = resolveSelectedPiLaunch();
+  const addonPath = selected?.addonFile ?? env[PI_REGISTRY_ADDON_ENV]?.trim();
+  const required = selected !== undefined || env[REQUIRE_PI_REGISTRY_ADDON_ENV] === "1";
   if (!addonPath) {
     if (!required) return undefined;
     throw nativeLoadError("Pi registry addon path is not configured", env, secretValues);
   }
   if (!existsSync(addonPath)) throw nativeLoadError(`Pi registry addon is missing: ${addonPath}`, env, secretValues);
 
-  const nodePath = resolveHostOrThrow(env, secretValues);
-  const result = runPiHost(nodePath, ["native", addonPath], env);
+  const nodePath = selected?.nodeFile ?? resolveHostOrThrow(env, secretValues);
+  const result = runPiHost(nodePath, ["native", addonPath], env, selected);
   if (result.status !== 0) {
-    throw nativeLoadError(result.stderr || result.error?.message || result.stdout || "Pi host rejected the registry addon", env, secretValues);
+    const failure = nativeLoadError(result.stderr || result.error?.message || result.stdout || "Pi host rejected the registry addon", env, secretValues);
+    throw selected ? selectedPiLaunchError("incompatible") : failure;
   }
   const evidence = parseJsonLine<Omit<PiNativeHostEvidence, "nodePath">>(result.stdout, "native-load: Pi host returned malformed addon evidence");
+  if (selected && (evidence.node !== `v${selected.nodeVersion}` || evidence.addonPath !== selected.addonFile)) throw selectedPiLaunchError("incompatible");
   return { nodePath, ...evidence };
 }
 
 export function runPiManagedToolSmoke(env: NodeJS.ProcessEnv = process.env): PiManagedToolSmokeEvidence {
-  const addonPath = env[PI_REGISTRY_ADDON_ENV]?.trim();
+  const selected = resolveSelectedPiLaunch();
+  const addonPath = selected?.addonFile ?? env[PI_REGISTRY_ADDON_ENV]?.trim();
   if (!addonPath) throw nativeLoadError("Pi registry addon path is not configured", env, []);
   if (!existsSync(addonPath)) throw nativeLoadError(`Pi registry addon is missing: ${addonPath}`, env, []);
-  const nodePath = resolveHostOrThrow(env, []);
-  const result = runPiHost(nodePath, ["tools", addonPath], env);
-  if (result.status !== 0) throw nativeLoadError(result.stderr || result.error?.message || result.stdout || "managed tool smoke failed", env, []);
+  const nodePath = selected?.nodeFile ?? resolveHostOrThrow(env, []);
+  const result = runPiHost(nodePath, ["tools", addonPath], env, selected);
+  if (result.status !== 0) {
+    const failure = nativeLoadError(result.stderr || result.error?.message || result.stdout || "managed tool smoke failed", env, []);
+    throw selected ? selectedPiLaunchError("incompatible") : failure;
+  }
   const evidence = parseJsonLine<Omit<PiManagedToolSmokeEvidence, "nodePath">>(result.stdout, "native-load: Pi host returned malformed tool smoke evidence");
+  if (selected && evidence.node !== `v${selected.nodeVersion}`) throw selectedPiLaunchError("incompatible");
   return { nodePath, ...evidence };
 }
 
@@ -108,14 +116,16 @@ function resolveHostOrThrow(env: NodeJS.ProcessEnv, secretValues: string[]): str
   }
 }
 
-function runPiHost(nodePath: string, args: string[], env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
+function runPiHost(nodePath: string, args: string[], env: NodeJS.ProcessEnv, selected?: SelectedPiLaunch): SpawnSyncReturns<string> {
   const scriptPath = fileURLToPath(new URL("pi-host-smoke.js", import.meta.url));
+  // These are dedicated Node/ABI probes, not a Pi launch or a reader grant.
+  // The coordinator has its own Node 22 registry binding; use the Pi addon in this child.
+  const environment = selected
+    ? selectedPiEnvironment(selected, { ...env, [REGISTRY_NATIVE_BINDING_ENV]: env[PI_REGISTRY_ADDON_ENV] })
+    : piRegistryEnvironment(env);
   return spawnSync(nodePath, [scriptPath, ...args], {
     encoding: "utf8",
-    env: (() => {
-      const selected = resolveSelectedPiLaunch(), environment = piRegistryEnvironment(env);
-      return selected ? selectedPiEnvironment(selected, environment) : environment;
-    })(),
+    env: environment,
     timeout: HOST_PROBE_TIMEOUT_MS,
     maxBuffer: 64 * 1024,
   });

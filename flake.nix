@@ -3,9 +3,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # PAP-298: separate, explicit host qualification pin; does not select PPA's
-    # runtime or change the main tooling/addon package set.
-    piHostNixpkgs.url = "github:NixOS/nixpkgs/0bb2eedc20e4739f29e8045034f2828ad7054f8f";
+    # PAP-356 host tuple, shared by the bundled runtime and its qualification.
+    # This does not select the coordinator's Node 22 package set.
+    piHostNixpkgs.url = "github:NixOS/nixpkgs/2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
     properPiExtensions = {
       url = "github:sharaf-nassar/proper-pi-extensions/859feb321ec81d773beea379d28e21d0b7d0c8c0";
       flake = false;
@@ -39,24 +39,24 @@
         if builtins.isBool value then value
         else throw "lib.mkPaPlatform: option `${name}` must be a boolean, received ${builtins.typeOf value}.";
 
-      paPlatformFor = system: paPlatformForPayload system (selectedPiProductionPayloadFor system);
-      # Private build-time composition, not another public runtime selector. The
-      # inert qualification uses the exact production packager with its own Pi.
-      paPlatformForPayload = system: selectedPiPayload: {
+      paPlatformFor = system: options@{ enableSelectedPiHost ? true, ... }:
+        assert requireBooleanOption "enableSelectedPiHost" enableSelectedPiHost;
+        paPlatformForPayload system (selectedPiProductionPayloadFor system) (removeAttrs options [ "enableSelectedPiHost" ]);
+      # Null is private to the external test comparator. Neither config, public
+      # package aliases, nor the public constructor can choose that route.
+      paPlatformForPayload = system: selectedPi: {
         enablePiVimMode ? false,
         enableProperBase ? false,
         enableGhAxi ? false,
         enableChromeDevtoolsAxi ? false,
         enableQuotaAxi ? false,
         enableLavishAxi ? false,
-        enableSelectedPiHost ? false,
       }:
         let
           pkgs = pkgsFor system;
           packageJson = builtins.fromJSON (builtins.readFile ./package.json);
           treehouse = pkgs.callPackage ./nix/treehouse.nix {};
-          selectedPiEnabled = requireBooleanOption "enableSelectedPiHost" enableSelectedPiHost;
-          selectedPi = if selectedPiEnabled then selectedPiPayload else null;
+          selectedPiEnabled = selectedPi != null;
           piNode = if selectedPiEnabled then (selectedPiHostFor system).node else pkgs.nodejs_24;
           selectedPiEnvironmentNames = builtins.fromJSON (builtins.readFile ./packages/pi-pa/runtime/selected-pi-environment.json);
           reviewProvenance = pkgs.writeText "review-runtime-provenance.json" (builtins.toJSON {
@@ -315,8 +315,10 @@
             done
 
             ${pkgs.lib.optionalString selectedPiEnabled ''
-              # Explicit non-default build selection. No pi alias, environment
-              # root switch or caller-supplied record selects this producer.
+              # Declare the requirement in executable package code, independently
+              # of the launch record. A missing record cannot opt out of bundling.
+              substituteInPlace "$share/packages/pi-pa/dist/selected-pi-launch.js" \
+                --replace-fail 'const bundledPiRequired = false;' 'const bundledPiRequired = true;'
               mkdir -p "$share/selected-pi" "$TMPDIR/pa-selected-host"
               cp ${./packages/pi-pa/runtime/selected-pi-host.mjs} "$share/selected-pi/host.mjs"
               nodeExecutable="$(readlink -f ${piNode}/bin/node)"
@@ -343,6 +345,8 @@
                 schemaVersion = 1;
                 entryFile = "$out/bin/.ppa-selected-pi";
                 nodeFile = "$nodeExecutable";
+                nodeVersion = piNode.version;
+                piVersion = selectedPi.version;
                 packageRoot = "${selectedPi}/lib/node_modules/pi-monorepo";
                 addonFile = "$share/native-addons/pi-node-24/better_sqlite3.node";
                 environmentNames = selectedPiEnvironmentNames;
@@ -381,14 +385,14 @@
       nixosModules.default = self.nixosModules.pa-server;
 
       lib.mkPaPlatform = paPlatformFor;
-      # Qualification inputs only. No default wrapper/PATH/launcher selection.
+      # Expose package inputs for qualification, not as runtime selectors.
       lib.selectedPiHostFor = selectedPiHostFor;
       lib.selectedPiQualificationFor = selectedPiQualificationFor;
       lib.selectedPiProductionPayloadFor = selectedPiProductionPayloadFor;
       lib.selectedPiProductionFixtureFor = system:
         let
           fixturePi = import ./nix/selected-pi-production-fixture.nix { payload = selectedPiProductionPayloadFor system; };
-          foundation = paPlatformForPayload system fixturePi { enableSelectedPiHost = true; };
+          foundation = paPlatformForPayload system fixturePi {};
         in foundation.overrideAttrs (old: { passthru = (old.passthru or {}) // { inherit fixturePi; installed = false; }; });
       lib.selectedPiDocumentMechanicsFixtureFor = system:
         import ./packages/pa-core/src/__tests__/fixtures/immutable-document.nix { pkgs = pkgsFor system; };
@@ -409,7 +413,7 @@
         in (axiToolsFor system) // {
           pa-platform = defaultPaPlatform;
           selected-pi-production-payload = selectedPiProductionPayloadFor system;
-          ppa-selected-pi = paPlatformFor system { enableSelectedPiHost = true; };
+          ppa-selected-pi = defaultPaPlatform; # Same output as PPA, never a second selection.
           pa-core = defaultPaPlatform;
           opa = defaultPaPlatform;
           ppa = defaultPaPlatform;
@@ -420,8 +424,8 @@
         let
           pkgs = pkgsFor system;
           host = selectedPiHostFor system;
-          foundation = self.packages.${system}.ppa-selected-pi;
-          ordinary = self.packages.${system}.ppa;
+          foundation = self.packages.${system}.ppa;
+          ordinary = paPlatformForPayload system null {};
           fixture = self.lib.selectedPiProductionFixtureFor system;
           verify = pkgs.writeShellScript "verify-selected-pi-reader" ''
             set -euo pipefail
@@ -494,7 +498,7 @@
           selected-pi-reader-boundaries =
             let
               host = selectedPiHostFor system;
-              foundation = packagesForSystem.ppa-selected-pi;
+              foundation = packagesForSystem.ppa;
             in pkgs.runCommand "pa-selected-pi-reader-boundaries-check" {} ''
               export NO_COLOR=1 PI_OFFLINE=1
               export PA_TEST_SELECTED_PI=${selectedPiProductionPayloadFor system}
@@ -507,10 +511,26 @@
             '';
           selected-pi-host-pin =
             let host = selectedPiHostFor system;
-            in assert host.pi.version == "1.4.0";
-            assert host.node.version == "24.21.0";
+            in assert host.pi.version == "1.6.0";
+            assert host.node.version == "24.22.2";
             assert host.enabled == false;
             pkgs.runCommand "pa-selected-pi-host-pin" {} ''
+              touch $out
+            '';
+          bundled-pi-selection-contract =
+            let
+              expected = paPlatformFor system {};
+              ordinary = paPlatformForPayload system null {};
+              rejects = value: !(builtins.tryEval (paPlatformFor system { enableSelectedPiHost = value; }).drvPath).success;
+            in assert expected.selectedPiHostEnabled;
+            assert expected.selectedPiPayload == selectedPiProductionPayloadFor system;
+            assert !ordinary.selectedPiHostEnabled && ordinary.selectedPiPayload == null && ordinary.drvPath != expected.drvPath;
+            assert builtins.all rejects [ false "true" 1 null ];
+            assert builtins.all (name: packagesForSystem.${name}.drvPath == expected.drvPath)
+              [ "default" "pa-platform" "pa-core" "opa" "ppa" "ppa-selected-pi" ];
+            assert builtins.all (name: overlayPackages.${name}.drvPath == expected.drvPath)
+              [ "pa-platform" "pa-core" "opa" "ppa" ];
+            pkgs.runCommand "ppa-bundled-pi-selection-contract" {} ''
               touch $out
             '';
           # Phase-1 evaluation assertions, not the installed-output matrix.
