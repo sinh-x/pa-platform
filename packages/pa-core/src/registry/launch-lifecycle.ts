@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import type Database from "better-sqlite3";
 import { openDurableRegistryDatabase, openReadonlyRegistryDatabase } from "./db.js";
 import { readProcessFingerprint, type ProcessFingerprint } from "../deploy/repository-admission.js";
@@ -9,7 +10,35 @@ const digest = (value: unknown): string => createHash("sha256").update(JSON.stri
 type Row = Record<string, unknown>;
 export interface TerminalDeploymentScope { deploymentId: string; ticket: string; repoRoot: string }
 interface LaunchFact { version: 1; start: string; launcher: ProcessFingerprint; state: "prepared" | "attempting" | "no-start" }
+interface SelectedGateFact {
+  version: 2;
+  route: "selected-pre-dispatch/v1";
+  state: "bound";
+  attempt: string;
+  supervisor: ProcessFingerprint;
+  child: ProcessFingerprint;
+}
+interface SelectedGateClosure { version: 2; state: "settled"; binding: string }
+export interface PiLaunchLifecycle {
+  attempting(): void;
+  noStart(): void;
+  /** Native selected-host adapter only, after authenticating the stopped pair. */
+  bindSelectedGate(supervisor: ProcessFingerprint, child: ProcessFingerprint): { settled(): void };
+}
 function fail(): never { throw new Error("DEPLOYMENT_RELEASE_UNPROVEN"); }
+const hexDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function fingerprint(value: unknown): value is ProcessFingerprint {
+  if (!value || typeof value !== "object" || Object.keys(value).sort().join() !== "bootId,pid,startTimeTicks") return false;
+  const f = value as ProcessFingerprint;
+  return Number.isSafeInteger(f.pid) && f.pid > 0 && typeof f.startTimeTicks === "string" && /^[0-9]{1,30}$/.test(f.startTimeTicks)
+    && typeof f.bootId === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(f.bootId);
+}
+function canonicalFact(body: string): Record<string, unknown> {
+  if (body.length > 4096) fail();
+  const f = JSON.parse(body) as Record<string, unknown>;
+  if (!f || typeof f !== "object" || Array.isArray(f) || JSON.stringify(f) !== body) fail();
+  return f;
+}
 function validScope(s: TerminalDeploymentScope): void {
   if (!/^d-[a-f0-9]{6}$/.test(s.deploymentId) || !/^[A-Z][A-Z0-9]*-[0-9]+$/.test(s.ticket) || !s.repoRoot.startsWith("/")) fail();
 }
@@ -34,23 +63,31 @@ function eligible(start: Row, current: Row, scope: TerminalDeploymentScope): voi
   }
   for (const key of ["repo", "worktree_root", "ticket_worktree_selection"]) if (start[key] !== current[key]) fail();
 }
-function facts(db: Database.Database, id: string): LaunchFact[] {
-  const entries = db.prepare("SELECT sequence, body FROM deployment_launch_lifecycle WHERE deployment_id = ? ORDER BY sequence LIMIT 4").all(id) as { sequence: number; body: string }[];
-  if (!entries.length || entries.length > 2) fail();
-  const result = entries.map((e, i) => {
-    if (e.sequence !== i || e.body.length > 4096) fail();
-    const f = JSON.parse(e.body) as LaunchFact;
-    if (!f || JSON.stringify(f) !== e.body || Object.keys(f).sort().join() !== "launcher,start,state,version" || f.version !== 1 || !/^[a-f0-9]{64}$/.test(f.start)
-      || !f.launcher || Object.keys(f.launcher).sort().join() !== "bootId,pid,startTimeTicks"
-      || !Number.isSafeInteger(f.launcher.pid) || f.launcher.pid <= 0 || !/^[0-9]{1,30}$/.test(f.launcher.startTimeTicks)
-      || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(f.launcher.bootId)) fail();
-    return f;
-  });
-  if (result[0]!.state !== "prepared" || (result[1] && (!["attempting", "no-start"].includes(result[1].state)
-    || result[1].start !== result[0]!.start || digest(result[1].launcher) !== digest(result[0]!.launcher)))) fail();
-  return result;
+function facts(db: Database.Database, id: string): [LaunchFact, LaunchFact?, SelectedGateFact?, SelectedGateClosure?] {
+  const entries = db.prepare("SELECT sequence, body FROM deployment_launch_lifecycle WHERE deployment_id = ? ORDER BY sequence LIMIT 5").all(id) as { sequence: number; body: string }[];
+  if (!entries.length || entries.length > 4) fail();
+  const parsed = entries.map((e, i) => { if (e.sequence !== i) fail(); return canonicalFact(e.body); });
+  const launch = (f: Row, states: LaunchFact["state"][]): LaunchFact => {
+    if (Object.keys(f).sort().join() !== "launcher,start,state,version" || f.version !== 1 || !hexDigest(f.start)
+      || !fingerprint(f.launcher) || !states.includes(f.state as LaunchFact["state"])) fail();
+    return f as unknown as LaunchFact;
+  };
+  const initial = launch(parsed[0]!, ["prepared"]);
+  const attempt = parsed[1] && launch(parsed[1], ["attempting", "no-start"]);
+  if (attempt && (attempt.start !== initial.start || digest(attempt.launcher) !== digest(initial.launcher))) fail();
+  if (parsed.length < 3) return attempt ? [initial, attempt] : [initial];
+
+  const bound = parsed[2]!;
+  if (attempt?.state !== "attempting" || Object.keys(bound).sort().join() !== "attempt,child,route,state,supervisor,version"
+    || bound.version !== 2 || bound.route !== "selected-pre-dispatch/v1" || bound.state !== "bound" || bound.attempt !== digest(attempt)
+    || !fingerprint(bound.supervisor) || !fingerprint(bound.child) || bound.supervisor.bootId !== initial.launcher.bootId
+    || bound.child.bootId !== initial.launcher.bootId || new Set([initial.launcher.pid, bound.supervisor.pid, bound.child.pid]).size !== 3) fail();
+  const binding = bound as unknown as SelectedGateFact, closed = parsed[3];
+  if (!closed) return [initial, attempt, binding];
+  if (Object.keys(closed).sort().join() !== "binding,state,version" || closed.version !== 2 || closed.state !== "settled" || closed.binding !== digest(binding)) fail();
+  return [initial, attempt, binding, closed as unknown as SelectedGateClosure];
 }
-function insert(db: Database.Database, id: string, sequence: number, fact: LaunchFact): void {
+function insert(db: Database.Database, id: string, sequence: number, fact: LaunchFact | SelectedGateFact | SelectedGateClosure): void {
   db.prepare("INSERT INTO deployment_launch_lifecycle (deployment_id, sequence, body) VALUES (?, ?, ?)").run(id, sequence, JSON.stringify(fact));
 }
 /** Called by the original launcher after its immutable start. No constructor for
@@ -58,7 +95,8 @@ function insert(db: Database.Database, id: string, sequence: number, fact: Launc
  * The closure seals before handing control to any runtime adapter, even if it
  * throws before publishing its PID. Crash/response loss leaves unknown, not death.
  */
-export function beginPiLaunchLifecycle(scope: TerminalDeploymentScope): { attempting(): void; noStart(): void } {
+export function beginPiLaunchLifecycle(input: TerminalDeploymentScope): PiLaunchLifecycle {
+  const scope = { deploymentId: input.deploymentId, ticket: input.ticket, repoRoot: input.repoRoot };
   const launcher = readProcessFingerprint(process.pid); if (!launcher) fail();
   const db = openDurableRegistryDatabase();
   let original!: LaunchFact;
@@ -81,7 +119,38 @@ export function beginPiLaunchLifecycle(scope: TerminalDeploymentScope): { attemp
       insert(connection, scope.deploymentId, 1, { ...original, state });
     }).immediate(); sealed = true; } finally { connection.close(); }
   };
-  return Object.freeze({ attempting: () => seal("attempting"), noStart: () => seal("no-start") });
+  const updateAttempt = (update: (connection: Database.Database, history: ReturnType<typeof facts>) => void): void => {
+    if (!sealed || digest(readProcessFingerprint(process.pid)) !== digest(launcher)) fail();
+    const connection = openDurableRegistryDatabase();
+    try { connection.transaction(() => {
+      const { start, current, events } = rows(connection, scope.deploymentId); eligible(start, current, scope);
+      const history = facts(connection, scope.deploymentId);
+      if (digest(history[0]) !== digest(original) || digest(start) !== original.start || history[1]?.state !== "attempting"
+        || current.status !== "running" || current.pid != null || events.some(e => e.pid != null || e.event === "completed" || e.event === "crashed")) fail();
+      update(connection, history);
+      facts(connection, scope.deploymentId); // Replay the newly persisted fact before commit.
+    }).immediate(); } finally { connection.close(); }
+  };
+  const bindSelectedGate: PiLaunchLifecycle["bindSelectedGate"] = (supervisor, child) => {
+    let binding!: SelectedGateFact;
+    updateAttempt((connection, history) => {
+      if (history.length !== 2 || !fingerprint(supervisor) || !fingerprint(child)
+        || digest(readProcessFingerprint(supervisor.pid)) !== digest(supervisor) || digest(readProcessFingerprint(child.pid)) !== digest(child)) fail();
+      binding = { version: 2, route: "selected-pre-dispatch/v1", state: "bound", attempt: digest(history[1]), supervisor: { ...supervisor }, child: { ...child } };
+      insert(connection, scope.deploymentId, 2, binding);
+    });
+    return Object.freeze({ settled: () => updateAttempt((connection, history) => {
+      if (history.length !== 3 || digest(history[2]) !== digest(binding)) fail();
+      // This is a conflict check, never a proof producer. The trusted adapter
+      // calls only on the original native receipt + PTY wait, before dispatch.
+      for (const pid of [binding.child.pid, binding.supervisor.pid]) {
+        try { lstatSync(`/proc/${pid}`); fail(); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail(); }
+      }
+      insert(connection, scope.deploymentId, 3, { version: 2, state: "settled", binding: digest(binding) });
+    }) });
+  };
+  return Object.freeze({ attempting: () => seal("attempting"), noStart: () => seal("no-start"), bindSelectedGate });
 }
 const terminal = (status: unknown): boolean => ["success", "partial", "failed", "crashed", "dead"].includes(String(status));
 export interface TerminalDeploymentInspection {

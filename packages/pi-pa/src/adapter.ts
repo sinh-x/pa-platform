@@ -19,7 +19,8 @@ import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { createHerdrExitCleanup, herdrExitCleanupMessage, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
-import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment } from "./selected-pi-launch.js";
+import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
+import type { PiLaunchLifecycle } from "@pa-platform/pa-core";
 import { assertSelectedPiResumeHost, recordSelectedPiLaunch, selectedPiResumeDiagnostic } from "./selected-pi-resume.js";
 import { PI_REGISTRY_ADDON_ENV, piRegistryEnvironment, probePiNativeRegistryAddon, type PiNativeHostEvidence } from "./native-host.js";
 import {
@@ -194,12 +195,12 @@ export class PiAdapter implements RuntimeAdapter {
   private readonly secretValues: string[];
   private readonly supervision: PiSupervisionOptions;
   private readonly protectedValidationLaunches = new Map<string, PiProtectedValidationLaunch>();
-  private readonly launchBoundaries = new Map<string, () => void>();
+  private readonly launchBoundaries = new Map<string, Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>>();
 
   /** Native launcher closure only, never an environment or model parameter. */
-  registerLaunchBoundary(deploymentId: string, boundary: () => void): void {
+  registerLaunchBoundary(deploymentId: string, owner: PiLaunchLifecycle | (() => void)): void {
     if (this.launchBoundaries.has(deploymentId)) throw new Error("duplicate native launch boundary");
-    this.launchBoundaries.set(deploymentId, boundary);
+    this.launchBoundaries.set(deploymentId, typeof owner === "function" ? { attempting: owner } : owner);
   }
 
   constructor(options: PiAdapterOptions = {}) {
@@ -263,7 +264,7 @@ export class PiAdapter implements RuntimeAdapter {
     return id;
   }
   private async run(opts: SpawnOpts, resumeId?: string, resumedFromDeploymentId?: string): Promise<SpawnResult> {
-    const beforeProcessSpawn = this.launchBoundaries.get(opts.deployId);
+    const launchBoundary = this.launchBoundaries.get(opts.deployId);
     this.launchBoundaries.delete(opts.deployId);
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
@@ -371,9 +372,9 @@ export class PiAdapter implements RuntimeAdapter {
         : failure(piPromptDiagnostic()); }
     }
     const result = this.runCommand
-      ? await finishPiPromptLifecycle(Promise.resolve().then(() => { beforeProcessSpawn?.(); return this.runCommand!(args, { cwd, env: piEnv }); }), args, dirname(opts.primerPath))
+      ? await finishPiPromptLifecycle(Promise.resolve().then(() => { launchBoundary?.attempting(); return this.runCommand!(args, { cwd, env: piEnv }); }), args, dirname(opts.primerPath))
       : interactive
-        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, beforeProcessSpawn)
+        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, launchBoundary)
         : opts.mode === "background"
           ? await launchPiBackgroundRunner({ cwd, env, opts, id, model: normalized.model, provider: normalized.provider, secrets, supervision: this.supervision, protectedValidationLaunch, startup })
           : await runPiManagedProcess(args, cwd, piEnv, opts, id, secrets, this.supervision, startup);
@@ -1253,7 +1254,7 @@ function boundedRunnerDiagnostic(error: unknown, _secrets: string[]): string { r
 
 function readableIsFlowing(input: NodeJS.ReadStream): boolean { return input.readableFlowing === true; }
 
-async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, beforeProcessSpawn?: () => void): Promise<PiCommandResult> {
+async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, launchBoundary?: Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>): Promise<PiCommandResult> {
   const deployDir = dirname(opts.primerPath);
   let terminalAtLaunch: ReturnType<typeof readPiTerminalStatus>;
   let selected: ReturnType<typeof resolveSelectedPiLaunch>;
@@ -1262,6 +1263,9 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
   let herdrExitCleanup: Awaited<ReturnType<typeof createHerdrExitCleanup>>;
   let herdrCleanup: HerdrExitCleanupResult | undefined, herdrDeathEvidence: HerdrChildDeathEvidence | undefined;
   let spawnAttempted = false;
+  let journalGate = false;
+  let dispatchAttempted = false;
+  let gateClosure: ReturnType<PiLaunchLifecycle["bindSelectedGate"]> | undefined;
   try {
     env = browserLifecycleEnvironment({ ...env, PA_DEPLOYMENT_ID: opts.deployId, PA_DEPLOYMENT_DIR: deployDir });
     terminalAtLaunch = readPiTerminalStatus(deployDir);
@@ -1271,9 +1275,12 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     let childEnv = selected ? selectedPiEnvironment(selected, env) : gate?.env ?? env;
     herdrExitCleanup = await createHerdrExitCleanup(childEnv);
     childEnv = herdrExitCleanup?.environment ?? childEnv;
-    beforeProcessSpawn?.();
+    // Neither an injected PTY nor the fallback gate can produce selected
+    // closure. They still cross the original durable attempt fence.
+    journalGate = Boolean(selected && launchBoundary?.bindSelectedGate && !supervision.spawnPty);
+    launchBoundary?.attempting();
     spawnAttempted = true;
-    pty = (supervision.spawnPty ?? spawnPty)(selected?.entryFile ?? gate?.file ?? "pi", selected ? ["--pa-managed-child", ...args] : gate?.args ?? args,
+    pty = (supervision.spawnPty ?? spawnPty)(selected?.entryFile ?? gate?.file ?? "pi", selected ? [journalGate ? SELECTED_JOURNAL_ARGUMENT : "--pa-managed-child", ...args] : gate?.args ?? args,
       { name: "xterm-256color", cols: supervision.columns ?? process.stdout.columns ?? 80, rows: supervision.rows ?? process.stdout.rows ?? 24, cwd, env: childEnv });
   } catch {
     herdrExitCleanup?.dispose();
@@ -1508,7 +1515,14 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
       input.on("data", onInput);
       inputFlowOwned = previousFlowing !== true && readableIsFlowing(input);
       input.once("end", onInputClosed); input.once("close", onInputClosed); process.stdout.on("resize", onResize); process.on("SIGINT", onSigint); pty.onData(onData);
-      pty.onExit(({ exitCode, signal }) => finishExit(exitCode, signal));
+      pty.onExit(({ exitCode, signal }) => {
+        if (!settled && !exited && journalGate && !dispatchAttempted && !signal && exitCode === SELECTED_GATE_CLOSED) {
+          // Use only the real supervisor wait event; the proc/terminal-marker
+          // fallback below never confers proof. Recording failure stays unknown.
+          try { gateClosure?.settled(); } catch { /* No trusted settlement was recorded. */ }
+          finishExit(143); // Keep the pre-admission termination status private to this path.
+        } else finishExit(exitCode, signal);
+      });
       const admit = (pid: number): void => {
         if (settled || cleanupPending) throw new Error("Pi startup was cancelled before native child admission");
         runtimePid = pid;
@@ -1517,8 +1531,13 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
         if (opts.beforeRuntimeStart && opts.beforeRuntimeStart(pid) !== undefined) throw new Error("native runtime-start admission must be synchronous");
       };
       if (selected) {
-        void awaitSelectedPiChild(selected, pty.pid).then(nativeGate => { admit(nativeGate.pid); nativeGate.release(); })
-          .catch(error => requestCleanup(1, error instanceof Error ? error : new Error(String(error))));
+        void awaitSelectedPiChild(selected, pty.pid, journalGate).then(nativeGate => {
+          if (settled || cleanupPending || exited) return;
+          if (journalGate) gateClosure = launchBoundary!.bindSelectedGate!(nativeGate.supervisor, nativeGate.fingerprint);
+          admit(nativeGate.pid);
+          dispatchAttempted = true; // Any release ambiguity is permanently unproven.
+          nativeGate.release();
+        }).catch(error => requestCleanup(1, error instanceof Error ? error : new Error(String(error))));
       } else { admit(pty.pid); gate?.release(); }
       void monitorProcessExit();
     } catch (error) { requestCleanup(1, error instanceof Error ? error : new Error(String(error))); }

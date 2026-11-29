@@ -109,6 +109,46 @@ test("native owner termination cannot strand or execute an unreleased selected r
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("journal gate proves only reaped pre-dispatch closure on the real PTY path", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-pi-journal-gate-"));
+  const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH, PI_OFFLINE: "1", NO_COLOR: "1" });
+  const ptyModule = createRequire(pathToFileURL(join(prefix, "packages", "pi-pa", "package.json")))("node-pty");
+  try {
+    for (const scenario of ["abort", "interrupt", "dispatch"]) {
+      const pty = ptyModule.spawn(selected.entryFile, [selectedModule.SELECTED_JOURNAL_ARGUMENT, "--version"],
+        { name: "xterm-256color", cols: 80, rows: 24, cwd: directory, env });
+      let output = "", exited = false;
+      pty.onData(bytes => { output += bytes; });
+      const wait = new Promise(resolve => pty.onExit(event => { exited = true; resolve(event); }));
+      const deadline = setTimeout(() => { if (!exited) pty.kill("SIGKILL"); }, 10000);
+      try {
+        const gate = await selectedModule.awaitSelectedPiChild(selected, pty.pid, true);
+        assert.equal(gate.supervisor.pid, pty.pid);
+        assert.notEqual(gate.fingerprint.pid, pty.pid);
+        if (scenario === "dispatch") gate.release();
+        else pty.kill(scenario === "abort" ? "SIGTERM" : "SIGKILL");
+        const result = await wait;
+        if (scenario === "abort") {
+          assert.equal(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.ok(!result.signal);
+          assert.equal(output, "");
+          for (const pid of [pty.pid, gate.pid]) assert.throws(() => statSync(`/proc/${pid}`), { code: "ENOENT" });
+        } else if (scenario === "interrupt") {
+          assert.equal(result.signal, 9);
+          assert.notEqual(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.equal(output, "");
+        } else {
+          assert.equal(result.exitCode, 0, output);
+          assert.match(output, /1\.4\.0/);
+        }
+      } finally {
+        clearTimeout(deadline);
+        if (!exited) { pty.kill("SIGKILL"); await wait; }
+      }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("selected native entry rejects startup loaders, copied entry and direct Node without a read grant", { skip: !root }, async () => {
   const directory = mkdtempSync(join(tmpdir(), "selected-pi-negative-")), agent = join(directory, "agent"); mkdirSync(agent);
   const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", NO_COLOR: "1" });
