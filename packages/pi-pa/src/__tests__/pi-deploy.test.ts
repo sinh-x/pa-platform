@@ -1139,6 +1139,8 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
     assert.match(readFileSync(spawned!.primerPath, "utf8"), /ROGUE-ONE ACTIVE/);
     const primer = readFileSync(spawned!.primerPath, "utf8");
     assert.match(primer, /configured objective fixture/); assert.match(primer, /Rogue selected agent fixture/); assert.match(primer, /Rogue selected skill fixture/);
+    assert.match(primer, /## Evidence Routes\nIf a managed check or phase report is unavailable/);
+    assert.match(primer, /separate file save or product evidence producer/);
     assert.doesNotMatch(primer, /unselected role|missing-unselected/);
     assert.equal(primer.split("Rogue shared guide fixture").length - 1, 1);
     assert.equal(spawned?.env.PA_PROVIDER, "openai-codex"); assert.equal(spawned?.env.PA_MODEL, "gpt-6.2-sol");
