@@ -1189,6 +1189,16 @@ An ordinary session can load unrelated extensions that also register `question`,
 
 Alt+I and `/pa-context` remain independent from Alt+G and `/pa-git-context`: toggling or cleaning up one PA panel does not invoke or dispose the other. Ordinary PPA deployments also load user/project extensions through [normal Pi discovery](#managed-deployments); conflicting tools or shortcuts retain Pi's diagnostics. Protected reviews keep explicit-only extension loading.
 
+### Agent Context
+
+In the editor of a managed foreground `ppa deploy` terminal session, press **Alt+A** or run **`/pa-agent-context`**. Agent Context uses the same top-right layout as Git Context and requires at least **120 columns and 12 rows**. Below that size an open panel is hidden and does not capture keys; an attempt to open it suggests resizing or using [`ppa sessions`](live-session-inventory.md). Ordinary standalone Pi, background deployments and non-TUI sessions do not collect through this panel.
+
+- **Up/Down** moves through the list. **Enter** opens the selected row's details; use **Up/Down** to scroll and **Escape** to return.
+- **r** reads a fresh inventory, clears the previous rows and resets the selection. Closing the panel discards late results. Nothing polls in the background.
+- **Escape** from the list or **Alt+A** from either view closes only Agent Context, preserves the editor draft and returns focus to the previous Pi component. PA Context (Alt+I) and Git Context (Alt+G) remain separate.
+
+The list sorts the verified current Pi process first, when identified, then by project and scoped location. It spans the same reachable local HerdR sessions and verified non-HerdR processes as `ppa sessions`. A `[current Pi]` marker requires fresh process identity evidence, not a matching label, folder or focus flag. Details distinguish HerdR-reported activity/focus, verified process liveness, and recorded registry status. Enter only shows details: it never changes the focused HerdR pane, sends input, or starts or stops a session.
+
 ## Immutable Sources, Licenses, and Updates
 
 `packages/pi-pa/extension-sources.lock.json` is the canonical source record. It contains exactly two records with upstream version, repository, 40-character commit, source and entrypoint paths, source-tree SHA-256, MIT license path/digest, and bundle name:
