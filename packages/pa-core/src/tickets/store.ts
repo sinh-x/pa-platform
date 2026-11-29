@@ -3,7 +3,7 @@ import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
 import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks } from "./status-intent.js";
-import { assertTicketAdminOwner } from "./status-service.js";
+import { assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
 import { TicketPlanningIntentError, ticketPlanningVersion, validatePlanningPatch, validPlanningDigest, assertPlanningScope, planningKey, readPlanningIntent, planningIntents, publishPlanningIntent, planningAudit, planningAuditComplete, type TicketPlanningPatch, type TicketPlanningHooks } from "./planning-intent.js";
 import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
@@ -642,18 +642,19 @@ export class TicketStore {
     if (Object.prototype.hasOwnProperty.call(input, "linkedBranches")) {
       throw new Error("Direct linkedBranches replacement is not allowed. Correction: use add_linked_branch so repository and Git evidence are authenticated.");
     }
-    return this.withTransaction(() => {
-      const check = () => {
-        assertCurrent?.();
-        assertLifecycleOwnership(input.status, context);
-        const principal = trustedMutationPrincipals.get(context);
-        if (input.status !== undefined && principal) {
-          const ticket = this.get(id);
-          if (!ticket) throw new Error(`Ticket not found: ${id}`);
-          assertTicketAdminOwner(this, ticket.id, { deploymentId: principal.deploymentId ?? "", repoKey: ticket.project });
-          this.assertHandoffSettled(ticket.id);
-        }
-      };
+    const principal = trustedMutationPrincipals.get(context);
+    const guarded = input.status !== undefined && principal !== undefined;
+    const check = () => {
+      assertCurrent?.();
+      assertLifecycleOwnership(input.status, context);
+      if (guarded) {
+        const ticket = this.get(id);
+        if (!ticket) throw new Error(`Ticket not found: ${id}`);
+        assertTicketAdminOwner(this, ticket.id, { deploymentId: principal.deploymentId ?? "", repoKey: ticket.project });
+        this.assertHandoffSettled(ticket.id);
+      }
+    };
+    const run = () => {
       check();
       const current = this.get(id);
       if (!current) throw new Error(`Ticket not found: ${id}`);
@@ -716,6 +717,11 @@ export class TicketStore {
         throw new Error(linkedBranchPostconditionDiagnostic(id, removeLinkedBranch, error, restored));
       }
       return persisted;
+    };
+    return this.withTransaction(() => {
+      if (!guarded) return run();
+      check(); // Preflight only. All admission is replayed in the writer reservation.
+      return withTicketRegistryCustody(run);
     });
   }
 

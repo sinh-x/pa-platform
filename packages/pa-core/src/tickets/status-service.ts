@@ -8,7 +8,7 @@ import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { modeCapabilitySessionMatches, capabilityToolSelected, parseModeCapabilityBinding, type ModeCapabilityBinding } from "../mode-capabilities.js";
 import { getDeploymentsByTicketId } from "../registry/index.js";
 import { terminalDeploymentReleased } from "../registry/launch-lifecycle.js";
-import { openReadonlyRegistryDatabase } from "../registry/db.js";
+import { getDb, openDurableRegistryDatabase, openReadonlyRegistryDatabase } from "../registry/db.js";
 import { RegistryDocumentJournal, documentPending } from "../registry/documents.js";
 import { getRegistryDbPath } from "../paths.js";
 import { assertWorkflowMarkerAvailable } from "../workflows/catalog.js";
@@ -109,6 +109,27 @@ export function assertTicketCommentOwner(store: TicketStore, ticket: string, pro
   store.assertCommentAppendCompatible(ticket);
 }
 
+/** Hold the SQLite writer reservation throughout the synchronous ticket
+ * publication. Caller holds the ticket mutex first (ticket -> registry order).
+ * Use a separate connection so even a same-process registry writer cannot
+ * enter as a nested savepoint. Registry rows, releases and pending document /
+ * workflow events cannot change between admission and ticket/audit publication.
+ * This is not a cross-store commit: existing ticket intent recovery still owns
+ * partial filesystem effects. No comment, ticket read or unrelated owner uses it. */
+export function withTicketRegistryCustody<T>(operation: () => T): T {
+  let entered = false;
+  try {
+    getDb(); // Existing status/admin semantics initialize the native registry.
+    const db = openDurableRegistryDatabase();
+    try {
+      return db.transaction(() => { entered = true; return operation(); }).immediate();
+    } finally { db.close(); }
+  } catch (error) {
+    if (entered) throw error;
+    return statusFail("TICKET_STATUS_OWNER", "deployment-read");
+  }
+}
+
 function assertTicketCompetingDeployments(ticket: string, caller: TicketStatusCaller): void {
   let others: ReturnType<typeof getDeploymentsByTicketId>;
   try { others = getDeploymentsByTicketId(ticket).filter(s => s.deploy_id !== caller.deploymentId); }
@@ -155,9 +176,11 @@ export function ticketStatusService(raw: string, owner: { store: TicketStore; au
     const ticket = owner.store.get(request.ticket)!; check();
     return { schemaVersion: "pa-ticket-status-result/v1", action: "inspect", ticket: ticket.id, project: ticket.project, status: ticket.status, version: statusVersion(ticket), statuses: TICKET_STATUSES, effect: "read-only" };
   }
-  const result = owner.store.setStatusWithIntent(request.ticket, request.expectedVersion, request.status, "requirements/analyze", {
-    scope: creationDigest({ domain: "requirements-status/v1", deploymentId: caller.deploymentId, project: request.project }), requestId: request.requestId,
-  }, { assertCurrent: check, afterPersist: owner.afterPersist });
+  const result = owner.store.withWorkflowTransaction(() => withTicketRegistryCustody(() => owner.store.setStatusWithIntent(
+    request.ticket, request.expectedVersion, request.status, "requirements/analyze", {
+      scope: creationDigest({ domain: "requirements-status/v1", deploymentId: caller.deploymentId, project: request.project }), requestId: request.requestId,
+    }, { assertCurrent: check, afterPersist: owner.afterPersist },
+  )));
   return { schemaVersion: "pa-ticket-status-result/v1", action: "set", ticket: result.ticket.id, project: result.ticket.project,
     status: result.ticket.status, version: statusVersion(result.ticket), appliedVersion: result.appliedVersion, requestId: request.requestId,
     reusedIntent: result.reused, effect: "administrative-status-only", executionAdmitted: false };

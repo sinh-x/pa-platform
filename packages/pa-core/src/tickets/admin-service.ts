@@ -5,7 +5,7 @@ import { sanitizeTextInput } from "../deploy/control.js";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { creationDigest } from "./create-intent.js";
 import { validatePlanningPatch } from "./planning-intent.js";
-import { assertTicketAdminOwner, assertTicketCommentOwner } from "./status-service.js";
+import { assertTicketAdminOwner, assertTicketCommentOwner, withTicketRegistryCustody } from "./status-service.js";
 import { loadTeamConfig } from "../teams/index.js";
 import { TICKET_STATUSES, statusVersion } from "./status-intent.js";
 import { isCanonicalTicketId, validateAssignee, validateAuthor } from "./validate.js";
@@ -155,7 +155,7 @@ export function ticketAdminService(raw: string, owner: { store: TicketStore; aut
     if (request.action === "comment") assertTicketCommentOwner(owner.store, request.id, request.project);
     else if (request.action !== "create" && request.action !== "inspect") assertTicketAdminOwner(owner.store, request.id, { ...caller, repoKey: request.project });
   };
-  return owner.store.withWorkflowTransaction(() => {
+  const run = () => {
     check();
     const actor = `${caller.team}/${caller.mode}`;
     const candidateCheck = (ticket: Ticket) => { check(); assertTicketAdminCandidate(ticket); };
@@ -183,5 +183,7 @@ export function ticketAdminService(raw: string, owner: { store: TicketStore; aut
     if (statusVersion(ticket) !== request.expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
     const patch = validateTicketAdminFields(request.fields); check();
     return result(owner.store.updateAdministrativeFields(request.id, request.expectedVersion, patch, actor, check), { effect: "administrative-fields-only" });
-  });
+  };
+  return owner.store.withWorkflowTransaction(() => request.action === "update" || request.action === "set-status"
+    ? withTicketRegistryCustody(run) : run());
 }

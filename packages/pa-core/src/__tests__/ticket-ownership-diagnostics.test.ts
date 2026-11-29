@@ -10,7 +10,8 @@ import { closeDb, getDb } from "../registry/db.js";
 import { beginPiLaunchLifecycle, inspectTerminalDeployment, reconcileTerminalDeployment } from "../registry/launch-lifecycle.js";
 import { emitStartedEvent, emitPidEvent, emitCompletedEvent } from "../deploy/events.js";
 import { TicketStore } from "../tickets/store.js";
-import { TicketStatusError } from "../tickets/status-intent.js";
+import { statusVersion, TicketStatusError } from "../tickets/status-intent.js";
+import { ticketAdminService } from "../tickets/admin-service.js";
 import { assertTicketAdminOwner, assertTicketStatusOwner } from "../tickets/status-service.js";
 import { renderTicketOwnershipDiagnostic, TICKET_OWNERSHIP_CAUSES } from "../tickets/ownership-diagnostic.js";
 import { workflowRuntimeFixture } from "./workflow-runtime-fixture.js";
@@ -31,7 +32,8 @@ function fixture(run: (root: string, store: TicketStore) => void): void {
     writeFileSync(join(config, "config.yaml"), `repos:\n example:\n  path: ${root}\n  prefix: EX\n`);
     Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), NO_COLOR: "1" });
     const store = new TicketStore(join(root, "tickets"), { privileged: true });
-    writeFileSync(join(root, "tickets/EX-1.json"), JSON.stringify({ id: "EX-1", project: "example", title: "Inert custody fixture", status: "idea", doc_refs: [], comments: [] }));
+    const timestamp = "2026-11-28T00:00:00.000Z";
+    writeFileSync(join(root, "tickets/EX-1.json"), JSON.stringify({ id: "EX-1", project: "example", title: "Inert custody fixture", status: "idea", doc_refs: [], comments: [], createdAt: timestamp, updatedAt: timestamp }));
     getDb(); run(root, store);
   } finally { closeDb(); process.env = env; rmSync(root, { recursive: true, force: true }); }
 }
@@ -81,6 +83,47 @@ test("native no-start release unblocks status/admin only; unconfirmed and change
   assert.doesNotThrow(() => assertTicketStatusOwner(store, "EX-1", caller));
   getDb().prepare("UPDATE deployments SET summary = 'post-release drift' WHERE deployment_id = ?").run(scope.deploymentId);
   denied(() => assertTicketAdminOwner(store, "EX-1", caller), "no usable process ID");
+}));
+
+test("guarded native update serializes a real registry writer through final ticket publication; append stays independent", () => fixture((root, store) => {
+  const scope = { deploymentId: "d-359001", ticket: "EX-1", repoRoot: root };
+  emitStartedEvent({ deploymentId: scope.deploymentId, team: "rogue-one", mode: "rogue-one", runtime: "pi", binary: "ppa", rogueOne: true,
+    invocationChannel: "cli", ticketId: scope.ticket, repo: root, repoRoot: root, worktreeRoot: root });
+  const owner = beginPiLaunchLifecycle(scope);
+  emitCompletedEvent({ deploymentId: scope.deploymentId, team: "rogue-one", status: "failed" }); owner.noStart();
+  const native = { store, authenticate: () => ({ ...caller, team: "rogue-one", mode: "rogue-one", identitySha256: "a".repeat(64) }) };
+  const update = (version: string) => ticketAdminService(JSON.stringify({ action: "update", project: "example", id: "EX-1", expectedVersion: version, fields: { summary: "Inert update" } }), native);
+  const before = store.get("EX-1")!;
+  denied(() => update(statusVersion(before)), "no usable process ID");
+  assert.deepEqual(store.get("EX-1"), before);
+  ticketAdminService(JSON.stringify({ action: "comment", project: "example", id: "EX-1", content: "Independent inert append" }), native);
+  const appended = store.get("EX-1")!;
+  const observation = inspectTerminalDeployment(scope);
+  assert.equal(reconcileTerminalDeployment(scope, observation.observationDigest!, () => "a".repeat(64)).outcome, "reconciled");
+  const writer = `import { openDurableRegistryDatabase } from ${JSON.stringify(new URL("../registry/db.ts", import.meta.url).href)};
+    const db = openDurableRegistryDatabase(); db.pragma('busy_timeout = 0');
+    try { db.prepare("UPDATE deployments SET summary = 'contradiction' WHERE deployment_id = 'd-359001'").run(); }
+    catch (error) { if (error.code !== 'SQLITE_BUSY') throw error; process.exitCode = 17; }
+    finally { db.close(); }`;
+  const contradict = () => childProcess.spawnSync(process.execPath, ["--import=tsx", "--input-type=module", "--eval", writer], { encoding: "utf8", timeout: 5000 });
+  const original = store.updateAdministrativeFields.bind(store);
+  let checks = 0;
+  store.updateAdministrativeFields = (id, version, fields, actor, check) => original(id, version, fields, actor, () => {
+    check();
+    if (++checks === 3) {
+      assert.deepEqual(store.get("EX-1"), appended, "ticket is still unpublished at the final candidate check");
+      const rival = contradict(); assert.equal(rival.status, 17, rival.stderr);
+    }
+  });
+  update(statusVersion(appended));
+  assert.ok(checks >= 3);
+  const after = store.get("EX-1")!;
+  assert.deepEqual(after, { ...appended, summary: "Inert update", updatedAt: after.updatedAt });
+  const committed = contradict(); assert.equal(committed.status, 0, committed.stderr);
+  const auditPath = join(root, "tickets/audit.jsonl"), audit = fs.readFileSync(auditPath);
+  denied(() => update(statusVersion(after)), "no usable process ID");
+  assert.deepEqual(store.get("EX-1"), after);
+  assert.deepEqual(fs.readFileSync(auditPath), audit);
 }));
 
 test("custody cause: unreadable proc is unknown and active deployment short circuits proc", () => {

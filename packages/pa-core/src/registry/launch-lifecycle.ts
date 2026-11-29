@@ -159,50 +159,90 @@ export interface TerminalDeploymentInspection {
   cause: "no-start" | "unknown";
   observationDigest?: string;
 }
-function observe(db: Database.Database, scope: TerminalDeploymentScope): TerminalDeploymentInspection {
+export interface TerminalSettlementInspection {
+  schemaVersion: "pa-terminal-settlement/v1";
+  outcome: TerminalDeploymentInspection["outcome"];
+  cause: "settled-after-spawn" | "unknown";
+  observationDigest?: string;
+}
+type ProofKind = "no-start" | "settled-after-spawn";
+function observe(db: Database.Database, scope: TerminalDeploymentScope, kind: "no-start"): TerminalDeploymentInspection;
+function observe(db: Database.Database, scope: TerminalDeploymentScope, kind: "settled-after-spawn"): TerminalSettlementInspection;
+function observe(db: Database.Database, scope: TerminalDeploymentScope, kind: ProofKind): TerminalDeploymentInspection | TerminalSettlementInspection;
+function observe(db: Database.Database, scope: TerminalDeploymentScope, kind: ProofKind): TerminalDeploymentInspection | TerminalSettlementInspection {
   const { start, current, events } = rows(db, scope.deploymentId); eligible(start, current, scope);
   if (!terminal(current.status) || current.pid != null || events.some(e => e.pid != null)
     || events.filter(e => ["completed", "crashed"].includes(String(e.event))).length !== 1) fail();
   const history = facts(db, scope.deploymentId);
-  if (history.length !== 2 || history[1]!.state !== "no-start" || digest(start) !== history[0]!.start) fail();
-  const observationDigest = digest({ scope, current, events, history });
+  if (digest(start) !== history[0].start) fail();
+  const noStart = kind === "no-start";
+  if (noStart ? history.length !== 2 || history[1]?.state !== "no-start"
+    : history.length !== 4 || history[3]?.state !== "settled" || !["failed", "crashed"].includes(String(current.status))) fail();
+  const observationDigest = noStart ? digest({ scope, current, events, history }) : digest({ kind, scope, current, events, history });
   const stored = db.prepare("SELECT body FROM deployment_process_releases WHERE deployment_id = ?").get(scope.deploymentId) as { body: string } | undefined;
   if (stored) {
     if (stored.body.length > 4096) fail();
     const release = JSON.parse(stored.body) as Record<string, unknown>;
-    if (JSON.stringify(release) !== stored.body || Object.keys(release).sort().join() !== "actor,observationDigest,reconciledAt,scope,version" || release.version !== 1
+    if (JSON.stringify(release) !== stored.body || (noStart
+      ? Object.keys(release).sort().join() !== "actor,observationDigest,reconciledAt,scope,version" || release.version !== 1
+      : Object.keys(release).sort().join() !== "actor,kind,observationDigest,reconciledAt,scope,version" || release.version !== 2 || release.kind !== kind)
       || typeof release.reconciledAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(release.reconciledAt)
       || release.observationDigest !== observationDigest || digest(release.scope) !== digest(scope) || typeof release.actor !== "string" || !/^[a-f0-9]{64}$/.test(release.actor)) fail();
   }
-  return { schemaVersion: "pa-terminal-deployment/v1", outcome: stored ? "reconciled" : "eligible", cause: "no-start", observationDigest };
+  const outcome = stored ? "reconciled" : "eligible";
+  return noStart ? { schemaVersion: "pa-terminal-deployment/v1", outcome, cause: "no-start", observationDigest }
+    : { schemaVersion: "pa-terminal-settlement/v1", outcome, cause: "settled-after-spawn", observationDigest };
 }
 const blocked = (): TerminalDeploymentInspection => ({ schemaVersion: "pa-terminal-deployment/v1", outcome: "blocked", cause: "unknown" });
+const settlementBlocked = (): TerminalSettlementInspection => ({ schemaVersion: "pa-terminal-settlement/v1", outcome: "blocked", cause: "unknown" });
 /** Existing-only coherent inspection; older schemas and missing proof stay unknown. */
+function inspect(scope: TerminalDeploymentScope, kind: ProofKind): TerminalDeploymentInspection | TerminalSettlementInspection {
+  try { const db = openReadonlyRegistryDatabase(true); try { return db.transaction(() => observe(db, scope, kind))(); } finally { db.close(); } }
+  catch { return kind === "no-start" ? blocked() : settlementBlocked(); }
+}
 export function inspectTerminalDeployment(scope: TerminalDeploymentScope): TerminalDeploymentInspection {
-  try { const db = openReadonlyRegistryDatabase(true); try { return db.transaction(() => observe(db, scope))(); } finally { db.close(); } }
-  catch { return blocked(); }
+  return inspect(scope, "no-start") as TerminalDeploymentInspection;
+}
+export function inspectTerminalSettlement(scope: TerminalDeploymentScope): TerminalSettlementInspection {
+  return inspect(scope, "settled-after-spawn") as TerminalSettlementInspection;
 }
 /** Trusted adapter only: caller authentication and native foreground consent must
  * be rechecked inside this transaction. No request-supplied actor/outcome/proof.
  * SQLite IMMEDIATE serializes against registry publication and competing applies.
  */
-export function reconcileTerminalDeployment(scope: TerminalDeploymentScope, expected: string, authenticate: () => string): TerminalDeploymentInspection {
-  if (!/^[a-f0-9]{64}$/.test(expected)) return blocked();
+function reconcile(scope: TerminalDeploymentScope, expected: string, authenticate: () => string, kind: ProofKind): TerminalDeploymentInspection | TerminalSettlementInspection {
+  const refuse = kind === "no-start" ? blocked : settlementBlocked;
+  if (!hexDigest(expected)) return refuse();
   try {
     const db = openDurableRegistryDatabase();
     try { return db.transaction(() => {
       const actor = authenticate(); if (!/^[a-f0-9]{64}$/.test(actor)) fail();
-      const observation = observe(db, scope);
+      const observation = observe(db, scope, kind);
       if (observation.observationDigest !== expected) fail();
       if (observation.outcome === "reconciled") return observation;
+      const release = { scope, observationDigest: expected, actor, reconciledAt: new Date().toISOString() };
       db.prepare("INSERT INTO deployment_process_releases (deployment_id, body) VALUES (?, ?)").run(scope.deploymentId,
-        JSON.stringify({ version: 1, scope, observationDigest: expected, actor, reconciledAt: new Date().toISOString() }));
-      return observe(db, scope);
+        JSON.stringify(kind === "no-start" ? { version: 1, ...release } : { version: 2, kind, ...release }));
+      return observe(db, scope, kind);
     }).immediate(); } finally { db.close(); }
-  } catch { return blocked(); }
+  } catch { return refuse(); }
+}
+export function reconcileTerminalDeployment(scope: TerminalDeploymentScope, expected: string, authenticate: () => string): TerminalDeploymentInspection {
+  return reconcile(scope, expected, authenticate, "no-start") as TerminalDeploymentInspection;
+}
+export function reconcileTerminalSettlement(scope: TerminalDeploymentScope, expected: string, authenticate: () => string): TerminalSettlementInspection {
+  return reconcile(scope, expected, authenticate, "settled-after-spawn") as TerminalSettlementInspection;
 }
 /** Custody consumes durable owner proof, not an inspection result or terminal
  * label. Each use replays original history and rejects post-release drift. */
 export function terminalDeploymentReleased(scope: TerminalDeploymentScope): boolean {
-  return inspectTerminalDeployment(scope).outcome === "reconciled";
+  try {
+    const db = openReadonlyRegistryDatabase(true);
+    try { return db.transaction(() => {
+      const row = db.prepare("SELECT body FROM deployment_process_releases WHERE deployment_id = ?").get(scope.deploymentId) as { body: string } | undefined;
+      if (!row) return false;
+      const kind = canonicalFact(row.body).version === 1 ? "no-start" : "settled-after-spawn";
+      return observe(db, scope, kind).outcome === "reconciled";
+    })(); } finally { db.close(); }
+  } catch { return false; }
 }
