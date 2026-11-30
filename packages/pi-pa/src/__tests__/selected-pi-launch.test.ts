@@ -29,6 +29,7 @@ test("selected launch grammar accepts only its finite native-build shape", () =>
     { packageRoot: `${own}/lib/node_modules/other` }, { root: "/tmp/forged-root" },
     { environmentNames: ["HOME", "HOME"] }, { environmentNames: ["NODE_OPTIONS"] },
     { environmentNames: ["OPENSSL_CONF"] }, { environmentNames: ["LD_PRELOAD"] },
+    { environmentNames: ["LD_LIBRARY_PATH"] },
     { environmentNames: ["PI_PACKAGE_DIR"] }, { environmentNames: ["PA_PI_START_NODE_OPTIONS"] },
   ]) assert.throws(() => parseSelectedPiLaunch({ ...record(), ...mutation }, share));
   for (const value of [null, [], "claimed-build", {}, { ...record(), environmentNames: [] }])
@@ -48,6 +49,30 @@ test("selected child environment is finite, preserves provider values privately 
       error instanceof Error && !error.message.includes("INERT_PRIVATE_STARTUP_VALUE") && error.message.length <= 2000);
   }
   assert.throws(() => selectedPiEnvironment(selected, { PA_SQLITE_NATIVE_BINDING: "/tmp/foreign.node" }));
+});
+
+test("bundled child excludes inherited LD_LIBRARY_PATH without changing its parent environment", () => {
+  const selected = parseSelectedPiLaunch(record(), share);
+  for (const value of [undefined, "", "/tmp/inert-shell-libraries"]) {
+    const parent = Object.freeze({ HOME: "/tmp/inert-home", PATH: "/tmp/inert-bin", OPENAI_API_KEY: "inert", LD_LIBRARY_PATH: value });
+    const before = { ...parent };
+    const child = selectedPiEnvironment(selected, parent);
+    assert.equal(Object.hasOwn(child, "LD_LIBRARY_PATH"), false);
+    assert.equal(child.HOME, parent.HOME);
+    assert.equal(child.PATH, parent.PATH);
+    assert.equal(child.OPENAI_API_KEY, parent.OPENAI_API_KEY);
+    assert.equal(child.PA_SQLITE_NATIVE_BINDING, addonFile);
+    assert.equal(child.PA_PI_SQLITE_NATIVE_BINDING, addonFile);
+    assert.equal(child.PA_REQUIRE_PI_SQLITE_NATIVE_BINDING, "1");
+    assert.deepEqual(parent, before);
+    for (const name of ["LD_PRELOAD", "LD_AUDIT", "LD_DEBUG", "LD_OTHER", "NODE_OPTIONS", "NODE_PATH", "OPENSSL_CONF", "DYLD_INSERT_LIBRARIES"]) {
+      assert.throws(() => selectedPiEnvironment(selected, { ...parent, [name]: "INERT_PRIVATE_STARTUP_VALUE" }), error =>
+        error instanceof Error && !error.message.includes("INERT_PRIVATE_STARTUP_VALUE") && error.message.length <= 2000);
+    }
+    for (const name of ["PA_SQLITE_NATIVE_BINDING", "PA_PI_SQLITE_NATIVE_BINDING"]) {
+      assert.throws(() => selectedPiEnvironment(selected, { ...parent, [name]: "/tmp/foreign.node" }));
+    }
+  }
 });
 
 test("ordinary source runs cannot select a host through environment or a claimed root", () => {
