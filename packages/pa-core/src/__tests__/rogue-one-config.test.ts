@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -76,6 +77,23 @@ test("P1 archive tamper, partial writes and projection tamper reject without ove
   rejected(() => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context), "snapshot"); assert.equal(readFileSync(archive, "utf8"), "{partial");
 }));
 
+test("PAP-364 v1 resume rejects an incomplete native-bound closure even when live config can supply the missing child", () => fixture(f => {
+  const captured = f.capture();
+  const dir = getDeployPaths(f.context.deploymentId).deployDir;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  captured.materialize(f.context.deploymentId);
+  const archive = join(dir, "rogue-one-config.json");
+  const value = JSON.parse(readFileSync(archive, "utf8"));
+  value.files = value.files.filter((file: { path: string }) => file.path !== "docs/deep.md");
+  const damaged = JSON.stringify(value);
+  chmodSync(archive, 0o600); writeFileSync(archive, damaged); chmodSync(archive, 0o400);
+  writeFileSync(join(dir, "session-id-pi.txt"), "original-session", { mode: 0o600 });
+  appendRegistryEvent({ deployment_id: f.context.deploymentId, event: "started", timestamp: new Date().toISOString(), team: "rogue-one", mode: "direct", rogue_one: true, runtime: "pi", binary: "ppa", invocation_channel: "cli", repo: f.context.worktreeRoot, repo_root: f.context.repoRoot, worktree_root: f.context.worktreeRoot, ticket_id: f.context.ticket, provider: pair.provider, models: { team: pair.model }, note: `pa-rogue-one-config/v1:${createHash("sha256").update(damaged).digest("hex")}` });
+  assert.equal(f.capture().read("docs/deep.md"), "Original deep dependency");
+  rejected(() => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context), "snapshot");
+  assert.equal(readFileSync(archive, "utf8"), damaged);
+}));
+
 test("P1 wrong native coordinates and conflicting continuation overrides reject", () => fixture(f => {
   f.start(f.capture());
   for (const patch of [{ runtime: "opencode" as const }, { repoRoot: "/other" }, { worktreeRoot: "/other" }, { ticket: "EX-2" }, { repoKey: "other" }])
@@ -90,6 +108,34 @@ test("P1 unanchored and legacy sessions are not upgraded using current PAPC", ()
   appendRegistryEvent({ deployment_id: f.context.deploymentId, team: "rogue-one", mode: "rogue-one", rogue_one: true, event: "started", timestamp: new Date().toISOString(), runtime: "pi" });
   rejected(() => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context), "legacy");
   rejected(() => RogueOneConfig.resume("d-349ccc", { team: "rogue-one" }, f.context));
+}));
+
+test("PAP-364 no-spawn reproduction: a bare team-prose locator can activate a broken transitive link", () => fixture(f => {
+  const guide = "docs/workflow/html-reporting.md";
+  const selected = (objective: string) => yaml.replace("    objective: docs/objective.md", `    objective: ${objective}`);
+  f.file("teams/rogue-one.yaml", selected(`Follow ${guide} only when expressly requested.`));
+  // The bare locator alone is optional when absent. A present guide activates its links.
+  rejected(() => f.capture().read(guide));
+  f.file(guide, "See [template](templates/outcome-report.html).");
+  rejected(f.capture, "resource");
+  const template = "docs/workflow/templates/outcome-report.html";
+  f.file(template, "<p>Original report template</p>");
+  assert.equal(f.capture().read(template), "<p>Original report template</p>");
+  rmSync(join(f.config, template));
+  // Reference by title is not a path selection and does not open the guide.
+  f.file("teams/rogue-one.yaml", selected("Follow the HTML Outcome Reporting guide only when expressly requested."));
+  const referenceOnly = f.capture();
+  assert.equal(referenceOnly.read("docs/deep.md"), "Original deep dependency");
+  assert.ok(!referenceOnly.resources.some(resource => resource.path === guide));
+  assert.equal(referenceOnly.mode.id, "direct");
+  assert.deepEqual(referenceOnly.runtimeConfig, pair);
+  f.start(referenceOnly);
+  // An explicit guide at the same path is still an instruction root.
+  f.file("teams/rogue-one.yaml", selected("Follow the selected guides.").replace("global_docs: [docs/global.md]", `global_docs: [docs/global.md, ${guide}]`));
+  rejected(f.capture, "resource");
+  const retained = RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context);
+  assert.deepEqual(retained.resources, referenceOnly.resources);
+  rejected(() => retained.read(guide), "resource");
 }));
 
 test("P1 missing, unresolved, aliased and oversized dependencies fail closed", () => fixture(f => {
@@ -241,6 +287,53 @@ test("PAP-349 policy changes also guard originally absent paths and bound policy
   for (const check of [f.capture, () => captured.assertCurrent(), () => retained.assertCurrent(), () => RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context)]) {
     assert.throws(check, error => error instanceof RogueOneConfigError && error.message.length <= 2000 && !error.message.includes(f.root));
   }
+}));
+
+test("PAP-364 required reachability wins whether a missing locator is first seen as a bare path or a link", () => fixture(f => {
+  for (const docs of ["docs/linked.md, docs/literal.md", "docs/literal.md, docs/linked.md"]) {
+    f.file("teams/rogue-one.yaml", yaml.replace("global_docs: [docs/global.md]", `global_docs: [${docs}]`));
+    f.file("docs/linked.md", "[Required](missing.md)");
+    f.file("docs/literal.md", "A bare mention of `docs/missing.md`.");
+    assert.throws(f.capture, /^RogueOneConfigError: Deployment not started:[\s\S]*required configuration file is missing\.[\s\S]*docs\/missing\.md/);
+  }
+}));
+
+test("PAP-364 distinguishes real missing children, unsupported input, budget and capture drift", () => fixture(f => {
+  const deep = join(f.config, "docs/deep.md");
+  rmSync(deep);
+  assert.throws(f.capture, /Reason: A required configuration file is missing\. Configuration file: docs\/deep\.md\./);
+  f.file("docs/deep.md", "[Helper](../scripts/helper.mjs)");
+  f.file("scripts/helper.mjs", "import(process.argv[2]);");
+  assert.throws(f.capture, /unsupported format or dependency\. Configuration file: scripts\/helper\.mjs\./);
+  f.file("docs/deep.md", "x".repeat(1_048_577));
+  assert.throws(f.capture, /resource size or inventory limit\. Configuration file: docs\/deep\.md\./);
+  f.file("docs/deep.md", "Original dependency");
+  const captured = f.capture();
+  rmSync(deep);
+  assert.throws(() => captured.assertCurrent(), /changed during capture;.* Configuration file: docs\/deep\.md\./);
+}));
+
+test("PAP-364 emits category only for hostile or sensitive locators and unclassified interruptions", () => fixture(f => {
+  const check = (run: () => unknown, expected: RegExp) => assert.throws(run, error => {
+    assert.ok(error instanceof RogueOneConfigError);
+    assert.match(error.message, expected);
+    assert.ok(error.message.length <= 2000);
+    assert.doesNotMatch(error.message, /Configuration file:|private-sentinel|credentials|\x1b/);
+    for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(error.message.split(label).length - 1, 1);
+    return true;
+  });
+  sensitivePolicy(f.root, "contents", "^docs/private-sentinel[.]md$");
+  f.file("docs/global.md", "[Mention](private-sentinel.md)");
+  check(f.capture, /required configuration file is missing/);
+  f.file("docs/global.md", "[Mention](credentials.json)");
+  check(f.capture, /privacy checks/);
+  f.file("docs/global.md", "[Mention](private%20sentinel.md)");
+  check(f.capture, /required path, file identity or privacy checks/);
+  f.file("docs/global.md", `[Mention](${'x'.repeat(161)}.md)`);
+  check(f.capture, /required configuration file is missing/);
+  check(() => RogueOneConfig.capture(f.context, { team: "rogue-one" }, parseTeamYamlContent(yaml), pair, () => {
+    throw new Proxy({}, { get() { throw new Error("private-sentinel"); } });
+  }), /exact cause was not established/);
 }));
 
 test("P1 diagnostics are bounded, plain and schema-owned", () => {

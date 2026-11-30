@@ -76,7 +76,25 @@ opa operation run --command 'corepack pnpm test' --timeout 1200 --format pa-oper
 OpenCode has the shared CLI and safety hook, not a native `pa_operation` tool;
 discovery reports that difference explicitly. An unauthenticated execution
 request is unavailable, not permission to run or a session stop. Discovery does
-not require optional project configuration. The operation service never imports
+not require optional project configuration.
+
+Configured Rogue-One does not select this managed runner or native phase-report
+route. For `OPERATION_SESSION_UNAVAILABLE` on `operation run`, the command did not
+start; no child, native evidence, or file-destination decision was produced. Use
+an offered file tool for a separate ordinary authorized save at its admitted
+path, verify the bytes, and preserve any collision. No native report, check, or
+additional writer approval is needed for that ordinary save. A real destination
+denial or unverified result still stops the save; do not switch writers to
+work around it.
+
+For a sealed product bundle, identify the product-owned producer, exact input,
+private destination and supported full-output capture before running it. Verify
+the complete bytes and producer/input binding, not just a command exit or terminal
+preview. If the producer or capture is unavailable, identify that operation and
+its owner; report the packet as unverified. A successful ordinary save does not
+qualify a product seal, and neither operation authorizes downstream consumption.
+
+The operation service never imports
 model-supplied facts, uses no command catalogue, and creates no phase controller.
 
 The existing native evidence/process implementation moved unchanged into

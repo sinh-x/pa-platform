@@ -1,6 +1,6 @@
 import { ADVISORY_RUNTIME_VERSION, resolveAdvisoryTaskBaseline, preparedRepositoryTicketReservationPath } from "@pa-platform/pa-core";
 import { readSession } from "./session-owner.js";
-import { RogueOneConfig, RogueOneConfigError } from "@pa-platform/pa-core";
+import { isRogueOneCaptureDiagnostic, RogueOneConfig, RogueOneConfigError } from "@pa-platform/pa-core";
 import { createPiReadonlyHelperCapability, piReviewCheckoutCorrelation, readReviewCandidateTicket, reviewCandidateError } from "./readonly-helper.js";
 export { createPiReadonlyHelperCapability, piReviewCheckoutCorrelation, type PiReadonlyHelperDependencies } from "./readonly-helper.js";
 import { documentSessionVersion, selectsDocumentSession } from "./document-session.js";
@@ -487,6 +487,7 @@ function inspectTicketWorktreeBuilders(
 
 function ticketWorktreeDiagnostic(error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
+  if (isRogueOneCaptureDiagnostic(detail)) return detail;
   // Preserve one five-field envelope when lower admission layers already format
   // their failure; nesting consumes the bounded reason budget and hides cause.
   const reason = /^Condition:.*Source:.*Reason:.*Correction:.*Resume Action:/s.test(detail)
