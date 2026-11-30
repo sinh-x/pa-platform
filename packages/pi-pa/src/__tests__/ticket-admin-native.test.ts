@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, parseModeCapabilityBinding, READONLY_DOCUMENT_SESSION,
+import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, parseModeCapabilityBinding, MODE_CAPABILITY_SESSION, READONLY_DOCUMENT_SESSION,
   TicketStore, resolveTrustedTicketMutationContext, getTicketsDir, RegistryDocumentJournal, documentPackageSha, workflowDigest, associateDeploymentTicket, getDb, queryDeploymentStatus, type DocumentPackage } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity, recordPiReadonlyRoleProcessIdentity, PI_PROCESS_IDENTITY_FILE } from "../process-identity.js";
 import { authenticatePiTicketCaller } from "../ticket-session.js";
@@ -32,21 +32,59 @@ async function fixture(run: (root: string, repo: string, config: string) => Prom
     process.chdir(repo); await run(root, repo, config);
   } finally { closeDb(); process.chdir(cwd); process.env = env; rmSync(root, { recursive: true, force: true }); }
 }
-function launch(repo: string, config: string, index: number, team: string, mode: string, selected: boolean) {
+function launch(repo: string, config: string, index: number, team: string, mode: string, selected: boolean, options: { analyst?: boolean; allow?: string[]; ticket?: string } = {}) {
   const id = `d-334${String(index).padStart(3, "0")}`, directory = ensureDeployDir(id);
-  const binding = selected ? parseModeCapabilityBinding({ schemaVersion: "pa-mode-capability-binding/v3", configRoot: config, configRevision: "a".repeat(40),
-    resourcePath: `teams/${team}.yaml`, resourceSha256: "b".repeat(64), profile: "pa-readonly-document/v1", policy: { version: "pa-mode-capabilities/v1", allow: [] }, repoKey: "selected",
+  const binding = selected ? parseModeCapabilityBinding({ schemaVersion: options.analyst ? "pa-mode-capability-binding/v2" : "pa-mode-capability-binding/v3", configRoot: config, configRevision: "a".repeat(40),
+    resourcePath: `teams/${team}.yaml`, resourceSha256: "b".repeat(64), profile: options.analyst ? "pa-document-policy/v1" : "pa-readonly-document/v1", policy: { version: "pa-mode-capabilities/v1", allow: options.allow ?? [] }, repoKey: "selected",
     identity: { publicTeam: team, publicMode: mode, effectiveTeam: "requirements", effectiveMode: "analyze", actor: "requirements/analyze" },
     resources: [{ path: `teams/${team}.yaml`, sha256: "b".repeat(64) }] }) : undefined;
   emitStartedEvent({ deploymentId: id, team, mode, runtime: "pi", binary: "ppa", repo, repoRoot: repo, worktreeRoot: repo,
-    ...(binding ? { note: READONLY_DOCUMENT_SESSION, modeCapabilityBinding: JSON.stringify(binding) } : {}) });
+    ...(options.ticket ? { ticketId: options.ticket } : {}),
+    ...(binding ? { note: options.analyst ? MODE_CAPABILITY_SESSION : READONLY_DOCUMENT_SESSION, modeCapabilityBinding: JSON.stringify(binding) } : {}) });
   emitPidEvent({ deploymentId: id, team, pid: process.pid });
   Object.assign(process.env, { PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: directory, PA_TEAM: team, PA_MODE: mode, PA_REPO: repo,
     PA_REPO_ROOT: repo, PA_WORKTREE_ROOT: repo, PA_PI_EXECUTION_MODE: "foreground" });
-  delete process.env.PA_TICKET_ID;
+  if (options.ticket) process.env.PA_TICKET_ID = options.ticket; else delete process.env.PA_TICKET_ID;
   recordPiReadonlyRoleProcessIdentity(process.env, id, directory, process.pid);
   return { id, directory, context: { cwd: repo, mode: "tui", sessionManager: { getSessionId: () => "native-admin-session", getCwd: () => repo } } };
 }
+test("ordinary report registration follows exact selection; direct calls recheck native identity", async () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore();
+  const create = () => store.create({ project: "selected", title: "Report route" } as Parameters<TicketStore["create"]>[0]);
+  const selected = create();
+  const mount = async (f: ReturnType<typeof launch>) => {
+    const tools = new Map<string, PiToolDefinition>(); let active: string[] = [];
+    const handlers: ((event: unknown, context: unknown) => unknown)[] = [];
+    const lifecycle = createPiSessionLifecycle(() => {});
+    registerPiSessionModules({ registerTool(t) { tools.set(t.name, t); }, setActiveTools(names) { active = names; },
+      on(event: string, handler: (event: unknown, context: unknown) => unknown) { if (event === "session_start") handlers.push(handler); } }, lifecycle, [registerDocumentModule]);
+    for (const h of handlers) await h({}, f.context);
+    return { lifecycle, tools, active };
+  };
+  const f = launch(repo, config, 100, "analyst", "analyze", true, { analyst: true, ticket: selected.id, allow: ["ticket.report-add", "ticket.report-read"] });
+  const reports = join(f.directory, "artifacts", "reports"); mkdirSync(reports, { recursive: true }); writeFileSync(join(reports, "result.html"), "<h1>Report</h1>");
+  const mounted = await mount(f), tool = mounted.tools.get("pa_ticket_report")!;
+  assert.deepEqual(mounted.active, ["pa_ticket_report"]);
+  const execute = (action: string, fields: object = {}, context = f.context) => tool.execute("fixture", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action, ...fields }) }, undefined, undefined, context);
+  const scope = { project: "selected", ticket: selected.id, producer: f.id };
+  const list = JSON.parse((await execute("list", scope)).content[0]!.text);
+  const args = { ...scope, path: "reports/result.html", expectedVersion: list.version, requestId: "original" };
+  assert.equal(JSON.parse((await execute("add-if-missing", args)).content[0]!.text).state, "verified-added");
+  assert.equal(JSON.parse((await execute("add-if-missing", args)).content[0]!.text).replay, true);
+  await assert.rejects(execute("add-if-missing", args, { ...f.context, cwd: `${repo}/other` }), /CAPABILITY_BINDING|DOCUMENT_AUTHORITY/);
+  await mounted.lifecycle.shutdown();
+  const restricted = launch(repo, config, 101, "analyst", "analyze", true, { ticket: create().id, allow: ["ticket.report-read"] });
+  const r = await mount(restricted), rtool = r.tools.get("pa_ticket_report")!;
+  const capability = await rtool.execute("fixture", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action: "capabilities" }) }, undefined, undefined, restricted.context);
+  assert.deepEqual(JSON.parse(capability.content[0]!.text).actions, ["capabilities", "list", "resolve"]);
+  assert.equal((await rtool.execute("denied", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action: "add-if-missing", ...args, producer: restricted.id, ticket: process.env.PA_TICKET_ID }) }, undefined, undefined, restricted.context)).details.code, "REPORT_DENIED");
+  await r.lifecycle.shutdown();
+  const omitted = await mount(launch(repo, config, 102, "analyst", "analyze", true));
+  assert.equal(omitted.tools.has("pa_ticket_report"), false);
+  assert.deepEqual(omitted.active, []);
+  await omitted.lifecycle.shutdown();
+}));
+
 test("all current public modes: direct native administration for selected and cross-project targets, with and without document selection", async () => fixture(async (_root, repo, config) => {
   let index = 0;
   for (const selected of [false, true]) for (const [team, mode] of modes) {

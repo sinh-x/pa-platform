@@ -79,6 +79,9 @@ cannot replace them with paths, modules, commands, headers or authority fields.
 | --- | --- | --- |
 | `document.package` | `pa_document` | `document-native.ts`; v4-compatible package grammar and unchanged native confirmation owner |
 | `document.workspace` | `pa_workspace` | `document-workspace.ts`; bounded workspace grammar; no network |
+| `ticket.branch-observe` | `pa_ticket_branch` | [Read-only exact local ref/link observation](ticket-branch-tool.md); no checkout or effect grant |
+| `ticket.report-read` | `pa_ticket_report` | [Own ordinary report discovery and resolution](ticket-report-tool.md) |
+| `ticket.report-add` | `pa_ticket_report` | [Absent-only native report attachment](ticket-report-tool.md); requires `ticket.report-read`; unavailable in the restricted deployment profile |
 | `ticket.read-comment` | `pa_ticket` | `ticket-tool.ts`; read/show/list/comment and ticket owner |
 | `ticket.intake` | `pa_ticket_intake` | `ticket-intake-tool.ts`, `interactions/tickets.ts`; capabilities/inspect/reuse/create/patch-planning under existing ticket intent/CAS and retained-owner checks |
 | `capability.discover` | `pa_capabilities` | `capability-tool.ts`; bounded source-only list/describe, never live availability or execution authority |

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { assertOrdinaryReportRef, readReportIntents, reportAudit, reportAuditComplete, reportFail, reportIntentName, reportRefMatches, type ReportAdd, type ReportIntent } from "./report-attachment.js";
 import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
@@ -423,6 +424,93 @@ export class TicketStore {
     });
   }
 
+  private reportSnapshot(ticket: string, project: string) {
+    if (!isCanonicalTicketId(ticket)) return reportFail("REPORT_INPUT");
+    const raw = JSON.parse(JSON.stringify(parseReviewEvidenceJson(new AdvisoryFiles(this.dir, 1_048_576).file(`${ticket}.json`) as Buffer, "report ticket"))) as Record<string, unknown>;
+    if (!raw || raw._alias || raw.id !== ticket || raw.project !== project) return reportFail("REPORT_DENIED");
+    if (raw.doc_refs !== undefined && (!Array.isArray(raw.doc_refs) || raw.doc_refs.some(ref => !ref || typeof ref.path !== "string"))) return reportFail("REPORT_UNCERTAIN");
+    return { raw, value: this.normalizeTicket(raw), digest: creationDigest(raw) };
+  }
+
+  inspectReportSnapshot(ticket: string, project: string): { version: string; doc_refs: DocRef[] } {
+    const observed = this.reportSnapshot(ticket, project);
+    return { version: observed.digest, doc_refs: observed.value.doc_refs };
+  }
+
+  /** Advisory existing-file evidence. A read is not permission to settle a journal. */
+  observeReportAttachments(ticket: string): DocRef[] {
+    if (!isCanonicalTicketId(ticket)) return reportFail("REPORT_INPUT");
+    const audit = this.readCreationAudits().entries;
+    return readReportIntents(this.dir, ticket).filter(intent => !intent.duplicate && reportAuditComplete(ticket, intent, audit)).map(intent => intent.ref);
+  }
+
+  /** Ordinary reports only; records the intent before any ticket bytes and
+   * reconciles only its exact ticket and audit effects. An unproven row is not
+   * an idempotent success. Trusted service supplies the locked effect fence. */
+  addReportWithIntent(request: ReportAdd, path: string, actor: string, assertCurrent: () => void, afterPersist?: (stage: "intent" | "ticket" | "audit") => void) {
+    const { ticket, project, producer, requestId, expectedVersion } = request;
+    if (!isCanonicalTicketId(ticket) || path !== `deployments/${producer}/artifacts/${request.path}`) return reportFail("REPORT_INPUT");
+    const key = creationDigest({ project, ticket, producer, requestId });
+    const binding = creationDigest({ request, actor });
+    const files = new AdvisoryFiles(this.dir, 1_048_576);
+    const snapshot = () => this.reportSnapshot(ticket, project);
+    const audit = () => this.readCreationAudits();
+    const observe = () => readReportIntents(this.dir, ticket);
+    const append = (base: Record<string, unknown>, ref: DocRef) => ({ ...base, doc_refs: [...((base.doc_refs ?? []) as DocRef[]), ref], updatedAt: ref.addedAt });
+    const one = (current: Ticket) => {
+      const matches = reportRefMatches(current.doc_refs, path);
+      if (matches.length > 1) return reportFail("REPORT_CONFLICT");
+      if (matches[0]) assertOrdinaryReportRef(matches[0], path);
+      return matches[0];
+    };
+    return this.withTransaction(() => {
+      assertCurrent();
+      this.assertHandoffSettledExcept(ticket, undefined, undefined, () => reportFail("REPORT_UNCERTAIN"), key);
+      const intents = observe(), history = audit().entries;
+      let intent = intents.find(row => row.key === key);
+      const replay = !!intent;
+      if (intent && (intent.binding !== binding || intent.ref.path !== path || intent.actor !== actor)) return reportFail("REPORT_CONFLICT");
+      if (!intent) {
+        if (history.some(row => row.ticket_id === ticket && row.changes?.reportIntent?.[1] === key)) return reportFail("REPORT_UNCERTAIN");
+        const before = snapshot(), existing = one(before.value), at = nowUtc();
+        if (existing) {
+          // The visible row must be attributable to one settled native append.
+          const origins = intents.filter(row => !row.duplicate && isDeepStrictEqual(row.ref, existing) && reportAuditComplete(ticket, row, history));
+          if (origins.length !== 1) return reportFail("REPORT_UNCERTAIN");
+        } else if (before.digest !== expectedVersion) return reportFail("REPORT_STALE");
+        const ref = existing ?? { type: "attachment", path, primary: false, addedAt: at, addedBy: actor };
+        const after = existing ? before.digest : creationDigest(append(before.raw, ref));
+        intent = { key, binding, before: before.digest, after, ref, duplicate: !!existing, at, actor };
+        assertCurrent();
+        if (snapshot().digest !== before.digest) return reportFail("REPORT_STALE");
+        files.file(reportIntentName(ticket, key), JSON.stringify(intent));
+        if (!isDeepStrictEqual(observe().find(row => row.key === key), intent)) return reportFail("REPORT_UNCERTAIN");
+        afterPersist?.("intent");
+      }
+      if (!reportAuditComplete(ticket, intent, audit().entries)) {
+        const current = snapshot();
+        if (current.digest !== intent.before && current.digest !== intent.after) return reportFail("REPORT_UNCERTAIN");
+        if (!intent.duplicate && current.digest === intent.before) {
+          const next = append(current.raw, intent.ref);
+          if (one(current.value) || creationDigest(next) !== intent.after) return reportFail("REPORT_UNCERTAIN");
+          assertCurrent();
+          if (snapshot().digest !== current.digest) return reportFail("REPORT_UNCERTAIN");
+          files.file(`${ticket}.json`, JSON.stringify(next, null, 2));
+          afterPersist?.("ticket");
+        }
+        assertCurrent();
+        const persisted = snapshot();
+        if (persisted.digest !== intent.after || !isDeepStrictEqual(one(persisted.value), intent.ref)) return reportFail("REPORT_UNCERTAIN");
+        new AdvisoryFiles(this.dir).file("audit.jsonl", `${audit().raw}${JSON.stringify(reportAudit(ticket, intent))}\n`);
+        afterPersist?.("audit");
+      }
+      assertCurrent();
+      const result = snapshot();
+      if (!isDeepStrictEqual(one(result.value), intent.ref) || !reportAuditComplete(ticket, intent, audit().entries)) return reportFail("REPORT_UNCERTAIN");
+      return { state: intent.duplicate ? "compatible-existing" : "verified-added", replay, version: result.digest, attachment: intent.ref };
+    });
+  }
+
   /** Status-only finite owner. Durable intent precedes ticket/audit writes under
    * the same mutex as legacy writers and protected publication. No approval effect. */
   setStatusWithIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks): { ticket: Ticket; appliedVersion: string; reused: boolean } {
@@ -583,7 +671,7 @@ export class TicketStore {
   }
 
   private assertHandoffSettledExcept(id: string, originalKey?: string, originalStatusKey?: string,
-    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN")): void {
+    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string): void {
     this.withTransaction(() => {
       const audits = this.readCreationAudits().entries;
       for (const file of readdirSync(this.dir).filter(name => /^\.ticket-create-[a-f0-9]{64}\.json$/.test(name))) {
@@ -594,7 +682,8 @@ export class TicketStore {
       if (handoffIntents(this.dir).some(record => record.before.id === id && record.key !== originalKey && !handoffAuditComplete(record, audits))
         || planningIntents(this.dir).some(record => record.before.id === id && !planningAuditComplete(record, audits))
         || autoDraftAppendIntents(this.dir).some(record => record.before.id === id && !autoDraftAppendAuditComplete(record, audits))
-        || statusIntents(this.dir).some(record => record.before.id === id && record.key !== originalStatusKey && !statusAuditComplete(record, audits))) pending();
+        || statusIntents(this.dir).some(record => record.before.id === id && record.key !== originalStatusKey && !statusAuditComplete(record, audits))
+        || readReportIntents(this.dir, id).some(record => record.key !== originalReportKey && !reportAuditComplete(id, record, audits))) pending();
     });
   }
 

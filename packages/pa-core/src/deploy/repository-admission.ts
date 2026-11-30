@@ -508,6 +508,15 @@ function repositoryPhysicalGitCommonDir(worktreeRoot: string): string {
   }
 }
 
+/** Advisory identity for an already authenticated registered primary .git.
+ * No exclusion, custody or branch mutation rights are conveyed. */
+export function observePrimaryRepositoryIdentity(root: string): string {
+  const canonical = assertCanonicalRoot(root), git = join(canonical, ".git");
+  if (!lstatSync(git).isDirectory() || realpathSync(git) !== git) throw new Error("primary Git identity is not established");
+  assertExpectedGitIdentity(canonical, git, git);
+  return repositoryMetadataIdentity(canonical, canonical, git, git);
+}
+
 export function assertRepositoryGitIdentity(worktreeRoot: string, expectedGitDir: string, expectedGitCommonDir: string): void {
   assertExpectedGitIdentity(assertCanonicalRoot(worktreeRoot), expectedGitDir, expectedGitCommonDir);
 }

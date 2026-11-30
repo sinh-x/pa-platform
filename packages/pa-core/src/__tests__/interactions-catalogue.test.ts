@@ -530,6 +530,26 @@ test("PAP-359 exact no-start inspection and native reconciliation retain separat
   assert.match(apply.reason, /Spawned\/uncertain histories remain blocked/);
 });
 
+test("PAP-362 discloses only native report and branch observation forms", () => {
+  for (const [family, tool, action, effect] of [
+    ["report", "pa_ticket_report", "capabilities", "read"], ["report", "pa_ticket_report", "list", "read"],
+    ["report", "pa_ticket_report", "resolve", "read"], ["report", "pa_ticket_report", "add-if-missing", "write"],
+    ["branch", "pa_ticket_branch", "capabilities", "read"], ["branch", "pa_ticket_branch", "inspect", "read"],
+  ] as const) {
+    const row = operation(`ticket.${family}.${action}`);
+    assert.equal(row.effectClass, effect);
+    assert.deepEqual(row.channels, ["native"]);
+    assert.deepEqual(row.nativeForms, [`${tool}:${action}`]);
+    assert.deepEqual(row.cliForms, []);
+    assert.deepEqual(row.aliases, []);
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.delegationBinding, null);
+  }
+  assert.deepEqual(interactionCatalogue.filter(row => row.nativeForms.some(form => form.startsWith("pa_ticket_branch:"))).map(row => row.operationId).sort(),
+    ["ticket.branch.capabilities", "ticket.branch.inspect"]);
+  assert.equal(operation("handoff.complete-branch").effectClass, "write");
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";
