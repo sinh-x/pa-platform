@@ -155,6 +155,7 @@ export function printDeployHelp(io: Required<CliIo>, binaryName = "opa"): void {
   if (binaryName === "ppa") {
     io.stdout("  --ticket-worktree   Select the ticket's existing authenticated worktree (non-builder; requires --ticket)");
     io.stdout("                     PPA CLI only, from canonical CWD; status-only selection, no new authority or return rights.");
+    io.stdout("                     After normal interactive Pi exit, keep by default or confirm a guarded return of the exact lease.");
     io.stdout("                     Dry-run authenticates without spawning; resume requires the same ticket and physical checkout.");
     io.stdout("                     Excluded from builder, other binaries and Agent API; eligible mode rollout requires paired config validation (PAPC-038).");
   }

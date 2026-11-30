@@ -652,13 +652,38 @@ broad mode availability before paired validation. PAPC-037 owns worktree-local
 dependency and late canonical-reconciliation guidance; PAPC-031/PAPC-036 own
 related integration policy.
 
+### Return the checkout when quitting Pi
+
+After a normal exit from an interactive foreground PPA CLI session launched with
+`--ticket-worktree`, PPA settles the Pi run and then shows the exact checkout,
+branch, full HEAD, and lease. Press Enter to **keep** it, or type the displayed
+`yes` followed by its one-time code to request return. This prevents buffered
+Pi input from counting as consent. No reply, invalid input, or an interrupt
+keeps the checkout. An already blocked checkout is shown as keep-only. Dry runs,
+background, non-TTY, and abnormal exits do not ask.
+
+Return requires the exact linked tip to be an ancestor of the registered
+repository's local development branch. A dirty checkout (including ignored
+files), changed identity, or another managed run blocks return. PPA records
+confirmed consent on the ticket, checks again under its existing admission
+locks and the registry write fence, then requests one conditional, non-force
+Treehouse return. Returning makes the slot reusable and keeps the ticket branch
+and its commits; the Pi result is unchanged. A timed-out or unverified return
+is reported as unknown with its original reference, not retried automatically.
+
+The fence serializes PPA-managed use, not arbitrary shells or external Git or
+Treehouse commands. PPA also refuses a process reported on the checkout by
+Treehouse. Do not request return while a manual shell, service, or preview is
+using the worktree; do not start one while return is in progress.
+
 ## Treehouse-backed builder ticket checkouts
 
 PPA uses the pinned Treehouse v3.1.3 CLI as the checkout lifecycle manager while
 PA remains authoritative for ticket branch intent, repository identity, launch
-admission, concurrency, and deployment evidence. PPA intentionally has no
-worktree create/list/return/prune/destroy commands and does not merge, rebase,
-delete branches, clean checkouts, or claim filesystem sandboxing.
+admission, concurrency, and deployment evidence. PPA exposes no standalone
+Treehouse lifecycle command. The explicit foreground return above is separate
+from builder finalization. PPA does not merge, rebase, delete branches, force
+clean checkouts, or claim filesystem sandboxing.
 
 ### Exact runtime dependency (PAP-252)
 
@@ -799,7 +824,7 @@ above; all other routes retain their existing canonical/linked CWD behavior.
 
 Verified success, failure, or crash handling refreshes authenticated `headSha`
 and finalizes PA ticket/worktree slots, permits, mutation leases, and borrowers.
-It never returns the Treehouse checkout.
+Builder finalization never returns the Treehouse checkout.
 
 ### Conditional return requires Sinh's fresh approval
 

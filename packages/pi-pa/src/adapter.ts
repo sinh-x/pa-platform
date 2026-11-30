@@ -177,6 +177,11 @@ export interface PiSupervisionOptions {
   shutdownSignal?: AbortSignal;
 }
 
+// In-process proof only. Neither adapter metadata nor a terminal/status file
+// can opt a caller into a foreground release question.
+const foregroundQuit = new WeakSet<object>();
+export function observedPiForegroundQuit(result: SpawnResult): boolean { return foregroundQuit.has(result); }
+
 export class PiAdapter implements RuntimeAdapter {
   readonly name = "pi" as const;
   readonly defaultModel = "";
@@ -381,21 +386,25 @@ export class PiAdapter implements RuntimeAdapter {
     if (this.runCommand && !interactive) {
       result.metadata = { ...(result.metadata ?? {}), ...persistOutput(opts, result.stdout, result.stderr, secrets, audit) };
     }
+    const report = (value: SpawnResult): SpawnResult => {
+      if (foregroundQuit.has(result)) foregroundQuit.add(value);
+      return value;
+    };
     const cleanupUnverified = result.metadata?.["cleanupVerified"] === false;
     if (result.status !== 0 || result.spawnError || cleanupUnverified) {
       const exitCode = result.status === 0 ? 1 : result.status ?? 1;
       const message = tail(result.stderr || result.spawnError?.message || (cleanupUnverified ? "Pi cleanup failed: PTY child exit was not verified" : `pi exited with code ${exitCode}`), MAX_STDERR);
       const failureResult = { sessionId: id, exitCode, logFile: opts.logFile, errorMessage: message, metadata: { ...(result.metadata ?? {}), sessionId: id } };
       audit.observe("adapter-diagnostic", message, secrets);
-      return failureResult;
+      return report(failureResult);
     }
     const terminalError = typeof result.metadata?.["terminalError"] === "string" ? result.metadata["terminalError"] : undefined;
     if (terminalError) {
       const failureResult = { sessionId: id, exitCode: 1, logFile: opts.logFile, errorMessage: terminalError, metadata: { ...(result.metadata ?? {}), sessionId: id } };
       audit.observe("adapter-diagnostic", terminalError, secrets);
-      return failureResult;
+      return report(failureResult);
     }
-    return { sessionId: id, exitCode: 0, logFile: opts.logFile, metadata: { ...(result.metadata ?? {}), sessionId: id } };
+    return report({ sessionId: id, exitCode: 0, logFile: opts.logFile, metadata: { ...(result.metadata ?? {}), sessionId: id } });
   }
 }
 
@@ -1305,6 +1314,7 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
   const previousRaw = input.isTTY ? input.isRaw : undefined;
   const previousFlowing = input.readableFlowing;
   let inputFlowOwned = false;
+  let runtimeAdmitted = false;
   const appendForegroundLog = opts.logFile ? (value: string): void => appendLog(opts.logFile!, value, "utf8") : undefined;
   const presentation = new PiStartupPresentation(id, startup);
   const terminalAudit = new StreamingPiRedactionAuditor(audit, "terminal-output", secrets);
@@ -1347,7 +1357,10 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
           }
         } catch { /* Herdr is advisory and cannot rewrite or prevent Pi settlement. */ }
         finally { herdrExitCleanup?.dispose(); }
-        resolveResult({ status: finalStatus, stdout, stderr: "", ...(finalError ? { spawnError: finalError } : {}), metadata: { pid: runtimePid, sessionId: id, normalExit, ...(rawExitCode !== undefined ? { rawExitCode } : {}), ...(terminalError ? { terminalError } : {}), ...(cleanupPending ? { cleanupVerified } : {}), ...(herdrCleanup ? { herdrCleanup } : {}) } });
+        const result = { status: finalStatus, stdout, stderr: "", ...(finalError ? { spawnError: finalError } : {}), metadata: { pid: runtimePid, sessionId: id, normalExit, ...(rawExitCode !== undefined ? { rawExitCode } : {}), ...(terminalError ? { terminalError } : {}), ...(cleanupPending ? { cleanupVerified } : {}), ...(herdrCleanup ? { herdrCleanup } : {}) } };
+        if (opts.executionPlan?.ticketWorktreeSelection && !supervision.spawnPty && runtimeAdmitted && normalExit && status === 0 && !finalError
+          && herdrDeathEvidence === "pty-exit" && input.isTTY && input === process.stdin) foregroundQuit.add(result);
+        resolveResult(result);
       })();
     };
     const finishEvidence = (): void => {
@@ -1537,8 +1550,9 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
           admit(nativeGate.pid);
           dispatchAttempted = true; // Any release ambiguity is permanently unproven.
           nativeGate.release();
+          runtimeAdmitted = true;
         }).catch(error => requestCleanup(1, error instanceof Error ? error : new Error(String(error))));
-      } else { admit(pty.pid); gate?.release(); }
+      } else { admit(pty.pid); gate?.release(); runtimeAdmitted = true; }
       void monitorProcessExit();
     } catch (error) { requestCleanup(1, error instanceof Error ? error : new Error(String(error))); }
   });
