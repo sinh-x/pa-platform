@@ -297,6 +297,13 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ...["inspect", "reuse"].map(action => nativeEntry(`ticket.intake.${action}`, "pa_ticket_intake", action, "read", `${pi}pi-extension/ticket-intake-tool.ts`, "native v4 or explicitly policy-selected ticket.intake read-only exact-ticket selection")),
   nativeEntry("ticket.intake.create", "pa_ticket_intake", "create", "write", `${pi}pi-extension/ticket-intake-tool.ts`, "native v4 or explicitly policy-selected ticket.intake and unchanged creation-intent owner"),
   nativeEntry("ticket.intake.patch-planning", "pa_ticket_intake", "patch-planning", "write", `${pi}pi-extension/ticket-intake-tool.ts`, "native v4 or explicitly policy-selected ticket.intake scalar planning, caller-bound CAS, no other current/historical deployment association"),
+  ...["capabilities", "list", "resolve"].map(action => nativeEntry(`ticket.report.${action}`, "pa_ticket_report", action, "read", `${pi}pi-extension/ticket-report-tool.ts`,
+    "explicitly selected ticket.report-read; own deployment and exact associated ticket for report lookup; guarded metadata only, not controlled publication")),
+  nativeEntry("ticket.report.add-if-missing", "pa_ticket_report", "add-if-missing", "write", `${pi}pi-extension/ticket-report-tool.ts`,
+    "selected ticket.report-add and ticket.report-read; not available in the restricted deployment profile",
+    "Only an ordinary non-primary own report reference; authentication, ticket custody, complete snapshot and original intent are checked by the native owner. No approval, status, primary, Git, or CLI upsert effect."),
+  ...["capabilities", "inspect"].map(action => nativeEntry(`ticket.branch.${action}`, "pa_ticket_branch", action, "read", `${pi}pi-extension/ticket-branch-tool.ts`,
+    "explicitly selected ticket.branch-observe; registered repository and associated ticket; no ref or link writes, checkout, lease, or launch")),
   // Native-only operations are not invented CLI subcommands. Exact profile and
   // journal semantics remain with these source handlers; no binding is inferred.
   ...["admit", "revise", "request-step", "reconcile"].map(action => nativeEntry(`workflow.native.${action}`, "pa_workflow", action, "write", `${pi}pi-extension/workflow.ts`, "selected workflow journal")),
@@ -341,6 +348,8 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "ticket.native.inspect": "read", "ticket.native.create": "write", "ticket.native.update": "write",
   "ticket.native.set-status": "write", "ticket.native.comment": "write",
   "ticket.status.inspect": "read", "ticket.status.set": "write",
+  "ticket.report.capabilities": "read", "ticket.report.list": "read", "ticket.report.resolve": "read", "ticket.report.add-if-missing": "write",
+  "ticket.branch.capabilities": "read", "ticket.branch.inspect": "read",
   "document.content-review.prepare": "write", "document.content-review.list": "read", "document.content-review.show": "read",
   "document.content-review.review": "write", "document.content-review.request": "write", "document.content-review.decide": "write",
   "document.content-publication.authorize": "write", "document.content-publication.status": "read", "document.content-publication.publish": "write",
