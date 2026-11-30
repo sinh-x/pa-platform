@@ -9,6 +9,7 @@ import { runContentReviewCommand } from "./content-review-command.js";
 import type { PiDocumentConfirmationContext } from "../document-confirmation-native.js";
 import { createWorkspaceTool } from "./workspace-tool.js";
 import { createPublicWebTool } from "./web-read-tool.js";
+import { createTicketReportTool } from "./ticket-report-tool.js";
 import { createTicketStatusTool } from "./ticket-status-tool.js";
 import { createHandoffTool } from "./handoff-tool.js";
 import { confirmationDocumentCaller, DOCUMENT_INTERACTIONS_SESSION_VERSION, DOCUMENT_SESSION_VERSIONS, workspaceDocumentCaller, authenticatePiDocumentCaller, authenticatePiDocumentPlanObserver } from "../document-session.js";
@@ -148,6 +149,7 @@ export const registerDocumentModule: PiExtensionModule = (pi, lifecycle) => {
     const tools = [document, ...(workspaceDocumentCaller(caller) ? [createWorkspaceTool()] : []),
       ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_handoff") ? [createHandoffTool(caller.handoffIdentitySha256!, contentLifetime.signal)] : []),
       ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_ticket_status") ? [createTicketStatusTool(caller.identitySha256)] : []),
+      ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_ticket_report") ? [createTicketReportTool(caller, contentLifetime.signal)] : []),
       ...(caller.capabilities && caller.sessionId && capabilityToolSelected(caller.capabilities.policy, "pa_web_read") ? [createPublicWebTool(caller.deploymentId, caller.sessionId, lifecycle)] : [])];
     if (interactionsProfile || caller.capabilities) {
       tools.push(createPaTicketIntakeTool(caller.identitySha256));
