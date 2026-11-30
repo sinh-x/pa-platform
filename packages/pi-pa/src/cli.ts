@@ -91,7 +91,7 @@ if (process.argv[2] === "sessions") {
       : action === "preflight"
         ? new PiAdapter().preflight().then(() => { process.stdout.write(`${JSON.stringify(probePiNativeRegistryAddon())}\n`); })
         : action === "smoke-tools"
-          ? Promise.resolve(runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
+          ? Promise.resolve().then(() => runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
           : action === "teardown-smoke"
             ? new PiAdapter().preflight().then(() => { runTeardownSmoke(process.argv.slice(4)); })
             : removePi({ local }).then((result) => { process.stdout.write(`${result.changed ? "Removed" : "Nothing removed"}: ${result.settingsPath}\n`); })
@@ -113,7 +113,9 @@ if (process.argv[2] === "sessions") {
     const { TICKET_RECOVERY_USAGE } = await import("./ticket-recovery.js");
     const { TERMINAL_RECONCILIATION_USAGE, TERMINAL_SETTLEMENT_USAGE } = await import("./terminal-reconciliation.js");
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
-    process.stdout.write(`\n${AUTO_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (selected administrative status owner; no approval/effects).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
+    const { usesBundledPi } = await import("./selected-pi-launch.js");
+    const piRuntime = usesBundledPi() ? "PPA uses its bundled Pi; no system Pi is needed." : "This source build uses Pi on PATH.";
+    process.stdout.write(`\n${piRuntime}\n${AUTO_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (selected administrative status owner; no approval/effects).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
   }
 }
 
