@@ -112,18 +112,19 @@ export function resolveSelectedPiLaunch(): SelectedPiLaunch | undefined {
   } catch { throw launchError(); }
 }
 
-/** Explicit finite child environment. The native entry independently enforces
- * the same build-selected names and fixed addon. Startup code hooks reject,
- * rather than being silently removed and mistaken for compatible execution. */
 export const SELECTED_HERDR_ENVIRONMENT_NAMES = Object.freeze(["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "PA_HERDR_LIFECYCLE"] as const);
 
+/** Build the finite child environment without inheriting LD_LIBRARY_PATH.
+ * The manifest and native entry still forbid it in the child, and all other
+ * startup override checks and the fixed addon binding remain in force. */
 export function selectedPiEnvironment(selected: SelectedPiLaunch, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (Object.keys(env).some(startupName)) throw selectedPiLaunchError("startup");
+  if (Object.keys(env).some(name => name !== "LD_LIBRARY_PATH" && startupName(name))) throw selectedPiLaunchError("startup");
   const output: NodeJS.ProcessEnv = {};
   for (const name of selected.environmentNames) {
     // The native entry admits these names, but only the foreground relay may
     // populate them in a managed PPA launch. Probes and helpers inherit none.
-    if (!(SELECTED_HERDR_ENVIRONMENT_NAMES as readonly string[]).includes(name) && env[name] !== undefined) output[name] = env[name];
+    if (name === "LD_LIBRARY_PATH" || (SELECTED_HERDR_ENVIRONMENT_NAMES as readonly string[]).includes(name)) continue;
+    if (env[name] !== undefined) output[name] = env[name];
   }
   for (const name of ["PA_SQLITE_NATIVE_BINDING", "PA_PI_SQLITE_NATIVE_BINDING"]) {
     if (output[name] !== undefined && output[name] !== selected.addonFile) throw selectedPiLaunchError("startup");

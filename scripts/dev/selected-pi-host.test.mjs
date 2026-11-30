@@ -243,14 +243,15 @@ test("default PPA probes and setup ignore absent and conflicting PATH Pi; startu
     cwd: directory, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 20_000,
   });
   try {
-    for (const PATH of [empty, conflicting]) {
-      const probe = run(["pi", "preflight"], { PATH });
+    for (const extra of [{ PATH: empty }, { PATH: conflicting },
+      { PATH: conflicting, LD_LIBRARY_PATH: empty }]) {
+      const probe = run(["pi", "preflight"], extra);
       assert.equal(probe.status, 0, probe.stderr);
       const evidence = JSON.parse(probe.stdout);
       assert.equal(evidence.nodePath, selected.nodeFile);
       assert.equal(evidence.addonPath, selected.addonFile);
     }
-    const startup = { PATH: conflicting, PI_PACKAGE_DIR: "INERT_STARTUP_CONFLICT" };
+    const startup = { PATH: conflicting, LD_LIBRARY_PATH: empty, PI_PACKAGE_DIR: "INERT_STARTUP_CONFLICT" };
     for (const args of [["--help"], ["pi", "status", "--local"]]) assert.equal(run(args, startup).status, 0);
     for (const args of [["pi", "preflight"], ["pi", "smoke-tools"], ["pi", "setup", "--local"]]) {
       const result = run(args, startup, "y\n");

@@ -23,7 +23,7 @@
     "packages/opencode-pa/src/session-owner.ts": "75e4898a6282df15ab22089c424c4124104d62b9a5f7e49224da4076c4c7afaf",
     "packages/pi-pa/src/herdr-exit-cleanup.ts": "8956f7f7d23c835891630edc6ed8176c13aca3c1cfed98c3aff3b065876bce55",
     "packages/pi-pa/src/native-host.ts": "44ff29e0d11c223ed3d431948227da8b1a23abc6d8b0cc9e56b46dd1ba07ec0f",
-    "packages/pi-pa/src/selected-pi-launch.ts": "dfb52ce99d9bbc6360503d9a0585190a010fec27b2cd54ba8bbe6745ee59aef8",
+    "packages/pi-pa/src/selected-pi-launch.ts": "95769b45b36bb4800bf89d32028f99e5d0589506c225d7396feac82ddfdb5e30",
     "packages/pi-pa/src/selected-pi-resume.ts": "51d54e190e914a7d29e372d8b071c8c449e5aabff2d695eaba1b780dc8485432",
     "packages/pi-pa/src/pi-extension/read-publication.ts": "bfa382a2e890580a213be2b252801394f5457c496ea32eb5b8d7641de4f330d9",
     "packages/pa-core/src/runtime-api/types.ts": "e4bb4005faebb78e8a359489ab35fc083aaca05dd026faf403a811845a96dfca",
