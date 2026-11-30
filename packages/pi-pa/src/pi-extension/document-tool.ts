@@ -9,6 +9,7 @@ import { runContentReviewCommand } from "./content-review-command.js";
 import type { PiDocumentConfirmationContext } from "../document-confirmation-native.js";
 import { createWorkspaceTool } from "./workspace-tool.js";
 import { createPublicWebTool } from "./web-read-tool.js";
+import { createTicketBranchTool } from "./ticket-branch-tool.js";
 import { createTicketReportTool } from "./ticket-report-tool.js";
 import { createTicketStatusTool } from "./ticket-status-tool.js";
 import { createHandoffTool } from "./handoff-tool.js";
@@ -108,7 +109,7 @@ export function assertPolicyDocumentTool(deploymentId: string, call: PiToolCall,
     if (authenticatePiTicketCaller(context).deploymentId !== deploymentId) throw new ModeCapabilityError("CAPABILITY_BINDING");
     return;
   }
-  const caller = name === "pa_handoff" ? authenticatePiDocumentPlanObserver(context) : authenticatePiDocumentCaller(context);
+  const caller = name === "pa_handoff" || name === "pa_ticket_branch" ? authenticatePiDocumentPlanObserver(context) : authenticatePiDocumentCaller(context);
   if (caller.deploymentId !== deploymentId || !caller.capabilities) throw new ModeCapabilityError("CAPABILITY_BINDING");
   if (!capabilityToolSelected(caller.capabilities.policy, name)) throw new ModeCapabilityError("CAPABILITY_OMITTED");
   if (name === "read" && isSelectedResourceRead(call.input)) {
@@ -150,6 +151,7 @@ export const registerDocumentModule: PiExtensionModule = (pi, lifecycle) => {
       ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_handoff") ? [createHandoffTool(caller.handoffIdentitySha256!, contentLifetime.signal)] : []),
       ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_ticket_status") ? [createTicketStatusTool(caller.identitySha256)] : []),
       ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_ticket_report") ? [createTicketReportTool(caller, contentLifetime.signal)] : []),
+      ...(caller.capabilities && capabilityToolSelected(caller.capabilities.policy, "pa_ticket_branch") ? [createTicketBranchTool(caller, contentLifetime.signal)] : []),
       ...(caller.capabilities && caller.sessionId && capabilityToolSelected(caller.capabilities.policy, "pa_web_read") ? [createPublicWebTool(caller.deploymentId, caller.sessionId, lifecycle)] : [])];
     if (interactionsProfile || caller.capabilities) {
       tools.push(createPaTicketIntakeTool(caller.identitySha256));

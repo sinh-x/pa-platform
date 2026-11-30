@@ -17,8 +17,9 @@ export function createTicketReportTool(original: PiDocumentCaller, lifetime: Abo
           if (signal?.aborted || lifetime.aborted) return reportFail("REPORT_DENIED");
           let caller: PiDocumentCaller;
           try { caller = authenticate(context as PiPreparationContext); } catch { return reportFail("REPORT_DENIED"); }
-          if (!caller.capabilities?.policy.allow.includes("ticket.report-read") || caller.identitySha256 !== original.identitySha256
-            || caller.deploymentId !== original.deploymentId || !isDeepStrictEqual(caller.capabilities, original.capabilities)) return reportFail("REPORT_DENIED");
+          if (!caller.capabilities?.policy.allow.includes("ticket.report-read") || !original.sessionId || caller.sessionId !== original.sessionId
+            || caller.repoKey !== original.repoKey || caller.repoRoot !== original.repoRoot || caller.deploymentId !== original.deploymentId
+            || !isDeepStrictEqual(caller.capabilities, original.capabilities)) return reportFail("REPORT_DENIED");
           return { deploymentId: caller.deploymentId, project: caller.repoKey, ticket: caller.ticket,
             actor: modeCapabilityActor(caller.capabilities), identitySha256: caller.identitySha256,
             canAdd: caller.profile !== READONLY_DOCUMENT_SESSION && caller.capabilities.policy.allow.includes("ticket.report-add") };

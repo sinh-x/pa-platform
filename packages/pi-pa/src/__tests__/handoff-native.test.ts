@@ -510,7 +510,7 @@ test("registered plan preserves established repository custody cause without ech
 });
 
 for (const prefix of ["feature", "feat"]) for (const supplied of [false, true]) test(`registered native ${prefix} policy handoff completes ${supplied ? "supplied" : "ticketless"} intake, real plan/publication/ref/link with one synthetic UI and no checkout`, async () => {
-  const f = fixture(undefined, supplied, "approved", prefix);
+  const f = fixture(["document.handoff", "document.package", "ticket.branch-observe"], supplied, "approved", prefix);
   try {
     const before = authenticatePiHandoffCaller(f.context), intakeInput = supplied ? { action: "intake", ticket: "EX-1" } : { action: "intake", title: "Native handoff", content: "Synthetic complete requirements intake" };
     const intake = await f.checked(intakeInput), caller = authenticatePiHandoffCaller(f.context);
@@ -530,9 +530,32 @@ for (const prefix of ["feature", "feat"]) for (const supplied of [false, true]) 
     const request = { action: "review", subjectSha256: prepared.subjectSha256, expectedRevision: 0 };
     const decision = await f.checked(request); assert.deepEqual(await f.checked(request), decision); assert.equal(f.prompts(), 1);
     const coordinates = { subjectSha256: prepared.subjectSha256, decisionId: decision.decisionId };
+    const inspect = async () => await f.execute("pa_ticket_branch", { schemaVersion: "pa-ticket-branch/v1", action: "inspect", repository: "example", ticket: intake.ticket.id, operation: coordinates }) as Record<string, any>;
+    assert.equal((await inspect()).physical.state, "absent");
+    const headBefore = f.git("rev-parse", "HEAD"), statusBefore = f.git("status", "--porcelain"), worktreesBefore = f.git("worktree", "list", "--porcelain");
     assert.equal((await f.checked({ action: "publish", ...coordinates })).publication, "verified");
+    if (supplied && prefix === "feature") {
+      const materialize = TicketStore.prototype.applyHandoffWithIntent;
+      TicketStore.prototype.applyHandoffWithIntent = function (...args) {
+        if (args[2].kind === "materialize") throw Error("simulated response loss after physical ref");
+        return materialize.apply(this, args);
+      };
+      try { assert.equal((await f.handoff({ action: "complete-branch", ...coordinates })).ok, false); }
+      finally { TicketStore.prototype.applyHandoffWithIntent = materialize; }
+      const partial = await inspect();
+      assert.equal(partial.physical.headSha, planned.intent.base.sha);
+      assert.equal(partial.operation.refAttribution, "attributed");
+      assert.equal(partial.operation.link, "not-materialized");
+      assert.equal(partial.operation.state, "partial");
+    }
     assert.equal((await f.checked({ action: "complete-branch", ...coordinates })).completion, "verified");
     assert.equal((await f.checked({ action: "complete-branch", ...coordinates })).completion, "verified");
+    const linked = await inspect();
+    assert.equal(linked.operation.state, "verified-ref-and-link");
+    assert.equal(linked.checkout, "not-observed"); assert.equal(linked.lease, "not-observed");
+    assert.equal(linked.executionAdmitted, false);
+    assert.equal(f.git("rev-parse", "HEAD"), headBefore); assert.equal(f.git("status", "--porcelain"), statusBefore);
+    assert.equal(f.git("worktree", "list", "--porcelain"), worktreesBefore);
     assert.equal((await f.handoff({ action: "queue", ...coordinates })).code, "DOCUMENT_AUTHORITY");
     assert.equal(f.git("rev-parse", planRequest.branch), planned.intent.base.sha);
     assert.equal(f.git("branch", "--show-current"), "develop"); assert.equal(f.git("worktree", "list", "--porcelain").split("worktree ").length - 1, 1);

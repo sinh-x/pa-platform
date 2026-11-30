@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { withActiveRepositoryRefAdmission, withRepositoryRefAdmission, type RepositoryRefAdmission } from "../deploy/repository-admission.js";
+import { observePrimaryRepositoryIdentity, withActiveRepositoryRefAdmission, withRepositoryRefAdmission, type RepositoryRefAdmission } from "../deploy/repository-admission.js";
 import { withRepositoryRefTicketExclusion } from "../deploy/ticket-concurrency.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
 import { assertRegisteredHandoffPolicy } from "./handoff-policy.js";
@@ -66,8 +66,14 @@ export class RegistryHandoffGitOwner {
     admission?: RepositoryRefAdmission): T {
     return this.accessRepository(intent, operationId, port => run(Object.freeze({ observe: port.observe, isAncestor: port.isAncestor })), undefined, admission, true);
   }
+  /** Non-locking observation for the ticket branch reader. The caller compares
+   * two complete snapshots; no custody or effect admission comes from this. */
+  observeExistingOperation(intent: HandoffBranchIntent, operationId: string): HandoffRefObservation {
+    if (!this.db.readonly) return documentReject("DOCUMENT_AUTHORITY");
+    return this.accessRepository(intent, operationId, port => port.observe(), undefined, undefined, true, true);
+  }
   private accessRepository<T>(rawIntent: HandoffBranchIntent, rawOperationId: string, run: (git: NativeHandoffGit) => T,
-    boundary: ((point: HandoffGitBoundary) => void) | undefined, admission: RepositoryRefAdmission | undefined, observationOnly: boolean): T {
+    boundary: ((point: HandoffGitBoundary) => void) | undefined, admission: RepositoryRefAdmission | undefined, observationOnly: boolean, advisory = false): T {
     const intent = parseHandoffBranchIntent(rawIntent), operationId = text(rawOperationId, SHA256);
     const binding = handoffBranchIntentSha(intent), ref = `refs/heads/${intent.branch}`;
     const originId = intent.action === "reuse" ? intent.lineage!.operationSha256 : operationId;
@@ -144,7 +150,7 @@ export class RegistryHandoffGitOwner {
             if (!log.endsWith("\n") || !first.startsWith(`${"0".repeat(40)} ${intent.base.sha} `) || first.slice(first.indexOf("\t") + 1) !== marker) return { state: "unknown" };
             const evidenceSha256 = digest(JSON.stringify([original.binding, originId, first]));
             if (intent.action === "reuse") {
-              const completed = new RegistryHandoffBranchJournal(this.db).events(originId).at(-1);
+              const completed = new RegistryHandoffBranchJournal(this.db, !observationOnly).events(originId).at(-1);
               if (completed?.kind !== "complete" || completed.headSha !== intent.base.sha || completed.evidenceSha256 !== evidenceSha256
                 || headSha !== intent.lineage!.observedHeadSha) return { state: "unknown" };
               try { git("merge-base", "--is-ancestor", intent.base.sha, headSha); } catch { return { state: "unknown" }; }
@@ -197,6 +203,13 @@ export class RegistryHandoffGitOwner {
       };
     // An opaque live owner permits composition inside TicketStore without
     // acquiring repository locks in reverse order. Forged/expired owners reject.
+    if (advisory) {
+      if (!observationOnly || !this.db.readonly || admission) return documentReject("DOCUMENT_AUTHORITY");
+      const identity = observePrimaryRepositoryIdentity(intent.repository.root);
+      const result = admitted(identity);
+      if (observePrimaryRepositoryIdentity(intent.repository.root) !== identity) return documentReject("DOCUMENT_STALE");
+      return result;
+    }
     return admission ? withActiveRepositoryRefAdmission(admission, intent.repository.root, admitted)
       : withRepositoryRefTicketExclusion(intent.repository.key, intent.repository.root, exclusion =>
         withRepositoryRefAdmission(intent.repository.root, exclusion, admitted));

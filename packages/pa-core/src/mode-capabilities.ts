@@ -18,6 +18,7 @@ export const MODE_CAPABILITIES = Object.freeze([
   { id: "document.local-review", tool: "pa_handoff", owner: "handoff-native", actions: "explicit v2 unauthenticated local confirmation; requires document.handoff and document.package; no default activation" },
   { id: "document.workspace", tool: "pa_workspace", owner: "document-workspace", actions: "native bounded workspace grammar" },
   { id: "ticket.read-comment", tool: "pa_ticket", owner: "ticket-tool", actions: "read,show,list,comment" },
+  { id: "ticket.branch-observe", tool: "pa_ticket_branch", owner: "ticket-branch-observation", actions: "capabilities,inspect; exact registered ticket ref/link evidence without custody or Git effects" },
   { id: "ticket.report-read", tool: "pa_ticket_report", owner: "ticket-report-owner", actions: "capabilities,list,resolve; exact own ordinary report references" },
   { id: "ticket.report-add", tool: "pa_ticket_report", owner: "ticket-report-owner", actions: "add-if-missing; requires ticket.report-read; native custody and original intent" },
   { id: "ticket.intake", tool: "pa_ticket_intake", owner: "ticket-intake-tool", actions: "capabilities,inspect,reuse,create,patch-planning; native ticket intent/CAS owners" },
@@ -120,7 +121,7 @@ export function modePublicName(value: unknown): string {
 /** Fixed v1 support inventory, never a default set. Registry additions cannot widen it. */
 export const READONLY_DOCUMENT_CAPABILITIES: readonly string[] = Object.freeze([
   "document.package", "document.handoff", "document.local-review", "document.workspace",
-  "ticket.read-comment", "ticket.intake", "ticket.report-read", "capability.discover", "bulletin.read", "registry.read", "status.read",
+  "ticket.read-comment", "ticket.intake", "ticket.report-read", "ticket.branch-observe", "capability.discover", "bulletin.read", "registry.read", "status.read",
   "template.draft", "human.question", "session.todo", "context.read", "web.public-read", "ticket.status",
   "ordinary.bash", "ordinary.read", "ordinary.edit", "ordinary.write",
 ]);
