@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getDb, openReadonlyRegistryDatabase, readonlyRegistryFailure } from "./db.js";
+import { getDb, openDurableRegistryDatabase, openReadonlyRegistryDatabase, readonlyRegistryFailure } from "./db.js";
+import type { TicketWorktreeSelectionEvidence } from "../deploy/plan.js";
 import type { AssociateDeploymentTicketInput, AssociateDeploymentTicketResult, DeploymentStatus, EvaluatorResult, Rating, RegistryEvent, ReviewAuthorizationClaim, ReviewAuthorizationClaimInput, TicketAssociatedRegistryEvent } from "../types.js";
 import { parseTimestamp } from "../time.js";
 import { getRegistryDbPath } from "../paths.js";
@@ -793,6 +794,50 @@ export function queryReadonlyDeploymentEvents(deployId: string, existingFilesOnl
 export function queryDeploymentStatuses(): DeploymentStatus[] {
   const db = getDb();
   return sortDeploymentsByStartedAt((db.prepare("SELECT * FROM deployments").all() as Record<string, unknown>[]).map(deploymentFromRow));
+}
+
+export class WorktreeReleaseRegistryError extends Error {
+  constructor(readonly causeCode: "busy" | "unproven") { super(causeCode); }
+}
+
+/** PPA-managed execution fence. A pending registry start counts as a consumer
+ * even before its PID is published. Append of any new start is serialized by
+ * SQLite's writer lock. Call only INSIDE capacity -> worktree -> ticket locks;
+ * do not write registry events or wait for an operator inside the callback. */
+export function withWorktreeReleaseRegistryFence<T>(deploymentId: string, selected: TicketWorktreeSelectionEvidence, operation: () => T): T {
+  const unproven = () => new WorktreeReleaseRegistryError("unproven");
+  const assertExited = (pid: unknown): void => {
+    if (pid === null) return;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || process.platform !== "linux") throw unproven();
+    try { lstatSync(`/proc/${pid}`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" && existsSync("/proc/self/stat")) return; throw unproven(); }
+    throw new WorktreeReleaseRegistryError("busy");
+  };
+  const db = openDurableRegistryDatabase();
+  try {
+    return db.transaction(() => {
+      const starts = db.prepare("SELECT * FROM registry_events WHERE deployment_id = ? AND event = 'started' LIMIT 2").all(deploymentId) as Record<string, unknown>[];
+      const start = starts[0];
+      const own = db.prepare("SELECT status, pid FROM deployments WHERE deployment_id = ?").get(deploymentId) as { status: string; pid: unknown } | undefined;
+      if (starts.length !== 1 || !start || start.runtime !== "pi" || start.binary !== "ppa" || start.invocation_channel !== "cli"
+        || start.repo !== selected.worktreeRoot || start.worktree_root !== selected.worktreeRoot || start.repo_root !== selected.repoRoot
+        || start.ticket_id !== selected.ticket || start.ticket_worktree_selection !== JSON.stringify(selected)
+        || !own || !["success", "partial", "failed"].includes(own.status) || own.pid === null) throw unproven();
+      assertExited(own.pid);
+      const others = db.prepare(`SELECT status, pid FROM deployments
+        WHERE deployment_id <> ? AND (repo = ? OR worktree_root = ? OR treehouse_path = ?)
+          AND (pid IS NOT NULL OR COALESCE(status, '') NOT IN ('success','partial','failed','crashed')) LIMIT 257`)
+        .all(deploymentId, selected.worktreeRoot, selected.worktreeRoot, selected.worktreeRoot) as { status: string; pid: unknown }[];
+      if (others.length > 256) throw unproven();
+      for (const row of others) {
+        if (!["success", "partial", "failed", "crashed"].includes(row.status)) throw new WorktreeReleaseRegistryError("busy");
+        assertExited(row.pid);
+      }
+      const result = operation();
+      if (result && (typeof result === "object" || typeof result === "function") && "then" in result) throw unproven();
+      return result;
+    }).immediate();
+  } finally { db.close(); }
 }
 
 /** Board observations in authenticated helper context must not migrate registry state. */

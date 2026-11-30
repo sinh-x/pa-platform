@@ -14,7 +14,7 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, open
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, resolveDeployTimeoutSeconds, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type SessionCommandBuilder, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
-import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, normalizePiEvent, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
+import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, normalizePiEvent, observedPiForegroundQuit, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
 import { environmentSecrets, PiRedactionAudit } from "./diagnostics.js";
 import { assertPiStructuredLaunchPrerequisites, resolvePiStructuredBaseline, structuredLaunchNote } from "./workflow-consumers.js";
 import { selectPiStructuredResume, type PiStructuredResume } from "./workflow-resume.js";
@@ -24,6 +24,8 @@ import { assertNativePreparedChildLaunchSupported, ORDINARY_NATIVE_EXECUTION_STA
 import { normalizePiRuntimeConfig, PI_DEFAULT_MODEL, PI_DEFAULT_PROVIDER, resolvePiRuntimeConfig } from "./runtime-normalization.js";
 import { clearPiForegroundCompletion, ensurePiTerminalStatus, readPiForegroundCompletion, writePiTerminalStatus, type PiForegroundCompletion } from "./terminal-status.js";
 import { TreehouseClient } from "./treehouse.js";
+import { prepareTicketWorktreeReturn } from "./ticket-worktree-return.js";
+import { offerTicketWorktreeReturn } from "./ticket-worktree-exit.js";
 import { PiPreparedNativeAuthority } from "./prepared-native.js";
 import { createPiPreparationHost, type PiPreparationCaller } from "./pi-extension/prepared-workflow.js";
 import { PreparedWorkflowService, repositoryTicketSlotId, workflowDigest, workflowError, type PreparedReceipt, type SourceVersion } from "@pa-platform/pa-core";
@@ -1458,9 +1460,17 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     const rawExitCode = result.metadata?.["rawExitCode"];
     if (reviewRuntimeTerminated && observedRuntimeFingerprint && result.metadata?.["normalExit"] === true
       && typeof rawExitCode === "number" && ![124, 130, 137, 143].includes(rawExitCode)) terminalExecution = { fingerprint: observedRuntimeFingerprint, exitCode: rawExitCode };
-    if (result.exitCode !== 0) return completeFailure(result.errorMessage ?? `pi exited with code ${result.exitCode}`, result.exitCode);
+    const afterForeground = async <T>(settled: T): Promise<T> => {
+      const selection = selectedTicketWorktree?.evidence;
+      if (selection && request.ticketWorktree && request.invocationChannel === "cli" && !request.background && !request.dryRun && observedPiForegroundQuit(result)) {
+        try { await offerTicketWorktreeReturn(selection, () => prepareTicketWorktreeReturn(deploymentId, selection, dependencies.treehouse)); }
+        catch { /* A terminal/presentation failure must never rewrite settled Pi state. */ }
+      }
+      return settled;
+    };
+    if (result.exitCode !== 0) return afterForeground(await completeFailure(result.errorMessage ?? `pi exited with code ${result.exitCode}`, result.exitCode));
     const terminalError = typeof result.metadata?.["terminalError"] === "string" ? result.metadata["terminalError"] : undefined;
-    if (terminalError) return completeFailure(terminalError);
+    if (terminalError) return afterForeground(await completeFailure(terminalError));
     if (result.sessionId !== sessionId || result.metadata?.["sessionId"] !== sessionId) throw new Error("Pi adapter returned a session id different from the persisted session id");
     const pid = result.metadata?.["pid"]; if (typeof pid === "number") publishPid(pid);
     const monitor = result.metadata?.["monitor"] as PiSupervisionHandle | undefined;
@@ -1492,9 +1502,9 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       : staged
         ? await writeTerminal("completed", staged.status, staged.summary ?? stagedCompletionSummary(staged.status), staged.status === "failed" ? 1 : 0, staged.logFile ?? result.logFile, { rating: staged.rating, fallback: staged.fallback })
         : await writeTerminal("completed", "partial", "ppa foreground session exited without a staged completion payload", 0, result.logFile);
-    return outcome.status === "success"
-      ? { status: "success", team: request.team, mode: request.mode ?? null, deploymentId }
-      : { status: "failed", team: request.team, mode: request.mode ?? null, deploymentId, reason: outcome.reason };
+    return afterForeground(outcome.status === "success"
+      ? { status: "success" as const, team: request.team, mode: request.mode ?? null, deploymentId }
+      : { status: "failed" as const, team: request.team, mode: request.mode ?? null, deploymentId, reason: outcome.reason });
   } catch (error) { return crashFailure(error instanceof Error ? error.message : String(error)); }
 }
 
