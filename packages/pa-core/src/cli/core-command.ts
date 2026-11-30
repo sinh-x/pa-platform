@@ -13,6 +13,7 @@ import { runTeamsCommand } from "./commands/teams.js";
 import { runReposCommand } from "./commands/repos.js";
 import { runRepositoryCommand } from "./commands/repository.js";
 import { runRepoSetupOperatorCommand, type RepoOperatorCliHost } from "./commands/repo-setup.js";
+import { runSensitivePolicyCommand, type SensitivePolicyCliHost } from "./commands/sensitive-policy.js";
 import { runDeployCommand, STATUS_WAIT_OVERRIDE_ENV } from "./commands/deploy.js";
 import { runEvaluateCommand } from "./commands/evaluate.js";
 import { runTicketCommand } from "./commands/ticket.js";
@@ -51,6 +52,8 @@ export interface RunCoreCommandOptions {
   templateHost?: TemplateCliHost;
   /** Trusted native test/embedding seam; never derived from argv/environment. */
   repoOperatorHost?: RepoOperatorCliHost;
+  /** Trusted native fixture only; never an agent tool or argv field. */
+  sensitivePolicyHost?: SensitivePolicyCliHost;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -74,6 +77,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "template" && opts.binaryName === "ppa") return runTemplateCommand(rest, io, opts.templateHost);
     if (command === "artifact") return runArtifactCommand(rest, io);
     if (command === "repo-setup" && opts.binaryName !== "opa") return runRepoSetupOperatorCommand(rest, io, opts.repoOperatorHost);
+    if (command === "sensitive-policy" && opts.binaryName === "ppa") return runSensitivePolicyCommand(rest, io, opts.sensitivePolicyHost);
     if (command === "repos") return runReposCommand(rest, io);
     if (command === "repository") return runRepositoryCommand(rest, io, opts.hooks?.readOnlyHelperContext);
     if (command === "status") return runStatusCommand(rest, io, opts.now ?? new Date(), {
@@ -119,6 +123,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   if (binaryName === "ppa" || binaryName === "opa") io.stdout("  operation           Factual capabilities/checks; explicit pa-operation-result/v1 format");
   if (binaryName === "ppa") {
     io.stdout("  template            Selected canonical templates (unsigned, read-only)");
+    io.stdout("  sensitive-policy    Operator-managed project rules (foundation; effects unavailable)");
     io.stdout("  sessions            List verified-open local Pi processes; dashboard --help for a local view");
   }
   io.stdout("  artifact            Render companions; owned review requires selected managed runtime");
