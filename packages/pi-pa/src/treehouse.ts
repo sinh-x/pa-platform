@@ -85,13 +85,42 @@ export class TreehouseClient {
   }
 
   status(canonicalRepoRoot: string): readonly TreehouseStatusEntry[] {
+    return this.readStatus(canonicalRepoRoot).entries;
+  }
+
+  /** Internal effect port. Caller owns the operator approval and PA exclusion.
+   * stdin is closed; never inherit the operator's reply or approve cleaning. */
+  requestConditionalReturn(canonicalRepoRoot: string, lease: TreehouseLeaseEvidence): "released" | "unknown" {
+    const root = absolutePath(canonicalRepoRoot, "canonical repository root");
+    const path = absolutePath(lease.path, "worktree path");
+    const id = requiredField(lease.leaseId, "lease ID");
+    const holder = requiredField(lease.leaseHolder, "lease holder");
+    try {
+      const result = this.run(["return", `--if-lease-id=${id}`, `--if-lease-holder=${holder}`, "--", path], root);
+      if (result.error || result.status !== 0) return "unknown";
+      const { entries, states } = this.readStatus(root);
+      const index = entries.findIndex(row => row.path === path && !row.leased);
+      return index !== -1 && states[index] === "available" ? "released" : "unknown";
+    } catch { return "unknown"; }
+  }
+
+  inspectReturnTarget(canonicalRepoRoot: string, expected: TreehouseLeaseEvidence): "matches" | "busy" | "changed" {
+    const { entries, states, processCounts } = this.readStatus(canonicalRepoRoot);
+    const matches = entries.filter(row => row.leaseHolder === expected.leaseHolder);
+    const index = entries.findIndex(row => row.path === expected.path);
+    if (matches.length !== 1 || index < 0 || entries[index]?.leaseId !== expected.leaseId
+      || entries[index]?.leaseHolder !== expected.leaseHolder || states[index] !== "leased") return "changed";
+    return processCounts[index] === 0 ? "matches" : "busy";
+  }
+
+  private readStatus(canonicalRepoRoot: string): { entries: readonly TreehouseStatusEntry[]; states: readonly unknown[]; processCounts: readonly (number | undefined)[] } {
     const value = parseJson(this.invoke(["status", "--json"], canonicalRepoRoot), "status --json");
     if (!Array.isArray(value)) {
       throw treehouseError("status JSON must be one top-level array", "reconcile the pinned Treehouse v3.1.3 executable and retry");
     }
     const entries = value.map((item, index) => parseStatusEntry(item, `status[${index}]`));
     rejectDuplicates(entries);
-    return Object.freeze(entries);
+    return { entries: Object.freeze(entries), states: value.map(item => item.status), processCounts: value.map(item => item.processes?.length) };
   }
 
   getLease(canonicalRepoRoot: string, holder: string): TreehouseLeaseEvidence {
@@ -236,7 +265,9 @@ function resolveExecutable(binary: string): string {
 
 function defaultRunner(binary: string): TreehouseCommandRunner {
   return (args, cwd) => {
-    const result = spawnSync(binary, [...args], { cwd, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"], maxBuffer: MAX_TREEHOUSE_JSON_BYTES + 1, timeout: TREEHOUSE_TIMEOUT_MS, killSignal: "SIGKILL" });
+    const env = args[0] === "return" ? { ...process.env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+      GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false" } : process.env;
+    const result = spawnSync(binary, [...args], { cwd, env, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"], maxBuffer: MAX_TREEHOUSE_JSON_BYTES + 1, timeout: TREEHOUSE_TIMEOUT_MS, killSignal: "SIGKILL" });
     return { status: result.status, stdout: Buffer.from(result.stdout ?? Buffer.alloc(0)), stderr: Buffer.from(result.stderr ?? Buffer.alloc(0)), ...(result.error ? { error: result.error } : {}) };
   };
 }

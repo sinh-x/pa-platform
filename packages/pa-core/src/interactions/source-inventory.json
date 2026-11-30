@@ -211,7 +211,7 @@
     "packages/pi-pa/src/pi-extension/workspace-tool.ts": "3a031acd7a0cbb9f1e5a70c0227b9bdeeb2a3e40817d368efaa01486d727e1b8",
     "packages/pi-pa/src/review-preflight.ts": "c0c998b2ea1a509b62f8b6ba3684873906e4fa4ec7f7ac1905f4a9bbfeaa6d16",
     "packages/pa-core/src/tickets/planning-intent.ts": "71dcb01ff39e6ee2dec44fcc0ba94bbd82515e11f8350a54fde8549e3a5d3384",
-    "packages/pa-core/src/registry/index.ts": "d616796382a379723cb716a828e3939d1c7ca3d51a746e62b091d90719715d3e",
+    "packages/pa-core/src/registry/index.ts": "3e66bbcad5273b1656584c9c3686e7844abfaf52bb956d060681701f3826aa1c",
     "packages/pa-core/src/mode-capabilities.ts": "92d3b0b47bf24ee7de4999169a676ae742ce184d4a14ed324c6ce17981f079d3",
     "packages/pa-core/src/mode-capability-selection.ts": "9b87cc9a0f7f841f2bdb22e9ebe722c7862436289df849bbbe6306ca41c59443",
     "packages/pa-core/src/analyst-resource-selection.ts": "403e7b64b65d92a977adb754e0a273d964c2b061b23b8e1534e74cc4e8f02fa5",
