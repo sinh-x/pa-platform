@@ -9,7 +9,9 @@ test("PAP-281 inventory is a finite PPA read, never lifecycle or native session 
   assert.equal(row.nativeBinding, null); assert.equal(row.delegationBinding, null);
   for (const flag of ["--all", "--json", "--deployment", "--ticket", "--repo", "--help"]) assert.ok(row.cliForms.includes(`sessions ${flag}`));
   assert.ok(!row.cliForms.some(form => /start|stop|attach|focus|remote/.test(form)));
-  assert.match(row.reason, /no activity inference, lifecycle reconciliation, session control or native port/);
+  assert.match(row.reason, /HerdR-reported labels, focus and activity without claiming a deployment match/);
+  assert.match(row.reason, /--json retains the original process inventory/);
+  assert.match(row.reason, /no activity inference, lifecycle reconciliation, session control or native port/i);
 });
 test("PAP-286 listener start is a resource effect, separate from help and inventory reads", () => {
   const row = interactionCatalogue.find(row => row.operationId === "sessions.dashboard")!;

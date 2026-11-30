@@ -24,6 +24,7 @@ export { boundJson, MAX_TOOL_BYTES, MAX_TOOL_LINES } from "./tool-result.js";
 import { registerQuestionModule } from "./question.js";import { registerTodoModule } from "./todo.js";
 import { registerContextUiModule } from "./context-ui.js";
 import { registerGitContextUiModule } from "./git-context-ui.js";
+import { registerAgentContextUiModule } from "./agent-context-ui.js";
 import { registerHerdrLifecycleModule } from "./herdr-lifecycle.js";
 import { registerDirtyBorrowApprovalModule } from "./dirty-borrow-approval.js";
 import { registerChildReconciliationModule } from "../child-reconciliation.js";
@@ -330,6 +331,7 @@ export const PI_PA_NON_EDITOR_MODULES: readonly PiExtensionModule[] = [
   registerTodoModule,
   registerContextUiModule,
   registerGitContextUiModule,
+  registerAgentContextUiModule,
   registerHerdrLifecycleModule,
 ];
 

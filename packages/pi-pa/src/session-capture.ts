@@ -1,5 +1,5 @@
 import { captureSessionProcesses, defaultInventoryHost, recheckSessionProcesses, sessionDisplayText, type InventoryHost, type SessionFilters, type SessionRow } from "./session-inventory.js";
-import { captureHerdrLocations, type SessionMapping } from "./session-herdr.js";
+import { captureHerdrLocations, type ReportedAgentLocation, type SessionLocation, type SessionMapping } from "./session-herdr.js";
 import { defaultHerdrSource, type HerdrSource } from "./session-herdr-source.js";
 export interface SessionSnapshot {
   schemaVersion: "ppa-sessions/v1";
@@ -12,9 +12,31 @@ export interface SessionSnapshot {
 /** Shared factual projection for the CLI and future separately authorized readers.
  * Fresh per call, no persistence, registry reconciliation or launcher backfill. */
 export async function captureSessions(filters: SessionFilters & { all?: boolean }, host: InventoryHost = defaultInventoryHost(), herdr: HerdrSource = defaultHerdrSource()): Promise<SessionSnapshot> {
+  return (await capture(filters, host, herdr, false)).snapshot;
+}
+
+// Additional observations are internal to human views, never serialized into
+// ppa-sessions/v1, consumed by the dashboard, or used as control credentials.
+export interface SessionViewCapture {
+  snapshot: SessionSnapshot;
+  agents: ReportedAgentLocation[];
+  agentCoverage: "available" | "no-running-sessions" | "incomplete";
+  agentsChanged: boolean;
+}
+export function captureSessionView(filters: SessionFilters & { all?: boolean } = {}, host = defaultInventoryHost(), herdr = defaultHerdrSource(true)): Promise<SessionViewCapture> {
+  return capture(filters, host, herdr, true);
+}
+
+function publicLocation(raw: SessionLocation): SessionLocation | undefined {
+  const location = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, sessionDisplayText(value)]));
+  if (["session", "workspaceId", "tabId", "paneId", "terminalId"].some(key => !location[key] || location[key] === "[withheld]")) return;
+  return location as unknown as SessionLocation;
+}
+
+async function capture(filters: SessionFilters & { all?: boolean }, host: InventoryHost, herdr: HerdrSource, includeAgents: boolean): Promise<SessionViewCapture> {
   const started = host.clock();
   const processes = captureSessionProcesses(filters, host, started + 3000);
-  const topology = await captureHerdrLocations(processes.anchors, herdr, host.process, started + 8000, host.clock);
+  const topology = await captureHerdrLocations(processes.anchors, herdr, host.process, started + 8000, host.clock, includeAgents);
   recheckSessionProcesses(processes, host, started + 10_000);
   const rows: SessionSnapshot["rows"] = [];
   let diagnosticsOmitted = 0;
@@ -24,13 +46,17 @@ export async function captureSessions(filters: SessionFilters & { all?: boolean 
       : { state: "unknown", reason: "process-not-verified-open" };
     if ("location" in mapping) {
       // Keep protected socket identities and raw labels out of every public format.
-      const location = Object.fromEntries(Object.entries(mapping.location).map(([key, value]) => [key, sessionDisplayText(value)]));
-      if (["session", "workspaceId", "tabId", "paneId", "terminalId"].some(key => !location[key] || location[key] === "[withheld]")) mapping = { state: "unknown", reason: "location-metadata-withheld" };
-      else mapping = { ...mapping, location: location as unknown as typeof mapping.location };
+      const location = publicLocation(mapping.location);
+      mapping = location ? { ...mapping, location } : { state: "unknown", reason: "location-metadata-withheld" };
     }
     rows.push({ ...row, herdr: mapping });
   }
-  return { schemaVersion: "ppa-sessions/v1", capture: { startedAt: new Date(started).toISOString(), endedAt: new Date(host.clock()).toISOString() },
+  const agents = topology.agents.flatMap(({ report, location }) => {
+    const exposed = publicLocation(location);
+    return exposed ? [{ location: exposed, report }] : [];
+  });
+  return { snapshot: { schemaVersion: "ppa-sessions/v1", capture: { startedAt: new Date(started).toISOString(), endedAt: new Date(host.clock()).toISOString() },
     scope: "local-linux-ppa-pi-existing-launch-evidence", filters: { ...filters, all: filters.all ?? false },
-    coverage: { complete: processes.complete && topology.complete, reasons: [...new Set([...processes.reasons, ...topology.reasons])].sort(), candidatesObserved: processes.rows.length, diagnosticsOmitted }, rows };
+    coverage: { complete: processes.complete && topology.complete, reasons: [...new Set([...processes.reasons, ...topology.reasons])].sort(), candidatesObserved: processes.rows.length, diagnosticsOmitted }, rows },
+    agents, agentCoverage: agents.length < topology.agents.length ? "incomplete" : topology.agentCoverage, agentsChanged: topology.agentsChanged };
 }
