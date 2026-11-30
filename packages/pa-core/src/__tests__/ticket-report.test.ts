@@ -83,6 +83,39 @@ test("rejects unsafe, foreign, stale, unavailable and reader-equivalent legacy r
   assert.equal(f.store.get(f.before.id)!.doc_refs.length, 2);
 }));
 
+test("list and resolve agree when a settled report gains a reader-equivalent legacy reference", () => fixture(f => {
+  const added = f.call();
+  assert.deepEqual(f.list().entries.map(row => row.state), ["verified-native"]);
+  const alias = join(f.absolute, "../alias.html");
+  symlinkSync(f.absolute, alias);
+  f.store.update(f.before.id, { add_doc_ref: { type: "req", path: alias, primary: false } });
+  const list = f.list();
+  assert.equal(list.conflicts, 1);
+  assert.deepEqual(list.entries, []);
+  assert.throws(f.resolve, f.code("REPORT_CONFLICT"));
+  assert.throws(f.call, f.code("REPORT_CONFLICT"));
+  assert.deepEqual(f.store.get(f.before.id)!.doc_refs[1], added.attachment);
+}));
+
+test("post-write artifact loss reports uncertainty and preserves original ticket effect", () => fixture(f => {
+  const original = f.store.addReportWithIntent.bind(f.store);
+  f.store.addReportWithIntent = (...args) => {
+    const result = original(...args);
+    rmSync(f.absolute);
+    return result;
+  };
+  try { assert.throws(f.call, f.code("REPORT_UNCERTAIN")); }
+  finally { f.store.addReportWithIntent = original; }
+  const persisted = f.store.get(f.before.id)!.doc_refs[1];
+  assert.ok(persisted);
+  assert.throws(f.resolve, f.code("REPORT_UNRESOLVED"));
+  writeFileSync(f.absolute, "Report restored at the original path");
+  const replay = f.call();
+  assert.equal(replay.replay, true);
+  assert.deepEqual(replay.attachment, persisted);
+  assert.equal(f.store.readAudit().filter(row => row.action === "attached").length, 1);
+}));
+
 test("sensitive report refresh becomes unresolved without changing the settled attachment or disclosing bytes", () => fixture(f => {
   const marker = "PAP362_PRIVATE_FIXTURE_MARKER";
   writeFileSync(join(f.config, "sensitive-patterns.yaml"), `contents:\n - '${marker}'\n`);

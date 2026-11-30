@@ -180,7 +180,7 @@
     "packages/pa-core/src/serve-lifecycle.ts": "a53a1af93568a95301ca2cf37b7314a105bcee916879a8dec06577307acf5bbd",
     "packages/pa-core/src/tickets/create-intent.ts": "a98d8d9896dfab87f5f8f271c19453f83a4545c205a2d76feae7123cb8683e6f",
     "packages/pa-core/src/tickets/store.ts": "bff84096ad1c95fa516ec546a1eb13d04ec41f37badda44bd895d2cbc37f5ef8",
-    "packages/pa-core/src/tickets/report-attachment.ts": "b0cb6ee08e8a0695edbe576b69d4165fa629821314eab59ad5c3bc7b9a0256a5",
+    "packages/pa-core/src/tickets/report-attachment.ts": "9ca0aa2b0ad793d5b61fb90812a9df0e3e306cd4921815016f4c66afdd71202a",
     "packages/pa-core/src/tickets/branch-observation.ts": "a24dc0618fba7eabc4ce1933824b2af6f338602d5a0de124bbb7fc839a9b1658",
     "packages/pi-pa/src/terminal-reconciliation.ts": "5b6aad4df3ceead4bdb020d15bab3df6568bda88247b27026639520856d05da2",
     "packages/pa-core/src/registry/launch-lifecycle.ts": "5174309bb86bbd6b245d48076523a60abae6467f7b6bab277f1ab50e0e8ae4cb",

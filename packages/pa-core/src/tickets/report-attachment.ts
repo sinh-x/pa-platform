@@ -79,19 +79,34 @@ function artifact(producer: string, path: string) {
   } catch { return reportFail("REPORT_UNRESOLVED"); }
 }
 
-export function reportRefMatches(refs: DocRef[], path: string): DocRef[] {
-  const absolute = resolveDocRefPath(path);
-  return refs.filter(ref => {
+function matchReportRefs(refs: DocRef[], paths: string[]): Map<string, DocRef[]> {
+  const targets = new Map(paths.map(path => [resolveDocRefPath(path), path]));
+  const found = new Map<string, DocRef[]>();
+  if (!targets.size) return found;
+  for (const ref of refs) {
     if (!ref || typeof ref.path !== "string") return reportFail("REPORT_UNCERTAIN");
     const candidate = resolveDocRefPath(ref.path);
-    if (!candidate.startsWith("/")) return false;
-    if (resolve(candidate) === absolute) return true;
-    try { return realpathSync(candidate) === absolute; }
-    catch (error) {
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
-      return reportFail("REPORT_UNCERTAIN");
+    if (!candidate.startsWith("/")) continue;
+    const matches = new Set<string>();
+    const lexical = targets.get(resolve(candidate));
+    if (lexical) matches.add(lexical);
+    // Even a path that names one target lexically can resolve to another via
+    // a legacy symlink. Neither name is safe to adopt as a second reference.
+    try {
+      const physical = targets.get(realpathSync(candidate));
+      if (physical) matches.add(physical);
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return reportFail("REPORT_UNCERTAIN");
     }
-  });
+    for (const path of matches) {
+      const owners = found.get(path);
+      if (owners) owners.push(ref); else found.set(path, [ref]);
+    }
+  }
+  return found;
+}
+export function reportRefMatches(refs: DocRef[], path: string): DocRef[] {
+  return matchReportRefs(refs, [path]).get(path) ?? [];
 }
 export function assertOrdinaryReportRef(ref: DocRef, path: string): void {
   if (ref.type !== "attachment" || ref.primary !== false || ref.path !== path) reportFail("REPORT_CONFLICT");
@@ -143,18 +158,26 @@ export function reportAttachmentService(raw: string, host: { store: TicketStore;
   const visibility = () => host.store.observeReportAttachments(ticket);
   if (request.action === "list") {
     const prefix = `deployments/${producer}/artifacts/`, entries = [];
-    let omitted = 0, attempts = 0;
+    const selected = new Set<string>();
+    let omitted = 0, conflicts = 0;
     for (const ref of before.doc_refs) {
       if (ref.type !== "attachment" || ref.primary || typeof ref.path !== "string" || !ref.path.startsWith(prefix)) continue;
       const path = ref.path.slice(prefix.length);
-      if (!reportPath(path) || attempts++ >= 16) { omitted++; continue; }
-      try { entries.push({ path, ...artifact(producer, path), state: "visible" }); }
+      if (selected.has(path)) continue;
+      if (!reportPath(path) || selected.size >= 16) { omitted++; continue; }
+      selected.add(path);
+    }
+    const paths = [...selected].map(path => prefix + path), matches = matchReportRefs(before.doc_refs, paths), observed = visibility();
+    for (const path of selected) {
+      const owners = matches.get(prefix + path);
+      if (owners?.length !== 1) { conflicts++; continue; }
+      try { entries.push({ path, ...artifact(producer, path), state: observed.some(ref => isDeepStrictEqual(ref, owners[0])) ? "verified-native" : "visible-unproven" }); }
       catch { omitted++; }
     }
-    const observed = visibility();
-    check(); if (current().version !== version || !isDeepStrictEqual(observed, visibility())) return reportFail("REPORT_STALE");
-    return { action: request.action, ticket, project, producer, version, entries: entries.map(entry => ({ ...entry,
-      state: observed.some(ref => ref.path === entry.ref && before.doc_refs.some(row => isDeepStrictEqual(row, ref))) ? "verified-native" : "visible-unproven" })), omitted, executionAdmitted: false };
+    check();
+    const latest = current();
+    if (latest.version !== version || !isDeepStrictEqual(observed, visibility()) || !isDeepStrictEqual(matches, matchReportRefs(latest.doc_refs, paths))) return reportFail("REPORT_STALE");
+    return { action: request.action, ticket, project, producer, version, entries, omitted, conflicts, executionAdmitted: false };
   }
   const read = () => artifact(producer, request.path);
   const observed = read();
@@ -163,8 +186,11 @@ export function reportAttachmentService(raw: string, host: { store: TicketStore;
     if (matches.length !== 1) return reportFail(matches.length ? "REPORT_CONFLICT" : "REPORT_UNRESOLVED");
     assertOrdinaryReportRef(matches[0]!, observed.ref);
     const evidence = visibility(), verified = evidence.some(ref => isDeepStrictEqual(ref, matches[0]));
-    check(); if (current().version !== version || !isDeepStrictEqual(evidence, visibility())) return reportFail("REPORT_STALE");
-    return { action: request.action, ticket, project, producer, version, artifact: read(), state: verified ? "verified-native" : "visible-unproven", executionAdmitted: false };
+    check();
+    const latest = current(), resolved = read();
+    if (latest.version !== version || !isDeepStrictEqual(evidence, visibility()) || !isDeepStrictEqual(observed, resolved)
+      || !isDeepStrictEqual(matches, reportRefMatches(latest.doc_refs, observed.ref))) return reportFail("REPORT_STALE");
+    return { action: request.action, ticket, project, producer, version, artifact: resolved, state: verified ? "verified-native" : "visible-unproven", executionAdmitted: false };
   }
   const checkEffect = () => {
     check(); current();
@@ -174,6 +200,10 @@ export function reportAttachmentService(raw: string, host: { store: TicketStore;
   };
   return host.store.withWorkflowTransaction(() => withTicketRegistryCustody(() => {
     const result = host.store.addReportWithIntent(request, observed.ref, caller.actor, checkEffect);
-    return { action: request.action, ticket, project, producer, requestId: request.requestId, ...result, artifact: read(), executionAdmitted: false };
+    let resolved: ReturnType<typeof read>;
+    // Ticket readback succeeded; report visibility may have changed afterward.
+    // Don't imply there was no attachment effect by returning a lookup error.
+    try { resolved = read(); } catch { return reportFail("REPORT_UNCERTAIN"); }
+    return { action: request.action, ticket, project, producer, requestId: request.requestId, ...result, artifact: resolved, executionAdmitted: false };
   }));
 }
