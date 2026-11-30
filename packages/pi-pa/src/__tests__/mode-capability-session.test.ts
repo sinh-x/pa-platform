@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, createModeCapabilityBinding, parseModeCapabilityPolicy, MODE_CAPABILITIES, TicketStore, getDeploymentEvents } from "@pa-platform/pa-core";
+import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, createModeCapabilityBinding, parseModeCapabilityPolicy, TicketStore, getDeploymentEvents } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { authenticatePiDocumentCaller, confirmationDocumentCaller, workspaceDocumentCaller } from "../document-session.js";
 import { registerDocumentModule } from "../pi-extension/document-tool.js";
@@ -73,11 +73,19 @@ test("native immutable policy drives exposure and actual custom/builtin/delegate
     const empty = register(); assert.deepEqual(empty.active(), ["pa_ticket"]); assert.equal(empty.tools.has("pa_document"), false); assert.equal(empty.tools.has("pa_workspace"), false);
     assert.equal(session.emit("tool_call", { toolName: "pa_ticket", input: {} })[0]?.block, true, "old closure rejects another deployment");
     assert.equal(empty.emit("tool_call", { toolName: "pa_ticket", input: {} })[0], undefined, "ticket infrastructure is independent of document selection; the real ticket service still validates each request");
-    const baselineCapabilities = MODE_CAPABILITIES.map(c => c.id).filter(id => !["document.handoff", "document.local-review", "web.public-read", "ticket.status", "workflow.request", "decision.request"].includes(id) && !id.startsWith("ordinary."));
+    // Historical opt-in baseline: additions to the source inventory must not
+    // silently widen what this installed-policy fixture represents.
+    const baselineCapabilities = ["document.package", "document.workspace", "ticket.read-comment", "ticket.intake", "capability.discover",
+      "bulletin.read", "registry.read", "status.read", "template.draft", "human.question", "session.todo", "context.read"];
     assert.throws(() => parseModeCapabilityPolicy({ version: "pa-mode-capabilities/v1", allow: [...baselineCapabilities, "document.local-review"] }), /CAPABILITY_POLICY_INVALID/);
     launch("d-289003", baselineCapabilities);
-    const baseline = register(); assert.equal(baseline.active().length, 12);
-    assert.equal(baseline.active().includes("pa_handoff"), false);
+    const baseline = register();
+    assert.deepEqual(baseline.active().sort(), ["pa_document", "pa_workspace", "pa_ticket", "pa_ticket_intake", "pa_capabilities",
+      "pa_bulletin", "pa_registry", "pa_status", "pa_template", "question", "todo", "read"].sort());
+    for (const tool of ["pa_handoff", "pa_ticket_report", "pa_ticket_branch"]) {
+      assert.equal(baseline.tools.has(tool), false);
+      assert.equal(baseline.emit("tool_call", { toolName: tool, input: {} })[0]?.block, true);
+    }
     assert.ok(baseline.tools.has("pa_ticket_intake")); assert.ok(baseline.tools.has("pa_capabilities"));
     const intake = baseline.tools.get("pa_ticket_intake")!;
     const framing = { request: JSON.stringify({ schemaVersion: "pa-ticket-intake/v1", action: "capabilities" }) };
