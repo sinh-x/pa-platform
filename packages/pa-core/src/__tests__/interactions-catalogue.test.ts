@@ -65,6 +65,21 @@ test("hidden effect variants and deprecated/unsupported forms remain explicit", 
   assert.ok(operation("codectx.query.function").aliases.includes("codectx query fn"));
 });
 
+test("PAP-335 policy foundation exposes no file effect or native approval binding", () => {
+  for (const id of ["sensitive-policy.help", "sensitive-policy.status"]) assert.equal(operation(id).effectClass, "read");
+  const replace = operation("sensitive-policy.replace");
+  assert.equal(replace.effectClass, "sensitive"); assert.equal(replace.targetDisposition, "operator-only");
+  assert.match(replace.reason, /inactive foundation reports effectsEnabled=false/);
+  for (const id of ["sensitive-policy.help", "sensitive-policy.status", "sensitive-policy.replace"]) {
+    assert.deepEqual(operation(id).nativeForms, []); assert.deepEqual(operation(id).channels, ["cli"]);
+    assert.equal(operation(id).nativeBinding, null); assert.equal(operation(id).delegationBinding, null);
+    assert.equal(operation(id).requestSchemaRef, null); assert.equal(operation(id).resultSchemaRef, null);
+  }
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "sensitive-policy.replace" ? { ...row, effectClass: "read" } : row)).includes("effect-regression"));
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "sensitive-policy.replace" ? { ...row, targetDisposition: "native-supported" } : row)).includes("operator-boundary"));
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(row => row.operationId !== "sensitive-policy.replace")).includes("missing-effect-variant"));
+});
+
 test("PPA auto refresh writes only coordination data and never becomes a native approval/launch binding", () => {
   for (const id of ["auto.help", "auto.list", "auto.status"]) assert.equal(operation(id).effectClass, "read");
   const scan = operation("auto.scan");

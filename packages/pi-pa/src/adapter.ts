@@ -18,8 +18,8 @@ import { normalizePiRuntimeConfig } from "./runtime-normalization.js";
 import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
-import { createHerdrExitCleanup, herdrExitCleanupMessage, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
-import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
+import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
+import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, usesBundledPi, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
 import type { PiLaunchLifecycle } from "@pa-platform/pa-core";
 import { assertSelectedPiResumeHost, recordSelectedPiLaunch, selectedPiResumeDiagnostic } from "./selected-pi-resume.js";
 import { PI_REGISTRY_ADDON_ENV, piRegistryEnvironment, probePiNativeRegistryAddon, type PiNativeHostEvidence } from "./native-host.js";
@@ -236,7 +236,12 @@ export class PiAdapter implements RuntimeAdapter {
     return readFileSync(path, "utf8").split("\n").filter(Boolean).flatMap((line) => projector.observeLine(line));
   }
   installHooks(_targetDir: string, _config: HookConfig): void {}
-  describeTools(): ToolReference { return { runtime: "pi", markdown: `Runtime: Pi via \`ppa\`. Use \`ppa\` for PA deployments; Pi 0.84.4 or later must be installed as \`pi\`.\n${TEMPLATE_TOOL_REFERENCE}` }; }
+  describeTools(): ToolReference {
+    const prerequisite = usesBundledPi()
+      ? "Packaged PPA runs its bundled Pi; no system Pi is needed. Pi credentials and profile remain operator-owned."
+      : "This source build needs Pi 0.84.4 or later on PATH.";
+    return { runtime: "pi", markdown: `Runtime: Pi via \`ppa\`. Use \`ppa\` for PA deployments. ${prerequisite}\n${TEMPLATE_TOOL_REFERENCE}` };
+  }
 
   async preflight(): Promise<void> {
     if (!this.preflightPromise) {
@@ -1269,7 +1274,7 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
   let selected: ReturnType<typeof resolveSelectedPiLaunch>;
   let gate: ReturnType<typeof createRuntimeStartGate> | null;
   let pty: IPty;
-  let herdrExitCleanup: Awaited<ReturnType<typeof createHerdrExitCleanup>>;
+  let herdrExitCleanup: HerdrExitCleanup | undefined;
   let herdrCleanup: HerdrExitCleanupResult | undefined, herdrDeathEvidence: HerdrChildDeathEvidence | undefined;
   let spawnAttempted = false;
   let journalGate = false;
@@ -1281,16 +1286,16 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     selected = resolveSelectedPiLaunch();
     env = piPromptEnvironment(env, Boolean(selected));
     gate = opts.beforeRuntimeStart && !selected ? createRuntimeStartGate(dirname(opts.primerPath), args, env) : null;
-    let childEnv = selected ? selectedPiEnvironment(selected, env) : gate?.env ?? env;
-    herdrExitCleanup = await createHerdrExitCleanup(childEnv);
-    childEnv = herdrExitCleanup?.environment ?? childEnv;
+    const childEnv = selected ? selectedPiEnvironment(selected, env) : gate?.env ?? env;
+    const herdr = await prepareForegroundHerdrRelay(env, childEnv, Boolean(selected));
+    herdrExitCleanup = herdr.relay;
     // Neither an injected PTY nor the fallback gate can produce selected
     // closure. They still cross the original durable attempt fence.
     journalGate = Boolean(selected && launchBoundary?.bindSelectedGate && !supervision.spawnPty);
     launchBoundary?.attempting();
     spawnAttempted = true;
     pty = (supervision.spawnPty ?? spawnPty)(selected?.entryFile ?? gate?.file ?? "pi", selected ? [journalGate ? SELECTED_JOURNAL_ARGUMENT : "--pa-managed-child", ...args] : gate?.args ?? args,
-      { name: "xterm-256color", cols: supervision.columns ?? process.stdout.columns ?? 80, rows: supervision.rows ?? process.stdout.rows ?? 24, cwd, env: childEnv });
+      { name: "xterm-256color", cols: supervision.columns ?? process.stdout.columns ?? 80, rows: supervision.rows ?? process.stdout.rows ?? 24, cwd, env: herdr.environment });
   } catch {
     herdrExitCleanup?.dispose();
     return piPromptStartFailure(args, deployDir, spawnAttempted);
@@ -1603,7 +1608,7 @@ function record(value: unknown): Record<string, unknown> | undefined { return va
 function extractText(raw: Record<string, unknown>): string { const values = [raw.text, raw.body, raw.content, raw.message, raw.result, raw.partialResult, raw.assistantMessageEvent, raw.toolName, raw.args]; for (const value of values) { if (typeof value === "string") return value; if (Array.isArray(value)) { const text = value.map((item) => typeof item === "string" ? item : item && typeof item === "object" ? extractText(item as Record<string, unknown>) : "").filter(Boolean).join(" "); if (text) return text; } if (value && typeof value === "object") { const nested = extractText(value as Record<string, unknown>); if (nested) return nested; } } return ""; }
 function tail(value: string, max: number): string { return value.length > max ? value.slice(-max) : value; }
 function basename(path: string): string { return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "unknown"; }
-function probePiVersion(cwd: string, env: NodeJS.ProcessEnv, timeout: number): Promise<string> {
+export function probePiVersion(cwd: string, env: NodeJS.ProcessEnv, timeout = PI_VERSION_TIMEOUT_MS): Promise<string> {
   return new Promise<string>((resolveValue, rejectValue) => {
     const selected = resolveSelectedPiLaunch();
     const child = spawn(selected?.entryFile ?? "pi", ["--version"], { cwd,
@@ -1618,11 +1623,13 @@ function probePiVersion(cwd: string, env: NodeJS.ProcessEnv, timeout: number): P
     };
     const timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* process already exited */ }
-      finish(new Error(`Pi version probe timed out after ${timeout}ms.`));
+      finish(selected ? selectedPiLaunchError("incompatible") : new Error(`Pi version probe timed out after ${timeout}ms.`));
     }, timeout);
     child.stdout?.on("data", (chunk: Buffer) => { stdout = tail(stdout + chunk.toString("utf8"), MAX_CAPTURE); });
-    child.once("error", (error) => finish(new Error(`Pi is unavailable: ${error.message}. Install Pi 0.84.4 or later and ensure 'pi' is on PATH.`)));
-    child.once("close", (code) => finish(code === 0 ? undefined : new Error(`Pi version probe failed with exit code ${code ?? 1}.`)));
+    child.once("error", (error) => finish(selected ? selectedPiLaunchError("invalid") : new Error(`Pi is unavailable: ${error.message}. Install Pi 0.84.4 or later and ensure 'pi' is on PATH.`)));
+    child.once("close", (code) => finish(selected
+      ? code === 0 && stdout.trim() === selected.piVersion ? undefined : selectedPiLaunchError("incompatible")
+      : code === 0 ? undefined : new Error(`Pi version probe failed with exit code ${code ?? 1}.`)));
   });
 }
 async function bounded<T>(value: T | Promise<T>, timeout: number, timeoutMessage: string): Promise<T> {

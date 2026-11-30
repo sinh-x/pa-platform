@@ -1,6 +1,6 @@
 # Pi Integration
 
-`ppa` supports Node.js 22.19.0 or newer and Pi 0.84.4 or newer. It does not install Pi, configure authentication, or copy credentials.
+The default Nix PPA output runs PA-patched Pi 1.6.0 with its matching Node 24.22.2 and Pi native addon. The PPA coordinator and PTY use the package's separate Node 22 build. The default aliases, overlay and `lib.mkPaPlatform` select the same packaged host; `ppa-selected-pi` is an alias of that default, not an alternate runtime. No system Pi is needed, no `pi` command is added to PATH, and PPA never falls back to system Pi. PPA does not install credentials or change the operator's Pi profile.
 
 ## Setup
 
@@ -13,7 +13,7 @@ ppa pi status
 ppa pi remove                # remove only the two PA package entries
 ```
 
-Setup is confirmation-gated and idempotent. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
+Setup validates the packaged runtime and native addon before offering to change settings. It is confirmation-gated and idempotent; a failed check or declined prompt leaves settings unchanged. `status` and `remove` inspect or update the registration without starting Pi. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
 
 Both ordinary sessions configured this way and managed deployments load the same trusted `pi-pa` entrypoint, so both receive the PA modules and the editors selected in the installed build. Ordinary Pi sessions can still discover other packages and extensions according to Pi's normal rules.
 
@@ -972,8 +972,8 @@ export EXPECTED='["pi-vimmode","proper-base"]' # [], either one, or both in this
   }
   console.log({ output: process.env.OUT, selected: expected, imports: pkg.imports });
 '
-PAP167_REAL_PI="$(command -v pi)" "$OUT/bin/ppa" pi preflight
-PAP167_REAL_PI="$(command -v pi)" "$OUT/bin/ppa" pi smoke-tools
+"$OUT/bin/ppa" pi preflight
+"$OUT/bin/ppa" pi smoke-tools
 ```
 
 The preflight must report the packaged Pi-host addon and a Node 24 host. `smoke-tools` must report all eight managed PA tools as passed. Its factory and command evidence is exact and ordered for each choice:
@@ -1208,7 +1208,7 @@ RPC mode can emit the `PA Git context requires TUI mode.` warning but opens no c
 
 ## Compatibility, Reuse, and Collisions
 
-The package targets Node.js 22.19.0 or later and Pi 0.84.4 or later. The question, todo, status, and overlay implementations adapt the MIT-licensed Pi 0.80.8 examples `examples/extensions/question.ts`, `todo.ts`, `status-line.ts`, and `overlay-qa-tests.ts`; that number identifies the adapted example source, not the supported Pi runtime floor. Comments in the source identify intentional PA changes.
+The external-Pi minimum for source development is Pi 0.84.4 with Node.js 22.19.0 or newer. That is not a prerequisite or fallback for packaged PPA. The question, todo, status, and overlay implementations adapt the MIT-licensed Pi 0.80.8 examples `examples/extensions/question.ts`, `todo.ts`, `status-line.ts`, and `overlay-qa-tests.ts`; that number identifies the adapted example source, not the supported Pi runtime floor. Comments in the source identify intentional PA changes.
 
 An ordinary session can load unrelated extensions that also register `question`, `todo`, `/pa-context`, `/pa-git-context`, Alt+I, or Alt+G. Pi keeps duplicate extension commands and assigns numeric invocation suffixes in load order (for example, `/pa-git-context:1` and `/pa-git-context:2`). For duplicate extension shortcuts, Pi emits a collision diagnostic and the later-loaded shortcut wins; an allowed built-in shortcut conflict is also diagnosed, while a restricted built-in shortcut cannot be overridden. Remove, disable, or reorder the conflicting ordinary-session extension when deterministic routing is required. The selector's plain `r` binding applies only while the Git panel is focused.
 
@@ -1351,9 +1351,16 @@ Existing `ppa deploy` users can run `ppa pi setup` once at the desired scope. Ex
 
 For the editor-default migration, choose one constructor combination above, rebuild the consumer, and rerun `ppa pi setup` only if the installed package path changed. Selecting neither does not delete editor state; it only removes editor bundles, import mappings, and registrations from that package output. Re-enabling a plugin in a later build reuses its existing user-owned state.
 
+## Bundled Pi recovery and rollback
+
+- In a Herdr pane, foreground PPA uses its own relay to publish and retire the managed Pi entry. Bundled deployments do not advertise Herdr’s external `pi --session` shortcut. To continue an eligible deployment, use the original verified PPA build with `ppa deploy <team> --resume <deployment-id>` from its supported repository context; the retained launch checks still apply.
+- A missing launch record means the required bundle is incomplete. An invalid selection means PPA could not verify its package record or immutable files. An incompatible host means the probe could not establish the expected runtime or addon. Ask the runtime maintainer to verify or repair the exact PPA package rather than change PATH. PPA excludes inherited `LD_LIBRARY_PATH` from the bundled child environment without changing the parent shell; the build-selected manifest and native entry still forbid that variable in the actual child. Other conflicting startup overrides still block execution; identify those conflicts with the runtime owner rather than broadly stripping overrides or replacing an uncertain deployment.
+- `ppa pi preflight` verifies the selected host and registry addon without starting a deployment. `ppa --help`, `ppa --version` and `ppa pi status` do not execute Pi. A successful preflight is not a real-provider launch, read qualification or acceptance.
+- Keep the prior verified package **and matching PA config** available before upgrading. Retained sessions from external Pi or a different bundle are not implicitly upgraded or rebound. With separate operator authorization, reselect the exact prior pair to recover eligible sessions under their original admission rules. Preserve both sets of registry/session/host-binding records, including sessions that cannot resume on the rollback pair. Resolve an interrupted launch with its original owner before repeating it.
+
 ## Troubleshooting
 
-- `Pi version must be 0.84.4 or later`: upgrade Pi and ensure `pi --version` is available on `PATH`. The version probe allows up to 15 seconds for a loaded system to start Pi.
+- A source-development version failure (not packaged PPA) may require Pi 0.84.4 or later on PATH. For bundled PPA use the package recovery guidance above.
 - `Missing ... entrypoint` or source/license drift: initialize recursively with `git submodule update --init --recursive`, confirm both submodules are clean at the commits above, and rerun the validator. Do not repair the mismatch by editing vendor contents.
 - `Pi PA extension package path is missing`: reinstall/build pa-platform or use the current packaged `ppa`; inspect the path printed by `ppa pi status`.
 - `PA config package path is missing`: set `PA_PLATFORM_CONFIG_DIR` to the existing `pa-platform-config` checkout.

@@ -22,7 +22,7 @@ test("a packaged store path never substitutes for actual root authority in a bui
       env: { HOME: directory, TMPDIR: directory, PI_OFFLINE: "1", NO_COLOR: "1" }, encoding: "utf8", timeout: 15000,
     });
     assert.equal(result.status, trusted ? 0 : 1, result.stderr);
-    if (trusted) assert.equal(result.stdout.trim(), "1.4.0");
+    if (trusted) assert.equal(result.stdout.trim(), "1.6.0");
     else {
       assert.equal(result.stdout, ""); assert.match(result.stderr, /SELECTED_HOST_ENTRY/);
       assert.ok(result.stderr.length <= 2000);
