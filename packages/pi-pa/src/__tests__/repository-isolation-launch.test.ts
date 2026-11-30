@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendRegistryEvent, closeDb, parseModeCapabilityBinding, queryReadonlyDeploymentStatus, RepositoryIsolationUnavailableError, runCoreCommand, type ExecutionPlan, type RuntimeAdapter, type SpawnOpts } from "@pa-platform/pa-core";
+import { appendRegistryEvent, closeDb, parseModeCapabilityBinding, queryReadonlyDeploymentStatus, assertRepositoryIsolationIngressAvailable, RepositoryIsolationUnavailableError, runCoreCommand, type ExecutionPlan, type RuntimeAdapter, type SpawnOpts } from "@pa-platform/pa-core";
 import { PiAdapter } from "../adapter.js";
 import { createPiHooks, deployWithPi } from "../deploy.js";
 import { OpencodeAdapter } from "../../../opencode-pa/src/adapter.js";
@@ -181,6 +181,24 @@ for (const runtime of ["pi", "opencode"] as const) test(`PAP-334 ${runtime} reje
   const result = await adapter.resume({ primerPath: join(root, "absent/primer.md"), deployId: "d-334def", mode: "foreground", sessionId: "fixture", resumedFromDeploymentId: "d-334abc" });
   assert.equal(result.exitCode, 1); assertBlocker(result.errorMessage);
   assert.deepEqual(snapshot(root), before, "guard must not allocate WAL/SHM files during native prior inspection");
+}));
+
+test("modeless ordinary Pi background launch carries the plan's default mode into adapter admission", () => fixture(async root => {
+  writeFileSync(join(root, "teams/ordinary.yaml"), JSON.stringify({ name: "ordinary", description: "Disposable", agents: [] }));
+  execFileSync("git", ["init", "-b", "develop"], { stdio: "ignore" });
+  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture"], { stdio: "ignore" });
+  let spawns = 0;
+  const adapter: RuntimeAdapter = { ...forbiddenAdapter("pi", []), spawn(opts) {
+    spawns++;
+    assert.equal(opts.mode, "background");
+    assert.equal(opts.executionPlan?.mode, "default");
+    assert.equal(opts.env?.PA_MODE, "default");
+    assert.doesNotThrow(() => assertRepositoryIsolationIngressAvailable([opts.env], opts.executionPlan));
+    return { exitCode: 0, sessionId: opts.sessionId, metadata: { sessionId: opts.sessionId, backgroundQueued: true } };
+  } };
+  const result = await deployWithPi({ team: "ordinary", repo: "example", background: true, objective: "Disposable mode test" }, adapter);
+  assert.notEqual(result.status, "failed", result.reason);
+  assert.equal(spawns, 1);
 }));
 
 for (const runtime of ["pi", "opencode"] as const) test(`PAP-334 ${runtime} source dry-run stays nonexecuting and fresh nonAnalyst launch callbacks remain usable`, () => fixture(async root => {

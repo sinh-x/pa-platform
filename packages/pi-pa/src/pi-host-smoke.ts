@@ -101,7 +101,8 @@ export async function runHostManagedToolSmoke(addonPath: string): Promise<{ node
     const selected = resolveSelectedPiLaunch();
     if (selected) {
       const host = await import(pathToFileURL(join(selected.packageRoot, "dist/bundle/index.js")).href);
-      if (host.VERSION !== "1.4.0" || host.PA_READ_PUBLICATION_VERSION !== "pa-read-publication/v1") throw new Error("selected Pi probe host mismatch");
+      if (host.VERSION !== selected.piVersion || process.versions.node !== selected.nodeVersion || addonPath !== selected.addonFile
+        || host.PA_READ_PUBLICATION_VERSION !== "pa-read-publication/v1") throw new Error("selected Pi probe host mismatch");
       // A probe checks the selected API/Node/addon but receives no production
       // source binding or hard-link permission for the actual agent session.
       registerPiSessionModules(runtime, createPiSessionLifecycle(), PI_PA_MODULES, bindLocalReadTool(host.createReadToolDefinition, acquireLocalSourceFile));

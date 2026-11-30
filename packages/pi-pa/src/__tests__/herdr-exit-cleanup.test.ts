@@ -9,11 +9,15 @@ import { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PiAdapter, runPiManagedProcess } from "../adapter.js";
-import { createHerdrExitCleanup, herdrExitCleanupMessage, HERDR_EXIT_BUDGET_MS, HERDR_MANAGED_AGENT } from "../herdr-exit-cleanup.js";
+import { createHerdrExitCleanup, prepareForegroundHerdrRelay, herdrExitCleanupMessage, HERDR_EXIT_BUDGET_MS, HERDR_MANAGED_AGENT } from "../herdr-exit-cleanup.js";
 import { selectedPiEnvironment } from "../selected-pi-launch.js";
 
 type Json = Record<string, any>;
 const RELEASE = "pane.release_agent", STATE = "pane.report_agent", SESSION = "pane.report_agent_session";
+const selected = {
+  schemaVersion: 1 as const, entryFile: "/inert/entry", nodeFile: "/inert/node", packageRoot: "/inert/pi", addonFile: "/inert/addon",
+  nodeVersion: "24.22.2", piVersion: "1.6.0", environmentNames: JSON.parse(readFileSync(new URL("../../runtime/selected-pi-environment.json", import.meta.url), "utf8")) as string[],
+};
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const report = (seq: number, session = "A") => ({ pane_id: "w1:p315", source: "herdr:pi", agent: "pi", seq, agent_session_id: session, state: "idle" });
 const metadata = (status: string, submitted: boolean, deathEvidence = "pty-exit", reason?: string) => ({ status, ...(reason ? { reason } : {}), submitted, deathEvidence });
@@ -145,8 +149,29 @@ test("no-Herdr, disabled, partial, invalid, aliased and filtered selected-host p
   const alias = join(root, "alias.sock"); symlinkSync(env.HERDR_SOCKET_PATH!, alias);
   for (const candidate of [{}, { ...env, PA_HERDR_LIFECYCLE: "0" }, { ...env, HERDR_ENV: "0" }, { ...env, HERDR_PANE_ID: undefined },
     { ...env, HERDR_PANE_ID: "../other" }, { ...env, HERDR_SOCKET_PATH: alias }, { ...env, HERDR_SOCKET_PATH: join(root, "dead.sock") }]) assert.equal(await createHerdrExitCleanup(candidate), undefined);
-  const environmentNames = JSON.parse(readFileSync(new URL("../../runtime/selected-pi-environment.json", import.meta.url), "utf8")) as string[];
-  assert.equal(await createHerdrExitCleanup(selectedPiEnvironment({ schemaVersion: 1, entryFile: "/inert/entry", nodeFile: "/inert/node", packageRoot: "/inert/pi", addonFile: "/inert/addon", environmentNames }, env)), undefined);
+  assert.equal(await createHerdrExitCleanup(selectedPiEnvironment(selected, env)), undefined);
+  const disabled = { ...env, PA_HERDR_LIFECYCLE: "0" };
+  const filtered = selectedPiEnvironment(selected, disabled);
+  assert.deepEqual(await prepareForegroundHerdrRelay(disabled, filtered, true), { environment: filtered, relay: undefined });
+}));
+
+test("bundled foreground passes only the owned Herdr relay and never offers an external Pi resume", async () => fixture(async (_root, env, backend) => {
+  const original = { ...env, UNREVIEWED_VARIABLE: "inert" };
+  const filtered = selectedPiEnvironment(selected, original);
+  const { environment, relay } = await prepareForegroundHerdrRelay(original, filtered, true);
+  assert.ok(relay);
+  try {
+    const endpoint = environment.HERDR_SOCKET_PATH!;
+    assert.notEqual(endpoint, env.HERDR_SOCKET_PATH);
+    assert.deepEqual(environment, { ...filtered, HERDR_ENV: "1", HERDR_PANE_ID: env.HERDR_PANE_ID, HERDR_SOCKET_PATH: endpoint, PA_HERDR_LIFECYCLE: "1" });
+    assert.equal(environment.UNREVIEWED_VARIABLE, undefined);
+    assert.equal(backend.requests.length, 0);
+    await call(endpoint, SESSION, report(7));
+    await call(endpoint, STATE, { ...report(8), resume_argv: ["untrusted-command"] });
+    assert.equal(backend.registration?.agent, "ppa-pi");
+    assert.equal(backend.registration?.resume_argv, undefined);
+    assertOutcome(await relay.afterVerifiedExit("pty-exit"), metadata("verified-absent", true));
+  } finally { relay.dispose(); }
 }));
 
 test("managed source registers a hidden Pi and preserves native resume without custom session metadata", async () => fixture(async (_root, env, backend) => {

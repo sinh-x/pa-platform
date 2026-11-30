@@ -214,7 +214,7 @@ function reconcileProcessEvidence({ storeOutput, registryDb, aiUsage, deployDir,
   return JSON.parse(result.stdout || "{}");
 }
 
-function runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvidence, workload, run, secrets }) {
+function runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvidence, workload, run, secrets, runtimeEnv }) {
   const deployDir = join(root, `run-${run}`);
   mkdirSync(deployDir, { recursive: true });
   const registryDb = join(deployDir, "registry.db");
@@ -224,7 +224,7 @@ function runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvi
   const evidencePath = join(deployDir, "pap-167-evidence.json");
   writeFileSync(childPath, childSource({ processEvidence, workload }));
   const env = {
-    ...process.env,
+    ...runtimeEnv,
     PAP167_ADDON: addon,
     PAP167_CLOSE_ON_TEARDOWN: closeOnTeardown ? "1" : "0",
     PAP167_REGISTRY_DB: registryDb,
@@ -287,22 +287,42 @@ function runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvi
   };
 }
 
-function main() {
+async function main() {
   const { storeArg, processEvidence, regression, baselineCalibrate, runs, operations, evidencePath } = parseArgs(process.argv.slice(2));
   assert.ok(Number.isInteger(runs) && runs >= 1, "--runs must be a positive integer");
   assert.ok(Number.isInteger(operations) && operations >= 1, "--operations must be a positive integer");
   assert.equal([processEvidence, regression, baselineCalibrate].filter(Boolean).length <= 1, true, "--process-evidence, --regression, and --baseline-calibrate are mutually exclusive");
   assert.ok(evidencePath === undefined || evidencePath.length > 0, "--evidence requires a path");
-  const storeOutput = resolveStoreOutput(storeArg);
+  const installedSuffix = "/share/pa-platform/scripts/pap-167-pi-retry-smoke.mjs";
+  const ownPath = fileURLToPath(import.meta.url);
+  const installedOutput = ownPath.endsWith(installedSuffix) ? ownPath.slice(0, -installedSuffix.length) : undefined;
+  if (installedOutput && storeArg) assert.equal(realpathSync(storeArg), installedOutput, "teardown smoke uses its own PPA build");
+  const storeOutput = installedOutput ?? resolveStoreOutput(storeArg);
   const ppa = join(storeOutput, "bin", "ppa");
   const addon = join(storeOutput, "share", "pa-platform", "native-addons", "pi-node-24", "better_sqlite3.node");
   assert.ok(existsSync(ppa), `missing installed ppa: ${ppa}`);
   assert.ok(existsSync(addon), `missing pi-node-24 addon: ${addon}`);
-  const piPath = process.env.PAP167_REAL_PI ?? "/home/sinh/.nix-profile/bin/pi";
-  assert.ok(existsSync(piPath), `missing actual Pi host: ${piPath}`);
   const secrets = configuredSecrets(process.env);
-  const piVersion = probePiVersion(piPath, secrets);
-  const piNode = resolvePiNodeHost(piPath);
+  const dist = join(storeOutput, "share/pa-platform/packages/pi-pa/dist");
+  const launchModule = join(dist, "selected-pi-launch.js");
+  const host = (installedOutput || existsSync(launchModule)) ? await import(launchModule) : undefined;
+  const selected = host?.resolveSelectedPiLaunch();
+  let piPath, piVersion, piNode, runtimeEnv = process.env;
+  if (selected) {
+    const adapter = await import(join(dist, "adapter.js"));
+    piPath = selected.entryFile;
+    piVersion = await adapter.probePiVersion(process.cwd(), process.env);
+    piNode = selected.nodeFile;
+    assert.equal(addon, selected.addonFile);
+    runtimeEnv = host.selectedPiEnvironment(selected, { ...process.env, PA_SQLITE_NATIVE_BINDING: process.env.PA_PI_SQLITE_NATIVE_BINDING });
+  } else {
+    assert.ok(!installedOutput, "installed teardown smoke requires bundled Pi");
+    // A separately selected historical fixture, not a fallback in installed PPA.
+    piPath = process.env.PAP167_REAL_PI;
+    assert.ok(piPath && existsSync(piPath), "historical teardown fixture requires an explicit Pi executable");
+    piVersion = probePiVersion(piPath, secrets);
+    piNode = resolvePiNodeHost(piPath);
+  }
 
   const workload = workloadPlan(operations);
   const addonVersion = resolveStoreAddonVersion(storeOutput);
@@ -315,7 +335,7 @@ function main() {
   const closeOnTeardown = regression || baselineCalibrate;
   try {
     for (let run = 1; run <= runs; run += 1) {
-      cases.push(runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvidence, workload, run, secrets }));
+      cases.push(runCase({ piNode, storeOutput, addon, root, closeOnTeardown, processEvidence, workload, run, secrets, runtimeEnv }));
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -391,4 +411,7 @@ function main() {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  try { await main(); }
+  catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
+}
