@@ -79,7 +79,13 @@ for (const runtime of ["pi", "opencode"] as const) {
       assert.match(primer, /missing, inconsistent, denied or uncertain.*stop the dependent persistence/);
       assert.match(primer, /no repository, temporary, foreign-deployment or alternate-writer fallback/);
       assert.match(primer, /not authentication, output admission or a filesystem write grant/);
-      if (bare) assert.doesNotMatch(primer, /OMITTED_|## (?:Agents|Skills|Active Bulletins|Deployment Instructions)|ticket claim|builder preparation/i);
+      if (bare) {
+        assert.doesNotMatch(primer, /OMITTED_|## (?:Agents|Skills|Active Bulletins|Deployment Instructions)|ticket claim|builder preparation/i);
+        assert.match(primer, /managed check or phase report is unavailable.*did not run the check or publish the report/);
+        assert.match(primer, /ordinary authorized files.*offered file tools.*verify the saved bytes/);
+        assert.match(primer, /sealed product evidence.*admitted producer, destination and exact output capture/);
+        assert.match(primer, /do not change writers or destinations/);
+      } else assert.doesNotMatch(primer, /## Evidence Routes/);
     }));
   }
 }

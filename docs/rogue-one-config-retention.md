@@ -54,6 +54,24 @@ as a Rogue-One execution obligation. An explicit selected instruction/helper or
 file link still retains its actual supporting dependency graph. Reading reference
 material or retaining code grants no permission to run it.
 
+For a pointer that is **only** further reading, use the guide's title in team
+prose, not a config-owned path or relative Markdown link. Even conditional prose
+such as `Follow docs/workflow/html-reporting.md when requested` can select the
+file when present and then require its linked dependencies. `Follow the HTML
+Outcome Reporting guide when requested` does not select it. If the mode actually
+needs the guide at launch, declare its concrete path in the relevant
+`global_docs` or `project_guides` instead. The explicit selection still wins if
+the same file is also mentioned elsewhere. This correction belongs in the team
+configuration, affects only fresh selections, and needs no archive migration.
+It does not make a guide available from live configuration in a retained session.
+
+If fresh capture stops, PPA reports the owning failure once. A required missing
+file, unsupported format or dependency, resource limit, detected source change,
+and unreadable resource have distinct reasons when known. A checked, bounded
+config-relative locator may appear; unsafe or sensitive names, file contents and
+raw filesystem/parser messages do not. Reconcile the original selection with
+its configuration owner; do not bypass capture or overwrite retained evidence.
+
 ## Static JavaScript helpers
 
 The existing pinned TypeScript parser is a runtime dependency, loaded lazily only

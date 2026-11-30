@@ -79,6 +79,7 @@ test("PAP-352 REST keeps the original typed custody reason in its existing error
     const api = createAgentApiApp({ ticketMutationAuth: { deploymentId: id, credential } });
     const headers = { "content-type": "application/json", Authorization: ["Bearer", credential].join(" "), "X-PA-Deployment-ID": id };
     const call = () => api.app.request(`/api/tickets/${ticket.id}`, { method: "PATCH", headers, body: JSON.stringify({ status: "review-uat" }) });
+    let expectedTicket = before, expectedAudit = audit;
     try {
       for (const scenario of ["active", "missing-pid", "present-pid", "document-unreadable"] as const) {
         if (scenario === "missing-pid") appendRegistryEvent({ deployment_id: competitor, team: "builder", event: "completed", timestamp: "2026-11-24T00:00:02Z", status: "partial" });
@@ -86,14 +87,22 @@ test("PAP-352 REST keeps the original typed custody reason in its existing error
         const original = RegistryDocumentJournal.prototype.events;
         if (scenario === "document-unreadable") RegistryDocumentJournal.prototype.events = () => { throw Error("private upstream fixture"); };
         try {
-          const response = await call(); assert.equal(response.status, 400);
+          const response = await call();
+          if (scenario === "missing-pid") {
+            assert.equal(response.status, 200, await response.clone().text());
+            expectedTicket = store.get(ticket.id); expectedAudit = store.readAudit();
+            assert.equal(expectedTicket?.status, "review-uat");
+            assert.equal(expectedAudit.length, audit.length + 1);
+            continue;
+          }
+          assert.equal(response.status, 400);
           const body = await response.json() as { error: string; code: string };
           assert.deepEqual(Object.keys(body).sort(), ["code", "error"]); assert.equal(body.code, "UPDATE_FAILED");
-          const expected = scenario === "active" ? /registered outside/ : scenario === "missing-pid" ? /no usable process ID/ : scenario === "present-pid" ? /reused ID/ : /document registry could not be inspected/;
+          const expected = scenario === "active" ? /registered outside/ : scenario === "present-pid" ? /reused ID/ : /document registry could not be inspected/;
           assert.match(body.error, expected); assert.ok(body.error.length <= 2000);
           assert.ok(!body.error.includes("private upstream fixture"));
           for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(body.error.split(`${label}:`).length, 2);
-          assert.deepEqual(store.get(ticket.id), before); assert.deepEqual(store.readAudit(), audit);
+          assert.deepEqual(store.get(ticket.id), expectedTicket); assert.deepEqual(store.readAudit(), expectedAudit);
         } finally { RegistryDocumentJournal.prototype.events = original; }
       }
     } finally { api.cleanup(); }

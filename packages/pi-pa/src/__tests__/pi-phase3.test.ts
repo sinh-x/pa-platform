@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { closeDb, emitPidEvent, emitStartedEvent, ensureDeployDir, TicketStore } from "@pa-platform/pa-core";
+import { closeDb, emitPidEvent, emitStartedEvent, ensureDeployDir, executeOperation, operationExitCode, TicketStore } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { Check } from "typebox/value";
 import registerPiPaExtension, {
@@ -87,7 +87,7 @@ test("trusted entrypoint registers only selected editors while preserving attrib
     "examples/extensions/status-line.ts",
     "examples/extensions/overlay-qa-tests.ts",
   ]);
-  assert.equal(PI_PA_MODULES.length, 13);
+  assert.equal(PI_PA_MODULES.length, 14);
   assert.ok(PI_PA_MODULES.includes(registerHerdrLifecycleModule), "default-off lifecycle is composed without adding a peer tool");
   assert.ok(PI_PA_MODULES.includes(registerLocalSourceToolsModule), "secured built-in overrides retain shared admission");
   assert.ok(PI_PA_MODULES.includes(registerLocalContentResultModule), "local result protection is a separate module, not a role grant");
@@ -276,6 +276,27 @@ test("Pi safety interception uses declared path and bounded shell contexts", (t)
   assert.match(deletion.reason ?? "", /--reason '[^']+'/);
   assert.match(deletion.reason ?? "", /--yes/);
   assert.equal(interceptToolCall({ name: "read", input: { path: "README.md" } }).allowed, true);
+});
+
+test("PAP-364 unavailable native operation is independent of ordinary write admission", async () => {
+  const root = mkdtempSync(join(tmpdir(), "rogue-evidence-"));
+  try {
+    const operation = await executeOperation('{"action":"run","command":"printf fixture"}', "pi", null);
+    assert.equal(operationExitCode(operation), 2);
+    assert.equal(operation.findings[0]?.code, "OPERATION_SESSION_UNAVAILABLE");
+    assert.equal(operation.process, null);
+    assert.deepEqual(operation.evidence, []);
+
+    const path = join(root, "ordinary.json"), denied = join(root, ".env");
+    const decision = (path: string) => interceptToolCall({ name: "write", input: { path } });
+    assert.equal(decision(path).allowed, true);
+    const original = Buffer.from('{"probe":"ordinary"}\n');
+    writeFileSync(path, original, { flag: "wx" });
+    assert.throws(() => writeFileSync(path, "conflict", { flag: "wx" }), { code: "EEXIST" });
+    assert.deepEqual(readFileSync(path), original);
+    assert.equal(decision(denied).allowed, false);
+    assert.equal(existsSync(denied), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("PA JSON output is valid and bounded for ASCII, lines, and multibyte UTF-8", () => {

@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { closeDb, getDb } from "../registry/db.js";
 import { emitStartedEvent, emitPidEvent, emitCompletedEvent } from "../deploy/events.js";
 import { TicketStore } from "../tickets/store.js";
-import { TicketStatusError } from "../tickets/status-intent.js";
+import { statusVersion, TicketStatusError } from "../tickets/status-intent.js";
+import { ticketAdminService } from "../tickets/admin-service.js";
 import { assertTicketAdminOwner, assertTicketStatusOwner } from "../tickets/status-service.js";
 import { renderTicketOwnershipDiagnostic, TICKET_OWNERSHIP_CAUSES } from "../tickets/ownership-diagnostic.js";
 import { workflowRuntimeFixture } from "./workflow-runtime-fixture.js";
@@ -30,7 +31,8 @@ function fixture(run: (root: string, store: TicketStore) => void): void {
     writeFileSync(join(config, "config.yaml"), `repos:\n example:\n  path: ${root}\n  prefix: EX\n`);
     Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), NO_COLOR: "1" });
     const store = new TicketStore(join(root, "tickets"), { privileged: true });
-    writeFileSync(join(root, "tickets/EX-1.json"), JSON.stringify({ id: "EX-1", project: "example", title: "Inert custody fixture", status: "idea", doc_refs: [], comments: [] }));
+    const timestamp = "2026-11-28T00:00:00.000Z";
+    writeFileSync(join(root, "tickets/EX-1.json"), JSON.stringify({ id: "EX-1", project: "example", title: "Inert custody fixture", status: "idea", doc_refs: [], comments: [], createdAt: timestamp, updatedAt: timestamp }));
     getDb(); run(root, store);
   } finally { closeDb(); process.env = env; rmSync(root, { recursive: true, force: true }); }
 }
@@ -57,17 +59,68 @@ test("custody cause: record lookup and project mismatch do not collapse to compe
   const error = denied(() => assertTicketAdminOwner(store, "EX-1", caller), "record could not be read");
   assert.ok(!error.message.includes("private fixture"));
 }));
-test("custody cause: active registry, terminal without PID, present/reused PID and absent PID differ", () => {
-  for (const scenario of ["active", "missing", "present", "absent"] as const) fixture((_root, store) => {
-    competing(scenario === "active" ? "running" : "partial", scenario === "present" ? process.pid : scenario === "absent" ? 2147483647 : undefined);
-    if (scenario === "absent") assert.doesNotThrow(() => assertTicketAdminOwner(store, "EX-1", caller));
-    else {
-      const error = denied(() => assertTicketAdminOwner(store, "EX-1", caller), scenario === "active" ? "registered outside" : scenario === "missing" ? "no usable process ID" : "reused ID");
-      assert.match(error.message, /Registry deployment: d-352002/);
-      assert.deepEqual(Object.keys(error), ["code"], "no new machine Error fields");
+test("terminal rows with no recorded PID do not compete; active, unknown and invalid PID rows still block", () => fixture((_root, store) => {
+  competing("running");
+  const checkAdmin = () => assertTicketAdminOwner(store, "EX-1", caller);
+  const checkStatus = () => assertTicketStatusOwner(store, "EX-1", caller);
+  const db = getDb(), setStatus = db.prepare("UPDATE deployments SET status = ? WHERE deployment_id = 'd-352002'");
+  for (const status of ["running", "unknown"]) {
+    setStatus.run(status); denied(checkAdmin, "registered outside"); denied(checkStatus, "registered outside");
+  }
+  for (const status of ["success", "partial", "failed", "crashed", "dead"]) {
+    setStatus.run(status); assert.doesNotThrow(checkAdmin); assert.doesNotThrow(checkStatus);
+  }
+  const setPid = db.prepare("UPDATE deployments SET pid = ? WHERE deployment_id = 'd-352002'");
+  for (const pid of [0, -1, 1.5, "not-a-pid"]) {
+    setPid.run(pid);
+    const error = denied(checkAdmin, "invalid recorded process ID");
+    assert.match(error.message, /Registry deployment: d-352002/);
+    assert.deepEqual(Object.keys(error), ["code"], "no new machine Error fields");
+    denied(checkStatus, "invalid recorded process ID");
+  }
+  setPid.run(process.pid); denied(checkAdmin, "reused ID"); denied(checkStatus, "reused ID");
+  setPid.run(2147483647); assert.doesNotThrow(checkAdmin); assert.doesNotThrow(checkStatus);
+}));
+
+test("guarded update ignores terminal no-PID history without changing it and serializes a late PID writer", () => fixture((root, store) => {
+  competing("running");
+  const native = { store, authenticate: () => ({ ...caller, team: "rogue-one", mode: "rogue-one", identitySha256: "a".repeat(64) }) };
+  const update = (version: string) => ticketAdminService(JSON.stringify({ action: "update", project: "example", id: "EX-1", expectedVersion: version, fields: { summary: "Inert update" } }), native);
+  const before = store.get("EX-1")!;
+  denied(() => update(statusVersion(before)), "registered outside");
+  assert.deepEqual(store.get("EX-1"), before);
+  ticketAdminService(JSON.stringify({ action: "comment", project: "example", id: "EX-1", content: "Independent inert append" }), native);
+  const appended = store.get("EX-1")!;
+  emitCompletedEvent({ deploymentId: "d-352002", team: "builder", status: "failed" });
+  const db = getDb(), history = () => ({ projection: db.prepare("SELECT * FROM deployments").all(), events: db.prepare("SELECT * FROM registry_events ORDER BY id").all(), releases: db.prepare("SELECT * FROM deployment_process_releases").all() });
+  const terminalHistory = history();
+  const writer = `import { openDurableRegistryDatabase } from ${JSON.stringify(new URL("../registry/db.ts", import.meta.url).href)};
+    const db = openDurableRegistryDatabase(); db.pragma('busy_timeout = 0');
+    try { db.prepare("UPDATE deployments SET pid = ? WHERE deployment_id = 'd-352002'").run(${process.pid}); }
+    catch (error) { if (error.code !== 'SQLITE_BUSY') throw error; process.exitCode = 17; }
+    finally { db.close(); }`;
+  const contradict = () => childProcess.spawnSync(process.execPath, ["--import=tsx", "--input-type=module", "--eval", writer], { encoding: "utf8", timeout: 5000 });
+  const original = store.updateAdministrativeFields.bind(store);
+  let checks = 0;
+  store.updateAdministrativeFields = (id, version, fields, actor, check) => original(id, version, fields, actor, () => {
+    check();
+    if (++checks === 3) {
+      assert.deepEqual(store.get("EX-1"), appended, "ticket is still unpublished at the final candidate check");
+      const rival = contradict(); assert.equal(rival.status, 17, rival.stderr);
     }
   });
-});
+  update(statusVersion(appended));
+  assert.ok(checks >= 3);
+  const after = store.get("EX-1")!;
+  assert.deepEqual(after, { ...appended, summary: "Inert update", updatedAt: after.updatedAt });
+  assert.deepEqual(history(), terminalHistory, "ticket policy writes no deployment history or release record");
+  const committed = contradict(); assert.equal(committed.status, 0, committed.stderr);
+  const auditPath = join(root, "tickets/audit.jsonl"), audit = fs.readFileSync(auditPath);
+  denied(() => update(statusVersion(after)), "reused ID");
+  assert.deepEqual(store.get("EX-1"), after);
+  assert.deepEqual(fs.readFileSync(auditPath), audit);
+}));
+
 test("custody cause: unreadable proc is unknown and active deployment short circuits proc", () => {
   for (const active of [false, true]) fixture((_root, store) => {
     competing(active ? "running" : "partial", process.pid);
@@ -108,6 +161,10 @@ test("custody cause: excessive competing records stop before process checks", ()
   const columns = Object.keys(row), insert = db.prepare(`INSERT INTO deployments (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`);
   for (let n = 0; n < 256; n++) insert.run(...columns.map(k => k === "deployment_id" ? `d-${(0x353000 + n).toString(16)}` : row[k]));
   denied(() => assertTicketAdminOwner(store, "EX-1", caller), "more than 256");
+  db.prepare("UPDATE deployments SET status = 'failed' WHERE deployment_id <> 'd-352002'").run();
+  denied(() => assertTicketAdminOwner(store, "EX-1", caller), "registered outside");
+  db.prepare("UPDATE deployments SET status = 'failed'").run();
+  assert.doesNotThrow(() => assertTicketAdminOwner(store, "EX-1", caller));
 }));
 test("custody cause: pending document effects block before a competing registry query", () => fixture((_root, store) => {
   const original = RegistryDocumentJournal.prototype.events;

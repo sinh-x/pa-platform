@@ -70,7 +70,7 @@ async function run() {
       requireFact(fs.realpathSync(`/proc/${parent}/exe`) === selection.entryFile && fs.statSync(`/proc/${parent}`).uid === process.getuid(), "NATIVE_PARENT");
       const command = fs.readFileSync(`/proc/${parent}/cmdline`).toString("utf8").split("\0").filter(Boolean);
       requireFact(command[0] === selection.entryFile, "NATIVE_ARGUMENTS");
-      const forwarded = command[1] === "--pa-managed-child" ? command.slice(2) : command.slice(1);
+      const forwarded = ["--pa-managed-child", "--pa-managed-child-journal"].includes(command[1]) ? command.slice(2) : command.slice(1);
       const child = fs.readFileSync("/proc/self/cmdline").toString("utf8").split("\0").filter(Boolean);
       requireFact(JSON.stringify(child) === JSON.stringify([selection.nodeFile, selection.bootstrapFile, ...forwarded]), "RUNTIME_ARGUMENTS");
       requireFact(fs.realpathSync("/proc/self/exe") === node && !process.env.NODE_OPTIONS && !process.env.PI_PACKAGE_DIR, "RUNTIME_EXECUTABLE");

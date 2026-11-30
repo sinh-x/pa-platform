@@ -6,8 +6,7 @@ import { WorkflowMarkerError, type WorkflowMarkerCause } from "../workflows/mark
 import { lstatSync } from "node:fs";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { modeCapabilitySessionMatches, capabilityToolSelected, parseModeCapabilityBinding, type ModeCapabilityBinding } from "../mode-capabilities.js";
-import { getDeploymentsByTicketId } from "../registry/index.js";
-import { openReadonlyRegistryDatabase } from "../registry/db.js";
+import { getDb, openDurableRegistryDatabase, openReadonlyRegistryDatabase } from "../registry/db.js";
 import { RegistryDocumentJournal, documentPending } from "../registry/documents.js";
 import { getRegistryDbPath } from "../paths.js";
 import { assertWorkflowMarkerAvailable } from "../workflows/catalog.js";
@@ -44,8 +43,8 @@ function ownerFailure(error: unknown, fallback: TicketOwnershipCause): never {
 function missingEntry(error: unknown): boolean {
   try { return (error as NodeJS.ErrnoException)?.code === "ENOENT"; } catch { return false; }
 }
-/** Live or unknown competing ownership blocks mutation, never safe inspection.
- * A terminal label alone does not release a live/reused/unreadable PID. */
+/** Ticket-only custody policy. Terminal history without a recorded PID does
+ * not compete. A terminal label does not release a live/reused/unreadable PID. */
 export function assertTicketStatusOwner(store: TicketStore, ticket: string, caller: TicketStatusCaller): void {
   let cause: TicketOwnershipCause = "workflow-read";
   try {
@@ -108,14 +107,46 @@ export function assertTicketCommentOwner(store: TicketStore, ticket: string, pro
   store.assertCommentAppendCompatible(ticket);
 }
 
+/** Hold the SQLite writer reservation throughout the synchronous ticket
+ * publication. Caller holds the ticket mutex first (ticket -> registry order).
+ * Use a separate connection so even a same-process registry writer cannot
+ * enter as a nested savepoint. Registry rows, releases and pending document /
+ * workflow events cannot change between admission and ticket/audit publication.
+ * This is not a cross-store commit: existing ticket intent recovery still owns
+ * partial filesystem effects. No comment, ticket read or unrelated owner uses it. */
+export function withTicketRegistryCustody<T>(operation: () => T): T {
+  let entered = false;
+  try {
+    getDb(); // Existing status/admin semantics initialize the native registry.
+    const db = openDurableRegistryDatabase();
+    try {
+      return db.transaction(() => { entered = true; return operation(); }).immediate();
+    } finally { db.close(); }
+  } catch (error) {
+    if (entered) throw error;
+    return statusFail("TICKET_STATUS_OWNER", "deployment-read");
+  }
+}
+
+const nonCompetingTerminalStates = ["success", "partial", "failed", "crashed", "dead"] as const;
 function assertTicketCompetingDeployments(ticket: string, caller: TicketStatusCaller): void {
-  let others: ReturnType<typeof getDeploymentsByTicketId>;
-  try { others = getDeploymentsByTicketId(ticket).filter(s => s.deploy_id !== caller.deploymentId); }
-  catch { return statusFail("TICKET_STATUS_OWNER", "deployment-read"); }
+  let others: { deploy_id: string; status: string; pid: unknown }[];
+  try {
+    // Use SQL NULL, not the public PID projection (which can also omit invalid
+    // stored values). Exclude retired rows before applying the competitor bound.
+    // This predicate makes no assertion about process exit and writes no release.
+    others = getDb().prepare(`SELECT deployment_id AS deploy_id, status, pid FROM deployments
+      WHERE ticket_id = ? AND deployment_id <> ?
+        AND (pid IS NOT NULL OR COALESCE(status, '') NOT IN (?, ?, ?, ?, ?))
+      ORDER BY started_at DESC, deployment_id LIMIT 257`)
+      .all(ticket, caller.deploymentId, ...nonCompetingTerminalStates) as typeof others;
+  } catch { return statusFail("TICKET_STATUS_OWNER", "deployment-read"); }
   if (others.length > 256) return statusFail("TICKET_STATUS_OWNER", "deployment-limit");
   for (const other of others) {
-    if (!["success", "partial", "failed", "crashed", "dead"].includes(other.status)) return statusFail("TICKET_STATUS_OWNER", "deployment-active", other.deploy_id);
-    if (!other.pid) return statusFail("TICKET_STATUS_OWNER", "process-missing", other.deploy_id);
+    if (!nonCompetingTerminalStates.some(status => status === other.status)) return statusFail("TICKET_STATUS_OWNER", "deployment-active", other.deploy_id);
+    if (typeof other.pid !== "number" || !Number.isSafeInteger(other.pid) || other.pid <= 0) {
+      return statusFail("TICKET_STATUS_OWNER", "process-missing", other.deploy_id);
+    }
     try { lstatSync(`/proc/${other.pid}`); }
     catch (error) {
       if (!missingEntry(error)) return statusFail("TICKET_STATUS_OWNER", "process-unreadable", other.deploy_id);
@@ -143,9 +174,11 @@ export function ticketStatusService(raw: string, owner: { store: TicketStore; au
     const ticket = owner.store.get(request.ticket)!; check();
     return { schemaVersion: "pa-ticket-status-result/v1", action: "inspect", ticket: ticket.id, project: ticket.project, status: ticket.status, version: statusVersion(ticket), statuses: TICKET_STATUSES, effect: "read-only" };
   }
-  const result = owner.store.setStatusWithIntent(request.ticket, request.expectedVersion, request.status, "requirements/analyze", {
-    scope: creationDigest({ domain: "requirements-status/v1", deploymentId: caller.deploymentId, project: request.project }), requestId: request.requestId,
-  }, { assertCurrent: check, afterPersist: owner.afterPersist });
+  const result = owner.store.withWorkflowTransaction(() => withTicketRegistryCustody(() => owner.store.setStatusWithIntent(
+    request.ticket, request.expectedVersion, request.status, "requirements/analyze", {
+      scope: creationDigest({ domain: "requirements-status/v1", deploymentId: caller.deploymentId, project: request.project }), requestId: request.requestId,
+    }, { assertCurrent: check, afterPersist: owner.afterPersist },
+  )));
   return { schemaVersion: "pa-ticket-status-result/v1", action: "set", ticket: result.ticket.id, project: result.ticket.project,
     status: result.ticket.status, version: statusVersion(result.ticket), appliedVersion: result.appliedVersion, requestId: request.requestId,
     reusedIntent: result.reused, effect: "administrative-status-only", executionAdmitted: false };
