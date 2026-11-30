@@ -920,6 +920,38 @@ for (const prefix of ["feature", "feat"]) test(`PAP-314 P3 registered ${prefix} 
   } finally { await f.close(); }
 });
 
+test("branch observation retains the physical ref after revocation prevents the original missing link", async () => {
+  const f = fixture([...localCapabilities, "ticket.branch-observe"]);
+  try {
+    const p = await prepareLocal(f, { publish: true, branchRef: true, queue: false });
+    const a = await approveLocal(f, p.subjectSha256);
+    await f.checked({ action: "publish", ...a.coordinates });
+    const index = f.git("write-tree"), source = f.git("rev-parse", "HEAD"), dirty = f.git("status", "--porcelain");
+    const materialize = TicketStore.prototype.applyHandoffWithIntent;
+    TicketStore.prototype.applyHandoffWithIntent = function (...args) {
+      if (args[2].kind === "materialize") throw Error("interrupted before link");
+      return materialize.apply(this, args);
+    };
+    try { assert.equal((await f.handoff({ action: "complete-branch", ...a.coordinates })).ok, false); }
+    finally { TicketStore.prototype.applyHandoffWithIntent = materialize; }
+    const inspect = async () => await f.execute("pa_ticket_branch", { schemaVersion: "pa-ticket-branch/v1", action: "inspect", repository: "example", ticket: p.intake.ticket.id, operation: a.coordinates }) as Record<string, any>;
+    assert.equal((await inspect()).operation.state, "partial");
+    const revoke = await f.checked({ action: "revoke", ...a.coordinates, expectedRevision: 2 });
+    await f.checked({ action: "decide", subjectSha256: p.subjectSha256, requestKey: revoke.requestKey, expectedRevision: 2, outcome: "approved" });
+    const ticket = readFileSync(join(f.usage, "tickets", `${p.intake.ticket.id}.json`)), refs = f.git("show-ref");
+    assert.equal((await f.handoff({ action: "complete-branch", ...a.coordinates })).code, "DOCUMENT_AUTHORITY");
+    const observed = await inspect();
+    assert.equal(observed.operation.state, "partial");
+    assert.equal(observed.operation.authority, "revoked");
+    assert.equal(observed.operation.link, "not-materialized");
+    assert.equal(observed.physical.headSha, p.plan.intent.base.sha);
+    assert.equal(observed.executionAdmitted, false);
+    assert.deepEqual(readFileSync(join(f.usage, "tickets", `${p.intake.ticket.id}.json`)), ticket);
+    assert.equal(f.git("show-ref"), refs);
+    assert.equal(f.git("rev-parse", "HEAD"), source); assert.equal(f.git("write-tree"), index); assert.equal(f.git("status", "--porcelain"), dirty);
+  } finally { await f.close(); }
+});
+
 test("policy drift after completed handoff preserves physically verified effects and original authority", async () => {
   const f = fixture(localCapabilities, false, "approved", "feat");
   try {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +34,7 @@ function setup(root: string) {
   const list = () => reportAttachmentService(JSON.stringify({ schemaVersion: request.schemaVersion, action: "list", producer, project, ticket: before.id }), { store, authenticate: () => caller });
   const resolve = () => reportAttachmentService(JSON.stringify({ schemaVersion: request.schemaVersion, action: "resolve", producer, project, ticket: before.id, path }), { store, authenticate: () => caller });
   const code = (want: string) => (error: unknown) => error instanceof ReportAttachmentError && error.code === want;
-  return { absolute, before, caller, request, store, call, list, resolve, code };
+  return { absolute, before, caller, config, request, store, call, list, resolve, code };
 }
 
 test("report add preserves existing primary and unrelated/raw fields; duplicate and replay keep the first row", () => fixture(f => {
@@ -82,6 +83,19 @@ test("rejects unsafe, foreign, stale, unavailable and reader-equivalent legacy r
   assert.equal(f.store.get(f.before.id)!.doc_refs.length, 2);
 }));
 
+test("sensitive report refresh becomes unresolved without changing the settled attachment or disclosing bytes", () => fixture(f => {
+  const marker = "PAP362_PRIVATE_FIXTURE_MARKER";
+  writeFileSync(join(f.config, "sensitive-patterns.yaml"), `contents:\n - '${marker}'\n`);
+  const added = f.call(), before = f.store.get(f.before.id), audit = f.store.readAudit();
+  writeFileSync(f.absolute, `<p>${marker}</p>`);
+  for (const invoke of [f.resolve, f.call]) assert.throws(invoke, (error: unknown) => f.code("REPORT_UNRESOLVED")(error) && !String(error).includes(marker));
+  assert.equal(JSON.stringify(f.list()).includes(marker), false);
+  assert.deepEqual(f.store.get(f.before.id), before);
+  assert.deepEqual(f.store.readAudit(), audit);
+  writeFileSync(f.absolute, "Ordinary text again");
+  assert.deepEqual(f.call().attachment, added.attachment);
+}));
+
 for (const boundary of ["intent", "ticket", "audit"] as const) test(`reconciles the same native intent after response loss at ${boundary}`, () => fixture(f => {
   assert.throws(() => f.store.addReportWithIntent(f.request, ref, actor, () => {}, stage => { if (stage === boundary) throw new Error("interrupt"); }), /interrupt/);
   if (boundary === "ticket") assert.equal(f.resolve().state, "visible-unproven");
@@ -90,6 +104,28 @@ for (const boundary of ["intent", "ticket", "audit"] as const) test(`reconciles 
   assert.equal(added.replay, true);
   assert.equal(f.resolve().state, "verified-native");
   assert.equal(f.store.get(f.before.id)!.doc_refs.length, 2);
+  assert.equal(f.store.readAudit().filter(row => row.action === "attached").length, 1);
+}));
+
+test("real process death with a visible attachment cannot bypass recovery or current authority", () => fixture(async f => {
+  const script = `import { TicketStore } from './src/tickets/store.ts';
+    const [raw, path, actor] = process.argv.slice(1);
+    new TicketStore(undefined, {}, false).addReportWithIntent(JSON.parse(raw), path, actor, () => {}, stage => {
+      if (stage === 'ticket') process.kill(process.pid, 'SIGKILL');
+    });`;
+  const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script, JSON.stringify(f.request), ref, actor],
+    { cwd: new URL("../../", import.meta.url), env: process.env, stdio: "ignore", timeout: 15000, killSignal: "SIGTERM" });
+  assert.deepEqual(await once(child, "exit"), [null, "SIGKILL"]);
+  const partial = f.store.get(f.before.id)!;
+  assert.equal(partial.doc_refs.length, 2);
+  assert.equal(f.resolve().state, "visible-unproven");
+  assert.throws(() => f.call({}, { ...f.caller, canAdd: false }), f.code("REPORT_DENIED"));
+  assert.throws(() => f.call({ requestId: "replacement" }), f.code("REPORT_UNCERTAIN"));
+  assert.equal(f.store.readAudit().filter(row => row.action === "attached").length, 0);
+  assert.deepEqual(f.store.get(f.before.id), partial);
+  const result = f.call();
+  assert.deepEqual(result.attachment, partial.doc_refs[1]);
+  assert.equal(f.resolve().state, "verified-native");
   assert.equal(f.store.readAudit().filter(row => row.action === "attached").length, 1);
 }));
 
