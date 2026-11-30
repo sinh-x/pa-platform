@@ -139,7 +139,7 @@ test("journal gate proves only reaped pre-dispatch closure on the real PTY path"
           assert.equal(output, "");
         } else {
           assert.equal(result.exitCode, 0, output);
-          assert.match(output, /1\.4\.0/);
+          assert.equal(output.trim(), selected.piVersion);
         }
       } finally {
         clearTimeout(deadline);
@@ -167,7 +167,7 @@ test("selected foreground adapter journals a reaped gate when PID publication fa
       appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', mode: 'rogue-one', runtime: 'pi', binary: 'ppa', rogue_one: true,
         invocation_channel: 'cli', event: 'started', timestamp: new Date().toISOString(), ticket_id: scope.ticket, repo: root, repo_root: root, worktree_root: root });
       const owner = beginPiLaunchLifecycle(scope);
-      const adapter = new PiAdapter({ cwd: root, env: process.env, versionProbe: () => '1.4.0', nativeRegistryProbe: () => undefined,
+      const adapter = new PiAdapter({ cwd: root, env: process.env, versionProbe: () => ${JSON.stringify(selected.piVersion)}, nativeRegistryProbe: () => undefined,
         supervision: { input: new PassThrough() } });
       adapter.registerLaunchBoundary(scope.deploymentId, owner);
       let publications = 0;
@@ -179,7 +179,9 @@ test("selected foreground adapter journals a reaped gate when PID publication fa
       assert.equal(inspectTerminalSettlement(scope).outcome, 'blocked', 'running projection cannot settle');
       appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', event: 'completed', status: 'failed', timestamp: new Date().toISOString() });
       owner.noStart();
-      assert.equal(queryDeploymentStatus(scope.deploymentId).pid, null);
+      const prior = queryDeploymentStatus(scope.deploymentId);
+      assert.ok(prior);
+      assert.equal(prior.pid, undefined, 'no PID was published to the registry');
       assert.equal(inspectTerminalDeployment(scope).outcome, 'blocked');
       assert.equal(inspectTerminalSettlement(scope).cause, 'settled-after-spawn');
     `;
