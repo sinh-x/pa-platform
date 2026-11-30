@@ -6,8 +6,13 @@ import { ProtectedWorkflowStore, withPreparedWorkflowLocks, workflowObject } fro
 import { assertUnmanagedOperator } from "./operator-origin.js";
 import { resolveRepoExecutionPath } from "./repos.js";
 
-export type SensitivePermission = "read" | "write";
-export interface SensitiveRule { readonly id: string; readonly pattern: string; readonly permissions: readonly SensitivePermission[] }
+export type SensitivePermission = "read" | "write" | "consume";
+export interface SensitiveRule {
+  readonly id: string;
+  readonly pattern: string;
+  readonly permissions: readonly SensitivePermission[];
+  readonly profileSha256?: string;
+}
 export interface SensitiveProject { readonly key: string; readonly root: string }
 export interface SensitivePolicy {
   readonly schemaVersion: "project-sensitive-policy/v1";
@@ -73,14 +78,23 @@ export function parseSensitiveRules(value: unknown): readonly SensitiveRule[] {
   if (!Array.isArray(value) || value.length > 64) return fail("POLICY_REQUEST");
   const ids = new Set<string>();
   const rules = Array.from(value, entry => {
-    const row = object(entry, ["id", "pattern", "permissions"]);
+    const keys = ["id", "pattern", "permissions"];
+    const pinned = entry !== null && typeof entry === "object" && Object.hasOwn(entry, "profileSha256");
+    const row = object(entry, pinned ? [...keys, "profileSha256"] : keys);
     if (!identifier(row.id) || ids.has(row.id)) return fail("POLICY_REQUEST");
     ids.add(row.id); compileSensitivePattern(row.pattern);
-    if (!Array.isArray(row.permissions) || !row.permissions.length || row.permissions.length > 2
-      || Array.from(row.permissions).some(permission => permission !== "read" && permission !== "write")
-      || new Set(row.permissions).size !== row.permissions.length) return fail("POLICY_REQUEST");
+    if (!Array.isArray(row.permissions) || !row.permissions.length || row.permissions.length > 2) return fail("POLICY_REQUEST");
+    const permissions = Array.from(row.permissions);
+    if (pinned) {
+      if (permissions.length !== 1 || permissions[0] !== "consume" || !hex(row.profileSha256)) return fail("POLICY_REQUEST");
+      return Object.freeze({ id: row.id, pattern: row.pattern as string,
+        permissions: Object.freeze<SensitivePermission[]>(["consume"]), profileSha256: row.profileSha256 });
+    }
+    if (permissions.some(permission => permission !== "read" && permission !== "write")
+      || new Set(permissions).size !== permissions.length) return fail("POLICY_REQUEST");
+    // Keep legacy rule serialization and intent digests unchanged.
     return Object.freeze({ id: row.id, pattern: row.pattern as string,
-      permissions: Object.freeze([...(row.permissions as SensitivePermission[])].sort()) });
+      permissions: Object.freeze((permissions as SensitivePermission[]).sort()) });
   });
   return Object.freeze(rules);
 }
@@ -253,9 +267,9 @@ export interface SensitiveMembership {
   readonly ruleIds: readonly string[];
 }
 /** Pure membership only, NOT path binding or permission to execute. The caller
- * must obtain current native policy/context itself; never accept them from a
- * model's tool JSON, prefixes, repository config or environment. */
-export function evaluateSensitiveMembership(snapshot: SensitivePolicySnapshot, context: SensitiveProject & { worktreeRoot: string }, target: string, operation: string): SensitiveMembership {
+ * must obtain current native policy, context and verified profile digest itself;
+ * never accept them from model JSON, prefixes, repository config or environment. */
+export function evaluateSensitiveMembership(snapshot: SensitivePolicySnapshot, context: SensitiveProject & { worktreeRoot: string; profileSha256?: string }, target: string, operation: string): SensitiveMembership {
   const result = (reason: SensitiveMembership["reason"], ruleIds: readonly string[] = []): SensitiveMembership =>
     Object.freeze({ eligible: reason === "matched", reason, version: snapshot.version, ruleIds: Object.freeze([...ruleIds]) });
   if (!["metadata", "read", "consume-env", "write", "edit"].includes(operation)) return result("unsupported-operation");
@@ -268,7 +282,13 @@ export function evaluateSensitiveMembership(snapshot: SensitivePolicySnapshot, c
   if (!path || path.startsWith("../") || isAbsolute(path) || path.split("/").some(part => [".git", ".pa"].includes(part.toLowerCase()))) return result("context");
   const matches = policy.rules.filter(rule => compileSensitivePattern(rule.pattern).test(path));
   if (!matches.length) return result("no-rule");
+  if (operation === "consume-env") {
+    const eligible = hex(context.profileSha256) ? matches.filter(rule => rule.profileSha256 === context.profileSha256
+      && rule.permissions.length === 1 && rule.permissions[0] === "consume") : [];
+    return eligible.length ? result("matched", eligible.map(rule => rule.id)) : result("wrong-permission");
+  }
+  const legacyMatches = matches.filter(rule => rule.profileSha256 === undefined);
   const needed: SensitivePermission[] = operation === "edit" ? ["read", "write"] : [operation === "write" ? "write" : "read"];
-  const permissions = new Set(matches.flatMap(rule => rule.permissions));
-  return needed.every(permission => permissions.has(permission)) ? result("matched", matches.map(rule => rule.id)) : result("wrong-permission");
+  const permissions = new Set(legacyMatches.flatMap(rule => rule.permissions));
+  return needed.every(permission => permissions.has(permission)) ? result("matched", legacyMatches.map(rule => rule.id)) : result("wrong-permission");
 }

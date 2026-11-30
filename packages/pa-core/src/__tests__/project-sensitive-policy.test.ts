@@ -68,7 +68,8 @@ test("membership has an explicit permission matrix and is not execution authorit
   for (const permissions of [["read"], ["write"], ["read", "write"]]) {
     const state = authority.replace(project.key, authority.inspect(project.key).version, `set-${permissions.join("-")}`, [{ ...rules[0], permissions }]);
     for (const operation of ["metadata", "read", "consume-env", "write", "edit"]) {
-      const expected = operation === "edit" ? permissions.length === 2 : permissions.includes(operation === "write" ? "write" : "read");
+      const expected = operation === "consume-env" ? false
+        : operation === "edit" ? permissions.length === 2 : permissions.includes(operation === "write" ? "write" : "read");
       const result = evaluateSensitiveMembership(state, context, target, operation);
       assert.equal(result.eligible, expected, `${permissions}:${operation}`);
       assert.equal("allowed" in result, false, "membership cannot be mistaken for a bound effect allow");
@@ -79,6 +80,36 @@ test("membership has an explicit permission matrix and is not execution authorit
     assert.equal(evaluateSensitiveMembership(state, context, join(project.root, ".git/test.env"), "read").reason, "context");
     assert.equal(evaluateSensitiveMembership(state, context, join(project.root, ".env.production"), "read").reason, "no-rule");
   }
+}));
+
+test("consume-only rule rejects missing, invalid or mixed profile bindings", () => {
+  const proposed = { id: "consume-fixture", pattern: "**/test.env", permissions: ["consume"] };
+  for (const rule of [proposed, { ...proposed, profileSha256: "a".repeat(63) },
+    { ...proposed, profileSha256: "a".repeat(64), permissions: ["consume", "read"] },
+    { ...proposed, profileSha256: "a".repeat(64), permissions: ["write"] }]) {
+    assert.throws(() => parseSensitiveRules([rule]), code("POLICY_REQUEST"));
+  }
+});
+
+test("consumption requires the exact trusted profile and a current matching rule", () => fixture(({ authority, fresh, project }) => {
+  const profileSha256 = "a".repeat(64);
+  const rule = { id: "consume-fixture", pattern: "**/test.env", permissions: ["consume"], profileSha256 };
+  const empty = authority.inspect(project.key);
+  const added = authority.replace(project.key, empty.version, "consume", [rule]);
+  const context = { ...project, worktreeRoot: project.root, profileSha256 };
+  const target = join(project.root, "backend/test.env");
+  const member = (current: typeof added, operation: string, subject = context, path = target) => evaluateSensitiveMembership(current, subject, path, operation);
+  assert.deepEqual(fresh().inspect(project.key), added);
+  assert.deepEqual(member(added, "consume-env").ruleIds, [rule.id]);
+  assert.equal(member(added, "consume-env", { ...context, profileSha256: "b".repeat(64) }).eligible, false);
+  assert.equal(evaluateSensitiveMembership(added, { ...project, worktreeRoot: project.root }, target, "consume-env").eligible, false);
+  assert.equal(member(added, "consume-env", { ...context, key: "foreign" }).reason, "context");
+  assert.equal(member(added, "consume-env", context, join(project.root, "other.env")).reason, "no-rule");
+  for (const operation of ["metadata", "read", "write", "edit"]) assert.equal(member(added, operation).eligible, false);
+  const removed = fresh().replace(project.key, added.version, "remove-consume", []);
+  assert.equal(member(authority.inspect(project.key), "consume-env").eligible, false);
+  assert.deepEqual(authority.replace(project.key, empty.version, "consume", [rule]), added);
+  assert.deepEqual(fresh().inspect(project.key), removed);
 }));
 
 test("unsafe, corrupt, missing-successor and linked authority records fail closed", () => {
@@ -112,11 +143,16 @@ test("foreground CLI cancel preserves state; confirm shows canonical root and fu
   let confirm = false;
   const terminal: OperatorTerminal = { assertAvailable() {}, display(text) { displayed.push(text); }, async confirm() { return confirm; }, async secret() { throw new Error("no password transport required"); } };
   const opts = { binaryName: "ppa", io, sensitivePolicyHost: { authority, terminal, assertOperator() {} } };
-  const empty = authority.inspect(project.key), args = ["sensitive-policy", "replace", project.key, empty.version, "foreground", JSON.stringify(rules)];
+  const profileSha256 = "a".repeat(64);
+  const proposal = [{ id: "consume-fixture", pattern: "**/test.env", permissions: ["consume"], profileSha256 }];
+  const empty = authority.inspect(project.key), args = ["sensitive-policy", "replace", project.key, empty.version, "foreground", JSON.stringify(proposal)];
   assert.equal(await runCoreCommand(args, opts), 1);
   assert.deepEqual(authority.inspect(project.key), empty);
   assert.equal(displayed.length, 1, stderr.join("\n")); assert.ok(displayed[0]!.includes(project.root)); assert.ok(displayed[0]!.includes("future matching files"));
   assert.ok(displayed[0]!.includes("no file or command effect consumer is enabled"));
+  assert.ok(displayed[0]!.includes("Read covers metadata and filtered content, not env consumption"));
+  assert.ok(displayed[0]!.includes(profileSha256));
+  assert.ok(displayed[0]!.includes("they do not grant direct reads or writes, register a profile"));
   confirm = true;
   assert.equal(await runCoreCommand(args, opts), 0); assert.equal(stderr.length, 0);
   assert.equal(JSON.parse(stdout.at(-1)!).effectsEnabled, false);
