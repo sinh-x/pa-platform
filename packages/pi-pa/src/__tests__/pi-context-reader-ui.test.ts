@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth, TuiMainScreen } from "@earendil-works/pi-tui";
-import { ContextSidebarComponent, formatTicketLines } from "../pi-extension/context-ui.js";
+import { ContextSidebarComponent, formatTicketLines, registerContextUiModuleWithOptions } from "../pi-extension/context-ui.js";
+import { ContextNativeReader } from "../pi-extension/context-reader.js";
 import { initialContextSnapshot } from "../pi-extension/context-state.js";
 import { readerContextOverlayOptions, contextOverlayOptions } from "../pi-extension/context-overlay-layout.js";
 
@@ -83,8 +84,8 @@ test("rendered over-budget text has explicit truncation and literal controls onl
   assert.match(joined, /\[truncated\]/); assert.doesNotMatch(joined, /OVER-BUDGET/);
 });
 
-test("real Pi TUI compositor routes resize-hidden keys to editor and restores editing after Esc", () => {
-  const snapshot = fixture(), writes: string[] = [], editing: string[] = [];
+function tuiFixture() {
+  const writes: string[] = [], editing: string[] = [];
   let input: (data: string) => void = () => {}, resize = () => {};
   const terminal = { columns: 100, rows: 12, kittyProtocolActive: false,
     start(onInput: typeof input, onResize: typeof resize) { input = onInput; resize = onResize; }, stop() {},
@@ -94,6 +95,12 @@ test("real Pi TUI compositor routes resize-hidden keys to editor and restores ed
   const tui = new TuiMainScreen(terminal);
   const editor = { render: () => ["EDITOR"], invalidate() {}, handleInput(data: string) { editing.push(data); } };
   tui.addChild(editor); tui.setFocus(editor); tui.start();
+  return { tui, editor, terminal, editing, writes, input: (data: string) => input(data), resize: () => resize() };
+}
+
+test("real Pi TUI compositor routes resize-hidden keys to editor and restores editing after Esc", () => {
+  const snapshot = fixture();
+  const { tui, editor, terminal, editing, writes, input, resize } = tuiFixture();
   const component = new ContextSidebarComponent(tui, theme as never, () => snapshot, () => { handle.setHidden(true); handle.unfocus(); }, { isFocused: () => handle.isFocused() });
   const handle = tui.showOverlay(component, readerContextOverlayOptions());
   try {
@@ -110,4 +117,65 @@ test("real Pi TUI compositor routes resize-hidden keys to editor and restores ed
     assert.equal(editing.at(-1), "typed-after-escape");
     assert.equal(tui.getFocusedComponent(), editor);
   } finally { handle.hide(); tui.stop(); }
+});
+
+test("real Pi compositor delivers Tab, Escape and editor input while a native refresh is pending", async t => {
+  const { tui, editor, editing, input } = tuiFixture();
+  const events = new Map<string, (event: unknown, context: unknown) => unknown>();
+  let toggle: ((context: unknown) => unknown) | undefined;
+  let sidebar: ContextSidebarComponent | undefined;
+  let published = 0;
+  const stalledModule = `data:text/javascript,${encodeURIComponent(`
+    export function queryReadonlyDeploymentStatus() {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    }
+  `)}`;
+  registerContextUiModuleWithOptions({
+    on: ((name: string, handler: (event: unknown, context: unknown) => unknown) => events.set(name, handler)) as never,
+    registerShortcut: (_key, options) => { toggle = options.handler; },
+  }, { collector: {
+    env: { PA_DEPLOYMENT_ID: "d-stalled", PA_TICKET_ID: "EX-001" },
+    nativeReader: new ContextNativeReader({ moduleUrl: stalledModule }),
+    gitLookup: async () => ({ available: false }),
+  } });
+  let finish!: (value: number) => void;
+  const settled = new Promise<number>(resolve => { finish = resolve; });
+  const context = {
+    mode: "tui", hasUI: true, cwd: "/repo", sessionManager: { getBranch: () => [] },
+    ui: {
+      setStatus(_id: string, value?: string) { if (value && ++published === 2) finish(Date.now()); },
+      custom(factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => ContextSidebarComponent,
+        options: { onHandle: (handle: unknown) => void; overlayOptions: ReturnType<typeof readerContextOverlayOptions> }) {
+        sidebar = factory(tui, theme, {}, () => handle.hide());
+        const handle = tui.showOverlay(sidebar, options.overlayOptions);
+        options.onHandle(handle);
+      },
+    },
+  };
+  try {
+    events.get("session_start")?.({}, context);
+    toggle?.(context);
+    await new Promise(resolve => setImmediate(resolve));
+    const keyAt = Date.now();
+    input("\t");
+    assert.equal(sidebar?.activeTab, "ticket");
+    input("\x1b");
+    input("editor-input-during-refresh");
+    const inputAt = Date.now();
+    assert.equal(published, 1, "processing input did not wait for the stalled native refresh");
+    assert.deepEqual(editing, ["editor-input-during-refresh"]);
+    assert.equal(tui.getFocusedComponent(), editor);
+    const settledAt = await settled;
+    assert.ok(inputAt <= settledAt);
+    toggle?.(context);
+    const view = sidebar?.render(68).join("\n") ?? "";
+    assert.match(view, /\[Ticket\] unavailable/);
+    assert.match(view, /The check ran out of time/);
+    assert.match(view, /reading the deployment registry/);
+    assert.doesNotMatch(view, /EX-001|Current ticket: none/);
+    t.diagnostic(JSON.stringify({ keyAt, inputAt, settledAt }));
+  } finally {
+    await events.get("session_shutdown")?.({}, context);
+    tui.stop();
+  }
 });

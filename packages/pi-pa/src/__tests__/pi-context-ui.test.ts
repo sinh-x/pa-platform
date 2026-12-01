@@ -18,6 +18,7 @@ import {
   ContextSidebarComponent,
   formatCompactContext,
   formatContextLines,
+  formatTicketLines,
   registerContextUiModuleWithOptions,
 } from "../pi-extension/context-ui.js";
 import type { TodoDetails } from "../pi-extension/todo.js";
@@ -215,6 +216,52 @@ test("500 ms lookup deadline abandons late values and retains stale prior data",
   assert.equal(snapshot.deployment.stale, true);
   assert.equal(snapshot.stale, true);
   assert.match(formatContextLines(snapshot).join("\n"), /stale/);
+});
+
+test("both tabs explain verification failures without treating launch or stale identity as current", () => {
+  const base = managedSnapshot();
+  const ticket = { id: "PAP-145", project: "example", title: "PRIOR BODY", description: "", status: "idea", priority: "medium", assignee: "", summary: "" };
+  const state = { status: "ready", ticket, readAt: 1 } as const;
+  for (const [failure, explanation] of [
+    [{ reason: "deadline", stage: "registry" }, /ran out of time.*Last observed step: reading the deployment registry/],
+    [{ reason: "registry" }, /could not read the deployment registry/],
+    [{ reason: "identity" }, /could not match this deployment and checkout/],
+    [{ reason: "worker" }, /reader did not complete successfully/],
+    [{ reason: "worker-output" }, /reader returned an unusable result/],
+    [{ reason: "busy" }, /previous read is still closing/],
+    [{ reason: "cancelled" }, /check was cancelled/],
+  ] as const) {
+    const lost: PaContextSnapshot = { ...base, deployment: { ...base.deployment, stale: true, projectionAvailable: false, ticket: undefined,
+      lastVerifiedTicket: base.deployment.ticket, lastVerificationFailure: { ...failure, ok: false, elapsedMs: 501, observedAt: base.updatedAt } } };
+    for (const lines of [formatContextLines(lost), formatTicketLines(lost, state)]) {
+      const text = lines.join("\n");
+      assert.match(text, /Current ticket: unavailable/);
+      assert.match(text, /Verification failed: .* \(2026-08-26T00:00:00\.000Z, 501 ms\)/);
+      assert.match(text, explanation);
+      assert.match(text, /Pi checks again automatically/);
+      assert.doesNotMatch(text, /Current ticket: (PAP-145|none)|PRIOR BODY/);
+    }
+    assert.match(formatContextLines(lost).join("\n"), /last verified: PAP-145; stale/);
+    assert.equal(formatCompactContext(lost).split(" • ")[0], "PA:d-test/builder/worker/ticket:unavailable");
+  }
+});
+
+test("a recovered verified-none observation retains one historical failure and never borrows it across checkouts", async () => {
+  const env = { PA_DEPLOYMENT_ID: "d-test", PA_TICKET_ID: "PAP-LAUNCH" };
+  const input = { cwd: "/repo/pa-platform" };
+  const dependencies = { env, gitLookup: async () => ({ available: false }) };
+  const failed = await collectContext(managedSnapshot(), input, {
+    ...dependencies, now: () => 42, deploymentLookup: async () => { throw new Error("PRIVATE EXCEPTION"); },
+  });
+  const none = await collectContext(failed, input, { ...dependencies, now: () => 100, deploymentLookup: async () => ({}) });
+  assert.equal(none.deployment.lastVerificationFailure?.observedAt, 42);
+  assert.match(formatCompactContext(none), /ticket:none/);
+  const text = formatTicketLines(none, { status: "none" }).join("\n");
+  assert.match(text, /Current ticket: none/);
+  assert.match(text, /Last failed verification/);
+  assert.doesNotMatch(text, /PRIVATE EXCEPTION|Pi checks again|Details withheld/);
+  const elsewhere = await collectContext(none, { cwd: "/other" }, { ...dependencies, deploymentLookup: async () => ({}) });
+  assert.equal(elsewhere.deployment.lastVerificationFailure, undefined);
 });
 
 test("withDeadline distinguishes timeout and successful completion", async () => {
@@ -503,6 +550,31 @@ test("ticket command attaches and explicitly confirms replacement using the exac
   assert.match(inputTitles[1] ?? "", /Current: PAP-001\nTarget: PAP-002/);
   assert.match(confirmations[0]?.[1] ?? "", /Current: PAP-001\nTarget: PAP-002/);
   assert.match(notifications.at(-1)?.[0] ?? "", /PA current ticket: PAP-002 .*association written/);
+});
+
+test("ticket command reports the verification blocker without prompting or writing", async () => {
+  let command: ((args: string, context: unknown) => unknown) | undefined;
+  const notifications: Array<[string, string]> = [];
+  registerContextUiModuleWithOptions({ registerCommand: (_name, options) => { command = options.handler; } }, {
+    collector: { env: { PA_DEPLOYMENT_ID: "d-ticket", PA_TICKET_ID: "PAP-LAUNCH" }, deadlineMs: 1,
+      gitLookup: async () => ({ available: false }), deploymentLookup: async () => new Promise(() => {}) },
+    associateTicket: () => { assert.fail("unverified ticket must not write"); },
+  });
+  await command?.("ticket PAP-NEW", { mode: "tui", hasUI: true, cwd: "/repo", ui: {
+    setStatus() {}, input: () => assert.fail("unverified ticket must not prompt"),
+    notify: (text: string, level: string) => notifications.push([text, level]),
+  } });
+  const [text, level] = notifications[0]!;
+  assert.equal(level, "warning");
+  assert.match(text, /^Ticket association not started/);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) {
+    assert.equal(text.split("\n").filter(line => line.startsWith(`${label}:`)).length, 1);
+  }
+  assert.match(text, /Reason: The check ran out of time/);
+  assert.match(text, /Impact: read-only\. Actor: operator\. New approval: not required\. Prerequisite: Pi TUI/);
+  assert.match(text, /checks verification again/);
+  assert.doesNotMatch(text, /PAP-LAUNCH|PAP-NEW/);
+  assert.ok(text.length <= 2000);
 });
 
 test("ticket command cancellation, prompt close, and non-TUI use perform no association", async () => {
