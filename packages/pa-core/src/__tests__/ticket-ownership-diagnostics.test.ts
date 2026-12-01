@@ -8,9 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, getDb } from "../registry/db.js";
 import { emitStartedEvent, emitPidEvent, emitCompletedEvent } from "../deploy/events.js";
-import { TicketStore } from "../tickets/store.js";
-import { statusVersion, TicketStatusError } from "../tickets/status-intent.js";
-import { ticketAdminService } from "../tickets/admin-service.js";
+import { TicketStore, resolveTrustedTicketMutationContext } from "../tickets/store.js";
+import { TicketStatusError } from "../tickets/status-intent.js";
 import { assertTicketAdminOwner, assertTicketStatusOwner } from "../tickets/status-service.js";
 import { renderTicketOwnershipDiagnostic, TICKET_OWNERSHIP_CAUSES } from "../tickets/ownership-diagnostic.js";
 import { workflowRuntimeFixture } from "./workflow-runtime-fixture.js";
@@ -82,15 +81,13 @@ test("terminal rows with no recorded PID do not compete; active, unknown and inv
   setPid.run(2147483647); assert.doesNotThrow(checkAdmin); assert.doesNotThrow(checkStatus);
 }));
 
-test("guarded update ignores terminal no-PID history without changing it and serializes a late PID writer", () => fixture((root, store) => {
+test("retained trusted update ignores terminal no-PID history without changing it and serializes a late PID writer", () => fixture((root, store) => {
   competing("running");
-  const native = { store, authenticate: () => ({ ...caller, team: "rogue-one", mode: "rogue-one", identitySha256: "a".repeat(64) }) };
-  const update = (version: string) => ticketAdminService(JSON.stringify({ action: "update", project: "example", id: "EX-1", expectedVersion: version, fields: { summary: "Inert update" } }), native);
+  const context = resolveTrustedTicketMutationContext({ operator: true });
+  const update = () => store.update("EX-1", { status: "requirement-review", summary: "Inert update" }, "local", context);
   const before = store.get("EX-1")!;
-  denied(() => update(statusVersion(before)), "registered outside");
+  denied(update, "registered outside");
   assert.deepEqual(store.get("EX-1"), before);
-  ticketAdminService(JSON.stringify({ action: "comment", project: "example", id: "EX-1", content: "Independent inert append" }), native);
-  const appended = store.get("EX-1")!;
   emitCompletedEvent({ deploymentId: "d-352002", team: "builder", status: "failed" });
   const db = getDb(), history = () => ({ projection: db.prepare("SELECT * FROM deployments").all(), events: db.prepare("SELECT * FROM registry_events ORDER BY id").all(), releases: db.prepare("SELECT * FROM deployment_process_releases").all() });
   const terminalHistory = history();
@@ -100,23 +97,23 @@ test("guarded update ignores terminal no-PID history without changing it and ser
     catch (error) { if (error.code !== 'SQLITE_BUSY') throw error; process.exitCode = 17; }
     finally { db.close(); }`;
   const contradict = () => childProcess.spawnSync(process.execPath, ["--import=tsx", "--input-type=module", "--eval", writer], { encoding: "utf8", timeout: 5000 });
-  const original = store.updateAdministrativeFields.bind(store);
+  const original = RegistryDocumentJournal.prototype.events;
   let checks = 0;
-  store.updateAdministrativeFields = (id, version, fields, actor, check) => original(id, version, fields, actor, () => {
-    check();
-    if (++checks === 3) {
-      assert.deepEqual(store.get("EX-1"), appended, "ticket is still unpublished at the final candidate check");
+  RegistryDocumentJournal.prototype.events = function (...args) {
+    if (++checks === 2) {
+      assert.deepEqual(store.get("EX-1"), before, "ticket is still unpublished inside the registry reservation");
       const rival = contradict(); assert.equal(rival.status, 17, rival.stderr);
     }
-  });
-  update(statusVersion(appended));
-  assert.ok(checks >= 3);
+    return original.apply(this, args);
+  };
+  try { update(); } finally { RegistryDocumentJournal.prototype.events = original; }
+  assert.ok(checks >= 2);
   const after = store.get("EX-1")!;
-  assert.deepEqual(after, { ...appended, summary: "Inert update", updatedAt: after.updatedAt });
+  assert.deepEqual(after, { ...before, status: "requirement-review", summary: "Inert update", updatedAt: after.updatedAt });
   assert.deepEqual(history(), terminalHistory, "ticket policy writes no deployment history or release record");
   const committed = contradict(); assert.equal(committed.status, 0, committed.stderr);
   const auditPath = join(root, "tickets/audit.jsonl"), audit = fs.readFileSync(auditPath);
-  denied(() => update(statusVersion(after)), "reused ID");
+  denied(update, "reused ID");
   assert.deepEqual(store.get("EX-1"), after);
   assert.deepEqual(fs.readFileSync(auditPath), audit);
 }));

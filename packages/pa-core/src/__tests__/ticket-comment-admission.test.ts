@@ -60,14 +60,28 @@ test("comment preserves all exact status/planning/create intent bytes at both in
   });
 });
 
-test("unreadable/corrupt relevant audit and intent evidence refuse comments, not custody prose", () => {
-  for (const evidence of ["audit", "status", "registry"] as const) fixture((_store, call, root) => {
+test("unreadable relevant ticket audit and intent evidence refuse comments", () => {
+  for (const evidence of ["audit", "status"] as const) fixture((_store, call) => {
     call(create);
-    if (evidence === "registry") { closeDb(); writeFileSync(join(root, "registry.db"), "Not a database"); }
-    else writeFileSync(join(getTicketsDir(), evidence === "audit" ? "audit.jsonl" : `.ticket-status-${"f".repeat(64)}.json`), "{torn");
+    writeFileSync(join(getTicketsDir(), evidence === "audit" ? "audit.jsonl" : `.ticket-status-${"f".repeat(64)}.json`), "{torn");
     const before = snapshot();
     assert.throws(() => call(append), /TICKET_COMMENT_UNPROVEN/);
     assert.deepEqual(snapshot(), before);
+  });
+});
+
+test("missing registry attribution does not block ordinary comments but an unverified protected record does", () => {
+  for (const managed of [false, true]) fixture((store, call, root) => {
+    call(create);
+    if (managed) store.update(append.id, { add_doc_ref: { type: "workflow", path: "registry-workflow:fixture" } });
+    closeDb();
+    const registry = join(root, "registry.db"); writeFileSync(registry, "Not a database");
+    const before = snapshot();
+    if (managed) {
+      assert.throws(() => call(append), /TICKET_ADMIN_INTEGRITY/);
+      assert.deepEqual(snapshot(), before);
+    } else assert.equal(call(append).id, append.id);
+    assert.equal(readFileSync(registry, "utf8"), "Not a database");
   });
 });
 

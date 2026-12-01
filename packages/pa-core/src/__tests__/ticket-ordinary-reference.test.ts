@@ -93,6 +93,19 @@ test("reference recovery after each persistence boundary never replaces twice or
   });
 });
 
+test("an interrupted add does not publish different live report bytes on replay", () => fixture(({ call, add, report, file, get, store, original }) => {
+  const bytes = readFileSync(file(report));
+  const audits = store.readAudit();
+  assert.throws(() => call(add, "unknown", stage => {
+    if (stage === "intent") writeFileSync(file(report), "<p>Different content after the intent</p>");
+  }), /REFERENCE_UNCERTAIN/);
+  assert.throws(() => call(add), /REFERENCE_UNCERTAIN/);
+  assert.deepEqual(get(), original); assert.deepEqual(store.readAudit(), audits);
+  writeFileSync(file(report), bytes);
+  assert.equal(call(add).state, "verified-changed");
+  assert.equal(store.readAudit().length, audits.length + 1);
+}));
+
 test("stale, protected, duplicate aliases, path escapes and bad digest are non-effects", () => fixture(({ root, scope, call, report, pkg, file, version, add, get, original, store }) => {
   const check = (request: Record<string, unknown>, code: RegExp) => {
     const before = get(), audit = store.readAudit();

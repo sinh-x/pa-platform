@@ -127,9 +127,9 @@ function one(refs: DocRef[], artifact: OrdinaryArtifactSelector): DocRef | undef
   return matches[0];
 }
 
-export function checkOrdinaryReferenceSource(artifact: OrdinaryArtifactSelector): () => void {
+export function checkOrdinaryReferenceSource(artifact: OrdinaryArtifactSelector) {
   const first = observeArtifact(artifact);
-  return () => { if (!isDeepStrictEqual(first, observeArtifact(artifact))) referenceFail("REFERENCE_UNRESOLVED"); };
+  return { sha256: first.sha256, confirm: () => { if (!isDeepStrictEqual(first, observeArtifact(artifact))) referenceFail("REFERENCE_UNRESOLVED"); } };
 }
 
 type Change = { index: number; oldRef: DocRef | null; newRef: DocRef | null };
@@ -155,7 +155,7 @@ export function planOrdinaryReference(request: OrdinaryReferenceMutation, refs: 
 }
 
 export interface OrdinaryReferenceIntent extends Change {
-  key: string; binding: string; before: string; after: string; at: string; actor: string;
+  key: string; binding: string; before: string; after: string; at: string; actor: string; sourceSha256: string | null;
 }
 export function ordinaryReferenceIntentName(ticket: string, key: string): string { return `.ticket-reference-${ticket}-${key}.json`; }
 export function readOrdinaryReferenceIntents(dir: string, names: string[], ticket: string): OrdinaryReferenceIntent[] {
@@ -167,9 +167,10 @@ export function readOrdinaryReferenceIntents(dir: string, names: string[], ticke
       const row = JSON.parse(JSON.stringify(parseReviewEvidenceJson(files.file(name) as Buffer, "ticket reference intent")));
       const validRef = (ref: unknown): ref is DocRef => object(ref) && typeof ref.path === "string" && typeof ref.addedBy === "string" && typeof ref.addedAt === "string"
         && Number.isFinite(Date.parse(ref.addedAt)) && !!descriptor(ref as unknown as DocRef);
-      if (!exact(row, ["key", "binding", "before", "after", "at", "actor", "index", "oldRef", "newRef"]) || row.key !== name.slice(prefix.length, -5)
+      if (!exact(row, ["key", "binding", "before", "after", "at", "actor", "index", "oldRef", "newRef", "sourceSha256"]) || row.key !== name.slice(prefix.length, -5)
         || !text(row.binding, sha) || !text(row.before, sha) || !text(row.after, sha) || !text(row.actor, actorLabel) || typeof row.at !== "string" || !Number.isFinite(Date.parse(row.at))
         || !Number.isSafeInteger(row.index) || Number(row.index) < 0 || row.oldRef !== null && !validRef(row.oldRef) || row.newRef !== null && !validRef(row.newRef)
+        || (row.newRef === null ? row.sourceSha256 !== null : !text(row.sourceSha256, sha))
         || row.oldRef === null && row.newRef === null || (row.before === row.after) !== isDeepStrictEqual(row.oldRef, row.newRef)
         || row.newRef && row.before !== row.after && ((row.newRef as DocRef).addedBy !== row.actor || (row.newRef as DocRef).addedAt !== row.at)) return referenceFail("REFERENCE_UNCERTAIN");
       return row as unknown as OrdinaryReferenceIntent;
