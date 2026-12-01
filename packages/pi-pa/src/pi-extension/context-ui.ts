@@ -443,7 +443,7 @@ function verificationLines(d: PaContextSnapshot["deployment"]): string[] {
   const failure = d.lastVerificationFailure;
   if (!failure) return [];
   const label = d.projectionAvailable && !d.stale ? "Last failed verification" : "Verification failed";
-  const line = `${label} (${new Date(failure.observedAt).toISOString()}, ${failure.elapsedMs} ms): ${describeVerificationFailure(failure)}`;
+  const line = `${label}: ${describeVerificationFailure(failure)} (${new Date(failure.observedAt).toISOString()}, ${failure.elapsedMs} ms)`;
   return d.projectionAvailable && !d.stale ? [line] : [line, "Pi checks again automatically."];
 }
 

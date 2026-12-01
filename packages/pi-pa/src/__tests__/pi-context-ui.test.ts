@@ -236,7 +236,7 @@ test("both tabs explain verification failures without treating launch or stale i
     for (const lines of [formatContextLines(lost), formatTicketLines(lost, state)]) {
       const text = lines.join("\n");
       assert.match(text, /Current ticket: unavailable/);
-      assert.match(text, /Verification failed \(2026-08-26T00:00:00\.000Z, 501 ms\)/);
+      assert.match(text, /Verification failed: .* \(2026-08-26T00:00:00\.000Z, 501 ms\)/);
       assert.match(text, explanation);
       assert.match(text, /Pi checks again automatically/);
       assert.doesNotMatch(text, /Current ticket: (PAP-145|none)|PRIOR BODY/);
