@@ -322,10 +322,14 @@ test("native real launch -> actual SDK write/edit/bash -> private results, bound
   const manager = JSON.parse(readFileSync(new URL("../../../../package.json", import.meta.url), "utf8")).packageManager;
   f.git(["config", "commit.gpgsign", "false"]); f.git(["config", "core.hooksPath", join(f.root, "empty-hooks")]); mkdirSync(join(f.root, "empty-hooks"));
   let bodyFailure: unknown;
+  process.env.PA_MAX_RUNTIME = "9007199254740991";
   const launched = await f.deploy(async (opts) => {
     const previousEnv = process.env; process.env = { ...previousEnv, ...opts.env, TEST_PRIVATE_TOKEN: "native-test-private-output-value" }; process.chdir(f.checkout);
     try {
-      assert.equal(opts.executionPlan?.timeoutSeconds, 7200);
+      assert.equal(opts.executionPlan?.timeoutSeconds, Number.MAX_SAFE_INTEGER);
+      assert.equal(opts.env?.PA_MAX_RUNTIME, "9007199254740991");
+      const start = getDeploymentEvents(opts.deployId).find(event => event.event === "started");
+      assert.equal(start?.authority_timeout_seconds, 7200);
       assert.equal(recordPiProcessIdentity(opts.deployId, join(f.ai, "deployments", opts.deployId), process.pid), true); opts.onPid?.(process.pid);
       const adapter = new PiNativeExecutionAdapter({ authority: f.authority, helperDependencies: { treehouse: f.treehouse } });
       const runtime = executionRuntime(); const context = { cwd: f.checkout };
@@ -571,7 +575,8 @@ async function ordinaryFixture(run: (f: ReturnType<typeof setup> & { checkout: s
         finally { process.chdir(previousCwd); process.env = inherited; }
         return { sessionId: opts.sessionId!, exitCode: 0, metadata: { sessionId: opts.sessionId } };
       } };
-    const result = await deployWithPi({ team: "builder", mode: "orchestrator", ticket: "PAP-256", repo: f.caller.repoKey, timeout: 1800, provider: "openai-codex", model: "gpt-6.1-sol" }, adapter, undefined, { retainedRuntimeFixture: "ordinary-native-execution/v1", treehouse, preparedAuthority: f.authority });
+    process.env.PA_MAX_RUNTIME = "86400";
+    const result = await deployWithPi({ team: "builder", mode: "orchestrator", ticket: "PAP-256", repo: f.caller.repoKey, provider: "openai-codex", model: "gpt-6.1-sol" }, adapter, undefined, { retainedRuntimeFixture: "ordinary-native-execution/v1", treehouse, preparedAuthority: f.authority });
     if (bodyFailure) throw bodyFailure;
     if (expectedTerminal === "retained-started-operation") {
       assert.equal(result.status, "failed", "adapter exit zero is not matching direct settlement");
@@ -698,7 +703,7 @@ test("PAP-264 ordinary optional-inactive launch uses actual SDK effects, exact o
   const directory = join(f.ai, "deployments", f.opts.deployId);
   const context = { cwd: f.checkout, mode: "tui", sessionManager: { getSessionId: () => f.opts.sessionId!, getCwd: () => f.checkout } };
   const start = getDeploymentEvents(f.opts.deployId).find((event) => event.event === "started")!;
-  assert.equal(start.note, ORDINARY_NATIVE_EXECUTION_START); assert.equal(start.effective_timeout_seconds, 1800);
+  assert.equal(start.note, ORDINARY_NATIVE_EXECUTION_START); assert.equal(start.effective_timeout_seconds, 86400); assert.equal(start.authority_timeout_seconds, 1800);
   assert.equal(existsSync(join(directory, "prepared-consumption.json")), false);
   const freshAdapter = () => new PiNativeExecutionAdapter({ authority: f.authority, helperDependencies: { treehouse: f.treehouse } });
   assert.throws(() => freshAdapter().resolve(context), "missing Pi process proof must deny before storage/effects");

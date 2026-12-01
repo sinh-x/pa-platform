@@ -14,10 +14,14 @@ cleanup, process-death proof, borrowed-authority or reservation rule is relaxed.
 
 ## Compatibility and independent safety budgets
 
-- --timeout, PA_MAX_RUNTIME, ExecutionPlan.timeoutSeconds and registry
-  effective_timeout_seconds remain validated legacy planning/finite-authority
-  metadata. Existing schemas/history and exact reviewed subjects are not rewritten.
-  These values do not create a deployment process kill timer.
+- PAP-370 resolves the ordinary planning budget from `--timeout` (or typed
+  request), selected PAPC mode, PAPC team, launcher `PA_MAX_RUNTIME`, then 3,600
+  seconds. The winning value must be a positive safe whole number of seconds.
+  `ExecutionPlan.timeoutSeconds`, the new deployment's `PA_MAX_RUNTIME`, primer
+  and registry `effective_timeout_seconds` agree; the launcher is unchanged.
+- New finite native starts record separate authority evidence; historical starts
+  retain their original evidence. Protected routes still enforce their own bounds,
+  and resume does not renew retained authority. No planning value creates a timer.
 - Finite tool/command/workspace/browser-worker, startup/readiness, lock-acquisition
   and cleanup deadlines remain. A reviewed native execution grant's expiry remains
   its own boundary: keeping a session alive does not extend or replace its authority.

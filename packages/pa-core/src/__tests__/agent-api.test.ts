@@ -814,6 +814,26 @@ test("agent API deploy validates requests and routes through deploy hook without
   });
 });
 
+test("agent API deploy forwards exact planning overrides and leaves config fallback to the selected adapter", async () => {
+  await withApiEnv(async () => {
+    const received: (number | undefined)[] = [];
+    const { app } = createAgentApiApp({ hooks: { deploy(request) {
+      received.push(request.timeout);
+      return { status: "pending", deploymentId: "d-default-adapter" };
+    } } });
+    for (const input of [{}, { timeout: 1 }, { timeout: 86400 }, { timeout: Number.MAX_SAFE_INTEGER }]) {
+      const result = await app.request("/api/deploy", { method: "POST", body: JSON.stringify({ team: "builder", ...input }) });
+      assert.equal(result.status, 202);
+    }
+    for (const timeout of [null, "86400", 0, -1, 1.2, 9007199254740992]) {
+      const result = await app.request("/api/deploy", { method: "POST", body: JSON.stringify({ team: "builder", timeout }) });
+      assert.equal(result.status, 400);
+      assert.equal((await result.json()).code, "BAD_REQUEST");
+    }
+    assert.deepEqual(received, [undefined, 1, 86400, Number.MAX_SAFE_INTEGER]);
+  });
+});
+
 test("agent API deploy accepts and propagates boolean force and rejects non-boolean force", async () => {
   await withApiEnv(async () => {
     const received: DeployRequest[] = [];

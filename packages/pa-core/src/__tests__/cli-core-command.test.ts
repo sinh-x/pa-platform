@@ -1188,7 +1188,7 @@ test("runCoreCommand routes evaluate to dedicated evaluator deployment", async (
       io: positional.io,
       hooks: { deploy: (request) => { positionalSeen.push(request); return { status: "pending", deploymentId: "d-eval02" }; } },
     }), 0);
-    assert.deepEqual(positionalSeen, [{ team: "evaluator", mode: "deployment-review", evaluateDeployment: "d-def456", dryRun: true, timeout: 1800 }]);
+    assert.deepEqual(positionalSeen, [{ team: "evaluator", mode: "deployment-review", evaluateDeployment: "d-def456", dryRun: true }]);
 
     mkdirSync(join(root, "deployments", "d-target"), { recursive: true });
     writeFileSync(join(root, "deployments", "d-target", "primer.md"), "# Primer");
@@ -1213,7 +1213,7 @@ test("runCoreCommand routes evaluate to dedicated evaluator deployment", async (
       io: disabledConfig.io,
       hooks: { deploy: (request) => { disabledConfigSeen.push(request); return { status: "pending", deploymentId: "d-eval03" }; } },
     }), 0);
-    assert.deepEqual(disabledConfigSeen, [{ team: "evaluator", mode: "deployment-review", evaluateDeployment: "d-abc123", timeout: 1800 }]);
+    assert.deepEqual(disabledConfigSeen, [{ team: "evaluator", mode: "deployment-review", evaluateDeployment: "d-abc123" }]);
     assert.match(disabledConfig.stdout.join("\n"), /Evaluation pending: d-eval03/);
   });
 });
@@ -1266,7 +1266,7 @@ test("deploy objective-file uses guarded local text-file reader", async () => {
       io: allowed.io,
       hooks: { deploy: (request) => { seen.push(request); return { status: "pending", deploymentId: "d-objective-file" }; } },
     }), 0);
-    assert.deepEqual(seen, [{ team: "builder", mode: "plan", objective: markdownObjective, dryRun: true, repo: join(root, "repo"), timeout: 1800 }]);
+    assert.deepEqual(seen, [{ team: "builder", mode: "plan", objective: markdownObjective, dryRun: true, repo: join(root, "repo") }]);
 
     writeFileSync(join(process.env["PA_PLATFORM_CONFIG"]!, "sensitive-patterns.yaml"), ["contents:", "  - 'FAKE_PRIVATE_OBJECTIVE_[0-9]+'", ""].join("\n"));
     writeFileSync(objectiveFile, "contains FAKE_PRIVATE_OBJECTIVE_123 only");
@@ -1376,11 +1376,11 @@ test("deploy inline objective uses sensitive content guard after objective valid
     const markdownInlineObjective = "| phase | status | `ok` | 2 < 3 | 5 > 4 |";
     const allowedMarkdown = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", markdownInlineObjective, "--dry-run", "--repo", "pa-platform"], { io: allowedMarkdown.io, hooks }), 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: markdownInlineObjective, dryRun: true, repo: join(root, "repo"), timeout: 1800 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: markdownInlineObjective, dryRun: true, repo: join(root, "repo") });
 
     const allowed = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Ship a normal inline objective.", "--dry-run", "--repo", "pa-platform"], { io: allowed.io, hooks }), 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Ship a normal inline objective.", dryRun: true, repo: join(root, "repo"), timeout: 1800 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Ship a normal inline objective.", dryRun: true, repo: join(root, "repo") });
 
     const blockedBuiltIn = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", sensitiveInlineObjective, "--dry-run"], { io: blockedBuiltIn.io, hooks }), 1);
@@ -1399,7 +1399,7 @@ test("deploy inline objective uses sensitive content guard after objective valid
     const sanitized = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Ship it; with $special & chars\\today", "--dry-run", "--repo", "pa-platform"], { io: sanitized.io, hooks }), 0);
     assert.match(sanitized.stderr.join("\n"), /sanitized objective: removed \d+ invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Ship it with special  charstoday", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 4 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Ship it with special  charstoday", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 4 });
 
     const tooLong = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--objective", `${"a".repeat(10001)}${sensitiveInlineObjective}`], { io: tooLong.io, hooks }), 1);
@@ -1416,42 +1416,42 @@ test("deploy sanitizes invalid characters from objective and shows stderr warnin
     const withSemicolon = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Build feature; deploy now", "--dry-run", "--repo", "pa-platform"], { io: withSemicolon.io, hooks }), 0);
     assert.match(withSemicolon.stderr.join("\n"), /sanitized objective: removed 1 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Build feature deploy now", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 1 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Build feature deploy now", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 1 });
 
     const withDollar = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Cost: $100 budget", "--dry-run", "--repo", "pa-platform"], { io: withDollar.io, hooks }), 0);
     assert.match(withDollar.stderr.join("\n"), /sanitized objective: removed 1 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Cost: 100 budget", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 1 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Cost: 100 budget", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 1 });
 
     const withBackslash = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Path: \\usr\\local", "--dry-run", "--repo", "pa-platform"], { io: withBackslash.io, hooks }), 0);
     assert.match(withBackslash.stderr.join("\n"), /sanitized objective: removed 2 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Path: usrlocal", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 2 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Path: usrlocal", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 2 });
 
     const withAmpersand = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Build & test & deploy", "--dry-run", "--repo", "pa-platform"], { io: withAmpersand.io, hooks }), 0);
     assert.match(withAmpersand.stderr.join("\n"), /sanitized objective: removed 2 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Build  test  deploy", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 2 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Build  test  deploy", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 2 });
 
     const withControlChar = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Hello\x00World\x1f!", "--dry-run", "--repo", "pa-platform"], { io: withControlChar.io, hooks }), 0);
     assert.match(withControlChar.stderr.join("\n"), /sanitized objective: removed 2 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "HelloWorld!", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 2 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "HelloWorld!", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 2 });
 
     const withDel = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Delete\x7fme", "--dry-run", "--repo", "pa-platform"], { io: withDel.io, hooks }), 0);
     assert.match(withDel.stderr.join("\n"), /sanitized objective: removed 1 invalid character\(s\)/);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Deleteme", dryRun: true, repo: join(root, "repo"), timeout: 1800, sanitizedCharsRemoved: 1 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Deleteme", dryRun: true, repo: join(root, "repo"), sanitizedCharsRemoved: 1 });
 
     const cleanInput = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Clean input no special chars", "--dry-run", "--repo", "pa-platform"], { io: cleanInput.io, hooks }), 0);
     assert.equal(cleanInput.stderr.length, 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Clean input no special chars", dryRun: true, repo: join(root, "repo"), timeout: 1800 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Clean input no special chars", dryRun: true, repo: join(root, "repo") });
 
     const preservesTabNewlineCr = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", "Line1\tindented\nLine2\r\nLine3", "--dry-run", "--repo", "pa-platform"], { io: preservesTabNewlineCr.io, hooks }), 0);
     assert.equal(preservesTabNewlineCr.stderr.length, 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Line1\tindented\nLine2\r\nLine3", dryRun: true, repo: join(root, "repo"), timeout: 1800 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", objective: "Line1\tindented\nLine2\r\nLine3", dryRun: true, repo: join(root, "repo") });
 
     const mixedInvalidAndSensitive = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--objective", `${sensitiveInlineObjective};`, "--dry-run"], { io: mixedInvalidAndSensitive.io, hooks }), 1);
@@ -1462,19 +1462,19 @@ test("deploy sanitizes invalid characters from objective and shows stderr warnin
   });
 });
 
-test("runCoreCommand resolves deploy timeout from flag, PA_MAX_RUNTIME, then default", async () => {
+test("runCoreCommand leaves fallback planning selection to the adapter", async () => {
   await withCliEnv(async (root) => {
     const seen: unknown[] = [];
     const hooks = { deploy: (request: unknown) => { seen.push(request); return { status: "pending" as const, deploymentId: "d-timeout" }; } };
 
     const defaultTimeout = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--repo", "pa-platform"], { io: defaultTimeout.io, hooks }), 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", repo: join(root, "repo"), timeout: 1800 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", repo: join(root, "repo") });
 
     process.env["PA_MAX_RUNTIME"] = "2400";
     const envTimeout = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--repo", "pa-platform"], { io: envTimeout.io, hooks }), 0);
-    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", repo: join(root, "repo"), timeout: 2400 });
+    assert.deepEqual(seen.pop(), { team: "builder", mode: "plan", repo: join(root, "repo") });
 
     const flagTimeout = capture();
     assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--timeout", "120", "--repo", "pa-platform"], { io: flagTimeout.io, hooks }), 0);
@@ -1482,18 +1482,22 @@ test("runCoreCommand resolves deploy timeout from flag, PA_MAX_RUNTIME, then def
   });
 });
 
-test("runCoreCommand rejects invalid PA_MAX_RUNTIME before deployment hook", async () => {
+test("runCoreCommand rejects invalid explicit planning budgets before deployment hook", async () => {
   await withCliEnv(async () => {
-    for (const value of ["abc", "59", "7201", "120.5"]) {
-      process.env["PA_MAX_RUNTIME"] = value;
+    for (const value of ["abc", "0", "60.000000000000000001", "9007199254740992"]) {
       let called = false;
       const captured = capture();
-      assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan"], {
+      assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "plan", "--timeout", value], {
         io: captured.io,
         hooks: { deploy: () => { called = true; return { status: "pending" as const, deploymentId: "d-invalid" }; } },
       }), 1);
       assert.equal(called, false);
-      assert.match(captured.stderr.join("\n"), /PA_MAX_RUNTIME must be between 60 and 7200 seconds/);
+      assert.equal(captured.stdout.length, 0);
+      const message = captured.stderr.join("\n");
+      assert.match(message, /^Deployment not started: invalid planning budget/);
+      assert.ok(message.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2);
+      if (value !== "0") assert.ok(!message.includes(value));
     }
   });
 });

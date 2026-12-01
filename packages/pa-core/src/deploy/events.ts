@@ -30,6 +30,9 @@ export interface StartDeploymentOpts extends DeploymentCorrelationOpts {
   binary?: string;
   resumedFromDeploymentId?: string;
   effectiveTimeoutSeconds?: number;
+  authorityTimeoutSeconds?: number;
+  /** Trusted launcher clock used to anchor a recorded finite interval. */
+  startedAt?: string;
   rogueOne?: boolean;
   invocationChannel?: DeploymentInvocationChannel;
   /** Native launch correlation/audit locator only, never an authority flag. */
@@ -47,7 +50,7 @@ export function emitStartedEvent(opts: StartDeploymentOpts): void {
     event: "started",
     ticket_worktree_selection: opts.ticketWorktreeSelection,
     mode_capability_binding: opts.modeCapabilityBinding,
-    timestamp: nowUtc(),
+    timestamp: opts.startedAt ?? nowUtc(),
     primer: opts.primer,
     agents: opts.agents,
     models: opts.models,
@@ -64,6 +67,7 @@ export function emitStartedEvent(opts: StartDeploymentOpts): void {
     binary: opts.binary,
     resumed_from_deployment_id: opts.resumedFromDeploymentId,
     effective_timeout_seconds: opts.effectiveTimeoutSeconds,
+    authority_timeout_seconds: opts.authorityTimeoutSeconds,
     rogue_one: opts.rogueOne,
     invocation_channel: opts.invocationChannel,
     note: opts.note,

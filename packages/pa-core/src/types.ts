@@ -164,6 +164,8 @@ export interface RegistryEvent {
   runtime?: HistoricalRuntimeName;
   binary?: string;
   effective_timeout_seconds?: number;
+  /** Native finite-launch evidence on started events only; not a planning input. */
+  authority_timeout_seconds?: number;
   rogue_one?: boolean;
   invocation_channel?: DeploymentInvocationChannel;
 }

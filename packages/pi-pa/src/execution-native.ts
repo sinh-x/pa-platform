@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
-  assertNativeRestartProcessDead, captureRepositoryGitSnapshot, ExecutionCustodyService, getDeployPaths, getRegistryDbPath, loadTeamConfig, loadRepoEntry, queryReadonlyDeploymentEvents, observeReadonlyRepositoryAuthority, observeReadonlyRepositoryTicketSlot, observeRetainedRepositoryTicketSlot,
+  assertNativeRestartProcessDead, nativeStartAuthoritySeconds, captureRepositoryGitSnapshot, ExecutionCustodyService, getDeployPaths, getRegistryDbPath, loadTeamConfig, loadRepoEntry, queryReadonlyDeploymentEvents, observeReadonlyRepositoryAuthority, observeReadonlyRepositoryTicketSlot, observeRetainedRepositoryTicketSlot,
   parseExecutionBinding, readExecutionState, parseExecutionCommandText, parseSourceVersion, parseReviewEvidenceJson, processIsWithinFingerprintLineage, queryReadonlyHelperRegistry, readProcessFingerprint,
   readReviewEvidenceFile, withExecutionWorktreeAdmission, withPreparedTicketCapacity, withPreparedWorkflowLocks,
   LOCAL_GIT_CONTROL_FLAGS, assertSupportedGitMetadataRead, assertSupportedLocalGitEffects, assertLocalGitIndexMatchesWorking, localGitIndexFingerprint, localGitTreeFingerprint,
@@ -301,8 +301,12 @@ export class NativeExecutionSession {
     if (consumed && consumed.schemaVersion !== "prepared-builder-consumption/v1") throw executionFailure("EXECUTION_CONTRACT_INVALID");
     if (physical.worktreeRoot !== launch.worktreeRoot || physical.repoRoot !== launch.repoRoot || physical.repoKey !== launch.repoKey
       || physical.ticket !== launch.ticket) throw executionFailure("EXECUTION_BINDING_CONFLICT");
-    if (!Number.isSafeInteger(status.effective_timeout_seconds) || status.effective_timeout_seconds! % 60 !== 0
-      || (consumed && status.effective_timeout_seconds! < 3600)) throw executionFailure("EXECUTION_CONTRACT_INVALID");
+    const starts = queryReadonlyDeploymentEvents(id).filter(event => event.event === "started");
+    if (starts.length !== 1 || !starts[0] || starts[0].timestamp !== status.started_at) throw executionFailure("EXECUTION_CONTRACT_INVALID");
+    let authoritySeconds: number;
+    try { authoritySeconds = nativeStartAuthoritySeconds(starts[0]); }
+    catch { throw executionFailure("EXECUTION_CONTRACT_INVALID"); }
+    if (authoritySeconds % 60 !== 0 || (consumed && authoritySeconds < 3600)) throw executionFailure("EXECUTION_CONTRACT_INVALID");
     const currentId = workflowText(physical.deploymentId);
     this.actor = Object.freeze({ deploymentId: currentId, process: readPiProcessIdentity(currentId, getDeployPaths(currentId).deployDir) });
     const originalOwner = this.#ordinary ? Object.freeze({ deploymentId: id, process: readPiProcessIdentity(id, getDeployPaths(id).deployDir) }) : this.actor;
@@ -314,7 +318,7 @@ export class NativeExecutionSession {
     }
     try { this.contract = parseExecutionBinding({ schemaVersion: "execution-binding/v1", operationId: workflowSha(launch.operationId), lineageId: id,
       repoKey: physical.repoKey, repoRoot: physical.repoRoot, worktreeRoot: physical.worktreeRoot, ticket: physical.ticket, branch: launch.branch, initialHeadSha: launch.headSha, owner: originalOwner,
-      bounds: { startedAt: status.started_at, deadlineAt: new Date(Date.parse(status.started_at) + status.effective_timeout_seconds! * 1000).toISOString(), runtimeMinutes: status.effective_timeout_seconds! / 60,
+      bounds: { startedAt: status.started_at, deadlineAt: new Date(Date.parse(status.started_at) + authoritySeconds * 1000).toISOString(), runtimeMinutes: authoritySeconds / 60,
         consecutiveNoProgress: 0, replacementsUsed: 0, reviewCap: 3, reviewsUsed: 0, unresolvedFailureRef: null } }); }
     catch { throw executionFailure("EXECUTION_CONTRACT_INVALID"); }
     let capacity: PreparedTicketCapacityTransaction | null = null;
@@ -396,8 +400,7 @@ export class NativeExecutionSession {
     if (this.#currentStart) {
       const chain = ordinaryExecutionOrigin(this.#currentStart);
       if (state.restartLaunch || state.pendingRestart || !equal(state.activeOwner, this.actor) || !equal(state.retiredOwners.map(holder => holder.deploymentId), chain.retiredIds)
-        || !Number.isSafeInteger(this.#currentStart.effective_timeout_seconds) || this.#currentStart.effective_timeout_seconds! <= 0
-        || Date.parse(this.#currentStart.timestamp) + this.#currentStart.effective_timeout_seconds! * 1000 > Date.parse(this.contract.bounds.deadlineAt)) throw executionFailure("EXECUTION_BINDING_UNCERTAIN");
+        || Date.parse(this.#currentStart.timestamp) + nativeStartAuthoritySeconds(this.#currentStart) * 1000 > Date.parse(this.contract.bounds.deadlineAt)) throw executionFailure("EXECUTION_BINDING_UNCERTAIN");
       for (const retired of state.retiredOwners) assertNativeRestartProcessDead(retired.process);
     }
     if (!exists) {
