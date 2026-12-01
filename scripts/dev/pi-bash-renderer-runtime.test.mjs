@@ -70,7 +70,7 @@ test("selected Pi formats the registered guarded Bash card and keeps timers per 
         context.durationMs = durationMs;
         context.isError = outcome !== "success";
         const text = outcome === "success" ? "inert checked output" : `inert ${outcome}`;
-        const final = { content: [{ type: "text", text }], details: {} };
+        const final = { content: [{ type: "text", text }], details: undefined };
         for (const expanded of [false, true]) {
           const rendered = draw(false, final, expanded);
           assert.ok(rendered.includes(`Took ${expected}`), rendered.join("\n"));
