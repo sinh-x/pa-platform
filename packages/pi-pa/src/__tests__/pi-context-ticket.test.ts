@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, symlinkSync, linkSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +10,6 @@ import { ContextTicketReader } from "../pi-extension/context-ticket.js";
 import { initialContextSnapshot, collectContext } from "../pi-extension/context-state.js";
 import { contextText } from "../pi-extension/context-text.js";
 import { ContextNativeReader, type ContextTicketSummary } from "../pi-extension/context-reader.js";
-import type { DeploymentProjection } from "../pi-extension/context-state.js";
 
 const summary = (id: string): ContextTicketSummary => ({ id, project: "example", title: id, status: "idea", priority: "medium", assignee: "", summary: "", description: "" });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -96,7 +97,44 @@ test("literal text disables terminal/bidi controls and explicitly truncates over
   assert.equal(contextText("abcdTAIL", 4), "abcd\n[truncated]");
 });
 
-test("actual isolated native reader: immutable launch, exact live association and zero viewing writes", async () => {
+const fixtureModule = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`;
+
+test("native diagnostics distinguish startup, registry deadline, worker exit and unusable protocol", async () => {
+  const request = { kind: "deployment", deploymentId: "d-test", cwd: "/repo" } as const;
+  const stall = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);";
+  for (const [stage, source] of [
+    ["startup", stall],
+    ["registry", `export function queryReadonlyDeploymentStatus() { ${stall} }`],
+  ] as const) {
+    const reader = new ContextNativeReader({ moduleUrl: fixtureModule(source), deadlineMs: 500 });
+    const pending = reader.readResult(request);
+    assert.deepEqual(await reader.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 });
+    const result = await pending;
+    assert.equal(result.ok, false);
+    if (!result.ok && result.reason === "deadline") {
+      assert.equal(result.stage, stage);
+      assert.ok(result.elapsedMs >= 490);
+    } else assert.fail(JSON.stringify(result));
+    assert.deepEqual(await reader.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 }, "keep slot until the child closes");
+  }
+  const cancelled = new ContextNativeReader({ moduleUrl: fixtureModule(stall) });
+  const pending = cancelled.readResult(request);
+  cancelled.abort();
+  assert.match(JSON.stringify(await pending), /"reason":"cancelled"/);
+  assert.deepEqual(await cancelled.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 });
+
+  for (const [source, reason] of [
+    ['throw new Error("private startup failure")', "worker"],
+    ['process.stdout.write(\'{"ok":false,"reason":"private protocol text"}\'); process.exit(0);', "worker-output"],
+    ['process.stdout.write(\'{"ok":true,"value":{}}\'); process.exit(0);', "worker-output"],
+  ]) {
+    const result = await new ContextNativeReader({ moduleUrl: fixtureModule(source!) }).readResult(request);
+    assert.equal(!result.ok && result.reason, reason);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+});
+
+async function withNativeFixture(run: (root: string, request: { deploymentId: string; cwd: string }) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "context-native-"));
   const keys = ["PA_REGISTRY_DB", "PA_PLATFORM_CONFIG", "PA_AI_USAGE_HOME"] as const;
   const prior = keys.map(key => process.env[key]);
@@ -108,28 +146,113 @@ test("actual isolated native reader: immutable launch, exact live association an
     mkdirSync(join(root, "config")); mkdirSync(join(root, "usage", "tickets"), { recursive: true });
     writeFileSync(join(root, "config", "config.yaml"), `repos:\n  example:\n    path: ${root}\n    prefix: EX\n`);
     for (const id of ["EX-001", "EX-002"]) writeFileSync(join(root, "usage", "tickets", `${id}.json`), JSON.stringify(summary(id)));
-    appendRegistryEvent({ deployment_id: "d-context-native", team: "requirements", mode: "analyze", event: "started", timestamp: "2026-11-28T00:00:00Z", repo_root: root, repo: root, worktree_root: root, ticket_id: "EX-001", objective: "launch\nOBJECTIVE-TAIL" });
-    const start = queryReadonlyDeploymentEvents("d-context-native", true)[0];
-    const reader = new ContextNativeReader();
     const request = { deploymentId: "d-context-native", cwd: root };
-    let projection = await reader.read<DeploymentProjection>({ ...request, kind: "deployment" });
-    assert.equal(projection?.ticket, "EX-001"); assert.equal(projection?.objective, "launch\nOBJECTIVE-TAIL");
-    associateDeploymentTicket({ deploymentId: request.deploymentId, ticketId: "EX-002", expectedTicketId: "EX-001", actor: "operator", reason: "synthetic test association" });
-    const before = queryReadonlyDeploymentEvents(request.deploymentId, true);
-    const ticketBefore = readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8");
-    projection = await reader.read<DeploymentProjection>({ ...request, kind: "deployment" });
-    assert.equal(projection?.ticket, "EX-002");
-    assert.equal(await reader.read({ ...request, kind: "ticket", project: "example", ticket: "EX-001" }), undefined);
-    assert.equal(await reader.read({ ...request, kind: "ticket", project: "foreign", ticket: "EX-002" }), undefined);
-    const ticket = await reader.read<ContextTicketSummary>({ ...request, kind: "ticket", project: "example", ticket: "EX-002" });
-    assert.equal(ticket?.id, "EX-002");
-    assert.deepEqual(queryReadonlyDeploymentEvents(request.deploymentId, true), before);
-    assert.deepEqual(before[0], start);
-    assert.equal(readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8"), ticketBefore);
-    reader.abort();
+    appendRegistryEvent({ deployment_id: request.deploymentId, team: "requirements", mode: "analyze", event: "started", timestamp: "2026-11-28T00:00:00Z", repo_root: root, repo: root, worktree_root: root, ticket_id: "EX-001", objective: "launch\nOBJECTIVE-TAIL" });
+    await run(root, request);
   } finally {
     closeDb();
     keys.forEach((key, i) => { if (prior[i] === undefined) delete process.env[key]; else process.env[key] = prior[i]; });
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+test("actual isolated native reader: immutable launch, exact live association and zero viewing writes", async () => {
+  await withNativeFixture(async (root, request) => {
+    const start = queryReadonlyDeploymentEvents(request.deploymentId, true)[0];
+    const reader = new ContextNativeReader();
+    let projection = await reader.readResult({ ...request, kind: "deployment" });
+    assert.ok(projection.ok);
+    assert.equal(projection.value.ticket, "EX-001"); assert.equal(projection.value.objective, "launch\nOBJECTIVE-TAIL");
+    associateDeploymentTicket({ deploymentId: request.deploymentId, ticketId: "EX-002", expectedTicketId: "EX-001", actor: "operator", reason: "synthetic test association" });
+    const before = queryReadonlyDeploymentEvents(request.deploymentId, true);
+    const identityFailure = await reader.readResult({ ...request, cwd: join(root, "other"), kind: "deployment" });
+    assert.equal(!identityFailure.ok && identityFailure.reason, "identity");
+    const registryPath = process.env.PA_REGISTRY_DB;
+    process.env.PA_REGISTRY_DB = join(root, "missing.db");
+    const registryFailure = await reader.readResult({ ...request, kind: "deployment" });
+    process.env.PA_REGISTRY_DB = registryPath;
+    assert.equal(!registryFailure.ok && registryFailure.reason, "registry");
+    assert.equal(existsSync(join(root, "missing.db")), false);
+    const ticketBefore = readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8");
+    projection = await reader.readResult({ ...request, kind: "deployment" });
+    assert.ok(projection.ok);
+    assert.equal(projection.value.ticket, "EX-002");
+    for (const binding of [{ project: "example", ticket: "EX-001" }, { project: "foreign", ticket: "EX-002" }]) {
+      const result = await reader.readResult({ ...request, ...binding, kind: "ticket" });
+      assert.equal(!result.ok && result.reason, "identity");
+    }
+    const ticket = await reader.readResult({ ...request, kind: "ticket", project: "example", ticket: "EX-002" });
+    assert.ok(ticket.ok);
+    assert.equal(ticket.value.id, "EX-002");
+    assert.deepEqual(queryReadonlyDeploymentEvents(request.deploymentId, true), before);
+    assert.deepEqual(before[0], start);
+    assert.equal(readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8"), ticketBefore);
+  });
+});
+
+test("isolated description save: timestamp both native read lanes before, across and after the save", async t => {
+  await withNativeFixture(async (root, request) => {
+    const deploymentReader = new ContextNativeReader(), ticketReader = new ContextNativeReader();
+    const registryBefore = queryReadonlyDeploymentEvents(request.deploymentId, true);
+    const sample = async () => {
+      const observe = async <T>(read: () => Promise<T>) => {
+        const startedAt = Date.now();
+        const result = await read();
+        return { startedAt, completedAt: Date.now(), result };
+      };
+      const [deployment, ticket] = await Promise.all([
+        observe(() => deploymentReader.readResult({ ...request, kind: "deployment" })),
+        observe(() => ticketReader.readResult({ ...request, kind: "ticket", project: "example", ticket: "EX-001" })),
+      ]);
+      return { deployment, ticket };
+    };
+
+    const before = await sample();
+    const writer = spawn(process.execPath, ["--input-type=module", "-e", `
+      const { TicketStore } = await import(process.argv[1]);
+      const store = new TicketStore(process.argv[2]);
+      process.once("message", () => {
+        const startedAt = Date.now();
+        const ticket = store.update("EX-001", { description: "saved fixture description" }, "fixture-writer");
+        process.send({ startedAt, completedAt: Date.now(), description: ticket.description }, () => process.disconnect());
+      });
+      process.send("ready");
+    `, import.meta.resolve("@pa-platform/pa-core"), join(root, "usage", "tickets")], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const closed = once(writer, "close");
+    try {
+      const [ready] = await once(writer, "message", { signal: AbortSignal.timeout(5_000) });
+      assert.equal(ready, "ready");
+      const saveDone = once(writer, "message", { signal: AbortSignal.timeout(5_000) });
+      const sampling = sample();
+      writer.send("save");
+      const [across, [saved]] = await Promise.all([sampling, saveDone]);
+      assert.equal(saved.description, "saved fixture description");
+      assert.equal((await closed)[0], 0);
+      const after = await sample();
+      assert.ok(before.deployment.completedAt <= saved.startedAt && before.ticket.completedAt <= saved.startedAt);
+      assert.ok(after.deployment.startedAt >= saved.completedAt && after.ticket.startedAt >= saved.completedAt);
+      assert.ok(Object.values(across).some(read => read.startedAt <= saved.completedAt && read.completedAt >= saved.startedAt),
+        "an actual native read request window must overlap the save");
+      const outcomes = [before, across, after].map(sample => Object.fromEntries(Object.entries(sample).map(([lane, read]) => {
+        const { startedAt, completedAt, result } = read;
+        return [lane, { startedAt, completedAt, ...(result.ok ? { outcome: "verified", elapsedMs: result.elapsedMs } : result) }];
+      })));
+      t.diagnostic(JSON.stringify({ save: { startedAt: saved.startedAt, completedAt: saved.completedAt }, before: outcomes[0], across: outcomes[1], after: outcomes[2] }));
+      for (const { result } of [before.deployment, across.deployment, after.deployment]) {
+        assert.ok(result.ok, JSON.stringify(result));
+        assert.equal(result.value.ticket, "EX-001");
+      }
+      assert.ok(before.ticket.result.ok);
+      assert.equal(before.ticket.result.value.description, "");
+      if (across.ticket.result.ok) assert.ok(["", "saved fixture description"].includes(across.ticket.result.value.description));
+      assert.ok(after.ticket.result.ok);
+      assert.equal(after.ticket.result.value.description, "saved fixture description");
+      assert.deepEqual(queryReadonlyDeploymentEvents(request.deploymentId, true), registryBefore);
+    } finally {
+      if (writer.exitCode === null && writer.signalCode === null) writer.kill("SIGKILL");
+      await closed;
+      deploymentReader.abort();
+      ticketReader.abort();
+    }
+  });
 });

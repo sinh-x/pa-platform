@@ -13,7 +13,7 @@ import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "./context-text.js";
 import type { TodoDetails } from "./todo.js";
-import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
+import { ContextNativeReader, type ContextReadFailure, type ContextReadStage, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
 import {
   CONTEXT_REFRESH_INTERVAL_MS,
@@ -50,13 +50,16 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   let disposed = false;
   const limiter = options.limiter ?? new ContextRefreshLimiter();
   const associateTicket = options.associateTicket ?? associateDeploymentTicket;
-  const nativeReader = new ContextNativeReader();
+  const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader();
   const detailNativeReader = new ContextNativeReader();
   const collector = { ...options.collector, nativeReader };
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
   let refreshPending = false;
-  const ticketReader = new ContextTicketReader(options.ticketLookup ?? (binding => detailNativeReader.read<ContextTicketSummary>({ kind: "ticket", ...binding })), () => sidebar?.requestRender());
+  const ticketReader = new ContextTicketReader(options.ticketLookup ?? (async binding => {
+    const result = await detailNativeReader.readResult({ kind: "ticket", ...binding });
+    return result.ok ? result.value : undefined;
+  }), () => sidebar?.requestRender());
 
   const publish = () => {
     if (disposed) return;
@@ -192,12 +195,16 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
     await refreshNow();
     if (disposed) return;
-    if (!snapshot.deployment.projectionAvailable) {
-      context.ui.notify("PA ticket interaction is unavailable because the registry projection could not be read.", "warning");
-      return;
-    }
-    if (snapshot.deployment.stale) {
-      context.ui.notify("PA ticket interaction is unavailable while the registry projection is stale.", "warning");
+    if (!snapshot.deployment.projectionAvailable || snapshot.deployment.stale) {
+      const message = describeVerificationFailure(snapshot.deployment.lastVerificationFailure);
+      context.ui.notify([
+        "Ticket association not started: Pi could not verify the current ticket.",
+        "Condition: The request stopped before any input or write.",
+        "Source: PA Context's read-only deployment verification.",
+        `Reason: ${message}`,
+        "Correction: Check the PA Context sidebar for the latest verification. Impact: read-only. Actor: operator. New approval: not required. Prerequisite: Pi TUI.",
+        "Resume Action: Retry the original request only when Context shows a verified ticket or verified none. The request checks verification again before proceeding.",
+      ].join("\n"), "warning");
       return;
     }
 
@@ -383,6 +390,7 @@ export function formatContextLines(snapshot: PaContextSnapshot): string[] {
         `Deployment: ${snapshot.deployment.id ?? "unavailable"}${snapshot.deployment.stale ? " (stale)" : ""}`,
         `Team / mode: ${snapshot.deployment.team ?? "unavailable"} / ${snapshot.deployment.mode ?? "unavailable"}`,
         `Current ticket: ${snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? `${snapshot.deployment.ticket ?? "none"} (registry)` : `unavailable${snapshot.deployment.lastVerifiedTicket ? ` (last verified: ${snapshot.deployment.lastVerifiedTicket}; stale)` : ""}`}`,
+        ...verificationLines(snapshot.deployment),
         `Launch ticket (environment): ${snapshot.deployment.launchTicket ?? "none"}`,
         `Deployment status: ${snapshot.deployment.status ?? "unavailable"}`,
         `Launch objective: ${contextText(snapshot.deployment.objective ?? "unavailable (not recorded or not yet verified)")}`,
@@ -411,10 +419,38 @@ export interface ContextSidebarOptions {
   isFocused?: () => boolean;
 }
 
+function describeVerificationFailure(failure?: ContextReadFailure): string {
+  const stages: Record<ContextReadStage, string> = {
+    startup: "starting the reader",
+    registry: "reading the deployment registry",
+    identity: "verifying the deployment and repository",
+    ticket: "reading the ticket record",
+  };
+  switch (failure?.reason) {
+    case "deadline": return `The check ran out of time.${failure.stage ? ` Last observed step: ${stages[failure.stage]}.` : ""}`;
+    case "registry": return "The reader could not read the deployment registry.";
+    case "identity": return "The reader could not match this deployment and checkout to a registered repository.";
+    case "ticket": return "The reader could not read the ticket record.";
+    case "worker": return "The reader did not complete successfully.";
+    case "worker-output": return "The reader returned an unusable result.";
+    case "busy": return "The previous read is still closing.";
+    case "cancelled": return "The check was cancelled.";
+    default: return "The result of the verification check is unknown.";
+  }
+}
+
+function verificationLines(d: PaContextSnapshot["deployment"]): string[] {
+  const failure = d.lastVerificationFailure;
+  if (!failure) return [];
+  const label = d.projectionAvailable && !d.stale ? "Last failed verification" : "Verification failed";
+  const line = `${label}: ${describeVerificationFailure(failure)} (${new Date(failure.observedAt).toISOString()}, ${failure.elapsedMs} ms)`;
+  return d.projectionAvailable && !d.stale ? [line] : [line, "Pi checks again automatically."];
+}
+
 export function formatTicketLines(snapshot: PaContextSnapshot, state: ContextTicketState): string[] {
   const d = snapshot.deployment;
-  const identity = d.projectionAvailable && !d.stale ? d.ticket ?? "none" : "unavailable (verification lost)";
-  const lines = [`Current ticket: ${identity}`, `Project: ${d.project ?? "unavailable"}`];
+  const identity = d.projectionAvailable && !d.stale ? d.ticket ?? "none" : "unavailable";
+  const lines = [`Current ticket: ${identity}`, ...verificationLines(d), `Project: ${d.project ?? "unavailable"}`];
   if (!d.available) return [...lines, "Ticket details require a managed deployment."];
   if (!d.projectionAvailable || d.stale || state.status === "withheld") return [...lines, "Details withheld until current-ticket verification returns."];
   if (!d.ticket || state.status === "none") return [...lines, "No associated ticket. No action is required."];
@@ -490,7 +526,9 @@ export class ContextSidebarComponent {
     this.offsets[this.activeTab] = Math.max(0, Math.min(this.offsets[this.activeTab], Math.max(0, rows.length - this.pageSize)));
     const offset = this.offsets[this.activeTab];
     const lines = [border(`╭${"─".repeat(innerWidth)}╮`)];
-    const tabTitle = this.activeTab === "context" ? " PA [Context] / Ticket" : ` PA Context / [Ticket] ${snapshot.deployment.ticket ?? "unavailable"}`;
+    const deployment = snapshot.deployment;
+    const ticketLabel = deployment.projectionAvailable && !deployment.stale ? deployment.ticket ?? "none" : "unavailable";
+    const tabTitle = this.activeTab === "context" ? " PA [Context] / Ticket" : ` PA Context / [Ticket] ${ticketLabel}`;
     lines.push(border("│") + pad(this.theme.fg("accent", this.theme.bold(contextText(tabTitle)))) + border("│"));
     for (const row of rows.slice(offset, offset + this.pageSize)) lines.push(border("│") + pad(` ${row}`) + border("│"));
     lines.push(border("│") + pad(this.theme.fg("dim", ` ${offset + 1}-${Math.min(rows.length, offset + this.pageSize)}/${rows.length} Tab view | ↑↓ PgUp/PgDn | r retry | Esc hide`)) + border("│"));

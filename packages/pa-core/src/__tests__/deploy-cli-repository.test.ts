@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { appendRegistryEvent, closeDb, createAgentApiApp, DEFAULT_DEPLOY_TIMEOUT_SECONDS, MAX_REPOSITORY_DIAGNOSTIC_CHARS, formatBoundedFiveFieldDiagnostic, generatePrimer, runCoreCommand, type DeployRequest, type TeamConfig } from "../index.js";
+import { appendRegistryEvent, closeDb, createAgentApiApp, DEFAULT_DEPLOY_PLANNING_SECONDS, MAX_REPOSITORY_DIAGNOSTIC_CHARS, formatBoundedFiveFieldDiagnostic, generatePrimer, runCoreCommand, type DeployRequest, type TeamConfig } from "../index.js";
 
 import { parseDeployArgs } from "../cli/commands/deploy.js";
 
@@ -317,7 +317,7 @@ test("ppa parented explicit selectors preserve the authenticated linked-worktree
           } },
         });
         assert.equal(code, 0, captured.stderr.join("\n"));
-        assert.deepEqual(seen, [{ request: { team: "builder", mode: "implement", background: true, repo: fixture.repo, timeout: DEFAULT_DEPLOY_TIMEOUT_SECONDS }, cwd: fixture.worktree }]);
+        assert.deepEqual(seen, [{ request: { team: "builder", mode: "implement", background: true, repo: fixture.repo }, cwd: fixture.worktree }]);
         assert.equal(process.cwd(), fixture.worktree);
       }
 
@@ -435,7 +435,7 @@ test("dry-run ticket-worktree intent reaches only the eligible PPA CLI adapter b
       const captured = capture();
       const seen: Array<{ request: DeployRequest; cwd: string }> = [];
       const selectorArgs = selector ? ["--repo", selector] : [];
-      const code = await runCoreCommand(["deploy", "requirements", "--mode", "analyze", "--ticket", "PAP-234", "--ticket-worktree", "--dry-run", "--timeout", String(DEFAULT_DEPLOY_TIMEOUT_SECONDS), ...selectorArgs], {
+      const code = await runCoreCommand(["deploy", "requirements", "--mode", "analyze", "--ticket", "PAP-234", "--ticket-worktree", "--dry-run", "--timeout", String(DEFAULT_DEPLOY_PLANNING_SECONDS), ...selectorArgs], {
         binaryName: "ppa",
         io: captured.io,
         hooks: { deploy: (request) => {
@@ -450,7 +450,7 @@ test("dry-run ticket-worktree intent reaches only the eligible PPA CLI adapter b
           mode: "analyze",
           repo: fixture.repo,
           ticket: "PAP-234",
-          timeout: DEFAULT_DEPLOY_TIMEOUT_SECONDS,
+          timeout: DEFAULT_DEPLOY_PLANNING_SECONDS,
           ticketWorktree: true,
           dryRun: true,
           invocationChannel: "cli",

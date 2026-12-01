@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import yaml from "js-yaml";
+import { isDeployPlanningSeconds, parseDeployPlanningSeconds } from "./deploy/planning-budget.js";
 import { validateReadonlyDocumentConfig } from "./readonly-document-config.js";
 import { READONLY_DOCUMENT_PROFILE, MODE_CAPABILITY_MAX_BYTES, MODE_CAPABILITY_PROFILE, ModeCapabilityError, parseModeCapabilityPolicy } from "./mode-capabilities.js";
 import type { Agent, DeployMode, Hierarchy, HierarchyMember, SkillEntry, TeamConfig } from "./types.js";
@@ -38,6 +39,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
   }));
 
   const rawModes = raw["deploy_modes"] as Array<Record<string, unknown>> | undefined;
+  const exact = exactTimeoutScalars(content, raw, rawModes, policyPresent || readonlyProfile);
   const deployModes = rawModes?.map<DeployMode>((mode, index) => {
     const modeRecord = asRecord(mode, `deploy_modes[${index}]`);
     rejectRemovedRuntimeConfig(modeRecord, `deploy_modes[${index}].runtimes`);
@@ -68,7 +70,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
       solo: modeRecord["solo"] as boolean | undefined,
       model,
       provider,
-      timeout: modeRecord["timeout"] as number | undefined,
+      timeout: planningTimeout(modeRecord["timeout"], exact?.deploy_modes?.[index]?.timeout),
       global_docs: modeRecord["global_docs"] as string[] | undefined,
       project_guides: parseProjectGuides(modeRecord["project_guides"], index),
       require_ticket: modeRecord["require_ticket"] as boolean | undefined,
@@ -90,10 +92,35 @@ export function parseTeamYamlContent(content: string): TeamConfig {
     default_mode: raw["default_mode"] as string | undefined,
     deploy_modes: deployModes,
     hierarchy,
-    timeout: raw["timeout"] as number | undefined,
+    timeout: planningTimeout(raw["timeout"], exact?.timeout),
     global_docs: raw["global_docs"] as string[] | undefined,
     terse_mode: raw["terse_mode"] as boolean | undefined,
   };
+}
+
+// Keep the original YAML pass authoritative for structure, aliases and policy
+// validation. A scoped second read distinguishes a rounded float from the same
+// whole number without altering any other config field or rejecting unused budgets.
+class RoundedTimeoutScalar extends Number {}
+const yamlFloat = (yaml as typeof yaml & { types: { float: yaml.Type } }).types.float;
+const exactFloat = new yaml.Type("tag:yaml.org,2002:float", {
+  kind: "scalar",
+  resolve: yamlFloat.resolve,
+  construct(text: string) {
+    const value: unknown = yamlFloat.construct(text);
+    return isDeployPlanningSeconds(value) && parseDeployPlanningSeconds(text.replace(/_/g, "")) !== value
+      ? new RoundedTimeoutScalar(value) : value;
+  },
+});
+const preciseSchemas = [yaml.DEFAULT_SCHEMA, yaml.JSON_SCHEMA].map(schema => schema.extend({ implicit: [exactFloat] }));
+
+function exactTimeoutScalars(content: string, raw: Record<string, unknown>, modes: Array<Record<string, unknown>> | undefined, jsonSchema: boolean) {
+  if (!isDeployPlanningSeconds(raw.timeout) && !(Array.isArray(modes) && modes.some(mode => isDeployPlanningSeconds(mode?.timeout)))) return undefined;
+  return yaml.load(content, { schema: preciseSchemas[Number(jsonSchema)] }) as { timeout?: unknown; deploy_modes?: Array<{ timeout?: unknown }> };
+}
+
+function planningTimeout(value: unknown, exact: unknown): number | undefined {
+  return exact instanceof RoundedTimeoutScalar ? NaN : value as number | undefined;
 }
 
 function assertPublicPolicyTree(root: unknown): void {
