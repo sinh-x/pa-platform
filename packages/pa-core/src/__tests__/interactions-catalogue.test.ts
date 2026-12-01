@@ -550,6 +550,24 @@ test("PAP-362 discloses only native report and branch observation forms", () => 
   assert.equal(operation("handoff.complete-branch").effectClass, "write");
 });
 
+test("PAP-369 describes ordinary report access without widening document permission or adding CLI forms", () => {
+  for (const action of ["capabilities", "list", "resolve"]) {
+    const row = operation(`ticket.report.${action}`);
+    assert.match(row.reason, /authenticated ordinary foreground Pi session/);
+    assert.match(row.reason, /document session that selects ticket\.report-read/);
+    assert.match(row.reason, /background and Rogue-One/);
+    assert.match(row.reason, /Discovery does not prove availability/);
+  }
+  const add = operation("ticket.report.add-if-missing");
+  assert.equal(add.effectClass, "write");
+  assert.deepEqual(add.cliForms, []);
+  assert.equal(add.nativeBinding, null);
+  assert.match(add.reason, /its own non-primary report reference to its current same-project ticket/);
+  assert.match(add.reason, /require ticket\.report-add and ticket\.report-read; the restricted document profile cannot add/);
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  assert.ok(Object.hasOwn(manifest.sources, "packages/pi-pa/src/pi-extension/ordinary-report-tool.ts"));
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";

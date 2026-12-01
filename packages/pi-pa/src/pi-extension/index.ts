@@ -15,6 +15,7 @@ import { registerOperationModule } from "./operation-tool.js";
 import { registerTemplateModule } from "./template-tool.js";
 import { registerJsonWorkflowModule } from "./workflow.js";
 import { registerDocumentModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./document-tool.js";
+import { registerOrdinaryReportModule } from "./ordinary-report-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import { recordSourceGuardCoverage } from "./source-guard-coverage.js";
@@ -331,6 +332,7 @@ export const PI_PA_NON_EDITOR_MODULES: readonly PiExtensionModule[] = [
   registerPaToolsModule,
   registerTemplateModule,
   registerJsonWorkflowModule,
+  registerOrdinaryReportModule,
   registerDocumentModule,
   registerRepoSetupModule,
   registerQuestionModule,
