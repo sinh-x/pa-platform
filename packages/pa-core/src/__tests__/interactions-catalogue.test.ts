@@ -653,6 +653,21 @@ test("PAP-303 inventory tracks private observation/lifecycle dependencies withou
   }
 });
 
+test("PAP-372 boot module tracks the dashboard listener without adding interaction forms", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  assert.ok(Object.hasOwn(manifest.sources, "nix/ppa-session-dashboard.nix"));
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.deepEqual(dashboard.nativeForms, []);
+  assert.equal(dashboard.nativeBinding, null);
+  assert.equal(dashboard.delegationBinding, null);
+  assert.equal(operation("sessions.dashboard-help").effectClass, "read");
+  assert.equal(operation("sessions.list").effectClass, "read");
+});
+
 test("PAP-336 boot module preserves operator-only serve effects and adds no CLI or native forms", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   assert.ok(Object.hasOwn(manifest.sources, "nix/pa-server.nix"), "track the boot service owner imported by flake.nix");

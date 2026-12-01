@@ -3,6 +3,8 @@
 PAP-336 provides a reusable **opt-in system service** for starting the packaged
 Agent API at boot, without an interactive login. Importing the module does not
 create a service until `services.pa-server.enable = true`.
+The [PPA session dashboard](nixos-session-dashboard.md) is an independent,
+separately enabled service; API-only configuration remains unchanged.
 
 The service runs as an explicitly selected existing unprivileged account, not
 root. It binds only to `127.0.0.1`, defaults to port `9848`, and does not enable

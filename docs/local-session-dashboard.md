@@ -2,6 +2,9 @@
 
 ## Use the dashboard
 
+These instructions run the dashboard manually. For opt-in startup at boot on
+NixOS, see the [system service guide](nixos-session-dashboard.md).
+
 ```sh
 ppa sessions dashboard --help
 ppa sessions dashboard --port 8787
