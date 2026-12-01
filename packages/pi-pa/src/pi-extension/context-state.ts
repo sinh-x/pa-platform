@@ -9,10 +9,10 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
-import { ContextNativeReader } from "./context-reader.js";
-const defaultNativeReader = new ContextNativeReader();
+import { ContextNativeReader, type ContextReadResult } from "./context-reader.js";
 import type { TodoDetails, TodoTask } from "./todo.js";
 
+const defaultNativeReader = new ContextNativeReader();
 const execFileAsync = promisify(execFile);
 export const CONTEXT_REFRESH_INTERVAL_MS = 2_000;
 export const CONTEXT_LOOKUP_DEADLINE_MS = 500;
@@ -38,6 +38,8 @@ export interface DeploymentContext {
   objective?: string;
   project?: string;
   lastVerifiedTicket?: string;
+  /** Most recent failed observation, even after recovery; never current-ticket evidence. */
+  lastVerificationFailure?: Extract<ContextReadResult<never>, { ok: false }> & { observedAt: number };
   status?: string;
   projectionAvailable: boolean;
   stale: boolean;
@@ -131,15 +133,7 @@ export async function collectContext(
       deadlineMs,
       timers,
     ),
-    deployment.id
-      ? withDeadline(
-          () => dependencies.deploymentLookup
-            ? dependencies.deploymentLookup(deployment.id!)
-            : (dependencies.nativeReader ?? defaultNativeReader).read<DeploymentProjection>({ kind: "deployment", deploymentId: deployment.id!, cwd: input.cwd }),
-          deadlineMs,
-          timers,
-        )
-      : Promise.resolve(undefined),
+    deployment.id ? readDeployment(deployment.id) : undefined,
   ]);
   const git: GitContext = gitResult.ok
     ? { ...gitResult.value, stale: false }
@@ -147,14 +141,20 @@ export async function collectContext(
       ? { ...previous.git, stale: true }
       : { available: false, stale: gitResult.timedOut };
 
-  if (deploymentResult?.ok && deploymentResult.value) {
+  const sameDeployment = previous.deployment.id === deployment.id && previous.repository.cwd === input.cwd;
+  const updatedAt = now();
+  if (deploymentResult?.ok) {
+    if (sameDeployment && previous.deployment.lastVerificationFailure) {
+      deployment.lastVerificationFailure = previous.deployment.lastVerificationFailure;
+    }
     deployment.status = deploymentResult.value.status;
     deployment.ticket = deploymentResult.value.ticket;
     deployment.project = deploymentResult.value.project;
     deployment.objective = deploymentResult.value.objective;
     deployment.projectionAvailable = true;
-  } else if (deployment.id) {
-    if (previous.deployment.id === deployment.id) {
+  } else if (deploymentResult) {
+    deployment.lastVerificationFailure = { ...deploymentResult, observedAt: updatedAt };
+    if (sameDeployment) {
       deployment.status = previous.deployment.status;
       deployment.lastVerifiedTicket = previous.deployment.ticket ?? previous.deployment.lastVerifiedTicket;
       deployment.launchTicket = previous.deployment.launchTicket;
@@ -169,9 +169,23 @@ export async function collectContext(
     repository: repositoryContext(input.cwd, env),
     git,
     todo: input.todo ? todoContext(input.todo) : previous.todo,
-    updatedAt: now(),
+    updatedAt,
     stale: git.stale || deployment.stale,
   };
+
+  async function readDeployment(deploymentId: string): Promise<ContextReadResult<DeploymentProjection>> {
+    const lookup = dependencies.deploymentLookup;
+    if (!lookup) {
+      // The native owner supplies the deadline and the stage it actually observed.
+      // A second equal-duration timer here could mask that observation.
+      return (dependencies.nativeReader ?? defaultNativeReader).readResult({ kind: "deployment", deploymentId, cwd: input.cwd });
+    }
+    const start = performance.now();
+    const result = await withDeadline(() => lookup(deploymentId), deadlineMs, timers);
+    const elapsedMs = Math.round(performance.now() - start);
+    if (result.ok && result.value) return { ok: true, value: result.value, elapsedMs };
+    return { ok: false, reason: result.timedOut ? "deadline" : "worker", elapsedMs };
+  }
 }
 
 export type DeadlineResult<T> =

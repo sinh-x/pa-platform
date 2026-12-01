@@ -9,7 +9,7 @@ export type ContextReadRequest = { deploymentId: string; cwd: string } & (
 );
 export const CONTEXT_NATIVE_DEADLINE_MS = 500;
 export type ContextReadStage = typeof CONTEXT_READ_STAGES[number];
-export type ContextReadFailure = { reason: "deadline"; stage: ContextReadStage } | {
+export type ContextReadFailure = { reason: "deadline"; stage?: ContextReadStage } | {
   reason: typeof CONTEXT_WORKER_FAILURES[number] | "busy" | "cancelled" | "worker" | "worker-output";
 };
 export type ContextReadResult<T> = { ok: true; value: T; elapsedMs: number }
@@ -21,11 +21,6 @@ export class ContextNativeReader {
   private busy = false;
   private cancel?: () => void;
   constructor(private readonly options: { deadlineMs?: number; moduleUrl?: string } = {}) {}
-
-  async read<T = DeploymentProjection | ContextTicketSummary>(request: ContextReadRequest): Promise<T | undefined> {
-    const result = await this.readResult(request);
-    return result.ok ? result.value as T : undefined;
-  }
 
   readResult(request: ContextReadRequest & { kind: "deployment" }): Promise<ContextReadResult<DeploymentProjection>>;
   readResult(request: ContextReadRequest & { kind: "ticket" }): Promise<ContextReadResult<ContextTicketSummary>>;

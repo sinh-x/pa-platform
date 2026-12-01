@@ -8,7 +8,6 @@ import { ContextTicketReader } from "../pi-extension/context-ticket.js";
 import { initialContextSnapshot, collectContext } from "../pi-extension/context-state.js";
 import { contextText } from "../pi-extension/context-text.js";
 import { ContextNativeReader, type ContextTicketSummary } from "../pi-extension/context-reader.js";
-import type { DeploymentProjection } from "../pi-extension/context-state.js";
 
 const summary = (id: string): ContextTicketSummary => ({ id, project: "example", title: id, status: "idea", priority: "medium", assignee: "", summary: "", description: "" });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -149,8 +148,9 @@ test("actual isolated native reader: immutable launch, exact live association an
     const start = queryReadonlyDeploymentEvents("d-context-native", true)[0];
     const reader = new ContextNativeReader();
     const request = { deploymentId: "d-context-native", cwd: root };
-    let projection = await reader.read<DeploymentProjection>({ ...request, kind: "deployment" });
-    assert.equal(projection?.ticket, "EX-001"); assert.equal(projection?.objective, "launch\nOBJECTIVE-TAIL");
+    let projection = await reader.readResult({ ...request, kind: "deployment" });
+    assert.ok(projection.ok);
+    assert.equal(projection.value.ticket, "EX-001"); assert.equal(projection.value.objective, "launch\nOBJECTIVE-TAIL");
     associateDeploymentTicket({ deploymentId: request.deploymentId, ticketId: "EX-002", expectedTicketId: "EX-001", actor: "operator", reason: "synthetic test association" });
     const before = queryReadonlyDeploymentEvents(request.deploymentId, true);
     const identityFailure = await reader.readResult({ ...request, cwd: join(root, "other"), kind: "deployment" });
@@ -162,12 +162,16 @@ test("actual isolated native reader: immutable launch, exact live association an
     assert.equal(!registryFailure.ok && registryFailure.reason, "registry");
     assert.equal(existsSync(join(root, "missing.db")), false);
     const ticketBefore = readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8");
-    projection = await reader.read<DeploymentProjection>({ ...request, kind: "deployment" });
-    assert.equal(projection?.ticket, "EX-002");
-    assert.equal(await reader.read({ ...request, kind: "ticket", project: "example", ticket: "EX-001" }), undefined);
-    assert.equal(await reader.read({ ...request, kind: "ticket", project: "foreign", ticket: "EX-002" }), undefined);
-    const ticket = await reader.read<ContextTicketSummary>({ ...request, kind: "ticket", project: "example", ticket: "EX-002" });
-    assert.equal(ticket?.id, "EX-002");
+    projection = await reader.readResult({ ...request, kind: "deployment" });
+    assert.ok(projection.ok);
+    assert.equal(projection.value.ticket, "EX-002");
+    for (const binding of [{ project: "example", ticket: "EX-001" }, { project: "foreign", ticket: "EX-002" }]) {
+      const result = await reader.readResult({ ...request, ...binding, kind: "ticket" });
+      assert.equal(!result.ok && result.reason, "identity");
+    }
+    const ticket = await reader.readResult({ ...request, kind: "ticket", project: "example", ticket: "EX-002" });
+    assert.ok(ticket.ok);
+    assert.equal(ticket.value.id, "EX-002");
     assert.deepEqual(queryReadonlyDeploymentEvents(request.deploymentId, true), before);
     assert.deepEqual(before[0], start);
     assert.equal(readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8"), ticketBefore);
