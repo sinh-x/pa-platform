@@ -4,7 +4,7 @@ import { TicketStatusError } from "../../tickets/status-intent.js";
 import { resolve } from "node:path";
 import { listRepos, resolveProjectFromCwd } from "../../repos.js";
 import { readGuardedLocalTextFile } from "../../sensitive-patterns.js";
-import { assertTicketAdminCandidate, resolveTrustedTicketMutationContext, ticketAdminService, ticketAdminFail, TicketStore, TICKET_STATUSES } from "../../tickets/index.js";
+import { assertTicketAdminCandidate, ordinaryReferenceService, OrdinaryReferenceError, resolveTrustedTicketMutationContext, ticketAdminService, ticketAdminFail, TicketStore, TICKET_STATUSES } from "../../tickets/index.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../../tickets/types.js";
 import { nowUtc } from "../../time.js";
 import type { CreateTicketInput, Estimate, SubTicketStatus, TicketListFilters, TicketPriority, TicketStatus, TicketType } from "../../tickets/index.js";
@@ -212,7 +212,7 @@ function printTicketListHelp(io: Required<CliIo>): void {
   io.stdout("  ticket list --tags \"bug,urgent\" --json");
 }
 
-function printTicketHelp(io: Required<CliIo>): void {
+function printTicketHelp(io: Required<CliIo>, ordinaryPpa: boolean): void {
   io.stdout("Usage: ticket <subcommand> [options]");
   io.stdout("");
   io.stdout("Manage tickets.");
@@ -224,6 +224,7 @@ function printTicketHelp(io: Required<CliIo>): void {
   io.stdout("  update              Update a ticket");
   io.stdout("  comment             Add a comment to a ticket");
   io.stdout("  attach              Attach a file to a ticket");
+  if (ordinaryPpa) io.stdout("  document            Inspect or edit exact ordinary report and analysis-package links");
   io.stdout("  move                Move ticket to another project");
   io.stdout("  delete              Delete a ticket");
   io.stdout("  archive             Archive a terminal-status ticket");
@@ -246,13 +247,22 @@ function selectedDeletionOwnerRequired(): boolean {
 
 export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPpa = false): number {
   const [subcommand, ...rest] = argv;
-  const store = new TicketStore(undefined, ordinaryPpa ? {} : resolveTrustedTicketMutationContext());
-  const legacyWriter = () => ordinaryPpa ? new TicketStore(undefined, resolveTrustedTicketMutationContext()) : store;
   const auditActor = process.env.PA_DEPLOYMENT_ID ? "unknown" : "local";
   if (argv.length === 0 || subcommand === "--help" || subcommand === "-h" || subcommand === "help") {
-    printTicketHelp(io);
+    printTicketHelp(io, ordinaryPpa);
     return 0;
   }
+  if (ordinaryPpa && subcommand === "document") {
+    if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
+      io.stdout("Usage: ppa ticket document --request <JSON>\nUse pa-ticket-reference/v1 to list, resolve, add-if-missing, remove or replace ordinary report and analysis-package links. Mutations require the inspected ticket version and a stable request ID. Remove and replace also require the exact link fingerprint from list. Source files and protected links are unchanged.");
+      return 0;
+    }
+    if (rest.length !== 2 || rest[0] !== "--request") throw new OrdinaryReferenceError("REFERENCE_INPUT");
+    io.stdout(JSON.stringify(ordinaryReferenceService(rest[1]!, new TicketStore(undefined, {}, false), auditActor)));
+    return 0;
+  }
+  const store = new TicketStore(undefined, ordinaryPpa ? {} : resolveTrustedTicketMutationContext());
+  const legacyWriter = () => ordinaryPpa ? new TicketStore(undefined, resolveTrustedTicketMutationContext()) : store;
   if (subcommand !== "subticket" && hasHelpFlag(rest) && printTicketSubcommandHelp(subcommand, io)) return 0;
   if (subcommand === "list") {
     if (rest[0] === "--help" || rest[0] === "-h") {
@@ -322,7 +332,11 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
     }
     // TicketStore.update returns only after its disk-backed get verifies the complete
     // mutation; a mismatch is rolled back there before this command can print success.
-    const ticket = legacyWriter().update(id, parsed.input, parsed.actor);
+    const writer = legacyWriter();
+    const ticket = ordinaryPpa ? writer.withWorkflowTransaction(() => {
+      writer.assertHandoffSettled(id);
+      return writer.update(id, parsed.input, parsed.actor);
+    }) : writer.update(id, parsed.input, parsed.actor);
     if (parsed.archive) {
       try {
         const archived = store.archive(id, parsed.actor);
@@ -357,7 +371,8 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
     if ("error" in parsed) return printError(parsed.error, io);
     const file = parsed.values["--file"];
     if (!file) return printError("--file is required", io);
-    const ticket = store.attach(id, file, parsed.values["--actor"] ?? "pa-core");
+    const attach = () => store.attach(id, file, parsed.values["--actor"] ?? "pa-core");
+    const ticket = ordinaryPpa ? store.withWorkflowTransaction(() => { store.assertHandoffSettled(id); return attach(); }) : attach();
     io.stdout(`Attached to ${ticket.id}: ${file}`);
     return 0;
   }
@@ -433,7 +448,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
   if (subcommand === "check-refs") return runTicketCheckRefs(rest, io, store);
   if (subcommand === "subticket") return runSubTicketCommand(rest, io, store);
   io.stderr(`Unknown ticket subcommand: ${subcommand ?? ""}`.trim());
-  io.stderr("Available subcommands: list, show, create, update, attach, comment, move, delete, archive, unarchive, check-refs, subticket");
+  io.stderr(`Available subcommands: list, show, create, update, attach, comment, move, delete, archive, unarchive, check-refs, subticket${ordinaryPpa ? ", document" : ""}`);
   return 1;
 }
 

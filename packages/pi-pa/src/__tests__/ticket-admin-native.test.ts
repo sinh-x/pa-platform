@@ -534,6 +534,37 @@ test("PAP-345 concurrent native comments/status serialize and lost acknowledgeme
   assert.deepEqual(store.readAudit(), before); assert.equal(store.get(id)!.comments.length, 3);
 }));
 
+test("ordinary Analyst can resolve a cross-producer link written by the local CLI", async () => fixture(async (root, repo, config) => {
+  const f = launch(repo, config, 205, "analyst", "analyze", false), tool = createPaTicketTool();
+  const created = await tool.execute("create", { action: "create", project: "other", requestId: "reference-target", fields: { title: "Reference fixture" } }, undefined, undefined, f.context);
+  assert.notEqual(created.isError, true, created.content[0]!.text);
+  const ticket = JSON.parse(created.content[0]!.text);
+  const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+  const store = new TicketStore(), producer = "d-374501", path = "reports/cross-producer.html";
+  const dir = join(process.env.PA_AI_USAGE_HOME ?? root, "deployments", producer, "artifacts", "reports");
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "cross-producer.html"), "<p>Reading view fixture</p>");
+  const scope = { schemaVersion: "pa-ticket-reference/v1", project: "other", ticket: ticket.id };
+  const artifact = { producer, path, kind: "report-html" };
+  const raw = (data: Record<string, unknown>) => JSON.stringify({ ...scope, ...data });
+  const ppa = (request: string) => promisify(execFile)(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "document", "--request", request], { cwd: repo, env: { ...process.env, NO_COLOR: "1" } });
+  const add = { action: "add-if-missing", artifact, expectedVersion: ticket.version, requestId: "cli-link" };
+  const result = await ppa(raw(add)); assert.equal(result.stderr, "");
+  const added = JSON.parse(result.stdout); assert.equal(added.state, "verified-changed"); assert.equal(added.attachment.addedBy, "unknown");
+  const native = (data: Record<string, unknown>) => tool.execute("ordinary-document", { action: "document", request: raw(data) }, undefined, undefined, f.context);
+  const resolved = await native({ action: "resolve", artifact }); assert.notEqual(resolved.isError, true, resolved.content[0]!.text);
+  assert.equal(JSON.parse(resolved.content[0]!.text).referenceSha256, added.referenceSha256);
+  assert.doesNotMatch(resolved.content[0]!.text, /Reading view fixture/);
+  const denied = await native({ ...add, requestId: "new-stale-id" }); assert.equal(denied.details.code, "REFERENCE_STALE");
+  const diagnostic = denied.content[0]!.text;
+  assert.match(diagnostic, /^Ticket reference edit not started/); assert.ok(diagnostic.length <= 2000);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(diagnostic.split(`${label}:`).length, 2);
+  const remove = await native({ action: "remove", target: { ...artifact, referenceSha256: added.referenceSha256 }, expectedVersion: added.version, requestId: "native-unlink" });
+  assert.notEqual(remove.isError, true, remove.content[0]!.text);
+  assert.equal(store.get(ticket.id)!.doc_refs.length, 0); assert.equal(store.readAudit().at(-1)!.actor, "analyst/analyze");
+  assert.equal(JSON.parse((await ppa(raw(add))).stdout).state, "superseded");
+  assert.equal(readFileSync(join(dir, "cross-producer.html"), "utf8"), "<p>Reading view fixture</p>");
+}));
+
 test("malformed native requests do not initialize an absent ticket directory", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 200, "coordinator", "coordinate", false), tool = createPaTicketTool();
   assert.equal(existsSync(getTicketsDir()), false);

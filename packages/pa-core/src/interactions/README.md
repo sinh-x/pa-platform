@@ -337,9 +337,13 @@ This is semantic reconciliation by the implementer, not independent review or
 full PAP-290 operation parity. See docs/PAP-292-implementation.md for remaining
 catalogue, installed qualification and UAT gaps.
 
-## PAP-334 semantic supersession — current source-only ticket administration
+## PAP-374 — current local PPA ticket administration
 
-This note supersedes the historical PAP-292 blanket restriction on generic
+See [the ordinary ticket contract and Analyst handoff](../../../../docs/ordinary-ticket-administration.md). Local scalar PPA edits and the ordinary `pa_ticket` data owner no longer require a deployment claim or document profile. The retained selected tool, REST admission, OPA, source/branch owners and protected publication remain separate. `pa_ticket` `document` and `ppa ticket document --request` share a new exact ordinary-reference contract; legacy own-report requests retain their original scope and intent format. The catalogue describes source behavior, not a live tool binding or installed qualification.
+
+## PAP-334 historical source-only ticket administration
+
+This historical note superseded the historical PAP-292 blanket restriction on generic
 `ticket update --status` for selected policy callers, and the earlier read/comment-only
 characterization of `pa_ticket`. It does not upgrade retained document, intake,
 approval or execution contracts. The catalogue still has **null native/delegation

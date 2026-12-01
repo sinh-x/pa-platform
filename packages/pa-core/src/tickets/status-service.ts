@@ -138,7 +138,7 @@ export function withTicketRegistryCustody<T>(operation: () => T): T {
  * protected ticket publications share the ticket mutex. */
 export function assertOrdinaryTicketIntegrity(ticket: Ticket, operation: "edit" | "comment" | "move" = "edit"): void {
   const managed = ticket.doc_refs.some(ref => ref.type === "workflow" ||
-    ["requirements", "uat"].includes(ref.type) && ref.path.startsWith("artifacts/"));
+    ["requirements", "uat"].includes(ref.type) && /^(?:artifacts\/|agent-teams\/requirements\/artifacts\/packages\/)/.test(ref.path));
   let db: ReturnType<typeof openReadonlyRegistryDatabase>;
   try {
     lstatSync(getRegistryDbPath());

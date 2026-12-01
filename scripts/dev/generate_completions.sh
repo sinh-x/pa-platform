@@ -40,6 +40,7 @@ perl \
     s/# PPA_ONLY_DEPLOY_OPTION ticket-worktree/complete -c ppa -n __ppa_deploy_completing -l ticket-worktree -d '\''Select existing ticket worktree (non-builder; --ticket required)'\''/;
     s/__pa_core_/__ppa_/g;
     s/\bpa-core\b/ppa/g;
+    s/(not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive)/$1 document/;
     s/Link branch repo\|branch\|sha/Plan or authenticate branch repo|branch/;
     s/case --mode --objective --evaluate-deployment --repo --ticket --timeout/case --mode --objective --objective-file --evaluate-deployment --provider --model --team-model --repo --ticket --timeout --resume/;
     s/--mode --objective --evaluate-deployment --background --dry-run --repo --ticket --timeout/--mode --objective --objective-file --evaluate-deployment --list-modes --validate --provider --model --team-model --background --dry-run --repo --ticket --timeout --resume/;
@@ -154,6 +155,9 @@ complete -c ppa -n '__ppa_document_path document review' -a serve -d 'Explicitly
 complete -c ppa -n '__ppa_document_path document review' -l help -d 'Show local review grammar and trust limits'
 complete -c ppa -n '__ppa_document_path document review serve' -l port -r -d 'Required loopback port (1–65535)'
 complete -c ppa -n '__ppa_document_path document review serve' -l help -d 'Show local review server help'
+complete -c ppa -n '__ppa_document_path ticket' -a document -d 'Inspect or edit ordinary ticket links'
+complete -c ppa -f -n '__ppa_document_path ticket document' -l request -r -d 'One pa-ticket-reference/v1 JSON request'
+complete -c ppa -n '__ppa_document_path ticket document' -l help -d 'Show ordinary ticket link grammar'
 FISH
 for binary in ppa opa; do
   printf '%s\n' \

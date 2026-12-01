@@ -166,6 +166,15 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     }),
     nativeForms: Object.freeze([`pa_ticket_status:${action}`]), channels: Object.freeze(["cli", "native"] as const),
   })),
+  ...([
+    ["list", "read"], ["resolve", "read"], ["add-if-missing", "write"], ["remove", "write"], ["replace", "write"],
+  ] as const).map(([action, effect]) => Object.freeze({
+    ...nativeEntry(`ticket.reference.${action}`, "pa_ticket", `document(${action})`, effect,
+      "packages/pa-core/src/tickets/ordinary-reference.ts", "ordinaryReferenceService / TicketStore",
+      "Exact ordinary HTML report and analysis-package links, including cross-producer sources. Resolve verifies safe artifact metadata without returning file content. Edits require the inspected snapshot and original request ID; remove/replace also identify the exact current link. No file write, protected publication, approval, execution or acceptance effect."),
+    cliForms: Object.freeze([`ticket document --request {action:${action}}`]), channels: Object.freeze(["cli", "native"] as const),
+    requiredContext: Object.freeze(["available local PPA or registered Pi tool", "exact registered project and canonical ticket", "valid ordinary references and, for edits, the inspected ticket version and original request"]),
+  })),
   ...family("bulletin", "bulletin administration", [
     ["list", ["bulletin list"], "read", "native"], ["create", ["bulletin create"], "write", "operator"], ["resolve", ["bulletin resolve"], "write", "operator"],
   ]),
@@ -358,6 +367,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "ticket.native.inspect": "read", "ticket.native.create": "write", "ticket.native.update": "write",
   "ticket.native.set-status": "write", "ticket.native.comment": "write",
   "ticket.native.archive": "write", "ticket.native.unarchive": "write", "ticket.native.move": "write",
+  "ticket.reference.list": "read", "ticket.reference.resolve": "read", "ticket.reference.add-if-missing": "write", "ticket.reference.remove": "write", "ticket.reference.replace": "write",
   "ticket.status.inspect": "read", "ticket.status.set": "write",
   "ticket.report.capabilities": "read", "ticket.report.list": "read", "ticket.report.resolve": "read", "ticket.report.add-if-missing": "write",
   "ticket.branch.capabilities": "read", "ticket.branch.inspect": "read",
