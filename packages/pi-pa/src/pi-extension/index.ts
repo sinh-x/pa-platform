@@ -148,10 +148,16 @@ export function registerPiSessionModules(
   lifecycle: PiSessionLifecycle,
   modules: readonly PiExtensionModule[] = PI_PA_MODULES,
   nativeReadTool?: PiToolDefinition,
+  nativeBashRenderers?: Pick<PiToolDefinition, "renderCall" | "renderResult">,
 ): void {
-  // Trusted native composition only; a tool definition is not source provenance
-  // and cannot be supplied via model JSON, environment or capability selection.
+  // Trusted native composition only; these inputs confer neither source provenance
+  // nor capability and are not accepted from model JSON or environment.
   if (nativeReadTool && nativeReadTool.name !== "read") throw new Error("Native reader definition must replace read.");
+  const { renderCall, renderResult } = nativeBashRenderers ?? {};
+  // The hooks share per-card state. Do not mix renderers or take any other
+  // fields (in particular execute) from the host's Bash definition.
+  const bashRenderers = typeof renderCall === "function" && typeof renderResult === "function"
+    ? { renderCall, renderResult } : undefined;
   const deploymentId = documentToolDeployment(), policyDeploymentId = policyDocumentDeployment();
   // Native per-registration lifetime, never an identity/grant supplied by a
   // tool argument, env or another session. Install revocation before module
@@ -170,7 +176,7 @@ export function registerPiSessionModules(
       if (property === "registerTool") return (definition: PiToolDefinition) => {
         const base = definition.name === "read" && nativeReadTool ? nativeReadTool : definition;
         let tool = base, originalReadCaller: PiDocumentCaller | undefined;
-        const registered: PiToolDefinition = { ...tool, execute: (...args) => {
+        const registered: PiToolDefinition = { ...tool, ...(tool.name === "bash" ? bashRenderers : undefined), execute: (...args) => {
         const access = lifecycle.trackRegistryAccess(async () => {
         // Reject late calls before native authentication can reopen the registry.
         // Policy custom tools retain the existing common guard. Retained custom

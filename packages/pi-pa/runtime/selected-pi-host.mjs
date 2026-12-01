@@ -132,6 +132,10 @@ async function run() {
     const source = await import(pathToFileURL(selection.sourceModule).href);
     const publication = await import(pathToFileURL(selection.publicationModule).href);
     const inScope = path => path === `${selection.packageRoot}/README.md` || path.startsWith(`${selection.packageRoot}/docs/`) || path.startsWith(`${selection.packageRoot}/examples/`);
+    requireFact(typeof host.createBashToolDefinition === "function", "BASH_RENDERERS");
+    const { renderCall, renderResult } = host.createBashToolDefinition(process.cwd());
+    requireFact(typeof renderCall === "function" && typeof renderResult === "function", "BASH_RENDERERS");
+    const bashRenderers = { renderCall, renderResult };
     let factoryFailure;
     const factory = pi => {
       try {
@@ -143,7 +147,7 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        extension.registerPiSessionModules(pi, lifecycle, extension.PI_PA_MODULES, read);
+        extension.registerPiSessionModules(pi, lifecycle, extension.PI_PA_MODULES, read, bashRenderers);
       } catch (error) { factoryFailure = error; throw error; }
     };
     const publish = event => publication.publishReadEvent(owners, event, binding.assertStable, publication.recordSelectedReadOutcome);
