@@ -1,5 +1,5 @@
 import { assertNoSensitiveMatch } from "../../sensitive-patterns.js";
-import { withResolvedDeployTimeout } from "../../deploy/index.js";
+import { parseDeployPlanningSeconds, withResolvedDeployTimeout } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { runEvaluatorPass } from "../../evaluator/index.js";
 import type { EvaluatorMetricName } from "../../types.js";
@@ -91,7 +91,7 @@ export function parseEvaluateArgs(argv: string[]): EvaluateArgs | { error: strin
         request.ticket = value;
         break;
       case "--timeout":
-        request.timeout = Number(value);
+        request.timeout = parseDeployPlanningSeconds(value);
         break;
       case "--provider":
         request.provider = value;

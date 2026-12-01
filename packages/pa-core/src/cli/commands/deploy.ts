@@ -1,4 +1,4 @@
-import { DEFAULT_DEPLOY_TIMEOUT_SECONDS, assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, isRogueOneTeam, MAX_DEPLOY_TIMEOUT_SECONDS, MIN_DEPLOY_TIMEOUT_SECONDS, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
+import { DEFAULT_DEPLOY_TIMEOUT_SECONDS, assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
 import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
@@ -53,7 +53,7 @@ export function parseDeployArgs(argv: string[], binaryName = "pa-core"): { field
         return { error: error instanceof Error ? error.message : String(error) };
       }
     }
-    else fields[key] = key === "timeout" ? Number(value) : value;
+    else fields[key] = key === "timeout" ? parseDeployPlanningSeconds(value) : value;
     i += 1;
   }
   return { fields };

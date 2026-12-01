@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { assertDeployResumeMode, DeployModeSelectionError, RogueOneConfigError, isRogueOneTeam, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
+import { assertDeployResumeMode, DeployModeSelectionError, RogueOneConfigError, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
 import type { CoreExecutionHooks as AgentApiHooks, DeployRequest } from "../../deploy/index.js";
 import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
 import type { SessionManager } from "../ws/session-hub.js";
@@ -12,7 +12,7 @@ export function deployControlRoutes(hooks: AgentApiHooks = {}, sessionManager?: 
   const app = new Hono();
 
   app.post("/api/deploy", async (c) => {
-    const parsed = await parseDeployRequest(c.req.json.bind(c.req));
+    const parsed = await parseDeployRequest(() => c.req.text());
     if ("error" in parsed) return c.json({ error: parsed.error, code: "BAD_REQUEST" }, 400);
     if (isRogueOneTeam(parsed.request.team) && !authorization?.isOperatorAuthorized(c.req.header("Authorization"), c.req.header("X-PA-Deployment-ID"))) {
       return c.json({ error: "Rogue-one deployment requires configured operator identity", code: "FORBIDDEN" }, 403);
@@ -66,10 +66,13 @@ export function deployControlRoutes(hooks: AgentApiHooks = {}, sessionManager?: 
   return app;
 }
 
-async function parseDeployRequest(readJson: () => Promise<unknown>): Promise<{ request: DeployRequest } | { error: string }> {
+async function parseDeployRequest(readText: () => Promise<string>): Promise<{ request: DeployRequest } | { error: string }> {
   let body: Record<string, unknown>;
   try {
-    const parsed = await readJson();
+    // Node 22 supplies the original primitive token, after recognizing JSON
+    // syntax but before we rely on the rounded JavaScript number.
+    const parsed: unknown = JSON.parse(await readText(), (key: string, value: unknown, context?: { source?: string }) =>
+      key === "timeout" && typeof value === "number" ? parseDeployPlanningSeconds(context?.source ?? "") : value);
     body = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
   } catch {
     return { error: "Invalid JSON body" };
