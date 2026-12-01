@@ -321,11 +321,13 @@
                 --replace-fail 'const bundledPiRequired = false;' 'const bundledPiRequired = true;'
               mkdir -p "$share/selected-pi" "$TMPDIR/pa-selected-host"
               cp ${./packages/pi-pa/runtime/selected-pi-host.mjs} "$share/selected-pi/host.mjs"
+              cp ${./packages/pi-pa/runtime/selected-code-pin.mjs} "$share/selected-pi/selected-code-pin.mjs"
               nodeExecutable="$(readlink -f ${piNode}/bin/node)"
               cat > "$share/selected-pi/selection.mjs" <<EOF
               export const selection = Object.freeze(${builtins.toJSON {
                 bootstrapFile = "$share/selected-pi/host.mjs";
                 selectionFile = "$share/selected-pi/selection.mjs";
+                codePinModule = "$share/selected-pi/selected-code-pin.mjs";
                 entryFile = "$out/bin/.ppa-selected-pi";
                 packageRoot = "${selectedPi}/lib/node_modules/pi-monorepo";
                 hostModule = "${selectedPi}/lib/node_modules/pi-monorepo/dist/bundle/index.js";

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, linkSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Type } from "typebox";
-import { acquireLocalSourceFile, closeDb } from "@pa-platform/pa-core";
+import { acquireLocalSourceFile, closeDb, readActivityEvents } from "@pa-platform/pa-core";
 import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
-import { ReadPublicationOwner, publishReadEvent, withholdUnownedReadEvent } from "../pi-extension/read-publication.js";
+import { ReadPublicationOwner, publishReadEvent, recordSelectedReadOutcome } from "../pi-extension/read-publication.js";
 import { createPiSessionLifecycle, registerPiSessionModules, type PiToolDefinition, type PiToolResult } from "../pi-extension/index.js";
 import { registerLocalSourceToolsModule } from "../pi-extension/local-source-tools.js";
 
@@ -176,6 +176,91 @@ test("public aliases cannot mutate the private committed snapshot before a later
     assert.match(JSON.stringify(late), /INERT_ALIAS_CHECKED_BODY/);
     assert.doesNotMatch(JSON.stringify(late), /INERT_UNCHECKED_ALIAS_ADDITION/);
     assert.notEqual(late.message.content, end.result.content);
+  } finally { owner.revoke(); process.env = environment; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("PAP-371: selected publication survives code link maintenance with executable linked-worktree reads", { skip: process.platform !== "linux" }, async () => {
+  const environment = process.env, root = realpathSync(mkdtempSync(join(tmpdir(), "read-code-pin-")));
+  const config = join(root, "config"), worktree = join(root, "worktree"), code = join(root, "host.mjs");
+  const owner = new ReadPublicationOwner(), owners = new Set([owner]);
+  mkdirSync(config); writeFileSync(join(config, "sensitive-patterns.yaml"), "contents: []\n");
+  writeFileSync(code, "inert host bytes\n", { mode: 0o444 });
+  const fd = openSync(code, "r");
+  process.env = { ...environment, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: root };
+  delete process.env.PA_DEPLOYMENT_ID; delete process.env.PA_DEPLOYMENT_DIR;
+  try {
+    const { pinSelectedCode } = await import(new URL("../../runtime/selected-code-pin.mjs", import.meta.url).href);
+    const assertHost = pinSelectedCode(fd, code, fstatSync(fd, { bigint: true }));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Inert", "-c", "user.email=inert@example.invalid", ...args], { cwd: root, stdio: "pipe" });
+    git("init", "--quiet");
+    mkdirSync(join(root, ".githooks"));
+    writeFileSync(join(root, ".githooks/post-merge"), "INERT_TRACKED_EXECUTABLE\n", { mode: 0o755 });
+    git("add", ".githooks/post-merge"); git("commit", "--quiet", "-m", "Inert fixture");
+    git("worktree", "add", "--quiet", "--detach", worktree);
+    writeFileSync(join(worktree, "ordinary.txt"), "INERT_ORDINARY\n");
+    const read = owner.createTool(createReadToolDefinition, (path, patterns, signal) => {
+      assertHost();
+      return acquireLocalSourceFile(path, patterns, signal);
+    });
+    const run = (id: string, path: string, signal?: AbortSignal) => read.execute(id, { path }, signal, undefined, { cwd: worktree });
+    const publish = (toolCallId: string, result: PiToolResult) => {
+      const event = { type: "tool_execution_end", toolName: "read", toolCallId, result };
+      publishReadEvent(owners, event, assertHost);
+      return event.result;
+    };
+    const first = await run("hook-before", ".githooks/post-merge");
+    assert.match(JSON.stringify(publish("hook-before", first)), /INERT_TRACKED_EXECUTABLE/);
+    const caller = new AbortController();
+    const [hook, plain, stopped] = await Promise.all([
+      run("hook-parallel", ".githooks/post-merge"), run("plain-parallel", "ordinary.txt"), run("stopped", "ordinary.txt", caller.signal),
+    ]);
+    linkSync(code, `${code}.alias`); // The old host predicate rejects this before publication.
+    caller.abort();
+    assert.equal(publish("stopped", stopped).details.failureClass, "cancelled");
+    assert.doesNotMatch(JSON.stringify(stopped), /INERT_ORDINARY/);
+    assert.match(JSON.stringify(publish("hook-parallel", hook)), /INERT_TRACKED_EXECUTABLE/);
+    assert.match(JSON.stringify(publish("plain-parallel", plain)), /INERT_ORDINARY/);
+    assert.match(JSON.stringify(publish("hook-after", await run("hook-after", ".githooks/post-merge"))), /INERT_TRACKED_EXECUTABLE/);
+  } finally { owner.revoke(); closeSync(fd); process.env = environment; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("PAP-371: selected read observations are metadata-only; late native cancellation stays cancelled", async () => {
+  const environment = process.env, root = mkdtempSync(join(tmpdir(), "read-outcomes-")), config = join(root, "config");
+  const log = join(root, "activity.jsonl"), file = join(root, "inert-private-name.txt");
+  const owner = new ReadPublicationOwner(), owners = new Set([owner]);
+  mkdirSync(config); writeFileSync(join(config, "sensitive-patterns.yaml"), "contents: []\n");
+  writeFileSync(file, "INERT_PRIVATE_BODY\n");
+  process.env = { ...environment, PA_PLATFORM_CONFIG: config };
+  const auditEnv = { PA_DEPLOYMENT_ID: "d-inert-log", PA_ACTIVITY_LOG: log };
+  try {
+    let acquisitions = 0;
+    const reader = owner.createTool(createReadToolDefinition, (...args) => { acquisitions++; return acquireLocalSourceFile(...args); });
+    const publish = (toolCallId: string, result: PiToolResult, assertHost = () => {}) => {
+      const observe = (...args: Parameters<typeof recordSelectedReadOutcome>) => recordSelectedReadOutcome(args[0], args[1], args[2], auditEnv);
+      const event = { type: "tool_execution_end", toolName: "read", toolCallId, result };
+      publishReadEvent(owners, event, assertHost, observe);
+      publishReadEvent(owners, { type: "message_end", message: { ...event.result, role: "toolResult", toolName: "read", toolCallId } }, assertHost, observe);
+      return event.result;
+    };
+    const run = (id: string, path = file) => reader.execute(id, { path }, undefined, undefined, { cwd: root });
+    const id = "INERT_PRIVATE_ID";
+    assert.notEqual(publish(id, await run(id)).isError, true);
+    assert.equal(publish("blocked", await run("blocked", join(root, ".env"))).details.code, "LOCAL_SOURCE_BLOCKED");
+    const failed = publish("drift", await run("drift"), () => { throw Error("INERT_PRIVATE_EXCEPTION"); });
+    assert.equal(failed.details.failureClass, "cancelled");
+    assert.doesNotMatch(JSON.stringify(failed), /INERT_PRIVATE_BODY|INERT_PRIVATE_EXCEPTION/);
+    const late = await run("late");
+    late.content[0] = { type: "text", text: "INERT_PRIVATE_BODY" };
+    assert.equal(publish("late", late).details.failureClass, "cancelled");
+    assert.doesNotMatch(JSON.stringify(late), /INERT_PRIVATE_BODY/);
+    assert.equal(acquisitions, 2, "revoked calls and denied paths never reopen access");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const events = readActivityEvents(log);
+    assert.deepEqual(events.map(e => [e.metadata?.outcome, e.metadata?.reason]), [
+      ["delivered", "checked"], ["policy-denied", "LOCAL_SOURCE_BLOCKED"], ["cancelled", "host-validation"], ["cancelled", "host-validation"],
+    ]);
+    assert.ok(events.every(e => /^[a-f0-9]{32}$/.test(String(e.metadata?.correlation))));
+    assert.doesNotMatch(JSON.stringify(events), /INERT_PRIVATE|inert-private-name/);
   } finally { owner.revoke(); process.env = environment; rmSync(root, { recursive: true, force: true }); }
 });
 
