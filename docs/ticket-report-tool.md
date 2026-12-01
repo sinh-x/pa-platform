@@ -1,6 +1,8 @@
 # Native ordinary report attachments
 
-In a Pi document session whose immutable policy selects `ticket.report-read`, use `pa_ticket_report` with one strict JSON `request` string (`schemaVersion: "pa-ticket-report/v1"`). `capabilities` reports the actions selected in that session; an omitted tool is not a denial or an instruction to fall back to CLI. `ticket.report-add` requires `ticket.report-read` and is not supported in the restricted deployment profile. No retained session, default policy, or OPA route is upgraded.
+Use `pa_ticket_report` to attach a saved report from an authenticated ordinary foreground Pi deployment to its current ticket. If the session has no ticket, the tool cannot attach a report until a native association is established. The ordinary route is not registered for background or Rogue-One deployments. Protected document routes retain their own selection: `ticket.report-read` enables report reads; `ticket.report-add` also requires `ticket.report-read` and remains unavailable in the restricted document profile. OPA is unchanged.
+
+Send one strict JSON `request` string (`schemaVersion: "pa-ticket-report/v1"`). Start with `capabilities` to see the selected actions. If Pi omits the tool, do not substitute the CLI attach command.
 
 | `action` | Required fields besides `schemaVersion` and `action` | Result |
 | --- | --- | --- |
