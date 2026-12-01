@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, parseModeCapabilityBinding, MODE_CAPABILITY_SESSION, READONLY_DOCUMENT_SESSION,
   TicketStore, resolveTrustedTicketMutationContext, getTicketsDir, RegistryDocumentJournal, documentPackageSha, workflowDigest, associateDeploymentTicket, getDb, queryDeploymentStatus, type DocumentPackage } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity, recordPiReadonlyRoleProcessIdentity, PI_PROCESS_IDENTITY_FILE } from "../process-identity.js";
-import { authenticatePiTicketCaller } from "../ticket-session.js";
+import { authenticatePiOrdinaryReportCaller, authenticatePiTicketCaller } from "../ticket-session.js";
 import { mutatePiDocument } from "../document-native.js";
 import { DOCUMENT_SESSION_VERSION } from "../document-session.js";
 import { createPaTicketTool } from "../pi-extension/ticket-tool.js";
@@ -48,7 +48,46 @@ function launch(repo: string, config: string, index: number, team: string, mode:
   recordPiReadonlyRoleProcessIdentity(process.env, id, directory, process.pid);
   return { id, directory, context: { cwd: repo, mode: "tui", sessionManager: { getSessionId: () => "native-admin-session", getCwd: () => repo } } };
 }
-test("ordinary report registration follows exact selection; direct calls recheck native identity", async () => fixture(async (_root, repo, config) => {
+test("ordinary report identity follows ordered native associations without rebinding the session", async () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore();
+  const a = store.create({ project: "selected", title: "First report target" });
+  const b = store.create({ project: "selected", title: "Second report target" });
+  const f = launch(repo, config, 103, "coordinator", "coordinate", false);
+  const authenticate = () => authenticatePiOrdinaryReportCaller(f.context);
+  const initial = authenticate();
+  assert.deepEqual(initial.caller, { deploymentId: f.id, project: "selected", ticket: null, actor: "coordinator/coordinate",
+    canAdd: false, identitySha256: initial.caller.identitySha256 });
+  const bind = (previous: string | null, ticketId: string) => associateDeploymentTicket({ deploymentId: f.id,
+    ticketId, expectedTicketId: previous, actor: "coordinator/coordinate", reason: "Disposable report target" });
+  bind(null, a.id);
+  const first = authenticate();
+  assert.equal(first.caller.ticket, a.id); assert.equal(first.caller.canAdd, true);
+  assert.deepEqual(authenticate(), first);
+  bind(a.id, b.id);
+  const second = authenticate();
+  assert.equal(second.caller.ticket, b.id); assert.equal(second.sessionSha256, initial.sessionSha256);
+  assert.notEqual(second.caller.identitySha256, first.caller.identitySha256);
+  bind(b.id, a.id);
+  assert.equal(authenticate().caller.ticket, a.id);
+  assert.notEqual(authenticate().caller.identitySha256, first.caller.identitySha256, "returning to A does not erase the intervening edges");
+  getDb().prepare("UPDATE registry_events SET previous_ticket_id=? WHERE deployment_id=? AND event='ticket-associated' AND ticket_id=?").run(null, f.id, b.id);
+  assert.throws(authenticate, /REPORT_DENIED/);
+}));
+
+test("ordinary report identity accepts a launch ticket but not a protected or non-foreground route", async () => fixture(async (_root, repo, config) => {
+  const ticket = new TicketStore().create({ project: "selected", title: "Launch report target" }).id;
+  const f = launch(repo, config, 104, "analyst", "analyze", false, { ticket });
+  assert.equal(authenticatePiOrdinaryReportCaller(f.context).caller.ticket, ticket);
+  assert.throws(() => authenticatePiOrdinaryReportCaller({ ...f.context, mode: "json" }), /REPORT_DENIED/);
+  assert.throws(() => authenticatePiOrdinaryReportCaller(f.context, { ...process.env, PA_PI_EXECUTION_MODE: "background" }), /REPORT_DENIED/);
+  for (const [index, team, mode, selected] of [[105, "rogue-one", "rogue-one", false], [106, "analyst", "analyze", true]] as const) {
+    const route = launch(repo, config, index, team, mode, selected, { ticket });
+    assert.equal(authenticatePiTicketCaller(route.context).deploymentId, route.id);
+    assert.throws(() => authenticatePiOrdinaryReportCaller(route.context), /REPORT_DENIED/);
+  }
+}));
+
+test("document report registration follows exact selection; direct calls recheck native identity", async () => fixture(async (_root, repo, config) => {
   const store = new TicketStore();
   const create = () => store.create({ project: "selected", title: "Report route" } as Parameters<TicketStore["create"]>[0]);
   const selected = create();

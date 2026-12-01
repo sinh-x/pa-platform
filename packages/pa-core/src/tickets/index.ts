@@ -1,7 +1,7 @@
 export * from "./store.js";
 export * from "./admin-service.js";
 export { ticketBranchObservation, BranchObservationError } from "./branch-observation.js";
-export { reportAttachmentService, ReportAttachmentError, reportFail } from "./report-attachment.js";
+export { reportAttachmentService, ReportAttachmentError, reportFail, type ReportAttachmentCaller } from "./report-attachment.js";
 export * from "./comment-admission.js";
 export { creationDigest } from "./create-intent.js";
 export * from "./status-intent.js";
