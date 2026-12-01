@@ -4,7 +4,7 @@ import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
 import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks } from "./status-intent.js";
-import { assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
+import { assertOrdinaryTicketIntegrity, assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
 import { TicketPlanningIntentError, ticketPlanningVersion, validatePlanningPatch, validPlanningDigest, assertPlanningScope, planningKey, readPlanningIntent, planningIntents, publishPlanningIntent, planningAudit, planningAuditComplete, type TicketPlanningPatch, type TicketPlanningHooks } from "./planning-intent.js";
 import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
@@ -514,6 +514,14 @@ export class TicketStore {
   /** Status-only finite owner. Durable intent precedes ticket/audit writes under
    * the same mutex as legacy writers and protected publication. No approval effect. */
   setStatusWithIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks): { ticket: Ticket; appliedVersion: string; reused: boolean } {
+    return this.writeStatusIntent(id, expectedVersion, status, actor, identity, hooks, false);
+  }
+
+  setOrdinaryStatusWithIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks): { ticket: Ticket; appliedVersion: string; reused: boolean } {
+    return this.writeStatusIntent(id, expectedVersion, status, actor, identity, hooks, true);
+  }
+
+  private writeStatusIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks, ordinary: boolean): { ticket: Ticket; appliedVersion: string; reused: boolean } {
     const key = statusKey(identity);
     if (!isCanonicalTicketId(id) || !/^[a-f0-9]{64}$/.test(expectedVersion) || !TICKET_STATUSES.includes(status)
       || !actor || actor.length > 128 || /[\u0000-\u001f\u007f]/.test(actor)) return statusFail("TICKET_STATUS_INPUT");
@@ -524,7 +532,7 @@ export class TicketStore {
       if (candidate) hooks.assertCandidate?.(structuredClone(candidate));
       if (checked instanceof Promise) void checked.catch(() => {});
       if (checked !== undefined) statusFail("TICKET_STATUS_SESSION");
-      assertLifecycleOwnership(status, this.context);
+      if (!ordinary) assertLifecycleOwnership(status, this.context);
     };
     const observed = (stage: "intent" | "ticket" | "audit") => {
       const result: unknown = hooks.afterPersist?.(stage);
@@ -704,7 +712,74 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, input, actor, context);
   }
 
-  /** Generic native administrative fields only. Reauthenticate and compare the
+  /** Resolve an original intent without modifying its scope or audit actor.
+   * Must be called inside the same transaction as the subsequent owner. */
+  ordinaryIntent(kind: "create" | "status", scope: string, previousScopes: string[], requestId: string, actor: string): TicketCreateIntentIdentity & { actor: string } {
+    return this.withTransaction(() => {
+      const found = [...new Set([scope, ...previousScopes])].flatMap(candidate => {
+        const identity = { scope: candidate, requestId };
+        const record = kind === "create" ? readCreationIntent(this.dir, creationKey(identity)) : readStatusIntent(this.dir, statusKey(identity));
+        return record ? [{ ...identity, actor: record.actor }] : [];
+      });
+      if (found.length > 1) {
+        if (kind === "status") return statusFail("TICKET_STATUS_CONFLICT");
+        throw new TicketCreateIntentError("TICKET_CREATE_CONFLICT");
+      }
+      return found[0] ?? { scope, requestId, actor };
+    });
+  }
+
+  /** Local legacy scalar edit: use the latest snapshot under the mutex, not CAS.
+   * The public adapter must not dispatch mixed Git or reference edits here. */
+  updateOrdinaryTicket(id: string, input: TicketAdminFields & { status?: TicketStatus }, actor: string, opts: { archive?: boolean; cancel?: boolean } = {}): Ticket {
+    const { status, ...rawFields } = input;
+    const fields = Object.keys(rawFields).length ? validateTicketAdminFields(rawFields) : {};
+    if (status !== undefined && !VALID_STATUSES.has(status)) return ticketAdminFail("TICKET_ADMIN_INPUT");
+    return this.withTransaction(() => {
+      const before = this.get(id);
+      if (!before || before.id !== id || !isCanonicalTicketId(id)) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      this.assertHandoffSettled(id);
+      assertOrdinaryTicketIntegrity(before);
+      const nextStatus = opts.cancel ? "cancelled" : status;
+      const tags = fields.tags ?? before.tags;
+      if (opts.archive === true && !TERMINAL_STATUSES.includes(nextStatus ?? before.status)
+        || nextStatus === "done" && before.subTickets.some(sub => sub.status !== "done")) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      const archive = opts.archive === undefined ? {} : { tags: opts.archive ? [...new Set([...tags, "archived"])] : tags.filter(tag => tag !== "archived") };
+      if (opts.archive !== undefined && !Object.keys(fields).length && nextStatus === undefined && isDeepStrictEqual(archive.tags, tags)) return before;
+      const updated = this.updateWithLinkedHeadExpectation(id, { ...fields, ...archive, ...(nextStatus ? { status: nextStatus } : {}) }, actor, {}, undefined, undefined, assertTicketAdminCandidate, true);
+      if (opts.cancel) this.appendAudit(id, "deleted", actor, { status: [before.status, "cancelled"] });
+      return updated;
+    });
+  }
+
+  /** Preserve the old alias and both audit entries, with readback/rollback.
+   * A counter reservation may leave a harmless gap on persistence failure. */
+  moveOrdinaryTicket(id: string, destination: string, actor: string): Ticket {
+    const { key, prefix } = resolveProject(destination);
+    return this.withTransaction(() => {
+      const before = this.get(id);
+      if (!before || before.id !== id || !isCanonicalTicketId(id) || before.project === key) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      this.assertHandoffSettled(id);
+      assertOrdinaryTicketIntegrity(before, "move");
+      const files = new AdvisoryFiles(this.dir), original = files.file(`${id}.json`) as Buffer;
+      const audit = this.readAuditSnapshot(), now = nowUtc(), newId = this.allocateId(prefix);
+      const moved = { ...before, id: newId, project: key, updatedAt: now };
+      const alias = JSON.stringify({ _alias: true, movedTo: newId, movedAt: now, movedBy: actor }, null, 2);
+      assertTicketAdminCandidate(moved);
+      try {
+        files.file(`${newId}.json`, JSON.stringify(moved, null, 2));
+        files.file(`${id}.json`, alias);
+        this.appendAudits([{ ticketId: id, action: "updated", actor, changes: { movedTo: [id, newId] } },
+          { ticketId: newId, action: "created", actor, changes: { movedFrom: [id, newId] } }]);
+        const persisted = this.get(newId);
+        if (persisted && ticketsEqual(persisted, moved) && ticketsEqual(this.get(id)!, persisted)) return persisted;
+      } catch { /* Restore while holding the same mutex. */ }
+      try { files.file(`${id}.json`, original); unlinkSync(this.ticketPath(newId)); this.restoreAuditSnapshot(audit); } catch { /* The result remains unverified. */ }
+      return ticketAdminFail("TICKET_ADMIN_UNAVAILABLE");
+    });
+  }
+
+  /** Generic native administrative fields only. Compare the
    * complete snapshot under the same mutex, including at the final write fence.
    * No linked evidence, lifecycle or full-ticket replacement is accepted. */
   updateAdministrativeFields(id: string, expectedVersion: string, fields: TicketAdminFields, actor: string, assertCurrent: () => void): Ticket {
@@ -713,7 +788,7 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, patch, actor, this.context, undefined, () => {
       const checked: unknown = assertCurrent();
       if (checked instanceof Promise) void checked.catch(() => {});
-      if (checked !== undefined) ticketAdminFail("TICKET_ADMIN_SESSION");
+      if (checked !== undefined) ticketAdminFail("TICKET_ADMIN_INPUT");
       validateTicketAdminFields(patch);
       const current = this.get(id);
       if (!current || statusVersion(current) !== expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
@@ -727,7 +802,7 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, { add_linked_branch: { repo: expected.repo, branch: expected.branch, linkedBy: actor } }, actor, this.context, expected);
   }
 
-  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void): Ticket {
+  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false): Ticket {
     if (Object.prototype.hasOwnProperty.call(input, "linkedBranches")) {
       throw new Error("Direct linkedBranches replacement is not allowed. Correction: use add_linked_branch so repository and Git evidence are authenticated.");
     }
@@ -735,7 +810,7 @@ export class TicketStore {
     const guarded = input.status !== undefined && principal !== undefined;
     const check = () => {
       assertCurrent?.();
-      assertLifecycleOwnership(input.status, context);
+      if (!ordinary) assertLifecycleOwnership(input.status, context);
       if (guarded) {
         const ticket = this.get(id);
         if (!ticket) throw new Error(`Ticket not found: ${id}`);

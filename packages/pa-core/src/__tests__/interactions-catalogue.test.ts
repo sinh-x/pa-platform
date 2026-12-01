@@ -110,8 +110,8 @@ test("status owner routes are inventoried without promoting source discovery to 
   }
 });
 
-test("PAP-334 native ticket administration has exact finite forms, authentication owners and no extra effects", () => {
-  const effects = { inspect: "read", create: "write", update: "write", "set-status": "write", comment: "write" } as const;
+test("Ordinary native ticket administration has exact finite forms and no extra effects", () => {
+  const effects = { inspect: "read", create: "write", update: "write", "set-status": "write", comment: "write", archive: "write", unarchive: "write", move: "write" } as const;
   assert.deepEqual(interactionCatalogue.filter(row => row.operationId.startsWith("ticket.native.")).map(row => row.operationId).sort(),
     Object.keys(effects).map(action => `ticket.native.${action}`).sort());
   for (const [action, effect] of Object.entries(effects)) {
@@ -120,11 +120,11 @@ test("PAP-334 native ticket administration has exact finite forms, authenticatio
     assert.deepEqual(row.cliForms, []); assert.deepEqual(row.channels, ["native"]);
     assert.deepEqual(row.aliases, action === "comment" ? ["pa_ticket:comment(id,author,content)"] : []);
     assert.equal(row.sourceHandler, "packages/pi-pa/src/pi-extension/ticket-tool.ts");
-    assert.match(row.owner, /ticketAdminService \/ TicketStore; authenticatePiTicketCaller/);
+    assert.match(row.owner, /ticketAdminService \/ TicketStore; observation via authenticatePiTicketCaller/);
     assert.equal(row.effectClass, effect);
     assert.match(row.reason, /any exact registered target project independently of team\/mode/);
-    assert.match(row.reason, /environment labels alone are not authentication/);
-    assert.match(row.reason, /anchor recorder covers all managed teams\/modes/);
+    assert.match(row.reason, /Environment labels alone are not authentication for audit attribution/);
+    assert.match(row.reason, /Missing attribution is not an edit denial/);
     assert.match(row.reason, /no overlapping source operation or pending restart/);
     assert.match(row.reason, /never a phase-check pass or failure reset/);
     assert.match(row.reason, /No source\/Git, workflow, approval, publication, queue, resource or launch authority/);
@@ -140,21 +140,21 @@ test("PAP-334 native ticket administration has exact finite forms, authenticatio
   assert.match(operation("ticket.native.update").reason, /Arrays replace.*no status, refs, primary, Git/);
   assert.match(operation("ticket.native.update").reason, /inspect-only, not idempotent replay authority/);
   assert.match(operation("ticket.native.set-status").reason, /existing durable status-intent owner/);
-  assert.match(operation("ticket.native.comment").reason, /configured same-team agent, never identity or permission/);
+  assert.match(operation("ticket.native.comment").reason, /label is not an audit identity or permission/);
 });
 
 test("PAP-334 generic and selected status owners stay distinct from unchanged finite intake", () => {
   const generic = operation("ticket.lifecycle");
   assert.deepEqual(generic.cliForms, ["ticket update --status", "ticket update --assignee", "ticket update --force"]);
   assert.equal(generic.effectClass, "write"); assert.deepEqual(generic.nativeForms, []);
-  assert.match(generic.reason, /authenticated REST PATCH \/api\/tickets\/:id/);
+  assert.match(generic.reason, /Authenticated REST PATCH \/api\/tickets\/:id/);
   assert.match(generic.reason, /independent of team\/mode or document profile/);
   assert.match(generic.reason, /Completed history is not a blanket stage restriction/);
-  assert.match(generic.reason, /Deletion restrictions remain separate/);
+  assert.match(generic.reason, /Hard deletion restrictions remain separate/);
   for (const action of ["inspect", "set"]) {
     const row = operation(`ticket.status.${action}`);
     assert.match(row.reason, /selected finite effective-identity admission/);
-    assert.match(row.reason, /Any exact registered target project/);
+    assert.match(row.reason, /any exact registered target project/);
     assert.match(row.reason, /checks remain stricter than generic administration/);
     assert.deepEqual(row.nativeForms, [`pa_ticket_status:${action}`]);
   }

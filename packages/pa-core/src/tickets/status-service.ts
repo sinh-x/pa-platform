@@ -9,7 +9,10 @@ import { modeCapabilitySessionMatches, capabilityToolSelected, parseModeCapabili
 import { getDb, openDurableRegistryDatabase, openReadonlyRegistryDatabase } from "../registry/db.js";
 import { RegistryDocumentJournal, documentPending } from "../registry/documents.js";
 import { getRegistryDbPath } from "../paths.js";
-import { assertWorkflowMarkerAvailable } from "../workflows/catalog.js";
+import { adoptedWorkflow, assertWorkflowMarkerAvailable, assertWorkflowMarkerReferences } from "../workflows/catalog.js";
+import { RegistryWorkflowJournal } from "../registry/workflows.js";
+import { ticketAdminFail } from "./admin-service.js";
+import type { Ticket } from "./types.js";
 import { readTicketWorkflow } from "../workflows/public.js";
 import { loadReposYaml } from "../repos.js";
 import { creationDigest } from "./create-intent.js";
@@ -126,6 +129,40 @@ export function withTicketRegistryCustody<T>(operation: () => T): T {
     if (entered) throw error;
     return statusFail("TICKET_STATUS_OWNER", "deployment-read");
   }
+}
+
+/** Inspect relevant retained data, never deployment rows. An unavailable registry
+ * is not an ownership claim. If the ticket itself carries a managed reference,
+ * do not assume its journal is absent. A journal that opens but cannot be
+ * replayed is inconsistent, not optional attribution. Ordinary writers and
+ * protected ticket publications share the ticket mutex. */
+export function assertOrdinaryTicketIntegrity(ticket: Ticket, operation: "edit" | "comment" | "move" = "edit"): void {
+  const managed = ticket.doc_refs.some(ref => ref.type === "workflow" ||
+    ["requirements", "uat"].includes(ref.type) && ref.path.startsWith("artifacts/"));
+  let db: ReturnType<typeof openReadonlyRegistryDatabase>;
+  try {
+    lstatSync(getRegistryDbPath());
+    db = openReadonlyRegistryDatabase(true);
+    // Opening SQLite is lazy; establish whether its catalog is accessible.
+    try { db.prepare("SELECT name FROM sqlite_master LIMIT 1").get(); }
+    catch (error) { db.close(); throw error; }
+  } catch {
+    if (managed) ticketAdminFail("TICKET_ADMIN_INTEGRITY");
+    return;
+  }
+  const has = (name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  try {
+    const workflow = has("workflow_events") ? adoptedWorkflow(new RegistryWorkflowJournal(db), ticket.project, ticket.id) : null;
+    assertWorkflowMarkerReferences(ticket.doc_refs, workflow?.runId ?? null);
+    const documents = has("document_events") ? new RegistryDocumentJournal(db).events(ticket.project, ticket.id) : [];
+    const pendingDocuments = documentPending(documents);
+    if (operation === "comment" ? workflow && !workflowCommentCompatible(workflow)
+      : workflow?.pending.length || pendingDocuments.length) ticketAdminFail("TICKET_ADMIN_INTEGRITY");
+    // A move changes the project/id that protected journal records are keyed by.
+    // It must not orphan or repurpose those records, even after settlement.
+    if (operation === "move" && (managed || workflow || documents.length)) ticketAdminFail("TICKET_ADMIN_INTEGRITY");
+  } catch { ticketAdminFail("TICKET_ADMIN_INTEGRITY"); }
+  finally { db.close(); }
 }
 
 const nonCompetingTerminalStates = ["success", "partial", "failed", "crashed", "dead"] as const;

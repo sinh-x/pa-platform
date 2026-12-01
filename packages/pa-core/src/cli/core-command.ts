@@ -99,7 +99,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "branch") return runBranchCommand(rest, io, opts.hooks?.readOnlyHelperContext);
     if (command === "teams") return runTeamsCommand(rest, io);
     if (command === "registry") return runRegistryCommand(rest, io);
-    if (command === "ticket") return runTicketCommand(rest, io);
+    if (command === "ticket") return runTicketCommand(rest, io, opts.binaryName === "ppa");
     if (command === "bulletin") return runBulletinCommand(rest, io);
     if (command === "health") return runHealthCommand(rest, io);
     if (command === "trash") return runTrashCommand(rest, io);

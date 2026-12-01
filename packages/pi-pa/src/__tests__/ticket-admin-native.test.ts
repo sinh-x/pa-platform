@@ -336,13 +336,13 @@ test("all current public modes: direct native administration for selected and cr
       return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
     };
     for (const project of ["selected", "other"]) {
-      const create = { action: "create", project, requestId: `create-${project}`, fields: { title: `${team}/${mode} administration` } };
+      const create = { action: "create", project, requestId: `create-${selected}-${team}-${mode}-${project}`, fields: { title: `${team}/${mode} administration` } };
       const created = await call(create); assert.equal((await call(create)).reusedIntent, true);
       assert.equal(new TicketStore().get(String(created.id))!.assignee, "sinh", "validated default is not a team/mode agent name");
       const inspected = await call({ action: "inspect", project, id: created.id });
       const updated = await call({ action: "update", project, id: created.id, expectedVersion: inspected.version,
         fields: { title: "Updated", summary: "Summary", description: "Description", assignee: "sinh", priority: "high", estimate: "L", type: "bug", tags: ["admin"], blockedBy: [] } });
-      const status = { action: "set-status", project, id: created.id, requestId: `status-${project}`, expectedVersion: updated.version, status: "review-uat" };
+      const status = { action: "set-status", project, id: created.id, requestId: `status-${selected}-${team}-${mode}-${project}`, expectedVersion: updated.version, status: "review-uat" };
       assert.equal((await call(status)).status, "review-uat"); assert.equal((await call(status)).reusedIntent, true);
       await call({ action: "comment", project, id: created.id, content: "Native actor" });
       const store = new TicketStore(); assert.equal(store.get(String(created.id))!.comments[0]!.author, `${team}/${mode}`);
@@ -352,8 +352,10 @@ test("all current public modes: direct native administration for selected and cr
       assert.equal(Check(tool.parameters, { ...legacy, privileged: true }), false);
       await call(legacy);
       assert.equal(store.get(String(created.id))!.comments.at(-1)!.author, `${team}/${mode}`);
-      for (const author of ["sinh", "foreign/agent", `${team}/invented-agent`]) {
-        assert.equal((await tool.execute("spoof", { action: "comment", id: created.id, author, content: "No spoof" }, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_INPUT");
+      assert.equal((await tool.execute("bare-author", { action: "comment", id: created.id, author: "sinh", content: "Invalid label" }, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_INPUT");
+      for (const author of ["foreign/agent", `${team}/invented-agent`]) {
+        await call({ action: "comment", id: created.id, author, content: "Legacy label is not audit identity" });
+        assert.equal(store.get(String(created.id))!.comments.at(-1)!.author, `${team}/${mode}`);
       }
       const stale = await tool.execute("stale", { action: "update", project, id: created.id, expectedVersion: inspected.version, fields: { title: "Not written" } }, undefined, undefined, f.context);
       assert.equal(stale.details.code, "TICKET_ADMIN_STALE");
@@ -369,7 +371,7 @@ test("all current public modes: direct native administration for selected and cr
       [pi => { pi.registerTool?.(createPaTicketTool()); }, registerDocumentModule]);
       for (const handler of handlers.get("session_start") ?? []) await handler({}, f.context);
       assert.deepEqual(active, ["pa_ticket"]);
-      const input = { action: "create", project: "other", requestId: "guarded", fields: { title: "Infrastructure" } };
+      const input = { action: "create", project: "other", requestId: `guarded-${team}-${mode}`, fields: { title: "Infrastructure" } };
       assert.doesNotThrow(() => assertPolicyDocumentTool(f.id, { toolName: "pa_ticket", input }, f.context));
       for (const handler of handlers.get("tool_call") ?? []) assert.equal(await handler({ toolName: "pa_ticket", input }, f.context), undefined);
       assert.notEqual((await tools.get("pa_ticket")!.execute("guarded", input, undefined, undefined, f.context)).isError, true);
@@ -429,7 +431,7 @@ test("real native document publication and its own queue intent remain distinct 
   assert.equal(new TicketStore().get(id)!.status, "pending-implementation");
   assert.notEqual((await generic("Settled native queue is not a blanket stage fence")).isError, true);
 }));
-test("PAP-345 native comment forms stay independent; status ignores only terminal peers with no recorded PID", async () => fixture(async (_root, repo, config) => {
+test("ordinary native comments and status do not alter or depend on a peer deployment", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 210, "coordinator", "coordinate", false), tool = createPaTicketTool(), store = new TicketStore();
   const invoke = (input: Record<string, unknown>) => tool.execute("comment-custody", input, undefined, undefined, f.context);
   const created = await invoke({ action: "create", project: "selected", requestId: "comment-custody", fields: { title: "Live-owned comment target" } });
@@ -452,26 +454,23 @@ test("PAP-345 native comment forms stay independent; status ignores only termina
       assert.deepEqual(queryDeploymentStatus(other), custody);
       const status = legacy ? "implementing" : "requirement-review";
       const changed = await invoke({ action: "set-status", project: "selected", id, requestId: `guard-${state}-${legacy}`, expectedVersion: JSON.parse(reply.content[0]!.text).version, status });
-      if (state === "terminal-no-pid") {
-        assert.notEqual(changed.isError, true, changed.content[0]!.text);
-        assert.equal(store.get(id)!.status, status);
-        assert.deepEqual(queryDeploymentStatus(other), custody);
-      } else {
-        assert.equal(changed.details.code, "TICKET_STATUS_OWNER");
-        assert.deepEqual(store.get(id), after);
-      }
+      assert.notEqual(changed.isError, true, changed.content[0]!.text);
+      assert.equal(store.get(id)!.status, status);
+      assert.deepEqual(queryDeploymentStatus(other), custody);
     }
   }
   const before = store.get(id), audit = store.readAudit();
   for (const input of [
     { action: "comment", project: "other", id, content: "Wrong scope" },
-    { action: "comment", id, author: "builder/implement", content: "Spoof" },
+    { action: "comment", id, author: "sinh", content: "Invalid legacy label" },
     { action: "comment", project: "selected", id, content: " " },
     { action: "comment", project: "selected", id, content: "-----BEGIN PRIVATE; KEY-----" },
   ]) assert.equal((await invoke(input)).details.code, "TICKET_ADMIN_INPUT");
   process.env.PA_MODE = "invented";
-  assert.equal((await invoke({ action: "comment", project: "selected", id, content: "Drifted caller" })).details.code, "TICKET_ADMIN_SESSION");
-  assert.deepEqual(store.get(id), before); assert.deepEqual(store.readAudit(), audit);
+  assert.notEqual((await invoke({ action: "comment", project: "selected", id, content: "Drifted audit identity" })).isError, true);
+  assert.equal(store.get(id)!.comments.length, before!.comments.length + 1);
+  assert.equal(store.get(id)!.comments.at(-1)!.author, "unknown");
+  assert.equal(store.readAudit().length, audit.length + 1);
 }));
 
 test("PAP-345 native incomplete status intents defer without writes and recover only the original coordinates", async () => {
@@ -600,7 +599,7 @@ test("linked worktree authentication retains physical and registered common-root
 test("native identity: genuine child lineage, sibling process spoof, stale anchor, environment/session and association drift fail closed", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 100, "coordinator", "coordinate", false), tool = createPaTicketTool();
   const input = { action: "create", project: "selected", requestId: "safe", fields: { title: "Safe" } };
-  const deny = async () => assert.equal((await tool.execute("denied", input, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_SESSION");
+  const deny = () => assert.throws(() => authenticatePiTicketCaller(f.context), /TICKET_ADMIN_SESSION/);
   const source = fileURLToPath(new URL("../ticket-session.ts", import.meta.url));
   const script = `import { authenticatePiTicketCaller } from ${JSON.stringify(source)}; console.log(authenticatePiTicketCaller({cwd:process.cwd(),mode:'tui',sessionManager:{getSessionId:()=> 'native-admin-session'}}).team);`;
   assert.equal(execFileSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, "--input-type=module", "-e", script], { cwd: repo, env: process.env, encoding: "utf8" }).trim(), "coordinator");

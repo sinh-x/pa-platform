@@ -4,7 +4,7 @@ import { TicketStatusError } from "../../tickets/status-intent.js";
 import { resolve } from "node:path";
 import { listRepos, resolveProjectFromCwd } from "../../repos.js";
 import { readGuardedLocalTextFile } from "../../sensitive-patterns.js";
-import { resolveTrustedTicketMutationContext, TicketStore } from "../../tickets/index.js";
+import { assertTicketAdminCandidate, resolveTrustedTicketMutationContext, ticketAdminService, ticketAdminFail, TicketStore, TICKET_STATUSES } from "../../tickets/index.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../../tickets/types.js";
 import { nowUtc } from "../../time.js";
 import type { CreateTicketInput, Estimate, SubTicketStatus, TicketListFilters, TicketPriority, TicketStatus, TicketType } from "../../tickets/index.js";
@@ -244,9 +244,11 @@ function selectedDeletionOwnerRequired(): boolean {
   return status?.runtime === "pi" && status.team === "requirements" && status.mode === "analyze" && !!status.mode_capability_binding;
 }
 
-export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
+export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPpa = false): number {
   const [subcommand, ...rest] = argv;
-  const store = new TicketStore(undefined, resolveTrustedTicketMutationContext());
+  const store = new TicketStore(undefined, ordinaryPpa ? {} : resolveTrustedTicketMutationContext());
+  const legacyWriter = () => ordinaryPpa ? new TicketStore(undefined, resolveTrustedTicketMutationContext()) : store;
+  const auditActor = process.env.PA_DEPLOYMENT_ID ? "unknown" : "local";
   if (argv.length === 0 || subcommand === "--help" || subcommand === "-h" || subcommand === "help") {
     printTicketHelp(io);
     return 0;
@@ -284,7 +286,12 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     const parsed = parseTicketCreateArgs(rest);
     if ("error" in parsed) return printError(parsed.error, io);
     if (parsed.warnings) for (const w of parsed.warnings) io.stderr(w);
-    const ticket = store.create(parsed.input, parsed.actor);
+    const ordinaryCreate = ordinaryPpa && !parsed.input.doc_refs.length;
+    if (ordinaryCreate) {
+      if (!TICKET_STATUSES.includes(parsed.input.status)) ticketAdminFail("TICKET_ADMIN_INPUT");
+      assertTicketAdminCandidate(parsed.input);
+    }
+    const ticket = store.create(parsed.input, ordinaryCreate ? auditActor : parsed.actor);
     io.stdout(`Created ${ticket.id}: ${ticket.title}`);
     return 0;
   }
@@ -298,6 +305,13 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     const parsed = parseTicketUpdateArgs(rest.slice(1));
     if ("error" in parsed) return printError(parsed.error, io);
     if (parsed.warnings) for (const w of parsed.warnings) io.stderr(w);
+    const combinedEvidence = parsed.input.add_doc_ref || parsed.input.remove_doc_ref || parsed.input.add_linked_branch
+      || parsed.input.remove_linked_branch || parsed.input.add_linked_commit || parsed.input.remove_linked_commit;
+    if (ordinaryPpa && !combinedEvidence) {
+      const ticket = store.updateOrdinaryTicket(id, parsed.input, auditActor, { archive: parsed.archive });
+      io.stdout(`Updated ${ticket.id}: ${ticket.status}${parsed.archive ? " (archived)" : ""}`);
+      return 0;
+    }
     if (parsed.archive) {
       const current = store.get(id);
       if (!current) return printError(`Ticket not found: ${id}`, io);
@@ -308,7 +322,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     }
     // TicketStore.update returns only after its disk-backed get verifies the complete
     // mutation; a mismatch is rolled back there before this command can print success.
-    const ticket = store.update(id, parsed.input, parsed.actor);
+    const ticket = legacyWriter().update(id, parsed.input, parsed.actor);
     if (parsed.archive) {
       try {
         const archived = store.archive(id, parsed.actor);
@@ -327,7 +341,12 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     const parsed = parseTicketCommentArgs(rest.slice(1));
     if ("error" in parsed) return printError(parsed.error, io);
     if (parsed.warnings) for (const w of parsed.warnings) io.stderr(w);
-    const comment = store.comment(id, parsed.author, parsed.content);
+    const comment = ordinaryPpa ? (() => {
+      const ticket = store.get(id);
+      if (!ticket || ticket.id !== id) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      return ticketAdminService(JSON.stringify({ action: "comment", project: ticket.project, id, content: parsed.content }),
+        { store, local: auditActor === "local" }).comment as { id: string };
+    })() : store.comment(id, parsed.author, parsed.content);
     io.stdout(`Commented ${id}: ${comment.id}`);
     return 0;
   }
@@ -353,7 +372,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     if ("error" in parsed) return printError(parsed.error, io);
     const project = parsed.values["--project"];
     if (!project) return printError("--project is required", io);
-    const ticket = store.move(id, project, parsed.values["--actor"] ?? "pa-core");
+    const ticket = ordinaryPpa ? store.moveOrdinaryTicket(id, project, auditActor) : store.move(id, project, parsed.values["--actor"] ?? "pa-core");
     io.stdout(`Moved: ${id} -> ${ticket.id}`);
     return 0;
   }
@@ -366,10 +385,11 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     if (!id) return printError("ticket delete requires id", io);
     const opts = parseTicketDeleteArgs(rest.slice(1));
     if ("error" in opts) return printError(opts.error, io);
-    if (!opts.force && selectedDeletionOwnerRequired()) return printError(new TicketStatusError("TICKET_STATUS_ROUTE").message, io);
+    if (!ordinaryPpa && !opts.force && selectedDeletionOwnerRequired()) return printError(new TicketStatusError("TICKET_STATUS_ROUTE").message, io);
     if (opts.force && !opts.yes) return printError("--force requires --yes in pa-core non-interactive mode", io);
     try {
-      store.delete(id, opts.actor, opts.force);
+      if (ordinaryPpa && !opts.force) store.updateOrdinaryTicket(id, {}, auditActor, { cancel: true });
+      else legacyWriter().delete(id, opts.actor, opts.force);
     } catch (err) {
       return printError(err instanceof Error ? err.message : String(err), io);
     }
@@ -386,7 +406,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     const parsed = parseFlagPairs(rest.slice(1), new Set(["--actor"]));
     if ("error" in parsed) return printError(parsed.error, io);
     try {
-      const ticket = store.archive(id, parsed.values["--actor"] ?? "pa-core");
+      const ticket = ordinaryPpa ? store.updateOrdinaryTicket(id, {}, auditActor, { archive: true }) : store.archive(id, parsed.values["--actor"] ?? "pa-core");
       io.stdout(`Archived ${ticket.id}: ${ticket.status}`);
       return 0;
     } catch (err) {
@@ -403,7 +423,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>): number {
     const parsed = parseFlagPairs(rest.slice(1), new Set(["--actor"]));
     if ("error" in parsed) return printError(parsed.error, io);
     try {
-      const ticket = store.unarchive(id, parsed.values["--actor"] ?? "pa-core");
+      const ticket = ordinaryPpa ? store.updateOrdinaryTicket(id, {}, auditActor, { archive: false }) : store.unarchive(id, parsed.values["--actor"] ?? "pa-core");
       io.stdout(`Unarchived ${ticket.id}: ${ticket.status}`);
       return 0;
     } catch (err) {
