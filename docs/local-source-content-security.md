@@ -55,6 +55,24 @@ presentation. This is not a public-web policy reversal or an approval grant.
   Historical transcripts/audits are NOT rewritten. Prior exposure still needs
   credential-owner review; a new binary cannot retract old model context.
 
+## Selected Pi read publication (PAP-371)
+
+The bundled host pins its fixed runtime files and checks them again before read
+publication. Nix hard-link maintenance can change the inode's link count and
+change time without changing its bytes. For already admitted host code only,
+the guard accepts that metadata drift if the same descriptor and exact path
+still identify the same file and its complete SHA-256 matches the startup
+snapshot. Real identity, mode, size, byte or association drift still fails closed.
+Ordinary sources, selected documentation and artifact rules are unchanged.
+
+Selected Pi records a best-effort `pa-selected-read-outcome/v1` observation in
+its deployment activity log at the finalized read execution event. It contains
+a hashed call ID, the public outcome and a bounded reason (or `unknown`), not
+read paths, ranges, file contents, or exception messages. It does not attest to
+later transcript persistence or to reads that never reach the publication hook.
+A proven reader cancellation can remain `cancelled` instead of being replaced
+by `read-publication`; neither outcome grants permission to use another reader.
+
 ## PA-owned default bundle (PAP-348 D2)
 
 Generic defaults are maintained in

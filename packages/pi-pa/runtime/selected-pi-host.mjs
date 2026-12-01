@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { selection } from "./selection.mjs";
+import { pinSelectedCode } from "./selected-code-pin.mjs";
 
 const bindingCauses = new WeakMap();
 const requireFact = (value, cause = "BINDING") => {
@@ -11,10 +12,7 @@ const requireFact = (value, cause = "BINDING") => {
     bindingCauses.set(error, cause); throw error;
   }
 };
-const same = (a, b, directory) => (directory
-  ? ["dev", "ino", "uid", "gid", "mode"]
-  : ["dev", "ino", "uid", "gid", "mode", "nlink", "size", "mtimeNs", "ctimeNs"])
-  .every(key => a[key] === b[key]);
+const sameDirectory = (a, b) => ["dev", "ino", "uid", "gid", "mode"].every(key => a[key] === b[key]);
 function incarnation(pid) {
   const text = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
   const fields = text.slice(text.lastIndexOf(") ") + 2).split(" ");
@@ -28,7 +26,7 @@ async function run() {
   const release = () => {
     active = false;
     let failed = false;
-    for (const owner of owners) { try { owner.revoke(); } catch { failed = true; } }
+    for (const owner of owners) { try { owner.revoke("host-exit"); } catch { failed = true; } }
     owners.clear();
     for (const pin of pins.splice(0).reverse()) { try { fs.closeSync(pin.fd); } catch { failed = true; } }
     requireFact(!failed, "PIN_CLEANUP");
@@ -58,11 +56,13 @@ async function run() {
         requireFact(entry.before.uid === 0n && entry.before.nlink > 0n && (isDirectory ? entry.before.isDirectory() : entry.before.isFile()));
         if (entry.path === "/nix/store") requireFact((entry.before.mode & 0o022n) === 0n || (entry.before.mode & 0o1000n) !== 0n && (entry.before.mode & 0o002n) === 0n);
         else requireFact((entry.before.mode & (index >= 2 ? 0o222n : 0o022n)) === 0n);
+        if (!isDirectory) entry.assertCode = pinSelectedCode(fd, entry.path, entry.before);
         previous = fd;
       }
     };
-    for (const path of [selection.bootstrapFile, selection.selectionFile, selection.entryFile, selection.hostModule,
-      selection.extensionModule, selection.sourceModule, selection.publicationModule, selection.promptModule, selection.addonFile, node]) pin(path);
+    for (const path of [selection.bootstrapFile, selection.selectionFile, selection.codePinModule, selection.entryFile,
+      selection.hostModule, selection.extensionModule, selection.sourceModule, selection.publicationModule,
+      selection.promptModule, selection.addonFile, node]) pin(path);
     pin(selection.packageRoot, true);
     const assertStable = () => {
       const now = incarnation("self");
@@ -74,9 +74,14 @@ async function run() {
       const child = fs.readFileSync("/proc/self/cmdline").toString("utf8").split("\0").filter(Boolean);
       requireFact(JSON.stringify(child) === JSON.stringify([selection.nodeFile, selection.bootstrapFile, ...forwarded]), "RUNTIME_ARGUMENTS");
       requireFact(fs.realpathSync("/proc/self/exe") === node && !process.env.NODE_OPTIONS && !process.env.PI_PACKAGE_DIR, "RUNTIME_EXECUTABLE");
-      for (const entry of pins) requireFact(same(entry.before, fs.fstatSync(entry.fd, { bigint: true }), entry.directory)
-        && same(entry.before, fs.lstatSync(entry.path, { bigint: true }), entry.directory)
-        && fs.realpathSync(`/proc/self/fd/${entry.fd}`) === entry.path, "IMMUTABLE_CODE");
+      try {
+        for (const entry of pins) {
+          if (entry.assertCode) entry.assertCode();
+          else requireFact(sameDirectory(entry.before, fs.fstatSync(entry.fd, { bigint: true }))
+            && sameDirectory(entry.before, fs.lstatSync(entry.path, { bigint: true }))
+            && fs.realpathSync(`/proc/self/fd/${entry.fd}`) === entry.path, "IMMUTABLE_CODE");
+        }
+      } catch { requireFact(false, "IMMUTABLE_CODE"); }
     };
     assertStable();
     const host = await import(pathToFileURL(selection.hostModule).href);
@@ -141,7 +146,7 @@ async function run() {
         extension.registerPiSessionModules(pi, lifecycle, extension.PI_PA_MODULES, read);
       } catch (error) { factoryFailure = error; throw error; }
     };
-    const publish = event => publication.publishReadEvent(owners, event, binding.assertStable);
+    const publish = event => publication.publishReadEvent(owners, event, binding.assertStable, publication.recordSelectedReadOutcome);
     // The exact imported public main owns setup, dispatch, all session runtimes
     // and UI modes. Its build-patched synchronous sink calls this private owner
     // after awaited transforms and before output/persistence, never via JSON.
