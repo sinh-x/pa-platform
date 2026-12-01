@@ -1363,7 +1363,7 @@ function fromRow(row: Record<string, unknown>): RegistryEvent {
     runtime: row["runtime"] as RegistryEvent["runtime"],
     binary: optionalString(row["binary"]),
     effective_timeout_seconds: optionalNumber(row["effective_timeout_seconds"]),
-    ...(row["authority_timeout_seconds"] != null ? { authority_timeout_seconds: Number(row["authority_timeout_seconds"]) } : {}),
+    ...(row["authority_timeout_seconds"] != null ? { authority_timeout_seconds: typeof row["authority_timeout_seconds"] === "number" ? row["authority_timeout_seconds"] : NaN } : {}),
     rogue_one: Boolean(row["rogue_one"]),
     invocation_channel: row["invocation_channel"] as RegistryEvent["invocation_channel"],
     ...correlationFromRow(row),

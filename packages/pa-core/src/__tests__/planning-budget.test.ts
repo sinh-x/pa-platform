@@ -3,6 +3,7 @@ import test from "node:test";
 import { deployControlRoutes } from "../agent-api/routes/deploy-control.js";
 import { parseDeployArgs } from "../cli/commands/deploy.js";
 import { parseEvaluateArgs } from "../cli/commands/evaluate.js";
+import { nativeStartAuthoritySeconds } from "../deploy/execution-restart.js";
 import { parseDeployPlanningSeconds, resolveDeployPlanningBudget } from "../deploy/planning-budget.js";
 import { parseTeamYamlContent } from "../yaml-parser.js";
 
@@ -58,4 +59,17 @@ test("deploy, evaluate and Agent API reject fractional input that would round to
   const result = await app.request("/api/deploy", { method: "POST", body: `{"team":"example","time\\u006fut":${fractional}}` });
   assert.equal(result.status, 400);
   assert.equal((await result.json()).code, "BAD_REQUEST");
+  const accepted = parseEvaluateArgs(["d-123abc", "--timeout", "9007199254740991"]);
+  assert.ok("action" in accepted && accepted.action === "launch");
+  assert.equal(accepted.request.timeout, Number.MAX_SAFE_INTEGER);
+});
+
+test("finite start binding supports historical rows but cannot use a new invalid authority value or oversized planning input", () => {
+  assert.equal(nativeStartAuthoritySeconds({ effective_timeout_seconds: 7200 }), 7200);
+  for (const planning of [86400, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(nativeStartAuthoritySeconds({ effective_timeout_seconds: planning, authority_timeout_seconds: 1800 }), 1800);
+    assert.throws(() => nativeStartAuthoritySeconds({ effective_timeout_seconds: planning }));
+  }
+  assert.throws(() => nativeStartAuthoritySeconds({ effective_timeout_seconds: 1800, authority_timeout_seconds: NaN }));
+  assert.throws(() => nativeStartAuthoritySeconds({ effective_timeout_seconds: 1800, authority_timeout_seconds: 86400 }));
 });

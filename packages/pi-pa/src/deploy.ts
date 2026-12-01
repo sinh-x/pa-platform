@@ -243,7 +243,7 @@ export interface PiPreparedBuilderAdmission {
 /** Native-only ready selection/consume. No CLI receipt, allocation, materialization,
  * setup approval, or public projection supplies this authority. An absent grant or
  * unrequested intent preserves ordinary independent CLI admission. */
-export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repoRoot: string; ticket: string; deploymentId: string; deploymentDirectory: string; timeoutSeconds?: number }, dependencies: Pick<PiDeployDependencies, "treehouse" | "preparedAuthority"> = {}): PiPreparedBuilderAdmission | undefined {
+export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repoRoot: string; ticket: string; deploymentId: string; deploymentDirectory: string; timeoutSeconds?: number; explicitLaunchTimeoutSeconds?: number }, dependencies: Pick<PiDeployDependencies, "treehouse" | "preparedAuthority"> = {}): PiPreparedBuilderAdmission | undefined {
   const authority = dependencies.preparedAuthority ?? new PiPreparedNativeAuthority();
   const fingerprint = readProcessFingerprint(process.pid); if (!fingerprint) throw workflowError();
   const caller: PiPreparationCaller = { deploymentId: input.deploymentId, repoKey: input.repoKey, repoRoot: input.repoRoot, ticket: input.ticket,
@@ -273,8 +273,8 @@ export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repo
   const service = new PreparedWorkflowService(store, host); const status = service.status(grant.contract);
   if (status.state === "not-requested") return undefined;
   if (status.state !== "ready" || !status.receipt) throw workflowError();
-  const timeoutSeconds = input.timeoutSeconds ?? 120 * 60;
-  if (finiteLaunchSeconds(timeoutSeconds, true) < 3600) throw workflowError();
+  const timeoutSeconds = input.explicitLaunchTimeoutSeconds === undefined ? input.timeoutSeconds ?? 120 * 60 : finiteLaunchSeconds(input.explicitLaunchTimeoutSeconds, true);
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 60 * 60 || timeoutSeconds > 240 * 60 || timeoutSeconds % 60 !== 0) throw workflowError();
   receipt = status.receipt;
   consumer = authority.createConsumer(caller, grant, receipt, input.deploymentDirectory);
   const consumed = service.consume(grant.contract, consumer);
@@ -838,7 +838,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       if (structuredBaseline && (builderMode !== "orchestrator" || team.deploy_modes?.some(entry => entry.id === "implement"))) throw new Error("structured workflow requires the supported direct orchestrator owner; no split-mode fallback");
       if (!advisoryLaunch && !dependencies.autoLaunch && builderMode === "orchestrator" && !request.resume && !structuredBaseline) {
         preparedBuilderAdmission = consumePiPreparedBuilderAdmission({ repoKey: initialRepository.repoKey, repoRoot: initialRepository.repoRoot, ticket: ticketId,
-          deploymentId, deploymentDirectory: deployDir, timeoutSeconds: request.timeout }, dependencies);
+          deploymentId, deploymentDirectory: deployDir, explicitLaunchTimeoutSeconds: request.timeout }, dependencies);
         if (preparedBuilderAdmission) {
           activeTicketSlot = preparedBuilderAdmission.slot;
           authorityTimeoutSeconds = preparedBuilderAdmission.timeoutSeconds;

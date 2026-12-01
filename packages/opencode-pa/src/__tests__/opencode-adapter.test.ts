@@ -1613,13 +1613,14 @@ test("opa deploy rejects invalid PA_MAX_RUNTIME before spawning opencode", async
 });
 
 test("OPA selects configured mode budget and keeps foreground/background child environments isolated", async () => {
-  await withOpaEnv(async (root) => {
+  await withOpaEnv(async (root, gitState) => {
     writeFileSync(join(root, "teams", "planning.yaml"), "name: planning\ntimeout: 10800\ndefault_mode: plan\ndeploy_modes:\n  - { id: plan, timeout: 86400 }\n");
     process.env.PA_MAX_RUNTIME = "7200";
-    const values: (string | undefined)[] = [];
+    const fixture = join(gitState.binDir, "opencode");
+    writeFileSync(fixture, '#!/bin/sh\nif [ "$PA_MAX_RUNTIME" = 1 ]; then sleep 1.1; fi\nprintf "%s\\n" "$PA_MAX_RUNTIME" >> "$PWD/seen-budget"\n', { mode: 0o755 });
+    const seen = join(root, "repo", "seen-budget");
     const adapter = new OpencodeAdapter({
-      runCommand: (_args, { env }) => { values.push(env.PA_MAX_RUNTIME); return { exitCode: 0 }; },
-      runBackgroundCommand: (_args, { env }) => { values.push(env.PA_MAX_RUNTIME); return { pid: 4242 }; },
+      runBackgroundCommand: (_args, { env }) => { writeFileSync(seen, `${env.PA_MAX_RUNTIME}\n`, { flag: "a" }); return { pid: 4242 }; },
     });
     for (const [patch, seconds] of [[{}, 86400], [{ timeout: 1 }, 1], [{ background: true, timeout: Number.MAX_SAFE_INTEGER }, Number.MAX_SAFE_INTEGER]] as const) {
       const result = await deployWithOpencode({ team: "planning", provider: "minimax", ...patch }, adapter);
@@ -1630,7 +1631,7 @@ test("OPA selects configured mode budget and keeps foreground/background child e
       assert.match(primer, new RegExp(`^timeout_seconds: ${seconds}$`, "m"));
       assert.match(primer, new RegExp(`^  PA_MAX_RUNTIME: ${seconds}$`, "m"));
     }
-    assert.deepEqual(values, ["86400", "1", "9007199254740991"]);
+    assert.equal(readFileSync(seen, "utf8"), "86400\n1\n9007199254740991\n");
     assert.equal(process.env.PA_MAX_RUNTIME, "7200");
   });
 });
