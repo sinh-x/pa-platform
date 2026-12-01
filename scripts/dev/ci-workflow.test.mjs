@@ -111,6 +111,19 @@ test('an early completion failure does not verify the unrun code suite', () => {
   }
 });
 
+test('dashboard NixOS contracts run only in the release/manual packaging lane', () => {
+  const packaging = load(read('.github/workflows/nix-build.yml'));
+  assert.deepEqual(Object.keys(packaging.on).sort(), ['push', 'workflow_dispatch']);
+  assert.deepEqual(packaging.on.push.branches, ['main']);
+  assert.ok(packaging.on.push.paths.includes('nix/ppa-session-dashboard*.nix'));
+  const run = packaging.jobs['nix-build'].steps.map(step => step.run).filter(Boolean).join('\n');
+  assert.match(run, /nix eval .*checks\.aarch64-linux\.ppa-session-dashboard-module\.drvPath/);
+  assert.match(run, /nix build .*checks\.x86_64-linux\.ppa-session-dashboard-module/);
+  assert.match(run, /nix build .*checks\.x86_64-linux\.pa-server-module/);
+  assert.doesNotMatch(run, /nixos-rebuild|systemctl|run-.*-vm/);
+  assert.doesNotMatch(read('.github/workflows/ci.yml'), /ppa-session-dashboard-module|nixos-rebuild/);
+});
+
 test('metadata-only version bump does not cache an unpopulated pnpm store', () => {
   const bump = load(read('.github/workflows/version-bump.yml'));
   const bumpSteps = bump.jobs['bump-patch'].steps;
