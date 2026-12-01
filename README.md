@@ -78,14 +78,22 @@ pa-core serve
 
 Without a deployment adapter hook, `pa-core deploy` returns an explicit error instead of invoking a runtime directly. `pa-core serve` starts the core Agent API server and routes API deployment requests through the configured default adapter when one is provided.
 
-### Opt-in NixOS server service
+### Opt-in NixOS boot services
 
 Import `pa-platform.nixosModules.pa-server` and set `services.pa-server.enable = true`
 with an explicit existing unprivileged `user` to start the packaged server at boot.
 `services.pa-server.port` defaults to `9848` and can be changed declaratively.
 The service stays on `127.0.0.1`; importing it alone does not enable anything or
 open firewall ports. See [configuration, prerequisites and recovery](docs/nixos-pa-server.md).
-Host activation and remote exposure are separate operator decisions.
+
+For the separate read-only session dashboard, import
+`pa-platform.nixosModules.ppa-session-dashboard` and set
+`services.ppa-session-dashboard.enable = true` with the existing account that
+owns the PA evidence. It defaults to `http://127.0.0.1:8787/`; use
+`services.ppa-session-dashboard.port` to override it. Installing the package or
+enabling only the API does not start the dashboard. Follow the [dashboard service
+setup and recovery guide](docs/nixos-session-dashboard.md); do not proxy, forward
+or publish the dashboard listener. Host activation requires operator authority.
 
 ## Canonical templates (Pi/PPA only, PAP-270)
 

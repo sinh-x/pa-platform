@@ -384,6 +384,7 @@
     in
     {
       nixosModules.pa-server = import ./nix/pa-server.nix { inherit self; };
+      nixosModules.ppa-session-dashboard = import ./nix/ppa-session-dashboard.nix { inherit self; };
       nixosModules.default = self.nixosModules.pa-server;
 
       lib.mkPaPlatform = paPlatformFor;
@@ -472,6 +473,9 @@
           ];
         in {
           pa-server-module = import ./nix/pa-server-check.nix {
+            inherit self nixpkgs pkgs system;
+          };
+          ppa-session-dashboard-module = import ./nix/ppa-session-dashboard-check.nix {
             inherit self nixpkgs pkgs system;
           };
           treehouse-runtime = pkgs.runCommand "ppa-treehouse-runtime" {

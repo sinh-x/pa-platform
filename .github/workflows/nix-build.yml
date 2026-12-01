@@ -17,6 +17,7 @@ on:
       - 'flake.lock'
       - 'nix/treehouse.nix'
       - 'nix/pa-server*.nix'
+      - 'nix/ppa-session-dashboard*.nix'
       - 'scripts/pap-252-*-smoke.*'
       - 'completions/**'
       - '.github/workflows/nix-build.yml'
@@ -49,6 +50,11 @@ jobs:
 
       - name: Check PA server NixOS module contract
         run: nix build '.#checks.x86_64-linux.pa-server-module' --print-build-logs --no-link
+
+      - name: Check PPA dashboard NixOS module contract
+        run: |
+          nix eval --no-write-lock-file '.#checks.aarch64-linux.ppa-session-dashboard-module.drvPath'
+          nix build '.#checks.x86_64-linux.ppa-session-dashboard-module' --no-write-lock-file --print-build-logs --no-link
 
       - name: Verify packaged Treehouse runtime contract
         run: nix build '.?submodules=1#checks.x86_64-linux.treehouse-runtime' --print-build-logs
