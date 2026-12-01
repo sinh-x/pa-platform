@@ -96,6 +96,43 @@ test("literal text disables terminal/bidi controls and explicitly truncates over
   assert.equal(contextText("abcdTAIL", 4), "abcd\n[truncated]");
 });
 
+const fixtureModule = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`;
+
+test("native diagnostics distinguish startup, registry deadline, worker exit and unusable protocol", async () => {
+  const request = { kind: "deployment", deploymentId: "d-test", cwd: "/repo" } as const;
+  const stall = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);";
+  for (const [stage, source] of [
+    ["startup", stall],
+    ["registry", `export function queryReadonlyDeploymentStatus() { ${stall} }`],
+  ] as const) {
+    const reader = new ContextNativeReader({ moduleUrl: fixtureModule(source), deadlineMs: 500 });
+    const pending = reader.readResult(request);
+    assert.deepEqual(await reader.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 });
+    const result = await pending;
+    assert.equal(result.ok, false);
+    if (!result.ok && result.reason === "deadline") {
+      assert.equal(result.stage, stage);
+      assert.ok(result.elapsedMs >= 490);
+    } else assert.fail(JSON.stringify(result));
+    assert.deepEqual(await reader.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 }, "keep slot until the child closes");
+  }
+  const cancelled = new ContextNativeReader({ moduleUrl: fixtureModule(stall) });
+  const pending = cancelled.readResult(request);
+  cancelled.abort();
+  assert.match(JSON.stringify(await pending), /"reason":"cancelled"/);
+  assert.deepEqual(await cancelled.readResult(request), { ok: false, reason: "busy", elapsedMs: 0 });
+
+  for (const [source, reason] of [
+    ['throw new Error("private startup failure")', "worker"],
+    ['process.stdout.write(\'{"ok":false,"reason":"private protocol text"}\'); process.exit(0);', "worker-output"],
+    ['process.stdout.write(\'{"ok":true,"value":{}}\'); process.exit(0);', "worker-output"],
+  ]) {
+    const result = await new ContextNativeReader({ moduleUrl: fixtureModule(source!) }).readResult(request);
+    assert.equal(!result.ok && result.reason, reason);
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+});
+
 test("actual isolated native reader: immutable launch, exact live association and zero viewing writes", async () => {
   const root = mkdtempSync(join(tmpdir(), "context-native-"));
   const keys = ["PA_REGISTRY_DB", "PA_PLATFORM_CONFIG", "PA_AI_USAGE_HOME"] as const;
@@ -116,6 +153,14 @@ test("actual isolated native reader: immutable launch, exact live association an
     assert.equal(projection?.ticket, "EX-001"); assert.equal(projection?.objective, "launch\nOBJECTIVE-TAIL");
     associateDeploymentTicket({ deploymentId: request.deploymentId, ticketId: "EX-002", expectedTicketId: "EX-001", actor: "operator", reason: "synthetic test association" });
     const before = queryReadonlyDeploymentEvents(request.deploymentId, true);
+    const identityFailure = await reader.readResult({ ...request, cwd: join(root, "other"), kind: "deployment" });
+    assert.equal(!identityFailure.ok && identityFailure.reason, "identity");
+    const registryPath = process.env.PA_REGISTRY_DB;
+    process.env.PA_REGISTRY_DB = join(root, "missing.db");
+    const registryFailure = await reader.readResult({ ...request, kind: "deployment" });
+    process.env.PA_REGISTRY_DB = registryPath;
+    assert.equal(!registryFailure.ok && registryFailure.reason, "registry");
+    assert.equal(existsSync(join(root, "missing.db")), false);
     const ticketBefore = readFileSync(join(root, "usage", "tickets", "EX-002.json"), "utf8");
     projection = await reader.read<DeploymentProjection>({ ...request, kind: "deployment" });
     assert.equal(projection?.ticket, "EX-002");
