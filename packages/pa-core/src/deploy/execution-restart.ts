@@ -11,6 +11,15 @@ export interface NativeExecutionRestartSource {
   readonly binding: ExecutionBinding;
 }
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Use only on the authenticated native start. Old rows used the planning
+ * field for both purposes; a new, present but invalid authority never falls back. */
+export function nativeStartAuthoritySeconds(start: Pick<import("../types.js").RegistryEvent, "authority_timeout_seconds" | "effective_timeout_seconds">): number {
+  const native = start.authority_timeout_seconds;
+  const seconds = native === undefined ? start.effective_timeout_seconds : native;
+  if (typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > (native === undefined ? 14_400 : 7_200)) throw workflowError();
+  return seconds;
+}
 /** An unreadable /proc record alone is NOT process-death proof. A different
  * observed fingerprint proves PID reuse; otherwise the kernel must say ESRCH. */
 export function assertNativeRestartProcessDead(previous: ProcessFingerprint): void {
@@ -59,7 +68,7 @@ export function authenticateNativeExecutionRestart(source: NativeExecutionRestar
   const [origin, prior, current] = rows;
   if (!origin || !prior || !current || binding.owner.deploymentId !== binding.lineageId
     || origin.start.branch_head_sha !== binding.initialHeadSha || origin.start.resumed_from_deployment_id
-    || origin.start.timestamp !== binding.bounds.startedAt || origin.start.effective_timeout_seconds !== binding.bounds.runtimeMinutes * 60
+    || origin.start.timestamp !== binding.bounds.startedAt || nativeStartAuthoritySeconds(origin.start) !== binding.bounds.runtimeMinutes * 60
     || prior.status.pid !== previous.process.pid || origin.start.ticket_slot_id !== `pa:${binding.repoKey}:${binding.ticket}`
     || ![1, 2, 3, 4].includes(origin.start.repository_permit ?? 0)
     || !/^ordinary-native-execution\/v1:workflow:[a-z][a-z0-9.-]{0,127}:[a-z][a-z0-9.-]{0,127}:[a-f0-9]{64}$/.test(origin.start.note ?? "")
@@ -67,8 +76,7 @@ export function authenticateNativeExecutionRestart(source: NativeExecutionRestar
     || !["success", "partial", "failed", "crashed"].includes(prior.status.status) || prior.terminals.length !== 1
     || current.status.status !== "running" || current.terminals.length !== 0 || current.status.pid !== actor.process.pid
     || current.start.resumed_from_deployment_id !== previous.deploymentId || current.start.branch_head_sha !== state.candidateSha
-    || !Number.isSafeInteger(current.start.effective_timeout_seconds) || current.start.effective_timeout_seconds! <= 0
-    || Date.parse(current.start.timestamp) + current.start.effective_timeout_seconds! * 1000 > Date.parse(binding.bounds.deadlineAt)) throw workflowError();
+    || Date.parse(current.start.timestamp) + nativeStartAuthoritySeconds(current.start) * 1000 > Date.parse(binding.bounds.deadlineAt)) throw workflowError();
   // Every immutable resume edge, not a mutable latest-status approximation.
   const chain = [...state.retiredOwners, state.activeOwner];
   for (let index = 0; index < chain.length; index++) {

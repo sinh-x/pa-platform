@@ -150,6 +150,8 @@ const result=await deployWithPi({team:'builder',mode:'orchestrator',repo:'exampl
         assert.ok(opts.beforeRuntimeStart); recordPiProcessIdentity(opts.deployId, process.env.PA_DEPLOYMENT_DIR!, process.pid); opts.onPid?.(process.pid); opts.beforeRuntimeStart!(process.pid);
         const native = new PiNativeExecutionAdapter({ authority: f.nativeAuthority, helperDependencies: { treehouse } }), context = { cwd: f.checkout }, session = native.resolve(context)!;
         assert.equal(session.contract.lineageId, previous.deploymentId); assert.equal(session.actor.deploymentId, opts.deployId);
+        assert.equal(opts.env?.PA_MAX_RUNTIME, "9007199254740991");
+        assert.equal(session.contract.bounds.runtimeMinutes, 30);
         const before = session.service.status(session.actor); assert.equal(before.originalFailure!.exitCode, 2); assert.equal(before.bounds.replacementsUsed, 1);
         const tools = new Map<string, PiToolDefinition>(), handlers = new Map<string, ((event: unknown, context: unknown) => unknown)[]>();
         createPiExecutionModule({ nativeAdapter: native })({ registerTool: t => tools.set(t.name, t as PiToolDefinition), on: (n, h) => handlers.set(n, [...(handlers.get(n) ?? []), h]) } as PiRuntime);
@@ -182,7 +184,8 @@ const result=await deployWithPi({team:'builder',mode:'orchestrator',repo:'exampl
     const denied = await deployWithPi({ team: "builder", mode: "orchestrator", repo: "example", ticket: "EX-1", resume: previous.deploymentId, timeout: 1800, provider: "openai-codex", model: "gpt-6.1-sol", ...flags }, adapter, undefined, { treehouse, preparedAuthority: f.nativeAuthority });
     assert.equal(denied.status, "failed"); assert.equal(resumes, 0); assert.deepEqual(retained.records().map(name => [name, JSON.stringify(retained.read(name))]), records);
   }
-  const result = await deployWithPi({ team: "builder", mode: "orchestrator", repo: "example", ticket: "EX-1", resume: previous.deploymentId, timeout: 1800, provider: "openai-codex", model: "gpt-6.1-sol" }, adapter, undefined, { treehouse, preparedAuthority: f.nativeAuthority, observeOperation: op => operations.push(op) });
+  process.env.PA_MAX_RUNTIME = "9007199254740991";
+  const result = await deployWithPi({ team: "builder", mode: "orchestrator", repo: "example", ticket: "EX-1", resume: previous.deploymentId, provider: "openai-codex", model: "gpt-6.1-sol" }, adapter, undefined, { treehouse, preparedAuthority: f.nativeAuthority, observeOperation: op => operations.push(op) });
   if (bodyFailure) throw bodyFailure;
   assert.equal(result.status, "success", result.reason); assert.equal(resumes, 1);
   for (const operation of ["slot", "permit", "checkout", "branch", "lineage"]) assert.ok(!operations.includes(operation), operation);

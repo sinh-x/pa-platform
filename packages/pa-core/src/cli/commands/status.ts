@@ -3,8 +3,6 @@ import { resolve } from "node:path";
 import { maskSecrets, readActivityEvents } from "../../activity/index.js";
 import type { ActivityEvent } from "../../activity/index.js";
 import {
-  MAX_DEPLOY_TIMEOUT_SECONDS,
-  MIN_DEPLOY_TIMEOUT_SECONDS,
   deploymentTaskSnapshotPath,
   deploymentTaskSnapshotUnavailableReason,
   formatDeploymentTaskSection,
@@ -47,6 +45,8 @@ export function printStatusHelp(io: Required<CliIo>): void {
 
 const STATUS_WAIT_POLL_INTERVAL_SECONDS = 10;
 const STATUS_WAIT_OVERRIDE_ENV = "PA_STATUS_WAIT_TIMEOUT";
+const MIN_STATUS_WAIT_SECONDS = 60;
+const MAX_STATUS_WAIT_SECONDS = 7200;
 const PI_SUPERVISOR_FILE = "pi-supervisor.json";
 const PI_SUPERVISOR_POLL_MS = 250;
 const PROCESS_CLEANUP_TIMEOUT_MS = 4_900;
@@ -118,8 +118,8 @@ function parseStatusArgs(argv: string[]): { deployId?: string; running?: boolean
 }
 
 function validateTimeoutSeconds(timeout: number, label: string): string | undefined {
-  if (!Number.isInteger(timeout) || timeout < MIN_DEPLOY_TIMEOUT_SECONDS || timeout > MAX_DEPLOY_TIMEOUT_SECONDS) {
-    return `${label} must be between ${MIN_DEPLOY_TIMEOUT_SECONDS} and ${MAX_DEPLOY_TIMEOUT_SECONDS} seconds`;
+  if (!Number.isInteger(timeout) || timeout < MIN_STATUS_WAIT_SECONDS || timeout > MAX_STATUS_WAIT_SECONDS) {
+    return `${label} must be between ${MIN_STATUS_WAIT_SECONDS} and ${MAX_STATUS_WAIT_SECONDS} seconds`;
   }
   return undefined;
 }

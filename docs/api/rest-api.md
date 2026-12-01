@@ -1260,7 +1260,7 @@ Trigger a deployment. Returns `202` on accepted/failed per the phone contract (n
 | `runtime` | string | no | Runtime adapter: `pi` or `opencode`; omitted defaults to OpenCode. |
 | `resume` | string | no | Deployment id to resume |
 | `autonomy` | string | no | `low`, `medium`, or `high` |
-| `timeout` | number | no | Seconds; resolved via `withResolvedDeployTimeout` |
+| `timeout` | number | no | Explicit ordinary planning budget: positive safe whole seconds. If omitted, uses selected mode, team, launcher `PA_MAX_RUNTIME`, then 3,600. Not a runtime limit |
 | `dryRun` | boolean | no | Mutually exclusive with `background` |
 | `background` | boolean | no | Defaults to `true`; mutually exclusive with `dryRun` |
 | `force` | boolean | no | Recover stale or malformed builder ownership evidence; never overrides a live owner or other validation guards |

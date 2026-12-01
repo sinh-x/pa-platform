@@ -343,7 +343,7 @@ See [Data Models](./data-models.md) for the full `TeamConfig` / `DeployMode` / `
 | Variable | Default | Used by | Description |
 |----------|---------|---------|-------------|
 | `PA_RUNTIME` | (set by adapters on spawned processes) | `cli/run.ts` | Set on spawned child processes to the adapter name (`opencode` or `pi`) |
-| `PA_MAX_RUNTIME` | (unset → `DEFAULT_DEPLOY_TIMEOUT_SECONDS` = 1800) | `deploy/control.ts` | Legacy planning/finite-authority metadata in seconds, not a deployment kill timer. Consulted between `--timeout` and the built-in default; validation remains `[60, 7200]` for compatibility |
+| `PA_MAX_RUNTIME` | 3600 if no higher-priority input | `deploy/planning-budget.ts` | Planning budget in seconds; inherited launcher value is a fallback after explicit and PAPC values. A new deployment receives the resolved value in its own environment. Not a kill timer or a finite-authority input |
 
 ### Deployment Context (injected by adapters)
 
@@ -414,7 +414,7 @@ Used by `schedule`/`remove-timer` to determine the pa command invoked by systemd
 **Server binary (dev)** → `PA_OPENCODE_BINARY` → `"opencode"` on PATH.
 **Max sessions** → `PA_MAX_SESSIONS` → `3` (invalid → default).
 **Provider/model** → CLI `--provider`/`--model` (or warning alias `--team-model`) → selected flat `deploy_modes[]` pair → selected adapter default and compatibility fallback (see [Provider/model defaults and overrides](#providermodel-defaults-and-overrides)).
-**Legacy planning budget** → `--timeout` → `PA_MAX_RUNTIME` (env, bounded `[60, 7200]`) → `DEFAULT_DEPLOY_TIMEOUT_SECONDS` (1800); recorded as `effective_timeout_seconds`. This is not a deployment runtime limit: Pi/OpenCode foreground, background, resume and evaluator processes run until natural exit, explicit cancellation or a causal safety/lifecycle failure. Finite tool/command, reviewed-authority, startup and cleanup budgets remain independent; this does not extend a grant's lifetime.
+**Ordinary planning budget** → `--timeout` (or API `timeout`) → selected PAPC `deploy_modes[].timeout` → PAPC team `timeout` → inherited launcher `PA_MAX_RUNTIME` → 3,600 seconds. The winning value must be a positive safe whole number of seconds; an invalid winner stops the launch instead of falling through. The deployment-local `PA_MAX_RUNTIME`, primer and registry `effective_timeout_seconds` show that value. Pi/OpenCode foreground, background, ordinary resume and evaluator deployments are not stopped by it. Finite tool/command, reviewed-authority, lease, status-wait, startup and cleanup budgets remain independent.
 **Health config** → `<configDir>/health.yaml` (parse failure → defaults).
 **Repo registry** → `<configDir>/repos.yaml` → `~/.config/sinh-x/personal-assistant/repos.yaml` → `<platformHome>/repos.yaml` (first existing file).
 

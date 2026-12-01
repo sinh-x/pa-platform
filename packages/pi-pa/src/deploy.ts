@@ -13,7 +13,7 @@ import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentS
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, resolveDeployTimeoutSeconds, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type SessionCommandBuilder, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
+import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type SessionCommandBuilder, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, normalizePiEvent, observedPiForegroundQuit, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
 import { environmentSecrets, PiRedactionAudit } from "./diagnostics.js";
 import { assertPiStructuredLaunchPrerequisites, resolvePiStructuredBaseline, structuredLaunchNote } from "./workflow-consumers.js";
@@ -206,7 +206,7 @@ export interface PiDeployDependencies {
   /** Native auto decision/coordination closure only, never request/argv/env.
    * Ordinary capacity, checkout, source and validation owners still apply. */
   readonly autoLaunch?: {
-    readonly deploymentId: string; readonly deadlineAt: string;
+    readonly deploymentId: string; readonly deadlineAt: string; readonly authorityTimeoutSeconds: number;
     assertCurrent(request: DeployRequest, resolved?: { provider?: string; model?: string }): void;
     baseline(): import("@pa-platform/pa-core").AutoTaskBaseline;
   };
@@ -223,6 +223,15 @@ export interface PiDeployDependencies {
   readonly observeOperation?: (operation: "checkout" | "branch" | "slot" | "permit" | "lineage" | "runtime-spawn") => void;
 }
 
+// Preserve the historical launcher envelope for an explicit protected-route
+// request. Config and inherited planning values never supply a finite bound.
+const DEFAULT_PI_FINITE_LAUNCH_SECONDS = 1800;
+function finiteLaunchSeconds(explicit: number | undefined, wholeMinutes = false): number {
+  const seconds = explicit ?? DEFAULT_PI_FINITE_LAUNCH_SECONDS;
+  if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 7200 || (wholeMinutes && seconds % 60 !== 0)) throw workflowError();
+  return seconds;
+}
+
 export interface PiPreparedBuilderAdmission {
   readonly timeoutSeconds: number;
   readonly correlationSha256: string;
@@ -234,7 +243,7 @@ export interface PiPreparedBuilderAdmission {
 /** Native-only ready selection/consume. No CLI receipt, allocation, materialization,
  * setup approval, or public projection supplies this authority. An absent grant or
  * unrequested intent preserves ordinary independent CLI admission. */
-export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repoRoot: string; ticket: string; deploymentId: string; deploymentDirectory: string; timeoutSeconds?: number }, dependencies: Pick<PiDeployDependencies, "treehouse" | "preparedAuthority"> = {}): PiPreparedBuilderAdmission | undefined {
+export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repoRoot: string; ticket: string; deploymentId: string; deploymentDirectory: string; timeoutSeconds?: number; explicitLaunchTimeoutSeconds?: number }, dependencies: Pick<PiDeployDependencies, "treehouse" | "preparedAuthority"> = {}): PiPreparedBuilderAdmission | undefined {
   const authority = dependencies.preparedAuthority ?? new PiPreparedNativeAuthority();
   const fingerprint = readProcessFingerprint(process.pid); if (!fingerprint) throw workflowError();
   const caller: PiPreparationCaller = { deploymentId: input.deploymentId, repoKey: input.repoKey, repoRoot: input.repoRoot, ticket: input.ticket,
@@ -264,7 +273,7 @@ export function consumePiPreparedBuilderAdmission(input: { repoKey: string; repo
   const service = new PreparedWorkflowService(store, host); const status = service.status(grant.contract);
   if (status.state === "not-requested") return undefined;
   if (status.state !== "ready" || !status.receipt) throw workflowError();
-  const timeoutSeconds = input.timeoutSeconds ?? 120 * 60;
+  const timeoutSeconds = input.explicitLaunchTimeoutSeconds === undefined ? input.timeoutSeconds ?? 120 * 60 : finiteLaunchSeconds(input.explicitLaunchTimeoutSeconds, true);
   if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 60 * 60 || timeoutSeconds > 240 * 60 || timeoutSeconds % 60 !== 0) throw workflowError();
   receipt = status.receipt;
   consumer = authority.createConsumer(caller, grant, receipt, input.deploymentDirectory);
@@ -567,7 +576,7 @@ function selectPiTeamConfig(request: DeployRequest) {
   return { team, mode: resolveDeployMode(team, request.mode), pinned, plainInteractive: false, rogueConfig: undefined };
 }
 
-export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapter = new PiAdapter(), diagnostics?: DeployDiagnostics, dependencies: PiDeployDependencies = {}): Promise<{ status: "pending" | "success" | "failed"; team: string; mode: string | null; deploymentId?: string; reason?: string }> {
+export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapter = new PiAdapter(), diagnostics?: DeployDiagnostics, dependencies: PiDeployDependencies = {}): Promise<{ status: "pending" | "success" | "failed"; team: string; mode: string | null; deploymentId?: string; reason?: string; invalidPlanningBudget?: true }> {
   let inheritedAttempt = request.team === "builder" ? inheritedParentContext() : undefined;
   let prior: string | undefined;
   try {
@@ -582,11 +591,6 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   if (dependencies.autoLaunch) {
     dependencies.autoLaunch.assertCurrent(request);
     if (request.team !== "builder" || request.mode !== "orchestrator" || request.background || request.force || request.resume || request.dryRun || request.ticketWorktree) throw new Error("Native auto requires exact fresh direct foreground orchestrator admission");
-  }
-  let timeout = resolveDeployTimeoutSeconds({ timeout: request.timeout });
-  if ("error" in timeout) {
-    const reason = request.ticketWorktree ? ticketWorktreeDiagnostic(timeout.error) : inheritedAttempt ? inheritedAdmissionFailure(timeout.error, request.repo ?? "unknown", process.cwd()) : timeout.error;
-    return { status: "failed", team: request.team, mode: request.mode ?? null, reason };
   }
   // A retained-config lookup must not precede protected review's existing
   // incompatible/legacy authority gate (including its zero-allocation promise).
@@ -605,11 +609,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   let plainInteractive: boolean;
   try {
     ({ team, mode, pinned: pinnedConfig, plainInteractive, rogueConfig } = selectPiTeamConfig(request));
-    if (rogueConfig) {
-      request = rogueConfig.continuation(request);
-      timeout = resolveDeployTimeoutSeconds({ timeout: request.timeout });
-      if ("error" in timeout) throw new RogueOneConfigError("conflict");
-    } else if (isRogueOneTeam(team.name)) request = { ...request, mode: mode!.id };
+    if (rogueConfig) request = rogueConfig.continuation(request);
+    else if (isRogueOneTeam(team.name)) request = { ...request, mode: mode!.id };
     if (plainInteractive) inheritedAttempt = undefined;
     if (!request.dryRun) {
       const selection = repositoryIsolationSelection(team, mode, request, "pi");
@@ -671,6 +672,11 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (report.status !== "compatible") return { status: "failed", team: request.team, mode: mode.id, reason: formatReviewPreflight(report) };
     staticReviewAuthorizationId = objective?.reviewAuthorizationId;
   }
+  const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode, team });
+  if ("invalid" in budget) {
+    const reason = rogueConfig ? new RogueOneConfigError("conflict").message : deployPlanningBudgetDiagnostic(budget.invalid);
+    return { status: "failed", team: request.team, mode: mode?.id ?? null, reason, invalidPlanningBudget: true };
+  }
   let deploymentId = dependencies.autoLaunch?.deploymentId ?? `d-${randomBytes(3).toString("hex")}`;
   if (team.name === "requirements" && mode?.id === "review-auto" && request.background && !request.dryRun && !request.resume) {
     try { deploymentId = approvedPiNixosDeploymentId(request) ?? deploymentId; }
@@ -718,7 +724,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (!activeReviewReservation || !reviewCheckout) return;
     emitStartedEvent({ deploymentId, team: team.name, mode: "review-auto", runtime: "pi", binary: "ppa", ticketId: request.ticket,
       objective: request.objective, repo: reviewCheckout.worktreeRoot, repoRoot: reviewCheckout.repoRoot, worktreeRoot: reviewCheckout.worktreeRoot,
-      reviewCheckout: piReviewCheckoutCorrelation(reviewCheckout) });
+      effectiveTimeoutSeconds: budget.seconds, reviewCheckout: piReviewCheckoutCorrelation(reviewCheckout) });
     emitCompletedEvent({ deploymentId, team: team.name, status: "failed", summary: reason, exitCode: 1 });
     finalizePiReviewCandidate(activeReviewReservation, deployDir, true);
     activeReviewReservation = undefined;
@@ -734,6 +740,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   let planningRequest = request;
   let plan: ExecutionPlan;
   let structuredBaseline: StructuredTaskBaseline | null = null;
+  let authorityTimeoutSeconds: number | undefined;
   const rereadStructured = (): StructuredTaskBaseline => {
     if (!structuredBaseline) throw new Error("structured workflow admission missing");
     const current = resolvePiStructuredBaseline(structuredBaseline.repoKey, structuredBaseline.repoRoot, structuredBaseline.ticket);
@@ -831,8 +838,14 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       if (structuredBaseline && (builderMode !== "orchestrator" || team.deploy_modes?.some(entry => entry.id === "implement"))) throw new Error("structured workflow requires the supported direct orchestrator owner; no split-mode fallback");
       if (!advisoryLaunch && !dependencies.autoLaunch && builderMode === "orchestrator" && !request.resume && !structuredBaseline) {
         preparedBuilderAdmission = consumePiPreparedBuilderAdmission({ repoKey: initialRepository.repoKey, repoRoot: initialRepository.repoRoot, ticket: ticketId,
-          deploymentId, deploymentDirectory: deployDir, timeoutSeconds: request.timeout }, dependencies);
-        if (preparedBuilderAdmission) { activeTicketSlot = preparedBuilderAdmission.slot; timeout = { timeout: preparedBuilderAdmission.timeoutSeconds }; }
+          deploymentId, deploymentDirectory: deployDir, explicitLaunchTimeoutSeconds: request.timeout }, dependencies);
+        if (preparedBuilderAdmission) {
+          activeTicketSlot = preparedBuilderAdmission.slot;
+          authorityTimeoutSeconds = preparedBuilderAdmission.timeoutSeconds;
+        }
+      }
+      if (!advisoryLaunch && !preparedBuilderAdmission && builderMode === "orchestrator" && !team.deploy_modes?.some(entry => entry.id === "implement")) {
+        authorityTimeoutSeconds = finiteLaunchSeconds(dependencies.autoLaunch?.authorityTimeoutSeconds ?? request.timeout, !request.resume);
       }
       // Ordinary direct admission must carry task intent before acquiring a
       // permit/checkout. Legacy split-mode and optional preparation retain their
@@ -843,8 +856,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       if (structuredBaseline && request.resume) {
         if (builderMode !== "orchestrator" || request.background || request.force) throw new Error("structured native resume requires foreground direct custody without force");
         retainedResume = selectPiStructuredResume({ previousId: request.resume, deploymentId, repoKey: initialRepository.repoKey, repoRoot: initialRepository.repoRoot,
-          ticket: ticketId, baseline: structuredBaseline, timeoutSeconds: timeout.timeout, treehouse: dependencies.treehouse ?? new TreehouseClient(), authority: dependencies.preparedAuthority });
-        treehouseEvidence = retainedResume.treehouse; planningCwd = retainedResume.worktreeRoot; timeout = { timeout: retainedResume.timeoutSeconds };
+          ticket: ticketId, baseline: structuredBaseline, timeoutSeconds: finiteLaunchSeconds(request.timeout), treehouse: dependencies.treehouse ?? new TreehouseClient(), authority: dependencies.preparedAuthority });
+        treehouseEvidence = retainedResume.treehouse; planningCwd = retainedResume.worktreeRoot; authorityTimeoutSeconds = retainedResume.timeoutSeconds;
         const { repo: _selector, ...resumeRequest } = request; planningRequest = resumeRequest;
       } else {
       const ownsTicketSlot = builderMode === "orchestrator" || !parent;
@@ -949,7 +962,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     pinnedConfigRoot = pinnedConfig?.materialize(deployDir);
     if (isRogueOneTeam(team.name)) {
       const repository = resolveRepoExecutionPath(planningRequest.repo, planningCwd, { allowLinkedWorktreeCwd: planningRequest.repo === undefined });
-      rogueConfig ??= RogueOneConfig.capture({ deploymentId, runtime: "pi", repoKey: repository.repoKey, repoRoot: repository.repoRoot, worktreeRoot: repository.worktreeRoot, ticket: request.ticket }, { ...request, timeout: timeout.timeout }, team, runtimeConfig);
+      rogueConfig ??= RogueOneConfig.capture({ deploymentId, runtime: "pi", repoKey: repository.repoKey, repoRoot: repository.repoRoot, worktreeRoot: repository.worktreeRoot, ticket: request.ticket }, { ...request, timeout: budget.seconds }, team, runtimeConfig);
       rogueConfig = rogueConfig.forDeployment(deploymentId);
       rogueConfigRoot = rogueConfig.materialize(deploymentId);
     }
@@ -962,7 +975,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       deploymentDir: deployDir,
       activityLogPath: paths.activityLogPath,
       environment: requestedEnvironment,
-      timeoutSeconds: timeout.timeout,
+      timeoutSeconds: budget.seconds,
       trustedExtensionPath: resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"),
       ...(rogueConfigRoot ? { skillsDir: join(rogueConfigRoot, "skills/global") } : pinnedConfigRoot ? { skillsDir: join(pinnedConfigRoot, "skills/global") } : {}),
       cwd: planningCwd,
@@ -1162,8 +1175,6 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     emitCompletedEvent({ deploymentId, team: team.name, status: "failed", summary: reason, exitCode: 1 });
     return { status: "failed", team: team.name, mode: plan.mode, deploymentId, reason };
   }
-  emitStartedEvent({ deploymentId, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: rogueConfig?.note ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
-    : plan.treehouse?.authority === "orchestrator" && !team.deploy_modes?.some((entry) => entry.id === "implement") ? structuredBaseline ? structuredLaunchNote(ORDINARY_NATIVE_EXECUTION_START, structuredBaseline.authority) : ORDINARY_NATIVE_EXECUTION_START : undefined) });
   const writeTerminal = async (kind: "completed" | "crashed", status: "success" | "partial" | "failed", reason: string, exitCode: number, logFile?: string, staged?: { rating?: Rating; fallback?: boolean }): Promise<{ status: "success" | "failed"; reason: string; authorityFailure: boolean }> => {
     // The service authenticates durable terminal evidence, never a success-only
     // Boolean. Publish original outcome first and keep it even if handover blocks.
@@ -1223,6 +1234,14 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     observe("deploy-diagnostic", resultReason, env);
     return { status: "failed" as const, team: request.team, mode: request.mode ?? null, deploymentId, reason: resultReason };
   };
+  const startedAt = new Date().toISOString();
+  if (dependencies.autoLaunch && authorityTimeoutSeconds !== undefined) {
+    const remaining = Math.floor((Date.parse(dependencies.autoLaunch.deadlineAt) - Date.parse(startedAt)) / 60_000) * 60;
+    if (!Number.isFinite(remaining) || remaining < 60) return completeFailure(workflowError().message);
+    authorityTimeoutSeconds = Math.min(authorityTimeoutSeconds, remaining);
+  }
+  emitStartedEvent({ deploymentId, startedAt, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, authorityTimeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: rogueConfig?.note ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
+    : plan.treehouse?.authority === "orchestrator" && !team.deploy_modes?.some((entry) => entry.id === "implement") ? structuredBaseline ? structuredLaunchNote(ORDINARY_NATIVE_EXECUTION_START, structuredBaseline.authority) : ORDINARY_NATIVE_EXECUTION_START : undefined) });
   let protectedValidationLaunch: PiProtectedValidationLaunch | undefined;
   if (isPiProtectedReviewRequest(request, plan)) {
     if (!(adapter instanceof PiAdapter)) {
@@ -1274,7 +1293,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
         launchMode: plan.repositoryAdmission.launchMode,
         ticket: plan.ticket ?? "",
         branch,
-        timeoutSeconds: plan.timeoutSeconds,
+        timeoutSeconds: request.timeout ?? DEFAULT_PI_FINITE_LAUNCH_SECONDS,
         expectedGitSnapshot: immediateSnapshot,
         dirtyApprovalPath: repositoryDirtyBorrowApprovalPath(inheritedParent.parentDeploymentDirectory),
         ...(plan.repositoryAdmission.branchTransitionPolicy ? { branchTransitionPolicy: plan.repositoryAdmission.branchTransitionPolicy } : {}),

@@ -1,5 +1,5 @@
 import {
-  assertNativeRestartProcessDead, authenticateNativeExecutionRestart, captureRepositoryGitSnapshot, ExecutionCustodyService, getDeployPaths,
+  assertNativeRestartProcessDead, authenticateNativeExecutionRestart, nativeStartAuthoritySeconds, captureRepositoryGitSnapshot, ExecutionCustodyService, getDeployPaths,
   observeReadonlyRepositoryAuthority, observeRetainedRepositoryTicketSlot, parseExecutionBinding, processIsWithinFingerprintLineage,
   queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus, readExecutionState, readProcessFingerprint, requireTicketLinkedBranch,
   resolveRepoExecutionPath, TicketStore, withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, workflowError,
@@ -91,7 +91,7 @@ export function selectPiStructuredResume(input: {
         || current.builder_authority !== "orchestrator" || current.rogue_one || current.parent_deployment_id || current.repo_root !== input.repoRoot
         || current.worktree_root !== physical.worktreeRoot || current.ticket_id !== input.ticket || current.treehouse_lease_id !== expectedLease.leaseId
         || current.treehouse_lease_holder !== expectedLease.leaseHolder || current.branch_head_sha !== initial.candidateSha || current.branch_base_sha !== prior.branch_base_sha
-        || !Number.isSafeInteger(current.effective_timeout_seconds) || Date.parse(current.timestamp) + current.effective_timeout_seconds! * 1000 > deadline) throw workflowError();
+        || Date.parse(current.timestamp) + nativeStartAuthoritySeconds(current) * 1000 > deadline) throw workflowError();
       reread(command.action === "restart");
     },
     assertLive(actor) { if (!same(readProcessFingerprint(actor.process.pid), actor.process) || !processIsWithinFingerprintLineage(actor.process.pid, launcher.process)) throw workflowError(); },
