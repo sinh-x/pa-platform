@@ -14,7 +14,8 @@ import { authenticatePiOrdinaryReportCaller, authenticatePiTicketCaller } from "
 import { mutatePiDocument } from "../document-native.js";
 import { DOCUMENT_SESSION_VERSION } from "../document-session.js";
 import { createPaTicketTool } from "../pi-extension/ticket-tool.js";
-import { createPiSessionLifecycle, registerPiSessionModules, type PiToolDefinition } from "../pi-extension/index.js";
+import { createPiSessionLifecycle, PI_PA_MODULES, registerPiSessionModules, type PiToolDefinition } from "../pi-extension/index.js";
+import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
 import { registerDocumentModule, assertPolicyDocumentTool } from "../pi-extension/document-tool.js";
 
 const modes = [["requirements", "analyze"], ["requirements", "review-auto"], ["analyst", "analyze"], ["builder", "orchestrator"], ["builder", "implement"],
@@ -87,23 +88,71 @@ test("ordinary report identity accepts a launch ticket but not a protected or no
   }
 }));
 
+function loadReportModules() {
+  const tools = new Map<string, PiToolDefinition>(), activeSets: string[][] = [];
+  const handlers: ((event: unknown, context: unknown) => unknown)[] = [];
+  const lifecycle = createPiSessionLifecycle(() => {});
+  registerPiSessionModules({ registerTool(t) { assert.equal(tools.has(t.name), false, `Duplicate registration: ${t.name}`); tools.set(t.name, t); },
+    setActiveTools(names) { activeSets.push(names); },
+    on(event: string, handler: (event: unknown, context: unknown) => unknown) { if (event === "session_start") handlers.push(handler); } }, lifecycle,
+  [registerOrdinaryReportModule, registerDocumentModule]);
+  const start = async (context: unknown) => { for (const h of handlers) await h({}, context); };
+  return { lifecycle, tools, activeSets, start };
+}
+async function mountReportTools(f: ReturnType<typeof launch>) {
+  const host = loadReportModules(); await host.start(f.context); return host;
+}
+function invokeReport(tool: PiToolDefinition, context: unknown, action: string, fields: object = {}, signal?: AbortSignal) {
+  return tool.execute("report-fixture", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action, ...fields }) }, signal, undefined, context);
+}
+
+test("ordinary foreground report registers at load time; Pi still owns activation and calls need the bound session", async () => fixture(async (_root, repo, config) => {
+  assert.ok(PI_PA_MODULES.includes(registerOrdinaryReportModule));
+  for (const [index, [team, mode]] of modes.entries()) {
+    const f = launch(repo, config, 250 + index, team, mode, false);
+    const host = loadReportModules(), tool = host.tools.get("pa_ticket_report");
+    if (team === "rogue-one") assert.equal(tool, undefined);
+    else {
+      assert.ok(tool, `${team}/${mode}`);
+      assert.equal((await invokeReport(tool, f.context, "capabilities")).details.code, "REPORT_DENIED");
+    }
+    const registrations = [...host.tools.keys()];
+    await host.start(f.context);
+    // Startup omission/activation is Pi-owned: no later registration or
+    // setActiveTools can revive a definition deliberately omitted by the host.
+    assert.deepEqual([...host.tools.keys()], registrations);
+    assert.deepEqual(host.activeSets, []);
+    if (tool) {
+      const r = await invokeReport(tool, f.context, "capabilities");
+      assert.deepEqual(JSON.parse(r.content[0]!.text).actions, ["capabilities", "list", "resolve"]);
+      const foreign = { ...f.context, sessionManager: { ...f.context.sessionManager, getSessionId: () => "another-session" } };
+      assert.equal((await invokeReport(tool, foreign, "capabilities")).details.code, "REPORT_DENIED");
+      assert.equal((await invokeReport(tool, f.context, "capabilities", {}, AbortSignal.abort())).details.code, "REPORT_DENIED");
+    }
+    await host.lifecycle.shutdown();
+    if (tool) await assert.rejects(invokeReport(tool, f.context, "capabilities"), /shutting down/);
+  }
+  const background = launch(repo, config, 270, "coordinator", "coordinate", false);
+  process.env.PA_PI_EXECUTION_MODE = "background";
+  const denied = await mountReportTools(background);
+  assert.equal(denied.tools.has("pa_ticket_report"), false);
+  await denied.lifecycle.shutdown();
+  const retained = launch(repo, config, 271, "requirements", "analyze", false);
+  getDb().prepare("UPDATE registry_events SET note=? WHERE deployment_id=? AND event='started'").run(DOCUMENT_SESSION_VERSION, retained.id);
+  const doc = await mountReportTools(retained);
+  assert.equal(doc.tools.has("pa_document"), true);
+  assert.equal(doc.tools.has("pa_ticket_report"), false);
+  await doc.lifecycle.shutdown();
+}));
+
 test("document report registration follows exact selection; direct calls recheck native identity", async () => fixture(async (_root, repo, config) => {
   const store = new TicketStore();
-  const create = () => store.create({ project: "selected", title: "Report route" } as Parameters<TicketStore["create"]>[0]);
+  const create = () => store.create({ project: "selected", title: "Report route" });
   const selected = create();
-  const mount = async (f: ReturnType<typeof launch>) => {
-    const tools = new Map<string, PiToolDefinition>(); let active: string[] = [];
-    const handlers: ((event: unknown, context: unknown) => unknown)[] = [];
-    const lifecycle = createPiSessionLifecycle(() => {});
-    registerPiSessionModules({ registerTool(t) { tools.set(t.name, t); }, setActiveTools(names) { active = names; },
-      on(event: string, handler: (event: unknown, context: unknown) => unknown) { if (event === "session_start") handlers.push(handler); } }, lifecycle, [registerDocumentModule]);
-    for (const h of handlers) await h({}, f.context);
-    return { lifecycle, tools, active };
-  };
   const f = launch(repo, config, 100, "analyst", "analyze", true, { analyst: true, ticket: selected.id, allow: ["ticket.report-add", "ticket.report-read"] });
   const reports = join(f.directory, "artifacts", "reports"); mkdirSync(reports, { recursive: true }); writeFileSync(join(reports, "result.html"), "<h1>Report</h1>");
-  const mounted = await mount(f), tool = mounted.tools.get("pa_ticket_report")!;
-  assert.deepEqual(mounted.active, ["pa_ticket_report"]);
+  const mounted = await mountReportTools(f), tool = mounted.tools.get("pa_ticket_report")!;
+  assert.deepEqual(mounted.activeSets, [["pa_ticket_report"]]);
   const execute = (action: string, fields: object = {}, context = f.context) => tool.execute("fixture", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action, ...fields }) }, undefined, undefined, context);
   const scope = { project: "selected", ticket: selected.id, producer: f.id };
   const list = JSON.parse((await execute("list", scope)).content[0]!.text);
@@ -113,14 +162,14 @@ test("document report registration follows exact selection; direct calls recheck
   await assert.rejects(execute("add-if-missing", args, { ...f.context, cwd: `${repo}/other` }), /CAPABILITY_BINDING|DOCUMENT_AUTHORITY/);
   await mounted.lifecycle.shutdown();
   const restricted = launch(repo, config, 101, "analyst", "analyze", true, { ticket: create().id, allow: ["ticket.report-read"] });
-  const r = await mount(restricted), rtool = r.tools.get("pa_ticket_report")!;
+  const r = await mountReportTools(restricted), rtool = r.tools.get("pa_ticket_report")!;
   const capability = await rtool.execute("fixture", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action: "capabilities" }) }, undefined, undefined, restricted.context);
   assert.deepEqual(JSON.parse(capability.content[0]!.text).actions, ["capabilities", "list", "resolve"]);
   assert.equal((await rtool.execute("denied", { request: JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action: "add-if-missing", ...args, producer: restricted.id, ticket: process.env.PA_TICKET_ID }) }, undefined, undefined, restricted.context)).details.code, "REPORT_DENIED");
   await r.lifecycle.shutdown();
-  const omitted = await mount(launch(repo, config, 102, "analyst", "analyze", true));
+  const omitted = await mountReportTools(launch(repo, config, 102, "analyst", "analyze", true));
   assert.equal(omitted.tools.has("pa_ticket_report"), false);
-  assert.deepEqual(omitted.active, []);
+  assert.deepEqual(omitted.activeSets, [[]]);
   await omitted.lifecycle.shutdown();
 }));
 

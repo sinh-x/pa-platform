@@ -13,6 +13,20 @@ export interface PiTicketSessionDependencies {
   fingerprint: typeof readProcessFingerprint; inLineage: typeof processIsWithinFingerprintLineage; anchor: typeof readPiProcessIdentity;
   physical: typeof realpathSync; repository: typeof resolveRepoExecutionPath; cwd(): string; pid: number;
 }
+/** Load-time selection only, so Pi can apply its own startup tool settings.
+ * A matching route does not authenticate a session or authorize any action. */
+export function ordinaryPiReportDeployment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const id = env.PA_DEPLOYMENT_ID;
+  if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_PI_EXECUTION_MODE !== "foreground") return;
+  try {
+    const status = queryReadonlyDeploymentStatus(id, true);
+    if (!status || status.status !== "running" || status.runtime !== "pi" || status.team !== env.PA_TEAM || status.mode !== env.PA_MODE) return;
+    const starts = queryReadonlyDeploymentEvents(id, true).filter(event => event.event === "started"), start = starts[0];
+    if (starts.length === 1 && start?.runtime === "pi" && start.binary === "ppa" && start.team === status.team && start.mode === status.mode
+      && ordinaryForeground(start, status, env)) return id;
+  } catch { /* Missing/unreadable native selection cannot advertise the tool. */ }
+}
+
 type Start = ReturnType<PiTicketSessionDependencies["events"]>[number];
 type Status = NonNullable<ReturnType<PiTicketSessionDependencies["status"]>>;
 function ordinaryForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
@@ -68,14 +82,14 @@ function authenticatePiTicketSession(context: PiTicketContext, env: NodeJS.Proce
     if (ticket !== (status.ticket_id || null)) return deny();
     const owner = d.fingerprint(status.pid), current = d.fingerprint(d.pid);
     if (!owner || !current || !isDeepStrictEqual(owner, d.anchor(deploymentId, directory)) || !d.inLineage(d.pid, owner)) return deny();
-    return { deploymentId, status, start, owner, current, sessionId, ticket, repo, edges, associationActor };
+    return { deploymentId, status, mode: status.mode, start, owner, current, sessionId, ticket, repo, edges, associationActor };
   } catch { return deny(); }
 }
 
 /** Generic administration is unchanged: no document-profile or report gate. */
 export function authenticatePiTicketCaller(context: PiTicketContext, env: NodeJS.ProcessEnv = process.env, overrides: Partial<PiTicketSessionDependencies> = {}): TicketAdminCaller {
-  const { deploymentId, status, start, owner, current, sessionId, ticket, repo } = authenticatePiTicketSession(context, env, overrides);
-  return { deploymentId, repoKey: repo.repoKey, team: status.team, mode: status.mode,
+  const { deploymentId, status, mode, start, owner, current, sessionId, ticket, repo } = authenticatePiTicketSession(context, env, overrides);
+  return { deploymentId, repoKey: repo.repoKey, team: status.team, mode,
     identitySha256: creationDigest({ start, owner, current, sessionId, ticket, repo, startedAt: status.started_at }) };
 }
 
