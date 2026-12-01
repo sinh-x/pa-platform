@@ -1,5 +1,5 @@
 import { assertNoSensitiveMatch } from "../../sensitive-patterns.js";
-import { parseDeployPlanningSeconds, withResolvedDeployTimeout } from "../../deploy/index.js";
+import { deployPlanningBudgetDiagnostic, isDeployPlanningSeconds, parseDeployPlanningSeconds } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { runEvaluatorPass } from "../../evaluator/index.js";
 import type { EvaluatorMetricName } from "../../types.js";
@@ -123,7 +123,7 @@ export function parseEvaluateArgs(argv: string[]): EvaluateArgs | { error: strin
   if (evaluatorDeploymentId || reportPath || overall !== undefined || Object.keys(metrics).length > 0) return { error: "--evaluator-deployment, --report-path, and score flags require --record" };
   if (request.repo && !isSafeRepoSpecifier(request.repo)) return { error: "Invalid repo name" };
   if (request.ticket && !/^[A-Z][A-Z0-9]+-[0-9]+$/.test(request.ticket)) return { error: "Invalid ticket ID" };
-  if (request.timeout !== undefined && (!Number.isInteger(request.timeout) || request.timeout < 60 || request.timeout > 7200)) return { error: "timeout must be between 60 and 7200 seconds" };
+  if (request.timeout !== undefined && !isDeployPlanningSeconds(request.timeout)) return { error: deployPlanningBudgetDiagnostic("request") };
   if (request.provider && !/^[a-zA-Z0-9_-]+$/.test(request.provider)) return { error: "Invalid provider name" };
   if (request.model && !/^[-a-zA-Z0-9_.:\/]+$/.test(request.model)) return { error: "Invalid model name" };
   if (request.teamModel && !/^[-a-zA-Z0-9_.:\/]+$/.test(request.teamModel)) return { error: "Invalid team model name" };
@@ -190,17 +190,12 @@ export async function runEvaluateCommand(argv: string[], io: Required<CliIo>, ho
     io.stderr(error instanceof Error ? error.message : String(error));
     return 1;
   }
-  const resolved = withResolvedDeployTimeout(parsed.request);
-  if ("error" in resolved) {
-    io.stderr(resolved.error);
-    return 1;
-  }
   if (!hooks.deploy) {
     io.stderr("Evaluation deployment requires an adapter hook");
     return 1;
   }
 
-  const result = await hooks.deploy(resolved.request);
+  const result = await hooks.deploy(parsed.request);
   if (result.status === "failed") {
     io.stderr(result.reason ?? "Evaluation deployment failed");
     return 1;

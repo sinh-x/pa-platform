@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { assertDeployResumeMode, DeployModeSelectionError, RogueOneConfigError, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
+import { assertDeployResumeMode, DeployModeSelectionError, RogueOneConfigError, isRogueOneTeam, deployPlanningBudgetDiagnostic, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks as AgentApiHooks, DeployRequest } from "../../deploy/index.js";
 import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
 import type { SessionManager } from "../ws/session-hub.js";
@@ -23,21 +23,17 @@ export function deployControlRoutes(hooks: AgentApiHooks = {}, sessionManager?: 
     try {
       const controlResponse = resolveControlOnlyResponse(parsed.request);
       if (controlResponse) return c.json(controlResponse, 202);
-      const resolved = withResolvedDeployTimeout(parsed.request);
-      if ("error" in resolved) return c.json({ error: resolved.error, code: "BAD_REQUEST" }, 400);
-      const team = loadTeamConfig(resolved.request.team);
-      resolveDeployMode(team, resolved.request.mode);
-      assertDeployResumeMode(team, resolved.request.resume);
-      const selectedRuntime = resolved.request.runtime ?? "opencode";
-      const deployRequest = {
-        ...resolved.request,
-        background: resolved.request.background ?? true,
-        ...(isRogueOneTeam(resolved.request.team) ? { invocationChannel: "agent-api" as const } : {}),
-      };
-       const selectedHooks = hooks.runtimeHooks?.[selectedRuntime];
+      const request = parsed.request;
+      const team = loadTeamConfig(request.team);
+      resolveDeployMode(team, request.mode);
+      assertDeployResumeMode(team, request.resume);
+      const selectedRuntime = request.runtime ?? "opencode";
+      const deployRequest = { ...request, background: request.background ?? true };
+      const selectedHooks = hooks.runtimeHooks?.[selectedRuntime];
       if (!selectedHooks) return c.json({ error: `No adapter registered for runtime ${selectedRuntime}`, code: "NOT_IMPLEMENTED" }, 501);
       if (!selectedHooks.deploy) return c.json({ error: `No adapter registered for runtime ${selectedRuntime}`, code: "NOT_IMPLEMENTED" }, 501);
       const result = await selectedHooks.deploy(deployRequest);
+      if (result.invalidPlanningBudget) return c.json({ error: result.reason ?? deployPlanningBudgetDiagnostic("request"), code: "BAD_REQUEST" }, 400);
       const response = toPhoneDeployResponse({ team: deployRequest.team, mode: deployRequest.mode ?? null, ...result });
       // PAP-131 FR2: register deploy session with SessionManager on success/pending.
       // Best-effort — a missing deploymentId or at-capacity hub must not fail the deploy.

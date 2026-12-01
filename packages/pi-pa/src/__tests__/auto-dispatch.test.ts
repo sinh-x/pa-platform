@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getDb, RegistryAutoJournal, routeAutoTicket, type AutoWorkOwner } from "@pa-platform/pa-core";
-import { dispatchPiAuto } from "../auto-runtime.js";
+import { dispatchPiAuto, piAutoStartWindow } from "../auto-runtime.js";
 import { deployWithPi } from "../deploy.js";
 import { assertPiAutoScope } from "../auto-authority.js";
 import type { AutoTerminal } from "../auto-terminal.js";
@@ -47,10 +47,23 @@ test("native owner stage CAS permits same-intent prelaunch reconciliation but ca
     assert.throws(() => f.journal.advanceEffect(item, effect, "claimed", "ticket-effects", () => {}));
   } finally { f.db.close(); }
 });
+test("native auto-start signs the same finite window with a large or maximum inherited planning budget", () => {
+  const previous = process.env.PA_MAX_RUNTIME;
+  try {
+    for (const value of [undefined, "86400", "9007199254740991"]) {
+      if (value === undefined) delete process.env.PA_MAX_RUNTIME;
+      else process.env.PA_MAX_RUNTIME = value;
+      assert.deepEqual(piAutoStartWindow(0), { timeoutSeconds: 1800, deadlineAt: "1970-01-01T00:30:00.000Z" });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PA_MAX_RUNTIME;
+    else process.env.PA_MAX_RUNTIME = previous;
+  }
+});
 test("native auto launcher admission callback rejects before config, workspace or spawn effects", async () => {
   let checks = 0;
   await assert.rejects(() => deployWithPi({ team: "builder", mode: "orchestrator", ticket: "PAP-1" }, undefined, undefined,
-    { autoLaunch: { deploymentId: "d-aaaaaa", deadlineAt: new Date(Date.now() + 60_000).toISOString(), assertCurrent() { checks++; throw new Error("fixture denial"); }, baseline() { throw new Error("must not resolve"); } } }));
+    { autoLaunch: { deploymentId: "d-aaaaaa", deadlineAt: new Date(Date.now() + 60_000).toISOString(), authorityTimeoutSeconds: 60, assertCurrent() { checks++; throw new Error("fixture denial"); }, baseline() { throw new Error("must not resolve"); } } }));
   assert.equal(checks, 1);
 });
 test("native source scope excludes unreviewed paths and command changes", () => {

@@ -1481,7 +1481,7 @@ test("opa background deploy records running registry state and pid", async () =>
     const deployment = queryDeploymentStatuses()[0]!;
     assert.equal(deployment.status, "running");
     assert.equal(deployment.pid, 4242);
-    assert.equal(deployment.effective_timeout_seconds, 1800);
+    assert.equal(deployment.effective_timeout_seconds, 3600);
     assert.equal(readFileSync(join(root, "deployments", deployment.deploy_id, "session-id-opencode.txt"), "utf-8"), "sess-bg");
   });
 });
@@ -1594,7 +1594,7 @@ test("opa deploy timeout flag takes precedence over PA_MAX_RUNTIME", async () =>
 
 test("opa deploy rejects invalid PA_MAX_RUNTIME before spawning opencode", async () => {
   await withOpaEnv(async () => {
-    for (const value of ["abc", "59", "7201", "120.5"]) {
+    for (const value of ["abc", "", "0", "-1", "60.000000000000000001", "9007199254740992"]) {
       process.env["PA_MAX_RUNTIME"] = value;
       let spawned = false;
       const stderr: string[] = [];
@@ -1606,9 +1606,32 @@ test("opa deploy rejects invalid PA_MAX_RUNTIME before spawning opencode", async
       const code = await runCoreCommand(["deploy", "daily", "--mode", "plan", "--provider", "minimax"], { hooks: createOpencodeHooks(adapter), io: { stdout: () => {}, stderr: (line) => stderr.push(line) } });
       assert.equal(code, 1);
       assert.equal(spawned, false);
-      assert.match(stderr.join("\n"), /PA_MAX_RUNTIME must be between 60 and 7200 seconds/);
+      assert.match(stderr.join("\n"), /Deployment not started: invalid planning budget.*Source: Inherited PA_MAX_RUNTIME/s);
       assert.equal(queryDeploymentStatuses().length, 0);
     }
+  });
+});
+
+test("OPA selects configured mode budget and keeps foreground/background child environments isolated", async () => {
+  await withOpaEnv(async (root) => {
+    writeFileSync(join(root, "teams", "planning.yaml"), "name: planning\ntimeout: 10800\ndefault_mode: plan\ndeploy_modes:\n  - { id: plan, timeout: 86400 }\n");
+    process.env.PA_MAX_RUNTIME = "7200";
+    const values: (string | undefined)[] = [];
+    const adapter = new OpencodeAdapter({
+      runCommand: (_args, { env }) => { values.push(env.PA_MAX_RUNTIME); return { exitCode: 0 }; },
+      runBackgroundCommand: (_args, { env }) => { values.push(env.PA_MAX_RUNTIME); return { pid: 4242 }; },
+    });
+    for (const [patch, seconds] of [[{}, 86400], [{ timeout: 1 }, 1], [{ background: true, timeout: Number.MAX_SAFE_INTEGER }, Number.MAX_SAFE_INTEGER]] as const) {
+      const result = await deployWithOpencode({ team: "planning", provider: "minimax", ...patch }, adapter);
+      assert.notEqual(result.status, "failed", result.reason);
+      const row = queryDeploymentStatuses().find(deployment => deployment.deploy_id === result.deploymentId)!;
+      assert.equal(row.effective_timeout_seconds, seconds);
+      const primer = readFileSync(join(root, "deployments", row.deploy_id, "primer.md"), "utf8");
+      assert.match(primer, new RegExp(`^timeout_seconds: ${seconds}$`, "m"));
+      assert.match(primer, new RegExp(`^  PA_MAX_RUNTIME: ${seconds}$`, "m"));
+    }
+    assert.deepEqual(values, ["86400", "1", "9007199254740991"]);
+    assert.equal(process.env.PA_MAX_RUNTIME, "7200");
   });
 });
 

@@ -1,3 +1,5 @@
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
+
 export const DEFAULT_DEPLOY_PLANNING_SECONDS = 3_600;
 
 /** Parse decimal seconds without accepting a fractional value rounded by Number.
@@ -20,13 +22,35 @@ export function isDeployPlanningSeconds(value: unknown): value is number {
 }
 
 export type DeployPlanningBudgetSource = "request" | "mode" | "team" | "environment" | "default";
+type InvalidBudgetSource = Exclude<DeployPlanningBudgetSource, "default">;
+
+const INVALID_BUDGET_HEADLINE = "Deployment not started: invalid planning budget.";
+
+export function deployPlanningBudgetDiagnostic(source: InvalidBudgetSource): string {
+  const fields = { request: "--timeout or API timeout", mode: "Selected PAPC mode timeout", team: "Selected PAPC team timeout", environment: "Inherited PA_MAX_RUNTIME" };
+  const correction = source === "mode" || source === "team"
+    ? "Set a valid timeout in the selected config. Impact: state-changing. Actor: config maintainer. New approval: follow config policy. Prerequisite: config write access"
+    : "Set the input to positive whole seconds, such as 3600. Impact: none until retry. Actor: operator. New approval: not required to correct input. Prerequisite: control of the input";
+  const prefix = `${INVALID_BUDGET_HEADLINE}\n\n`;
+  return prefix + formatBoundedFiveFieldDiagnostic({
+    condition: "Deployment was blocked before launch",
+    source: fields[source],
+    reason: "The winning input must be a positive whole number of seconds, at most 9007199254740991; lower-priority values are not used",
+    correction,
+    resumeAction: "Retry after correcting the winning input; admission will be checked again",
+  }, 2000 - prefix.length);
+}
+
+export function isDeployPlanningBudgetDiagnostic(message: string): boolean {
+  return message.startsWith(`${INVALID_BUDGET_HEADLINE}\n\n`);
+}
 
 export function resolveDeployPlanningBudget(input: {
   timeout?: number;
   mode?: { timeout?: number };
   team?: { timeout?: number };
   env?: Record<string, string | undefined>;
-} = {}): { seconds: number; source: DeployPlanningBudgetSource } | { invalid: Exclude<DeployPlanningBudgetSource, "default"> } {
+} = {}): { seconds: number; source: DeployPlanningBudgetSource } | { invalid: InvalidBudgetSource } {
   const candidates = [["request", input.timeout], ["mode", input.mode?.timeout], ["team", input.team?.timeout]] as const;
   for (const [source, value] of candidates) {
     if (value !== undefined) return isDeployPlanningSeconds(value) ? { seconds: value, source } : { invalid: source };

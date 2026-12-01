@@ -306,6 +306,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     ]),
     environment: Object.freeze({
       ...options.environment,
+      PA_MAX_RUNTIME: String(options.timeoutSeconds),
       PA_REPO: repository.worktreeRoot,
       PA_WORKTREE_ROOT: repository.worktreeRoot,
       PA_REPO_ROOT: repository.repoRoot,

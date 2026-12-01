@@ -985,7 +985,7 @@ export const PA_ENV_KEYS = [
   "PA_AGENT_MODEL",
 ] as const;
 
-export type PaEnvKey = (typeof PA_ENV_KEYS)[number] | "PA_ROGUE_ONE";
+export type PaEnvKey = (typeof PA_ENV_KEYS)[number] | "PA_ROGUE_ONE" | "PA_MAX_RUNTIME";
 
 /**
  * Renders the `pa_env_vars:` subsection for the `<deployment-context>` block.
@@ -999,6 +999,7 @@ export function renderEnvVarsBlock(envVars: Partial<Record<PaEnvKey, string>> | 
   return [
     "pa_env_vars:",
     ...PA_ENV_KEYS.map((key) => `  ${key}: ${envVars[key] ?? ""}`),
+    ...(envVars.PA_MAX_RUNTIME !== undefined ? [`  PA_MAX_RUNTIME: ${envVars.PA_MAX_RUNTIME}`] : []),
     ...(envVars.PA_ROGUE_ONE ? [`  PA_ROGUE_ONE: ${envVars.PA_ROGUE_ONE}`] : []),
   ].join("\n");
 }

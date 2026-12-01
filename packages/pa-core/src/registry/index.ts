@@ -762,13 +762,13 @@ function insertRegistryEvent(db: ReturnType<typeof getDb>, event: RegistryEvent)
       primer, agents, models, error, exit_code, ticket_id, previous_ticket_id, actor, reason, provider, rating,
       objective, repo, repo_root, worktree_root, repository_slot, parent_deployment_id, builder_authority,
       treehouse_path, treehouse_lease_id, treehouse_lease_holder, branch_state, branch_base_sha, branch_head_sha, ticket_slot_id, repository_permit,
-      mode, fallback, resumed_from_deployment_id, note, runtime, binary, effective_timeout_seconds, rogue_one, invocation_channel, ticket_worktree_selection, mode_capability_binding
+      mode, fallback, resumed_from_deployment_id, note, runtime, binary, effective_timeout_seconds, authority_timeout_seconds, rogue_one, invocation_channel, ticket_worktree_selection, mode_capability_binding
     ) VALUES (
       @review_checkout, @deployment_id, @team, @event, @timestamp, @pid, @status, @summary, @log_file,
       @primer, @agents, @models, @error, @exit_code, @ticket_id, @previous_ticket_id, @actor, @reason, @provider, @rating,
       @objective, @repo, @repo_root, @worktree_root, @repository_slot, @parent_deployment_id, @builder_authority,
       @treehouse_path, @treehouse_lease_id, @treehouse_lease_holder, @branch_state, @branch_base_sha, @branch_head_sha, @ticket_slot_id, @repository_permit,
-      @mode, @fallback, @resumed_from_deployment_id, @note, @runtime, @binary, @effective_timeout_seconds, @rogue_one, @invocation_channel, @ticket_worktree_selection, @mode_capability_binding
+      @mode, @fallback, @resumed_from_deployment_id, @note, @runtime, @binary, @effective_timeout_seconds, @authority_timeout_seconds, @rogue_one, @invocation_channel, @ticket_worktree_selection, @mode_capability_binding
     )
   `).run(row);
 }
@@ -1198,7 +1198,7 @@ const START_IDENTITY_COLUMNS = [
   "team", "pid", "status", "summary", "log_file", "primer", "agents", "models", "error", "exit_code", "ticket_id", "provider", "rating",
   "objective", "repo", "repo_root", "worktree_root", "repository_slot", "parent_deployment_id", "builder_authority", "treehouse_path",
   "treehouse_lease_id", "treehouse_lease_holder", "branch_state", "branch_base_sha", "branch_head_sha", "ticket_slot_id", "repository_permit",
-  "mode", "fallback", "resumed_from_deployment_id", "note", "runtime", "binary", "effective_timeout_seconds", "rogue_one", "invocation_channel", "ticket_worktree_selection", "mode_capability_binding",
+  "mode", "fallback", "resumed_from_deployment_id", "note", "runtime", "binary", "effective_timeout_seconds", "authority_timeout_seconds", "rogue_one", "invocation_channel", "ticket_worktree_selection", "mode_capability_binding",
 ] as const;
 
 const IMMUTABLE_CORRELATION_FIELDS = [
@@ -1320,6 +1320,7 @@ function toRow(event: RegistryEvent): Record<string, unknown> {
     runtime: event.runtime ?? null,
     binary: event.binary ?? null,
     effective_timeout_seconds: event.effective_timeout_seconds ?? null,
+    authority_timeout_seconds: event.authority_timeout_seconds ?? null,
     rogue_one: event.rogue_one ? 1 : 0,
     invocation_channel: event.invocation_channel ?? null,
   };
@@ -1362,6 +1363,7 @@ function fromRow(row: Record<string, unknown>): RegistryEvent {
     runtime: row["runtime"] as RegistryEvent["runtime"],
     binary: optionalString(row["binary"]),
     effective_timeout_seconds: optionalNumber(row["effective_timeout_seconds"]),
+    ...(row["authority_timeout_seconds"] != null ? { authority_timeout_seconds: Number(row["authority_timeout_seconds"]) } : {}),
     rogue_one: Boolean(row["rogue_one"]),
     invocation_channel: row["invocation_channel"] as RegistryEvent["invocation_channel"],
     ...correlationFromRow(row),

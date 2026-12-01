@@ -412,6 +412,7 @@ function migrate(db: Database.Database): void {
     addColumn(db, "registry_events", "runtime", "TEXT");
     addColumn(db, "registry_events", "binary", "TEXT");
     addColumn(db, "registry_events", "effective_timeout_seconds", "INTEGER");
+    addColumn(db, "registry_events", "authority_timeout_seconds", "INTEGER");
     addColumn(db, "registry_events", "mode", "TEXT");
     addColumn(db, "registry_events", "repo_root", "TEXT");
     addColumn(db, "registry_events", "worktree_root", "TEXT");

@@ -7,7 +7,7 @@ import {
   RegistryAutoJournal, RegistryDocumentJournal, DocumentPackageService, TicketPackagePublication, TicketStore,
   autoMaterialTicketSha256, autoSourceScopeFromRequirements, parseAutoSourceScope, parseReviewEvidenceJson, parseAutoStartIntent, autoStartSha256, documentDestination, documentCompletedOperation,
   documentDecisionRecords, documentRevokedDecisionIds, documentPending, documentPendingAutoReviews, documentRetiredSubjects,
-  getAiUsageDir, getTicketsDir, assertLocalFileSource, readArtifactFile, getDeployPaths, getDeploymentEvents, readProcessFingerprint, observeReadonlyRepositoryAuthority, observeReadonlyRepositoryTicketSlot, parseReviewMatrixPlan, resolveDeployTimeoutSeconds,
+  getAiUsageDir, getTicketsDir, assertLocalFileSource, readArtifactFile, getDeployPaths, getDeploymentEvents, readProcessFingerprint, observeReadonlyRepositoryAuthority, observeReadonlyRepositoryTicketSlot, parseReviewMatrixPlan,
   resolveRepoExecutionPath, scanAutoWaitlist, statusVersion, workflowDigest, assertNoSensitiveMatch,
   type AutoItem, type AutoStartIntent, type AutoStartCaptureHost, type AutoOwnerObservation, type AutoEffect, type AutoWorkOwner, type DeployRequest,
 } from "@pa-platform/pa-core";
@@ -73,6 +73,11 @@ function startOwner(journal: RegistryAutoJournal, terminal: AutoTerminal) {
   };
   return { service, host, documents, tickets };
 }
+export function piAutoStartWindow(now = Date.now()): Pick<AutoStartIntent, "timeoutSeconds" | "deadlineAt"> {
+  const timeoutSeconds = 1800;
+  return { timeoutSeconds, deadlineAt: new Date(now + timeoutSeconds * 1000).toISOString() };
+}
+
 export function buildPiAutoStartIntent(item: AutoItem, journal: RegistryAutoJournal, sourceScope?: AutoStartIntent["sourceScope"]): AutoStartIntent {
   if (!item.subjectSha256) throw new AutoWaitlistError("AUTO_UNAVAILABLE");
   const pair = selectedPiAutoPair(), tickets = new TicketStore(), ticket = tickets.get(item.ticket), repository = resolveRepoExecutionPath(item.project), documents = new RegistryDocumentJournal(journal.db);
@@ -91,15 +96,16 @@ export function buildPiAutoStartIntent(item: AutoItem, journal: RegistryAutoJour
   const links = ticket.linkedBranches.filter(b => b.repo === item.project);
   if (links.length > 1) throw new AutoWaitlistError("AUTO_SOURCE");
   const linked = links[0], base = linked?.baseSha ?? nativeGit(item.repoRoot, `refs/heads/${repository.repo.developBranch ?? "develop"}`);
-  const timeout = resolveDeployTimeoutSeconds({}); if ("error" in timeout) throw new AutoWaitlistError("AUTO_SOURCE");
+  // The signed auto-start window is independent of deployment planning.
+  const window = piAutoStartWindow();
   const published = new TicketPackagePublication(tickets, getAiUsageDir()).observe(subject) === "complete";
   const documentScope = !published ? "publish-and-queue" : ticket.status === "pending-implementation" && ticket.assignee === "builder/team-manager" ? "none" : "queue-only";
   const objective = `${ticket.title}\n${ticket.description}\nImplement only this exact approved package. Inspect/edit/check/repair and local commits only. Stop review-ready or blocked; no push, PR, merge, release, deploy, ticket-done, checkout return or human UAT sign-off.`;
   const intent = parseAutoStartIntent(Buffer.from(JSON.stringify({ schemaVersion: "pa-auto-start/v1", itemId: item.itemId, ticket: item.ticket, repository: { key: item.project, root: item.repoRoot },
     materialTicketSha256: autoMaterialTicketSha256(ticket), ticketVersion: statusVersion(ticket), initialStatus: ticket.status, initialAssignee: ticket.assignee,
     subjectSha256: item.subjectSha256, documentRevision: subject.revision, runtime: "pi", team: "builder", mode: "orchestrator", provider: pair.implementation.provider, model: pair.implementation.model,
-    configRoot: pair.configRoot, configRevision: pair.configRevision, configResourcesSha256: pair.resourcesSha256, objective, timeoutSeconds: timeout.timeout,
-    deadlineAt: new Date(Date.now() + timeout.timeout * 1000).toISOString(), branch: { name: linked?.branch ?? matrix.matrix.repository.branch, state: linked?.state ?? "planned", baseSha: base, headSha: linked?.headSha ?? null },
+    configRoot: pair.configRoot, configRevision: pair.configRevision, configResourcesSha256: pair.resourcesSha256, objective, ...window,
+    branch: { name: linked?.branch ?? matrix.matrix.repository.branch, state: linked?.state ?? "planned", baseSha: base, headSha: linked?.headSha ?? null },
     validation: { matrixSha256: matrix.digest, profileSha256: profile.sha256, commands: matrix.matrix.commands.map(c => c.command) }, sourceScope: sourceScope ?? autoSourceScopeFromRequirements(documents.snapshot(req.sha256)), localEffects: AUTO_LOCAL_EFFECTS, excludedEffects: AUTO_EXCLUDED_EFFECTS, documentScope })));
   if (!isDeepStrictEqual(matrix.matrix.repository, { key: item.project, root: item.repoRoot, baseSha: intent.branch.baseSha, branch: intent.branch.name })) throw new AutoWaitlistError("AUTO_SOURCE");
   assertNoSensitiveMatch("content", JSON.stringify(intent)); pair.assertCurrent(); return intent;
@@ -177,8 +183,8 @@ export function piAutoImplementationOwner(journal: RegistryAutoJournal, terminal
     const remaining = Math.min(intent.timeoutSeconds, Math.floor((Date.parse(intent.deadlineAt) - Date.now()) / 60_000) * 60);
     if (remaining < 60) throw new AutoWaitlistError("AUTO_UNAVAILABLE");
     const request: DeployRequest = { team: "builder", mode: "orchestrator", runtime: "pi", repo: item.project, ticket: item.ticket, objective: intent.objective,
-      provider: intent.provider, model: intent.model, timeout: remaining, background: false, invocationChannel: "cli" };
-    const dependencies: PiDeployDependencies = { autoLaunch: { deploymentId: effect.deploymentId, deadlineAt: intent.deadlineAt,
+      provider: intent.provider, model: intent.model, background: false, invocationChannel: "cli" };
+    const dependencies: PiDeployDependencies = { autoLaunch: { deploymentId: effect.deploymentId, deadlineAt: intent.deadlineAt, authorityTimeoutSeconds: remaining,
       baseline: () => service.baseline(journal.item(item.itemId), host),
       assertCurrent: (candidate, resolved) => {
         const control = journal.control(); if (control.paused || !control.dispatchEnabled) throw new AutoWaitlistError("AUTO_UNAVAILABLE");
