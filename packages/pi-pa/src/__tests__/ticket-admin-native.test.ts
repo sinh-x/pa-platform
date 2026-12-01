@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { Check } from "typebox/value";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -172,6 +173,158 @@ test("document report registration follows exact selection; direct calls recheck
   assert.deepEqual(omitted.activeSets, [[]]);
   await omitted.lifecycle.shutdown();
 }));
+
+function writeFixtureReport(directory: string, content: string) {
+  const reports = join(directory, "artifacts", "reports");
+  mkdirSync(reports, { recursive: true });
+  const absolute = join(reports, "result.html"); writeFileSync(absolute, content);
+  return absolute;
+}
+function reportJson(result: Awaited<ReturnType<typeof invokeReport>>) {
+  assert.notEqual(result.isError, true, result.content[0]!.text);
+  return JSON.parse(result.content[0]!.text);
+}
+function reportFiles() { return readdirSync(getTicketsDir()).filter(name => name.startsWith(".ticket-report-")).sort(); }
+
+test("ordinary report launch-ticket append preserves older refs and status; refresh and replay keep the attachment", async () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore();
+  const old = [
+    { type: "req", primary: true, path: "requirements.md", addedAt: "2025-01-01T00:00:00.000Z", addedBy: "operator" },
+    { type: "attachment", primary: false, path: "deployments/d-aabbcc/artifacts/reports/older.html", addedAt: "2025-01-02T00:00:00.000Z", addedBy: "review/verify" },
+  ];
+  const before = store.create({ project: "selected", title: "Preserve report history", status: "pending-implementation", doc_refs: old } as Parameters<TicketStore["create"]>[0]);
+  const f = launch(repo, config, 272, "analyst", "analyze", false, { ticket: before.id });
+  const page = "<h1>Initial report</h1>";
+  const absolute = writeFixtureReport(f.directory, page), repoFile = join(repo, "untouched.txt");
+  writeFileSync(repoFile, "Unrelated source\n");
+  const gitState = () => execFileSync("git", ["status", "--porcelain=v1", "--branch", "-z"], { cwd: repo });
+  const originalGit = gitState(), originalAudit = store.readAudit(), originalIntents = reportFiles();
+  const host = await mountReportTools(f), tool = host.tools.get("pa_ticket_report")!;
+  const scope = { project: "selected", ticket: before.id, producer: f.id }, path = "reports/result.html";
+  const call = async (action: string, fields?: object) => reportJson(await invokeReport(tool, f.context, action, fields));
+  const list = await call("list", scope);
+  assert.deepEqual(list.entries, []);
+  const args = { ...scope, path, expectedVersion: list.version, requestId: "initial-report" };
+  const added = await call("add-if-missing", args);
+  assert.equal(added.state, "verified-added"); assert.equal(added.replay, false);
+  assert.deepEqual(added.attachment, { type: "attachment", primary: false, path: `deployments/${f.id}/artifacts/${path}`,
+    addedBy: "analyst/analyze", addedAt: added.attachment.addedAt });
+  assert.ok(Date.parse(added.attachment.addedAt) > Date.parse(old[1]!.addedAt));
+  const resolution = await call("resolve", { ...scope, path });
+  assert.equal(resolution.state, "verified-native"); assert.equal(resolution.artifact.ref, added.attachment.path);
+  assert.equal(resolution.artifact.sha256, createHash("sha256").update(page).digest("hex"));
+  const persisted = store.get(before.id)!;
+  assert.deepEqual(persisted, { ...before, doc_refs: [...old, added.attachment], updatedAt: added.attachment.addedAt });
+  const audit = store.readAudit();
+  assert.deepEqual(audit.slice(0, -1), originalAudit); assert.equal(audit.at(-1)!.action, "attached");
+  assert.equal(reportFiles().length, originalIntents.length + 1);
+  writeFileSync(absolute, '<h1>Updated report</h1><time datetime="2026-12-01">Updated 2026-12-01</time>');
+  const refreshed = await call("resolve", { ...scope, path });
+  assert.equal(refreshed.artifact.ref, resolution.artifact.ref); assert.notEqual(refreshed.artifact.sha256, resolution.artifact.sha256);
+  const replay = await call("add-if-missing", args);
+  assert.equal(replay.replay, true); assert.deepEqual(replay.attachment, added.attachment);
+  assert.deepEqual(store.get(before.id), persisted); assert.deepEqual(store.readAudit(), audit);
+  assert.deepEqual(gitState(), originalGit); assert.equal(readFileSync(repoFile, "utf8"), "Unrelated source\n");
+  await host.lifecycle.shutdown();
+}));
+
+test("ordinary report ticketless, rebinding and unsafe requests are refused without an intent; fresh association can append", async () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore();
+  const a = store.create({ project: "selected", title: "Old association" });
+  const b = store.create({ project: "selected", title: "Current association" });
+  const foreign = store.create({ project: "other", title: "Foreign association" });
+  const f = launch(repo, config, 273, "coordinator", "coordinate", false);
+  const absolute = writeFixtureReport(f.directory, "<p>Safe report</p>");
+  const args = { project: "selected", ticket: a.id, producer: f.id, path: "reports/result.html", requestId: "bind-once",
+    expectedVersion: store.inspectReportSnapshot(a.id, a.project).version };
+  const host = await mountReportTools(f), tool = host.tools.get("pa_ticket_report")!;
+  const audit = store.readAudit(), intents = reportFiles();
+  const deny = async (patch: object, code: string) => {
+    const result = await invokeReport(tool, f.context, "add-if-missing", { ...args, ...patch });
+    assert.equal(result.details.code, code);
+    assert.equal(result.isError, true);
+  };
+  await deny({}, "REPORT_DENIED");
+  const bind = (expectedTicketId: string | null, ticketId: string) => associateDeploymentTicket({ deploymentId: f.id,
+    expectedTicketId, ticketId, actor: "coordinator/coordinate", reason: "Report acceptance fixture" });
+  bind(null, a.id);
+  assert.equal(reportJson(await invokeReport(tool, f.context, "list", { project: args.project, ticket: a.id, producer: f.id })).version, args.expectedVersion);
+  bind(a.id, b.id);
+  await deny({}, "REPORT_DENIED");
+  await deny({ ticket: foreign.id, project: foreign.project }, "REPORT_DENIED");
+  await deny({ ticket: b.id, producer: "d-aabbcc" }, "REPORT_DENIED");
+  await deny({ ticket: b.id, path: "checks/result.html" }, "REPORT_INPUT");
+  await deny({ ticket: b.id, path: "reports/../result.html" }, "REPORT_INPUT");
+  symlinkSync(absolute, join(f.directory, "artifacts/reports/linked.html"));
+  await deny({ ticket: b.id, path: "reports/linked.html" }, "REPORT_UNRESOLVED");
+  const marker = "PAP369_FIXTURE_REJECTED_REPORT_CONTENT";
+  writeFileSync(join(config, "sensitive-patterns.yaml"), `contents:\n - '${marker}'\n`);
+  writeFileSync(absolute, marker);
+  const refused = await invokeReport(tool, f.context, "add-if-missing", { ...args, ticket: b.id });
+  assert.equal(refused.details.code, "REPORT_UNRESOLVED"); assert.equal(JSON.stringify(refused).includes(marker), false);
+  writeFileSync(absolute, "<p>Safe report again</p>");
+  await deny({ ticket: b.id }, "REPORT_STALE");
+  for (const prior of [a, b, foreign]) assert.deepEqual(store.get(prior.id), prior);
+  assert.deepEqual(store.readAudit(), audit); assert.deepEqual(reportFiles(), intents);
+  const scope = { project: args.project, ticket: b.id, producer: f.id };
+  const list = reportJson(await invokeReport(tool, f.context, "list", scope));
+  store.update(b.id, { summary: "Changed after report list" });
+  const edited = store.get(b.id), editedAudit = store.readAudit();
+  await deny({ ...scope, expectedVersion: list.version }, "REPORT_STALE");
+  assert.deepEqual(store.get(b.id), edited); assert.deepEqual(store.readAudit(), editedAudit); assert.deepEqual(reportFiles(), intents);
+  const fresh = reportJson(await invokeReport(tool, f.context, "list", scope));
+  const added = reportJson(await invokeReport(tool, f.context, "add-if-missing", { ...args, ...scope, expectedVersion: fresh.version }));
+  assert.equal(added.state, "verified-added"); assert.equal(added.attachment.addedBy, "coordinator/coordinate");
+  assert.deepEqual(store.get(b.id)!.doc_refs, [added.attachment]);
+  assert.deepEqual(store.get(a.id), a); assert.deepEqual(store.get(foreign.id), foreign);
+  await host.lifecycle.shutdown();
+}));
+
+for (const loss of ["ticket persisted without audit", "file unavailable at readback"] as const) {
+  test(`ordinary report reconciles the same request after ${loss}`, async () => fixture(async (_root, repo, config) => {
+    const store = new TicketStore(), target = store.create({ project: "selected", title: "Uncertain report" });
+    const f = launch(repo, config, 274, "analyst", "analyze", false, { ticket: target.id });
+    const absolute = writeFixtureReport(f.directory, "<p>Original report</p>");
+    const host = await mountReportTools(f), tool = host.tools.get("pa_ticket_report")!;
+    const scope = { project: "selected", ticket: target.id, producer: f.id }, path = "reports/result.html";
+    const list = reportJson(await invokeReport(tool, f.context, "list", scope));
+    const args = { ...scope, path, expectedVersion: list.version, requestId: "original-intent" };
+    const add = (patch: object = {}) => invokeReport(tool, f.context, "add-if-missing", { ...args, ...patch });
+    const original = TicketStore.prototype.addReportWithIntent;
+    try {
+      TicketStore.prototype.addReportWithIntent = function (request, ref, actor, assertCurrent) {
+        const result = original.call(this, request, ref, actor, assertCurrent, stage => {
+          if (loss === "ticket persisted without audit" && stage === "ticket") throw new Error("Synthetic interruption");
+        });
+        if (loss === "file unavailable at readback") rmSync(absolute);
+        return result;
+      };
+      const interrupted = await add();
+      assert.equal(interrupted.details.code, "REPORT_UNCERTAIN");
+      const message = interrupted.content[0]!.text;
+      assert.ok(message.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2);
+      assert.match(message, /original request under fresh admission/);
+    } finally { TicketStore.prototype.addReportWithIntent = original; }
+    const partial = store.get(target.id)!;
+    assert.equal(partial.doc_refs.length, 1); assert.equal(reportFiles().length, 1);
+    const observe = () => invokeReport(tool, f.context, "resolve", { ...scope, path });
+    if (loss === "ticket persisted without audit") {
+      assert.equal(reportJson(await observe()).state, "visible-unproven");
+      assert.equal((await add({ requestId: "replacement" })).details.code, "REPORT_UNCERTAIN");
+    } else {
+      assert.equal((await observe()).details.code, "REPORT_UNRESOLVED");
+      writeFileSync(absolute, "<p>Original report restored</p>");
+    }
+    assert.equal((await add({ expectedVersion: "f".repeat(64) })).details.code, "REPORT_CONFLICT");
+    const recovered = reportJson(await add());
+    assert.equal(recovered.replay, true); assert.deepEqual(recovered.attachment, partial.doc_refs[0]);
+    assert.equal(reportJson(await observe()).state, "verified-native");
+    assert.deepEqual(store.get(target.id), partial); assert.equal(reportFiles().length, 1);
+    assert.equal(store.readAudit().filter(row => row.action === "attached").length, 1);
+    await host.lifecycle.shutdown();
+  }));
+}
 
 test("all current public modes: direct native administration for selected and cross-project targets, with and without document selection", async () => fixture(async (_root, repo, config) => {
   let index = 0;
