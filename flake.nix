@@ -494,6 +494,15 @@
               ${host.node}/bin/node --test ${./scripts/dev/selected_pi_host_qualification.test.mjs} ${./scripts/dev/selected_pi_host_entry.test.mjs}
               touch $out
             '';
+          selected-pi-bash-renderer =
+            let host = selectedPiHostFor system;
+            in pkgs.runCommand "pa-selected-pi-bash-renderer-check" {} ''
+              export NO_COLOR=1 PI_OFFLINE=1
+              export PA_TEST_SELECTED_PI=${selectedPiProductionPayloadFor system}
+              export PA_TEST_SELECTED_PPA_ROOT=${packagesForSystem.ppa}
+              ${host.node}/bin/node --test ${./scripts/dev/pi-bash-renderer-runtime.test.mjs}
+              touch $out
+            '';
           # Builder user namespaces can map immutable inputs to overflow UID.
           # Test that denial plus ordinary publication here; positive production
           # qualification must run on the actual host via the explicit app above.
