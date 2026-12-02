@@ -24,8 +24,13 @@ export type TicketAdminInputRequest = TicketAdminRequest | { action: "comment"; 
 export interface TicketAdminCaller { deploymentId: string; repoKey: string; team: string; mode: string; identitySha256: string }
 export type TicketAdminCode = "TICKET_ADMIN_INPUT" | "TICKET_ADMIN_SESSION" | "TICKET_ADMIN_STALE" | "TICKET_ADMIN_INTEGRITY" | "TICKET_ADMIN_UNAVAILABLE";
 export class TicketAdminError extends Error {
-  constructor(readonly code: TicketAdminCode) {
-    const [headline, reason, action, resume] = {
+  constructor(readonly code: TicketAdminCode, inspectTarget = false) {
+    const [headline, reason, action, resume] = inspectTarget ? [
+      "Ticket inspection stopped: the exact project and ticket were not verified.",
+      "The project key is not registered or the exact ticket is not available under that key. This request returned no ticket and did not switch projects.",
+      "Confirm the registered project key with the project owner, or use an authorized ticket lookup to confirm the project.",
+      "Repeat inspection only with the confirmed registered key and exact ticket ID.",
+    ] : {
       TICKET_ADMIN_INPUT: ["Ticket request not accepted.", "The request, registered target, field values or current ticket state did not satisfy the operation's rules.", "Inspect the target ticket and check the requested fields or state.", "Submit a corrected request after confirming the current ticket and operation rules."],
       TICKET_ADMIN_SESSION: ["Ticket request not started on this route.", "The tool call was cancelled or its host could not establish the required session boundary.", "Check the current tool call with the runtime owner.", "Continue only after the host admits a current invocation."],
       TICKET_ADMIN_STALE: ["Ticket edit not started: the ticket changed.", "The current ticket no longer matches the inspected version.", "Inspect the current ticket and compare it with the intended edit.", "If the edit is still needed, prepare a new request with the current version. The write rechecks it."],
@@ -115,6 +120,7 @@ export function normalizeTicketAdminRequest(request: TicketAdminInputRequest, st
 /** Read-only semantic boundary, safe before writable store/context construction.
  * This is an early rejection only; the owner repeats these checks under lock. */
 export function assertTicketAdminPreflight(request: TicketAdminRequest, store: Pick<TicketStore, "get">): void {
+  if (request.action === "inspect") { inspectExactTarget(request, store); return; }
   const repos = loadReposYaml();
   if (!Object.hasOwn(repos, request.project) || request.action === "move" && !Object.hasOwn(repos, request.destinationProject)) return fail();
   if (request.action === "create") assertTicketAdminCandidate(ticketAdminCreateInput(request));
@@ -122,6 +128,13 @@ export function assertTicketAdminPreflight(request: TicketAdminRequest, store: P
     const ticket = store.get(request.id);
     if (!ticket || ticket.id !== request.id || ticket.project !== request.project) return fail();
   }
+}
+function inspectExactTarget(request: Extract<TicketAdminRequest, { action: "inspect" }>, store: Pick<TicketStore, "get">): Ticket {
+  const reject = (): never => { throw new TicketAdminError("TICKET_ADMIN_INPUT", true); };
+  if (!Object.hasOwn(loadReposYaml(), request.project)) return reject();
+  const ticket = store.get(request.id);
+  if (!ticket || ticket.id !== request.id || ticket.project !== request.project) return reject();
+  return ticket;
 }
 function ticketAdminCreateInput(request: Extract<TicketAdminRequest, { action: "create" }>): CreateTicketInput {
   const fields = validateTicketAdminFields({ assignee: "sinh", ...request.fields });
@@ -155,16 +168,16 @@ export function ticketAdminService(raw: string, owner: { store: TicketStore;
   const parsed = parseTicketAdminRequest(raw);
   const request = normalizeTicketAdminRequest(parsed, owner.store);
   const checkTarget = () => assertTicketAdminPreflight(request, owner.store);
-  checkTarget();
   const checkSignal = () => { if (owner.signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION"); };
-  checkSignal();
   const result = (ticket: Ticket, extra: Record<string, unknown> = {}) => ({ action: request.action, id: ticket.id, project: ticket.project,
     status: ticket.status, version: statusVersion(ticket), executionAdmitted: false, ...extra });
   if (request.action === "inspect") {
-    const ticket = owner.store.get(request.id);
-    if (!ticket || ticket.id !== request.id || ticket.project !== request.project) return fail();
+    const ticket = inspectExactTarget(request, owner.store);
+    checkSignal();
     return result(ticket, { ticket, statuses: TICKET_STATUSES, effect: "read-only" });
   }
+  checkTarget();
+  checkSignal();
   const caller = observeTicketAuditCaller(owner.authenticate);
   const actor = caller ? `${caller.team}/${caller.mode}` : owner.local ? "local" : "unknown";
   return owner.store.withWorkflowTransaction(() => {

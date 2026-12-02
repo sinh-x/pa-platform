@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { assertOrdinaryReportRef, ReportAttachmentError, readReportIntents, reportAudit, reportAuditComplete, reportFail, reportIntentName, reportRefMatches, type ReportAdd, type ReportIntent } from "./report-attachment.js";
-import { checkOrdinaryReferenceSource, ordinaryReferenceAudit, ordinaryReferenceAuditComplete, ordinaryReferenceCandidate, ordinaryReferenceIntentName, planOrdinaryReference, readOrdinaryReferenceIntents, projectOrdinaryRef, referenceFail, type OrdinaryReferenceMutation, type OrdinaryReferenceIntent } from "./ordinary-reference.js";
+import { checkOrdinaryReferenceSource, isOrdinaryReferenceAdd, ordinaryReferenceAddFence, ordinaryReferenceAudit, ordinaryReferenceAuditComplete, ordinaryReferenceCandidate, ordinaryReferenceIntentName, planOrdinaryReference, readOrdinaryReferenceIntents, projectOrdinaryRef, referenceFail, type OrdinaryReferenceMutation, type OrdinaryReferenceIntent, type OrdinaryReferenceOwner } from "./ordinary-reference.js";
 import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
@@ -455,7 +455,9 @@ export class TicketStore {
   /** Persist one exact ref-set transition and its audit without touching source
    * bytes. Replay may only finish an unfinished original intent, or observe its
    * historical effect. No replay puts back an already superseded reference. */
-  applyOrdinaryReference(request: OrdinaryReferenceMutation, actor: string, afterPersist?: (stage: "intent" | "ticket" | "audit") => void) {
+  applyOrdinaryReference(request: OrdinaryReferenceMutation, owner: OrdinaryReferenceOwner) {
+    const scope = isOrdinaryReferenceAdd(request) ? ordinaryReferenceAddFence(request, owner.authorizeAdd) : undefined;
+    const actor = scope?.actor ?? owner.actor ?? "unknown", { afterPersist } = owner;
     const { ticket, project } = request;
     const key = creationDigest({ domain: "ordinary-reference/v1", project, ticket, requestId: request.requestId });
     const binding = creationDigest(request), file = ordinaryReferenceIntentName(ticket, key);
@@ -464,10 +466,11 @@ export class TicketStore {
     const rawRefs = (raw: Record<string, unknown>) => (raw.doc_refs ?? []) as DocRef[];
     const completed = (intent: OrdinaryReferenceIntent) => ordinaryReferenceAuditComplete(ticket, intent, this.readCreationAudits().entries);
     return this.withTransaction(() => {
+      scope?.confirm();
+      const before = snapshot();
       let intent = intents().find(row => row.key === key);
       const replay = intent !== undefined;
       if (intent && intent.binding !== binding) return referenceFail("REFERENCE_CONFLICT");
-      const before = snapshot();
       const result = (record: OrdinaryReferenceIntent, current: typeof before) => {
         const refs = rawRefs(current.raw), next = record.newRef, previous = record.oldRef;
         const matching = next ? refs.filter(ref => ref.path === next.path) : [];
@@ -477,27 +480,34 @@ export class TicketStore {
           replay, requestId: request.requestId, version: statusVersion(current.value),
           ...(currentEffect && next ? { attachment: projectOrdinaryRef(next), referenceSha256: creationDigest(next) } : {}) };
       };
-      if (intent && completed(intent)) return result(intent, before);
+      if (intent && completed(intent)) {
+        scope?.confirm();
+        return result(intent, before);
+      }
       this.assertHandoffSettledExcept(ticket, undefined, undefined, () => referenceFail("REFERENCE_UNCERTAIN"), undefined, key);
       assertOrdinaryTicketIntegrity(before.value);
       let source: ReturnType<typeof checkOrdinaryReferenceSource> | undefined;
       if (!intent) {
         if (this.readCreationAudits().entries.some(row => row.ticket_id === ticket && row.changes?.referenceIntent?.[1] === key)) return referenceFail("REFERENCE_UNCERTAIN");
         if (statusVersion(before.value) !== request.expectedVersion) return referenceFail("REFERENCE_STALE");
+        scope?.confirm();
         const at = nowUtc(), change = planOrdinaryReference(request, rawRefs(before.raw), at, actor);
         source = "artifact" in request ? checkOrdinaryReferenceSource(request.artifact) : undefined;
         intent = { ...change, key, binding, at, actor, before: before.digest, after: isDeepStrictEqual(change.oldRef, change.newRef) ? before.digest : "", sourceSha256: source?.sha256 ?? null };
         intent.after = creationDigest(ordinaryReferenceCandidate(before.raw, intent));
         source?.confirm();
         if (snapshot().digest !== before.digest) return referenceFail("REFERENCE_STALE");
+        scope?.confirm();
         files.file(file, JSON.stringify(intent));
         if (!isDeepStrictEqual(intents().find(row => row.key === key), intent)) return referenceFail("REFERENCE_UNCERTAIN");
         afterPersist?.("intent");
       }
       try {
+        scope?.confirm();
         const current = snapshot();
         if (current.digest !== intent.before && current.digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
-        if (current.digest === intent.before && intent.before !== intent.after) {
+        const writesLink = current.digest === intent.before && intent.before !== intent.after;
+        if (writesLink || scope && intent.before === intent.after) {
           if (!source && "artifact" in request) source = checkOrdinaryReferenceSource(request.artifact);
           if ((source?.sha256 ?? null) !== intent.sourceSha256) return referenceFail("REFERENCE_UNCERTAIN");
           // Revalidate exact paths/aliases against the same persisted request,
@@ -507,14 +517,20 @@ export class TicketStore {
           const next = ordinaryReferenceCandidate(current.raw, intent);
           source?.confirm();
           if (snapshot().digest !== current.digest || creationDigest(next) !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
-          files.file(`${ticket}.json`, JSON.stringify(next, null, 2));
-          afterPersist?.("ticket");
+          if (writesLink) {
+            scope?.confirm();
+            files.file(`${ticket}.json`, JSON.stringify(next, null, 2));
+            afterPersist?.("ticket");
+          }
         }
         if (snapshot().digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
-        new AdvisoryFiles(this.dir).file("audit.jsonl", `${this.readCreationAudits().raw}${JSON.stringify(ordinaryReferenceAudit(ticket, intent))}\n`);
+        const audit = `${this.readCreationAudits().raw}${JSON.stringify(ordinaryReferenceAudit(ticket, intent))}\n`;
+        scope?.confirm();
+        new AdvisoryFiles(this.dir).file("audit.jsonl", audit);
         afterPersist?.("audit");
         const currentResult = snapshot();
         if (!completed(intent) || currentResult.digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
+        scope?.confirm();
         return result(intent, currentResult);
       } catch { return referenceFail("REFERENCE_UNCERTAIN"); }
     });

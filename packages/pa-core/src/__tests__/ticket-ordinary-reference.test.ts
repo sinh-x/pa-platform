@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -8,7 +8,8 @@ import { closeDb } from "../registry/index.js";
 import { creationDigest } from "../tickets/create-intent.js";
 import { TicketStore } from "../tickets/store.js";
 import { statusVersion } from "../tickets/status-intent.js";
-import { ordinaryReferenceService, parseOrdinaryReferenceRequest } from "../tickets/ordinary-reference.js";
+import { OrdinaryReferenceError, ordinaryReferenceService, parseOrdinaryReferenceRequest, type OrdinaryReferenceAuthorizer } from "../tickets/ordinary-reference.js";
+import { getTicketsDir } from "../paths.js";
 
 function fixture(run: (f: ReturnType<typeof setup>) => void) {
   const root = mkdtempSync(join(tmpdir(), "ticket-ordinary-reference-")), env = { ...process.env };
@@ -36,11 +37,95 @@ function setup(root: string) {
   }
   const scope = { schemaVersion: "pa-ticket-reference/v1", project: original.project, ticket: original.id };
   const get = () => store.get(original.id)!;
-  const call = (request: Record<string, unknown>, actor = "unknown", afterPersist?: (stage: "intent" | "ticket" | "audit") => void) => ordinaryReferenceService(JSON.stringify({ ...scope, ...request }), store, actor, afterPersist) as any;
+  const authorize = (actor = "analyst/analyze"): OrdinaryReferenceAuthorizer => ({ project, ticket, artifact }) => {
+    if (project === scope.project && ticket === scope.ticket && [report.producer, pkg.producer].includes(artifact.producer)) {
+      // Disposable owner permits exactly these two producers, one via delegation.
+      return { deploymentId: report.producer, producer: artifact.producer, actor, identitySha256: "a".repeat(64) };
+    }
+  };
+  const call = (request: Record<string, unknown>, actor = "unknown", afterPersist?: (stage: "intent" | "ticket" | "audit") => void,
+    authorizeAdd = authorize(actor.includes("/") ? actor : undefined)) => ordinaryReferenceService(JSON.stringify({ ...scope, ...request }), store, { actor, authorizeAdd, afterPersist }) as any;
   const version = () => statusVersion(get());
   const add = { action: "add-if-missing", expectedVersion: version(), requestId: "report-add", artifact: report };
-  return { root, store, original, get, call, version, add, report, pkg, file, scope };
+  return { root, store, original, get, call, authorize, version, add, report, pkg, file, scope };
 }
+
+test("mixed preflight on an empty ticket has no effects; Add attaches and reuses without restamping", () => fixture(f => {
+  const { root, call, store, get, original, version, report, pkg, file } = f;
+  store.update(original.id, { doc_refs: [] });
+  const baseline = get(), v0 = version(), audits = store.readAudit(), names = readdirSync(getTicketsDir()).sort();
+  const saved = [report, pkg].map(a => readFileSync(file(a)));
+  const preflight = { action: "preflight", proposedAction: "add" };
+  const match = (causeKind: string) => (error: unknown) => error instanceof OrdinaryReferenceError && error.causeKind === causeKind;
+  assert.throws(() => call({ action: "resolve", artifact: { ...report, path: "reports/nonexistent.html" } }), match("link-absent"));
+  const batch = [report, pkg].map(artifact => call({ ...preflight, artifact }));
+  for (const [i, result] of batch.entries()) {
+    assert.equal(result.state, "not-linked"); assert.equal(result.version, v0); assert.equal(result.effect, "read-only");
+    assert.equal(result.artifact.sha256, createHash("sha256").update(saved[i]!).digest("hex"));
+    assert.equal(result.artifact.bytes, saved[i]!.length); assert.equal(result.executionAdmitted, false);
+    assert.doesNotMatch(JSON.stringify(result), /Private reading content|Cross-producer fixture|identity/);
+  }
+  const link = { ...report, path: "reports/alias.html" }; symlinkSync(file(report), file(link));
+  const large = { ...report, path: "reports/oversize.html" }; writeFileSync(file(large), Buffer.alloc(8 * 1024 * 1024 + 1));
+  for (const artifact of [link, large, { ...pkg, sha256: "b".repeat(64) }]) {
+    assert.throws(() => call({ ...preflight, artifact }), match("preflight-artifact-unverified"));
+  }
+  const sensitive = { ...report, path: "reports/screened.html" }, marker = "PAP377_PRIVATE_FIXTURE_MARKER";
+  writeFileSync(join(root, "config", "sensitive-patterns.yaml"), `contents:\n - '${marker}'\n`);
+  writeFileSync(file(sensitive), `<p>${marker}</p>`);
+  assert.throws(() => call({ ...preflight, artifact: sensitive }), (error: unknown) => match("preflight-artifact-unverified")(error) && !String(error).includes(marker));
+  assert.throws(() => call({ ...preflight, artifact: { ...report, path: "reports/../reading.html" } }), /REFERENCE_INPUT/);
+  assert.throws(() => call({ ...preflight, proposedAction: "replace", artifact: report }), /REFERENCE_INPUT/);
+  for (const action of ["preflight", "add", "add-if-missing"]) {
+    const request = action === "preflight" ? { ...preflight, artifact: report } : { action, expectedVersion: v0, requestId: "no-proof", artifact: report };
+    assert.throws(() => ordinaryReferenceService(JSON.stringify({ ...f.scope, ...request }), store, { actor: "analyst/analyze" }), /REFERENCE_DENIED/);
+  }
+  assert.deepEqual(get(), baseline); assert.deepEqual(store.readAudit(), audits); assert.deepEqual(readdirSync(getTicketsDir()).sort(), names);
+  const add = { action: "add", artifact: report, requestId: "new-report", expectedVersion: v0 };
+  const first = call(add);
+  assert.equal(first.state, "verified-changed"); assert.equal(first.attachment.primary, false);
+  assert.throws(() => call({ ...add, action: "add-if-missing" }), /REFERENCE_CONFLICT/, "do not rebind original action");
+  assert.throws(() => call({ ...add, requestId: "stale-second-item", artifact: pkg }), /REFERENCE_STALE/);
+  writeFileSync(file(pkg), "{}");
+  assert.throws(() => call({ ...add, requestId: "changed-second-item", artifact: pkg, expectedVersion: first.version }), /REFERENCE_UNRESOLVED/);
+  assert.equal(get().doc_refs.length, 1);
+  writeFileSync(file(pkg), saved[1]!);
+  const addPackage = { ...add, requestId: "new-package", artifact: pkg, expectedVersion: first.version };
+  assert.throws(() => call(addPackage, "analyst/analyze", stage => { if (stage === "intent") throw Error("Lost second acknowledgement"); }), /REFERENCE_UNCERTAIN/);
+  assert.deepEqual(get().doc_refs.map(ref => ref.path), [first.attachment.path]);
+  assert.throws(() => call({ ...addPackage, requestId: "replacement-for-second" }), /REFERENCE_UNCERTAIN/);
+  const second = call(addPackage);
+  assert.equal(second.replay, true); assert.equal(second.state, "verified-changed"); assert.equal(second.attachment.primary, false);
+  const beforeReuse = get();
+  assert.equal(call({ ...preflight, artifact: report }).state, "compatible-existing");
+  assert.deepEqual(call({ ...add, requestId: "reuse", expectedVersion: second.version }).attachment, first.attachment);
+  assert.deepEqual(get(), beforeReuse); assert.equal(get().status, baseline.status);
+  for (const [i, artifact] of [report, pkg].entries()) {
+    assert.equal(call({ action: "resolve", artifact }).referenceSha256, [first, second][i]!.referenceSha256);
+    assert.deepEqual(readFileSync(file(artifact)), saved[i]);
+  }
+  rmSync(file(report));
+  assert.throws(() => call({ action: "resolve", artifact: report }), match("linked-artifact-unverified"));
+}));
+
+test("Add rechecks authority at the ticket owner, and a retained legacy intent keeps its original binding", () => fixture(f => {
+  const { call, get, original, store, add, report } = f;
+  let current = true, reads = 0;
+  const authorize = f.authorize("analyst/analyze");
+  const grant: OrdinaryReferenceAuthorizer = scope => current ? authorize(scope) : undefined;
+  const audits = store.readAudit(), names = readdirSync(getTicketsDir()).sort();
+  call({ action: "preflight", proposedAction: "add", artifact: report });
+  assert.throws(() => call(add, "unknown", undefined, scope => ++reads === 1 ? authorize(scope) : undefined), /REFERENCE_DENIED/);
+  assert.deepEqual(readdirSync(getTicketsDir()).sort(), names);
+  assert.throws(() => call(add, "unknown", stage => { if (stage === "intent") current = false; }, grant), /REFERENCE_UNCERTAIN/);
+  assert.deepEqual(get(), original); assert.deepEqual(store.readAudit(), audits);
+  for (const action of ["add", "add-if-missing"]) assert.throws(() => call({ ...add, action }, "unknown", undefined, grant), /REFERENCE_DENIED/);
+  current = true;
+  assert.throws(() => call({ ...add, action: "add" }), /REFERENCE_CONFLICT/);
+  assert.equal(call(add, "unknown", undefined, grant).replay, true);
+  assert.equal(store.readAudit().length, audits.length + 1);
+  assert.equal(get().doc_refs.at(-1)!.addedBy, "analyst/analyze");
+}));
 
 test("ordinary reports and frozen packages can be linked cross-producer, atomically replaced and unlinked", () => fixture(f => {
   const { call, store, get, original, version, add, report, pkg, file } = f;
@@ -122,6 +207,10 @@ test("stale, protected, duplicate aliases, path escapes and bad digest are non-e
   const row = { type: "attachment", primary: true, path: artifactPath, addedBy: "pa-core", addedAt: original.createdAt };
   store.update(original.id, { doc_refs: [row, ...original.doc_refs] });
   check({ ...add, expectedVersion: version() }, /REFERENCE_CONFLICT/);
+  for (const action of ["resolve", "preflight"]) {
+    const request = { action, ...(action === "preflight" ? { proposedAction: "add" } : {}), artifact: report };
+    assert.throws(() => call(request), (error: unknown) => error instanceof OrdinaryReferenceError && error.code === "REFERENCE_CONFLICT" && error.causeKind === "link-conflict");
+  }
   check({ action: "remove", target: { ...report, referenceSha256: creationDigest(row) }, expectedVersion: version(), requestId: "protected" }, /REFERENCE_CONFLICT/);
   store.update(original.id, { doc_refs: [{ ...row, primary: false }, { ...row, primary: false, path: join(root, artifactPath) }] });
   check({ ...add, expectedVersion: version() }, /REFERENCE_CONFLICT/);
