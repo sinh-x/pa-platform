@@ -11,7 +11,7 @@
     "packages/pi-pa/src/background-runner.ts": "0835d29e9bfe84529c5985040231f1777517a0e6041b5da5ae39a897477cd454",
     "packages/opencode-pa/src/background-runner.ts": "04db82e7012a25ee2d67376be03b991f24e37f102e043c273776708a030219a1",
     "packages/pa-core/src/deploy/background-ownership.ts": "9108cb4c57987ea523639412f5b5d0adeb69ce3a668c27c04664df1e1b757452",
-    "flake.nix": "36d04767ddb6dd6fee43cf1e23977f76656e19d0dcf426ce85d4991af6a834f3",
+    "flake.nix": "c622cd72698962bc3e818a6fd907d82e5de8fe4299b5182afae80ca3d0244a14",
     "nix/pa-server.nix": "fe99afbe5ff54dcfec919fb827f181e61175ef1b8c0ca0bbc1a4764078f8e6fe",
     "nix/ppa-session-dashboard.nix": "6d76c025d3afe48de19dd17c7bb70229b13dc4e2b88a0ead09bb930a5e2a6d9e",
     "nix/selected-pi-production-payload.nix": "7d0bdbabf4f93c6f596fb7425ebb0cda3885f86d6547bc2cf0b81835fb346e37",
