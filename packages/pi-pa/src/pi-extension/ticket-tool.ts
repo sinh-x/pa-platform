@@ -53,7 +53,7 @@ export function createPaTicketTool(options: { store?: TicketStore; plannedActual
           if (Object.keys(input).length !== 2 || typeof input.request !== "string") throw new OrdinaryReferenceError("REFERENCE_INPUT");
           const parsed = parseOrdinaryReferenceRequest(input.request);
           const caller = parsed.action === "list" || parsed.action === "resolve" ? undefined : observeTicketAuditCaller(() => authenticatePiTicketCaller(context as PiTicketContext));
-          const output = ordinaryReferenceService(input.request, options.store ?? new TicketStore(undefined, {}, false), caller ? `${caller.team}/${caller.mode}` : "unknown");
+          const output = ordinaryReferenceService(input.request, options.store ?? new TicketStore(undefined, {}, false), { actor: caller ? `${caller.team}/${caller.mode}` : "unknown" });
           return { content: [{ type: "text", text: boundJson(output) }], details: {} };
         } catch (error) {
           const failure = error instanceof OrdinaryReferenceError || error instanceof TicketAdminError ? error : new OrdinaryReferenceError("REFERENCE_UNCERTAIN");

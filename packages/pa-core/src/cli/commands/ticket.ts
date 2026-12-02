@@ -258,7 +258,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
       return 0;
     }
     if (rest.length !== 2 || rest[0] !== "--request") throw new OrdinaryReferenceError("REFERENCE_INPUT");
-    io.stdout(JSON.stringify(ordinaryReferenceService(rest[1]!, new TicketStore(undefined, {}, false), auditActor)));
+    io.stdout(JSON.stringify(ordinaryReferenceService(rest[1]!, new TicketStore(undefined, {}, false), { actor: auditActor })));
     return 0;
   }
   const store = new TicketStore(undefined, ordinaryPpa ? {} : resolveTrustedTicketMutationContext());
