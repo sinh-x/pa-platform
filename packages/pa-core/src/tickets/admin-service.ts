@@ -1,12 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
 import { loadReposYaml } from "../repos.js";
 import { assertNoSensitiveMatch } from "../sensitive-patterns.js";
 import { sanitizeTextInput } from "../deploy/control.js";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { creationDigest } from "./create-intent.js";
 import { validatePlanningPatch } from "./planning-intent.js";
-import { assertTicketAdminOwner, assertTicketCommentOwner, withTicketRegistryCustody } from "./status-service.js";
-import { loadTeamConfig } from "../teams/index.js";
+import { assertOrdinaryTicketIntegrity } from "./status-service.js";
 import { TICKET_STATUSES, statusVersion } from "./status-intent.js";
 import { isCanonicalTicketId, validateAssignee, validateAuthor } from "./validate.js";
 import type { TicketStore } from "./store.js";
@@ -18,22 +16,28 @@ export type TicketAdminRequest =
   | { action: "create"; project: string; requestId: string; fields: TicketAdminFields }
   | { action: "update"; project: string; id: string; expectedVersion: string; fields: TicketAdminFields }
   | { action: "set-status"; project: string; id: string; requestId: string; expectedVersion: string; status: TicketStatus }
+  | { action: "archive" | "unarchive"; project: string; id: string; expectedVersion: string }
+  | { action: "move"; project: string; id: string; expectedVersion: string; destinationProject: string }
   | { action: "comment"; project: string; id: string; content: string };
 export type TicketAdminInputRequest = TicketAdminRequest | { action: "comment"; id: string; author: string; content: string };
 /** Trusted adapter output only. A request cannot choose its actor or privilege. */
 export interface TicketAdminCaller { deploymentId: string; repoKey: string; team: string; mode: string; identitySha256: string }
-export type TicketAdminCode = "TICKET_ADMIN_INPUT" | "TICKET_ADMIN_SESSION" | "TICKET_ADMIN_STALE" | "TICKET_ADMIN_UNAVAILABLE";
+export type TicketAdminCode = "TICKET_ADMIN_INPUT" | "TICKET_ADMIN_SESSION" | "TICKET_ADMIN_STALE" | "TICKET_ADMIN_INTEGRITY" | "TICKET_ADMIN_UNAVAILABLE";
 export class TicketAdminError extends Error {
   constructor(readonly code: TicketAdminCode) {
-    const reason = code === "TICKET_ADMIN_INPUT" ? "The bounded request, registered project, ticket or non-sensitive field values are invalid."
-      : code === "TICKET_ADMIN_SESSION" ? "The native process, session or current deployment identity cannot be authenticated."
-      : code === "TICKET_ADMIN_STALE" ? "The complete ticket no longer matches the inspected version; this update did not start."
-      : "The owning operation could not establish a successful result; partial effects are possible.";
-    super(`Ticket administration has no proven successful result.\nCondition: The requested administration is blocked or unsettled.\nSource: Native ticket administration owner (${code}).\nReason: ${reason}\nCorrection: Ask the ticket runtime owner to inspect the same ticket and original request. Impact: read-only. Actor: agent or operator. New approval: not required for inspection. Prerequisite: preserve original content, request ID and expected version where supplied; do not replace uncertain intents.\nResume Action: Reconcile uncertain effects before retrying. After a proven stale precondition, inspect current content before a new update. Every effect rechecks native identity and custody; administration grants no workflow or execution authority.`);
+    const [headline, reason, action, resume] = {
+      TICKET_ADMIN_INPUT: ["Ticket request not accepted.", "The request, registered target, field values or current ticket state did not satisfy the operation's rules.", "Inspect the target ticket and check the requested fields or state.", "Submit a corrected request after confirming the current ticket and operation rules."],
+      TICKET_ADMIN_SESSION: ["Ticket request not started on this route.", "The tool call was cancelled or its host could not establish the required session boundary.", "Check the current tool call with the runtime owner.", "Continue only after the host admits a current invocation."],
+      TICKET_ADMIN_STALE: ["Ticket edit not started: the ticket changed.", "The current ticket no longer matches the inspected version.", "Inspect the current ticket and compare it with the intended edit.", "If the edit is still needed, prepare a new request with the current version. The write rechecks it."],
+      TICKET_ADMIN_INTEGRITY: ["Ticket edit blocked by retained data.", "A protected record or unfinished transaction conflicts with this edit or could not be verified.", "Ask the record owner to inspect the same ticket and retained evidence.", "Continue only when the owner establishes that the edit is compatible; the write rechecks the evidence."],
+      TICKET_ADMIN_UNAVAILABLE: ["Ticket operation outcome is unverified.", "The result could not be read back. A partial effect is possible.", "Ask the ticket owner to inspect the ticket and the original request.", "Reconcile the original effect before repeating it. Do not substitute a new request ID or version."],
+    }[code];
+    super(`${headline}\nCondition: Ticket administration did not return a verified result.\nSource: Ticket administration (${code}).\nReason: ${reason}\nCorrection: ${action} Impact: read-only. Actor: agent or operator. New approval: not required to ask or inspect. Prerequisite: keep the original request, including its ID and version if supplied.\nResume Action: ${resume}`);
   }
 }
 export const ticketAdminFail = (code: TicketAdminCode): never => { throw new TicketAdminError(code); };
 const fail = (): never => ticketAdminFail("TICKET_ADMIN_INPUT");
+const projectKey = /^[a-z][a-z0-9._-]{0,127}$/;
 const token = (v: unknown, pattern: RegExp): v is string => typeof v === "string" && pattern.test(v) && v === v.trim();
 function text(value: unknown, max: number, nonempty = false): string {
   if (typeof value !== "string" || Buffer.byteLength(value) > max || nonempty && !value.trim()
@@ -82,9 +86,12 @@ export function parseTicketAdminRequest(raw: string): TicketAdminInputRequest {
     const fields = row.action === "inspect" ? ["action", "project", "id"] : row.action === "create" ? ["action", "project", "requestId", "fields"]
       : row.action === "update" ? ["action", "project", "id", "expectedVersion", "fields"]
         : row.action === "set-status" ? ["action", "project", "id", "requestId", "expectedVersion", "status"]
-          : row.action === "comment" ? legacyComment ? ["action", "id", "author", "content"] : ["action", "project", "id", "content"] : [];
+          : row.action === "comment" ? legacyComment ? ["action", "id", "author", "content"] : ["action", "project", "id", "content"]
+            : row.action === "archive" || row.action === "unarchive" ? ["action", "project", "id", "expectedVersion"]
+              : row.action === "move" ? ["action", "project", "id", "expectedVersion", "destinationProject"] : [];
     if (!fields.length || Object.keys(row).length !== fields.length || Object.keys(row).some(k => !fields.includes(k))
-      || (!legacyComment && !token(row.project, /^[a-z][a-z0-9._-]{0,127}$/))
+      || (!legacyComment && !token(row.project, projectKey))
+      || row.action === "move" && (!token(row.destinationProject, projectKey) || row.destinationProject === row.project)
       || legacyComment && !token(row.author, /^[a-z][a-z0-9_-]{0,63}\/[a-z][a-z0-9_-]{0,63}$/) || row.action !== "create" && !isCanonicalTicketId(row.id)
       || fields.includes("requestId") && !token(row.requestId, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
       || fields.includes("expectedVersion") && !token(row.expectedVersion, /^[a-f0-9]{64}$/)
@@ -97,19 +104,10 @@ export function parseTicketAdminRequest(raw: string): TicketAdminInputRequest {
     return row as unknown as TicketAdminInputRequest;
   } catch { return fail(); }
 }
-/** Compatibility attribution is not identity or permission. Only a configured
- * agent in the authenticated caller's own team may be named; audit always uses
- * the native caller. Project lookup uses the existing read owner, never an ID prefix. */
-export function normalizeTicketAdminRequest(request: TicketAdminInputRequest, caller: TicketAdminCaller, store: Pick<TicketStore, "get">): TicketAdminRequest {
+/** The legacy author field is a compatibility label, not audit identity or
+ * permission. Project lookup uses the canonical ticket, never an ID prefix. */
+export function normalizeTicketAdminRequest(request: TicketAdminInputRequest, store: Pick<TicketStore, "get">): TicketAdminRequest {
   if (request.action !== "comment" || !("author" in request)) return request;
-  const actor = `${caller.team}/${caller.mode}`;
-  if (request.author !== actor) {
-    try {
-      const config = loadTeamConfig(caller.team), name = request.author.slice(caller.team.length + 1);
-      if (!request.author.startsWith(`${caller.team}/`) || !config.agents.some(agent => agent.name === name)
-        && !(name === "team-manager" && config.hierarchy?.["team-manager"])) return fail();
-    } catch { return fail(); }
-  }
   const ticket = store.get(request.id);
   if (!ticket) return fail();
   return { action: "comment", project: ticket.project, id: request.id, content: request.content };
@@ -117,7 +115,8 @@ export function normalizeTicketAdminRequest(request: TicketAdminInputRequest, ca
 /** Read-only semantic boundary, safe before writable store/context construction.
  * This is an early rejection only; the owner repeats these checks under lock. */
 export function assertTicketAdminPreflight(request: TicketAdminRequest, store: Pick<TicketStore, "get">): void {
-  if (!Object.hasOwn(loadReposYaml(), request.project)) return fail();
+  const repos = loadReposYaml();
+  if (!Object.hasOwn(repos, request.project) || request.action === "move" && !Object.hasOwn(repos, request.destinationProject)) return fail();
   if (request.action === "create") assertTicketAdminCandidate(ticketAdminCreateInput(request));
   else {
     const ticket = store.get(request.id);
@@ -139,51 +138,78 @@ export function assertTicketAdminCandidate(ticket: Ticket | CreateTicketInput): 
   };
   try { check(ticket); assertNoSensitiveMatch("content", JSON.stringify(ticket)); } catch { return fail(); }
 }
-/** Runtime-neutral infrastructure, not a selectable profile/policy or raw writer.
- * Authentication is synchronous and repeated INSIDE the shared store mutex.
- * Field updates use full-snapshot CAS; response-loss recovery is inspect-only,
- * not replay authority. Create/status reuse their existing durable intents. */
-export function ticketAdminService(raw: string, owner: { store: TicketStore; authenticate(): TicketAdminCaller }): Record<string, unknown> {
-  const parsed = parseTicketAdminRequest(raw), caller = structuredClone(owner.authenticate());
-  const request = normalizeTicketAdminRequest(parsed, caller, owner.store);
-  const check = () => {
-    const current = owner.authenticate();
-    if (!isDeepStrictEqual(current, caller) || !token(current.deploymentId, /^d-[a-f0-9]{6}$/)
-      || !token(current.identitySha256, /^[a-f0-9]{64}$/) || !token(current.team, /^[a-z][a-z0-9_-]{0,63}$/)
-      || !token(current.mode, /^[a-z][a-z0-9_-]{0,63}$/)) ticketAdminFail("TICKET_ADMIN_SESSION");
-    assertTicketAdminPreflight(request, owner.store);
-    if (request.action === "comment") assertTicketCommentOwner(owner.store, request.id, request.project);
-    else if (request.action !== "create" && request.action !== "inspect") assertTicketAdminOwner(owner.store, request.id, { ...caller, repoKey: request.project });
-  };
-  const run = () => {
+export function observeTicketAuditCaller(observe?: () => TicketAdminCaller | undefined): TicketAdminCaller | undefined {
+  try {
+    const current = observe?.();
+    if (current && token(current.deploymentId, /^d-[a-f0-9]{6}$/) && token(current.identitySha256, /^[a-f0-9]{64}$/)
+      && token(current.team, /^[a-z][a-z0-9_-]{0,63}$/) && token(current.mode, /^[a-z][a-z0-9_-]{0,63}$/)) return current;
+  } catch { /* Optional observation, never effect admission. */ }
+}
+
+/** The local/native ordinary data contract. Frontend registration and transport
+ * restrictions are independent. No use of the optional actor to authorize an edit. */
+export function ticketAdminService(raw: string, owner: { store: TicketStore;
+  /** Authenticate audit attribution if available; never authorizes an action. */
+  authenticate?: () => TicketAdminCaller | undefined;
+  local?: boolean; legacyDeploymentId?: string; legacyStatus?: boolean; signal?: AbortSignal }): Record<string, unknown> {
+  const parsed = parseTicketAdminRequest(raw);
+  const request = normalizeTicketAdminRequest(parsed, owner.store);
+  const checkTarget = () => assertTicketAdminPreflight(request, owner.store);
+  checkTarget();
+  const checkSignal = () => { if (owner.signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION"); };
+  checkSignal();
+  const result = (ticket: Ticket, extra: Record<string, unknown> = {}) => ({ action: request.action, id: ticket.id, project: ticket.project,
+    status: ticket.status, version: statusVersion(ticket), executionAdmitted: false, ...extra });
+  if (request.action === "inspect") {
+    const ticket = owner.store.get(request.id);
+    if (!ticket || ticket.id !== request.id || ticket.project !== request.project) return fail();
+    return result(ticket, { ticket, statuses: TICKET_STATUSES, effect: "read-only" });
+  }
+  const caller = observeTicketAuditCaller(owner.authenticate);
+  const actor = caller ? `${caller.team}/${caller.mode}` : owner.local ? "local" : "unknown";
+  return owner.store.withWorkflowTransaction(() => {
+    const check = () => { checkSignal(); checkTarget(); };
     check();
-    const actor = `${caller.team}/${caller.mode}`;
-    const candidateCheck = (ticket: Ticket) => { check(); assertTicketAdminCandidate(ticket); };
-    const scope = creationDigest({ domain: "native-ticket-admin/v1", deploymentId: caller.deploymentId, project: request.project });
-    const result = (ticket: Ticket, extra: Record<string, unknown> = {}) => ({ action: request.action, id: ticket.id, project: ticket.project,
-      status: ticket.status, version: statusVersion(ticket), executionAdmitted: false, ...extra });
+    const scope = creationDigest({ domain: "ordinary-ticket-admin/v1", project: request.project });
+    // Environment is a lookup hint only. Never recast an existing on-disk
+    // intent into a new namespace or use its recorded actor for a new effect.
+    const deploymentId = caller?.deploymentId ?? owner.legacyDeploymentId;
+    const previousScopes = token(deploymentId, /^d-[a-f0-9]{6}$/) ? [
+      creationDigest({ domain: "native-ticket-admin/v1", deploymentId, project: request.project }),
+      ...(owner.legacyStatus ? [creationDigest({ domain: "requirements-status/v1", deploymentId, project: request.project })] : []),
+    ] : [];
     if (request.action === "create") {
-      const created = owner.store.createWithIntent(ticketAdminCreateInput(request), actor,
-      { scope, requestId: request.requestId }, { requestBinding: creationDigest(request), assertCurrent: check, assertCandidate: candidateCheck });
+      const { actor: recordedActor, ...identity } = owner.store.ordinaryIntent("create", scope, previousScopes, request.requestId, actor);
+      const created = owner.store.createWithIntent(ticketAdminCreateInput(request), recordedActor, identity,
+        { requestBinding: creationDigest(request), assertCurrent: check, assertCandidate: assertTicketAdminCandidate });
       return result(created.ticket, { requestId: request.requestId, reusedIntent: created.reused });
     }
     const ticket = owner.store.get(request.id)!;
-    if (request.action === "inspect") { check(); return result(ticket, { ticket, statuses: TICKET_STATUSES, effect: "read-only" }); }
+    const checkIntegrity = () => {
+      check();
+      assertOrdinaryTicketIntegrity(owner.store.get(request.id)!, request.action === "move" ? "move" : request.action === "comment" ? "comment" : "edit");
+    };
     if (request.action === "set-status") {
-      const changed = owner.store.setStatusWithIntent(request.id, request.expectedVersion, request.status, actor,
-        { scope, requestId: request.requestId }, { assertCurrent: check, assertCandidate: candidateCheck });
+      const { actor: recordedActor, ...identity } = owner.store.ordinaryIntent("status", scope, previousScopes, request.requestId, actor);
+      const changed = owner.store.setOrdinaryStatusWithIntent(request.id, request.expectedVersion, request.status, recordedActor,
+        identity, { assertCurrent: checkIntegrity, assertCandidate: assertTicketAdminCandidate });
       return result(changed.ticket, { requestId: request.requestId, reusedIntent: changed.reused, appliedVersion: changed.appliedVersion });
     }
     if (request.action === "comment") {
-      const content = text(request.content, 32768, true); check();
-      const comment = owner.store.comment(request.id, actor, content, candidateCheck);
+      checkIntegrity();
+      owner.store.assertCommentAppendCompatible(request.id);
+      const comment = owner.store.comment(request.id, actor, text(request.content, 32768, true), candidate => { checkSignal(); assertTicketAdminCandidate(candidate); });
       return result(owner.store.get(request.id)!, { comment });
     }
-    owner.store.assertHandoffSettled(request.id);
     if (statusVersion(ticket) !== request.expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
-    const patch = validateTicketAdminFields(request.fields); check();
-    return result(owner.store.updateAdministrativeFields(request.id, request.expectedVersion, patch, actor, check), { effect: "administrative-fields-only" });
-  };
-  return owner.store.withWorkflowTransaction(() => request.action === "update" || request.action === "set-status"
-    ? withTicketRegistryCustody(run) : run());
+    checkIntegrity();
+    owner.store.assertHandoffSettled(request.id);
+    if (request.action === "move") return result(owner.store.moveOrdinaryTicket(request.id, request.destinationProject, actor), { previousId: request.id });
+    if (request.action === "archive" || request.action === "unarchive") {
+      return result(owner.store.updateOrdinaryTicket(request.id, {}, actor, { archive: request.action === "archive" }), { effect: "archive-tag-only" });
+    }
+    if (request.action !== "update") return fail();
+    const patch = validateTicketAdminFields(request.fields);
+    return result(owner.store.updateAdministrativeFields(request.id, request.expectedVersion, patch, actor, checkSignal), { effect: "administrative-fields-only" });
+  });
 }

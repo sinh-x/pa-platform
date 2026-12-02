@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { assertOrdinaryReportRef, readReportIntents, reportAudit, reportAuditComplete, reportFail, reportIntentName, reportRefMatches, type ReportAdd, type ReportIntent } from "./report-attachment.js";
+import { assertOrdinaryReportRef, ReportAttachmentError, readReportIntents, reportAudit, reportAuditComplete, reportFail, reportIntentName, reportRefMatches, type ReportAdd, type ReportIntent } from "./report-attachment.js";
+import { checkOrdinaryReferenceSource, ordinaryReferenceAudit, ordinaryReferenceAuditComplete, ordinaryReferenceCandidate, ordinaryReferenceIntentName, planOrdinaryReference, readOrdinaryReferenceIntents, projectOrdinaryRef, referenceFail, type OrdinaryReferenceMutation, type OrdinaryReferenceIntent } from "./ordinary-reference.js";
 import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
 import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks } from "./status-intent.js";
-import { assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
+import { assertOrdinaryTicketIntegrity, assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
 import { TicketPlanningIntentError, ticketPlanningVersion, validatePlanningPatch, validPlanningDigest, assertPlanningScope, planningKey, readPlanningIntent, planningIntents, publishPlanningIntent, planningAudit, planningAuditComplete, type TicketPlanningPatch, type TicketPlanningHooks } from "./planning-intent.js";
 import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
@@ -437,6 +438,88 @@ export class TicketStore {
     return { version: observed.digest, doc_refs: observed.value.doc_refs };
   }
 
+  private ordinaryReferenceSnapshot(id: string, project: string) {
+    if (!isCanonicalTicketId(id)) return referenceFail("REFERENCE_INPUT");
+    try { return this.reportSnapshot(id, project); }
+    catch (error) {
+      if (error instanceof ReportAttachmentError && error.code === "REPORT_DENIED") return referenceFail("REFERENCE_INPUT");
+      return referenceFail("REFERENCE_UNCERTAIN");
+    }
+  }
+
+  inspectOrdinaryReferences(id: string, project: string): { version: string; refs: DocRef[] } {
+    const snapshot = this.ordinaryReferenceSnapshot(id, project);
+    return { version: statusVersion(snapshot.value), refs: (snapshot.raw.doc_refs ?? []) as DocRef[] };
+  }
+
+  /** Persist one exact ref-set transition and its audit without touching source
+   * bytes. Replay may only finish an unfinished original intent, or observe its
+   * historical effect. No replay puts back an already superseded reference. */
+  applyOrdinaryReference(request: OrdinaryReferenceMutation, actor: string, afterPersist?: (stage: "intent" | "ticket" | "audit") => void) {
+    const { ticket, project } = request;
+    const key = creationDigest({ domain: "ordinary-reference/v1", project, ticket, requestId: request.requestId });
+    const binding = creationDigest(request), file = ordinaryReferenceIntentName(ticket, key);
+    const snapshot = () => this.ordinaryReferenceSnapshot(ticket, project), files = new AdvisoryFiles(this.dir, 1_048_576);
+    const intents = () => readOrdinaryReferenceIntents(this.dir, readdirSync(this.dir), ticket);
+    const rawRefs = (raw: Record<string, unknown>) => (raw.doc_refs ?? []) as DocRef[];
+    const completed = (intent: OrdinaryReferenceIntent) => ordinaryReferenceAuditComplete(ticket, intent, this.readCreationAudits().entries);
+    return this.withTransaction(() => {
+      let intent = intents().find(row => row.key === key);
+      const replay = intent !== undefined;
+      if (intent && intent.binding !== binding) return referenceFail("REFERENCE_CONFLICT");
+      const before = snapshot();
+      const result = (record: OrdinaryReferenceIntent, current: typeof before) => {
+        const refs = rawRefs(current.raw), next = record.newRef, previous = record.oldRef;
+        const matching = next ? refs.filter(ref => ref.path === next.path) : [];
+        const currentEffect = (!next || matching.length === 1 && isDeepStrictEqual(matching[0], next))
+          && (!previous || previous.path === next?.path || !refs.some(ref => ref.path === previous.path));
+        return { state: !currentEffect ? "superseded" : record.before === record.after ? "compatible-existing" : "verified-changed",
+          replay, requestId: request.requestId, version: statusVersion(current.value),
+          ...(currentEffect && next ? { attachment: projectOrdinaryRef(next), referenceSha256: creationDigest(next) } : {}) };
+      };
+      if (intent && completed(intent)) return result(intent, before);
+      this.assertHandoffSettledExcept(ticket, undefined, undefined, () => referenceFail("REFERENCE_UNCERTAIN"), undefined, key);
+      assertOrdinaryTicketIntegrity(before.value);
+      let source: ReturnType<typeof checkOrdinaryReferenceSource> | undefined;
+      if (!intent) {
+        if (this.readCreationAudits().entries.some(row => row.ticket_id === ticket && row.changes?.referenceIntent?.[1] === key)) return referenceFail("REFERENCE_UNCERTAIN");
+        if (statusVersion(before.value) !== request.expectedVersion) return referenceFail("REFERENCE_STALE");
+        const at = nowUtc(), change = planOrdinaryReference(request, rawRefs(before.raw), at, actor);
+        source = "artifact" in request ? checkOrdinaryReferenceSource(request.artifact) : undefined;
+        intent = { ...change, key, binding, at, actor, before: before.digest, after: isDeepStrictEqual(change.oldRef, change.newRef) ? before.digest : "", sourceSha256: source?.sha256 ?? null };
+        intent.after = creationDigest(ordinaryReferenceCandidate(before.raw, intent));
+        source?.confirm();
+        if (snapshot().digest !== before.digest) return referenceFail("REFERENCE_STALE");
+        files.file(file, JSON.stringify(intent));
+        if (!isDeepStrictEqual(intents().find(row => row.key === key), intent)) return referenceFail("REFERENCE_UNCERTAIN");
+        afterPersist?.("intent");
+      }
+      try {
+        const current = snapshot();
+        if (current.digest !== intent.before && current.digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
+        if (current.digest === intent.before && intent.before !== intent.after) {
+          if (!source && "artifact" in request) source = checkOrdinaryReferenceSource(request.artifact);
+          if ((source?.sha256 ?? null) !== intent.sourceSha256) return referenceFail("REFERENCE_UNCERTAIN");
+          // Revalidate exact paths/aliases against the same persisted request,
+          // including after interruption. Do not adopt a renamed predecessor.
+          const change = planOrdinaryReference(request, rawRefs(current.raw), intent.at, intent.actor);
+          if (change.index !== intent.index || !isDeepStrictEqual(change.oldRef, intent.oldRef) || !isDeepStrictEqual(change.newRef, intent.newRef)) return referenceFail("REFERENCE_UNCERTAIN");
+          const next = ordinaryReferenceCandidate(current.raw, intent);
+          source?.confirm();
+          if (snapshot().digest !== current.digest || creationDigest(next) !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
+          files.file(`${ticket}.json`, JSON.stringify(next, null, 2));
+          afterPersist?.("ticket");
+        }
+        if (snapshot().digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
+        new AdvisoryFiles(this.dir).file("audit.jsonl", `${this.readCreationAudits().raw}${JSON.stringify(ordinaryReferenceAudit(ticket, intent))}\n`);
+        afterPersist?.("audit");
+        const currentResult = snapshot();
+        if (!completed(intent) || currentResult.digest !== intent.after) return referenceFail("REFERENCE_UNCERTAIN");
+        return result(intent, currentResult);
+      } catch { return referenceFail("REFERENCE_UNCERTAIN"); }
+    });
+  }
+
   /** Advisory existing-file evidence. A read is not permission to settle a journal. */
   observeReportAttachments(ticket: string): DocRef[] {
     if (!isCanonicalTicketId(ticket)) return reportFail("REPORT_INPUT");
@@ -514,6 +597,14 @@ export class TicketStore {
   /** Status-only finite owner. Durable intent precedes ticket/audit writes under
    * the same mutex as legacy writers and protected publication. No approval effect. */
   setStatusWithIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks): { ticket: Ticket; appliedVersion: string; reused: boolean } {
+    return this.writeStatusIntent(id, expectedVersion, status, actor, identity, hooks, false);
+  }
+
+  setOrdinaryStatusWithIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks): { ticket: Ticket; appliedVersion: string; reused: boolean } {
+    return this.writeStatusIntent(id, expectedVersion, status, actor, identity, hooks, true);
+  }
+
+  private writeStatusIntent(id: string, expectedVersion: string, status: TicketStatus, actor: string, identity: TicketCreateIntentIdentity, hooks: TicketStatusHooks, ordinary: boolean): { ticket: Ticket; appliedVersion: string; reused: boolean } {
     const key = statusKey(identity);
     if (!isCanonicalTicketId(id) || !/^[a-f0-9]{64}$/.test(expectedVersion) || !TICKET_STATUSES.includes(status)
       || !actor || actor.length > 128 || /[\u0000-\u001f\u007f]/.test(actor)) return statusFail("TICKET_STATUS_INPUT");
@@ -524,7 +615,7 @@ export class TicketStore {
       if (candidate) hooks.assertCandidate?.(structuredClone(candidate));
       if (checked instanceof Promise) void checked.catch(() => {});
       if (checked !== undefined) statusFail("TICKET_STATUS_SESSION");
-      assertLifecycleOwnership(status, this.context);
+      if (!ordinary) assertLifecycleOwnership(status, this.context);
     };
     const observed = (stage: "intent" | "ticket" | "audit") => {
       const result: unknown = hooks.afterPersist?.(stage);
@@ -671,7 +762,7 @@ export class TicketStore {
   }
 
   private assertHandoffSettledExcept(id: string, originalKey?: string, originalStatusKey?: string,
-    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string): void {
+    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string, originalReferenceKey?: string): void {
     this.withTransaction(() => {
       const audits = this.readCreationAudits().entries;
       for (const file of readdirSync(this.dir).filter(name => /^\.ticket-create-[a-f0-9]{64}\.json$/.test(name))) {
@@ -683,7 +774,8 @@ export class TicketStore {
         || planningIntents(this.dir).some(record => record.before.id === id && !planningAuditComplete(record, audits))
         || autoDraftAppendIntents(this.dir).some(record => record.before.id === id && !autoDraftAppendAuditComplete(record, audits))
         || statusIntents(this.dir).some(record => record.before.id === id && record.key !== originalStatusKey && !statusAuditComplete(record, audits))
-        || readReportIntents(this.dir, id).some(record => record.key !== originalReportKey && !reportAuditComplete(id, record, audits))) pending();
+        || readReportIntents(this.dir, id).some(record => record.key !== originalReportKey && !reportAuditComplete(id, record, audits))
+        || readOrdinaryReferenceIntents(this.dir, readdirSync(this.dir), id).some(record => record.key !== originalReferenceKey && !ordinaryReferenceAuditComplete(id, record, audits))) pending();
     });
   }
 
@@ -704,7 +796,73 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, input, actor, context);
   }
 
-  /** Generic native administrative fields only. Reauthenticate and compare the
+  /** Resolve an original intent without modifying its scope or audit actor.
+   * Must be called inside the same transaction as the subsequent owner. */
+  ordinaryIntent(kind: "create" | "status", scope: string, previousScopes: string[], requestId: string, actor: string): TicketCreateIntentIdentity & { actor: string } {
+    return this.withTransaction(() => {
+      const found = [...new Set([scope, ...previousScopes])].flatMap(candidate => {
+        const identity = { scope: candidate, requestId };
+        const record = kind === "create" ? readCreationIntent(this.dir, creationKey(identity)) : readStatusIntent(this.dir, statusKey(identity));
+        return record ? [{ ...identity, actor: record.actor }] : [];
+      });
+      if (found.length > 1) {
+        if (kind === "status") return statusFail("TICKET_STATUS_CONFLICT");
+        throw new TicketCreateIntentError("TICKET_CREATE_CONFLICT");
+      }
+      return found[0] ?? { scope, requestId, actor };
+    });
+  }
+
+  /** Local legacy scalar edit: use the latest snapshot under the mutex, not CAS.
+   * The public adapter must not dispatch mixed Git or reference edits here. */
+  updateOrdinaryTicket(id: string, input: TicketAdminFields & { status?: TicketStatus }, actor: string, opts: { archive?: boolean; cancel?: boolean } = {}): Ticket {
+    const { status, ...rawFields } = input;
+    const fields = Object.keys(rawFields).length ? validateTicketAdminFields(rawFields) : {};
+    if (status !== undefined && !VALID_STATUSES.has(status)) return ticketAdminFail("TICKET_ADMIN_INPUT");
+    return this.withTransaction(() => {
+      const before = this.get(id);
+      if (!before || before.id !== id || !isCanonicalTicketId(id)) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      this.assertHandoffSettled(id);
+      assertOrdinaryTicketIntegrity(before);
+      const nextStatus = opts.cancel ? "cancelled" : status;
+      const tags = fields.tags ?? before.tags;
+      if (opts.archive === true && !TERMINAL_STATUSES.includes(nextStatus ?? before.status)
+        || nextStatus === "done" && before.subTickets.some(sub => sub.status !== "done")) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      const archive = opts.archive === undefined ? {} : { tags: opts.archive ? [...new Set([...tags, "archived"])] : tags.filter(tag => tag !== "archived") };
+      if (opts.archive !== undefined && !Object.keys(fields).length && nextStatus === undefined && isDeepStrictEqual(archive.tags, tags)) return before;
+      const lifecycleAudit = opts.cancel ? "cancel" : opts.archive === undefined ? undefined : opts.archive ? "archive" : "unarchive";
+      return this.updateWithLinkedHeadExpectation(id, { ...fields, ...archive, ...(nextStatus ? { status: nextStatus } : {}) }, actor, {}, undefined, undefined, assertTicketAdminCandidate, true, lifecycleAudit);
+    });
+  }
+
+  /** Preserve the old alias and both audit entries, with readback/rollback.
+   * A counter reservation may leave a harmless gap on persistence failure. */
+  moveOrdinaryTicket(id: string, destination: string, actor: string): Ticket {
+    const { key, prefix } = resolveProject(destination);
+    return this.withTransaction(() => {
+      const before = this.get(id);
+      if (!before || before.id !== id || !isCanonicalTicketId(id) || before.project === key) return ticketAdminFail("TICKET_ADMIN_INPUT");
+      this.assertHandoffSettled(id);
+      assertOrdinaryTicketIntegrity(before, "move");
+      const files = new AdvisoryFiles(this.dir), original = files.file(`${id}.json`) as Buffer;
+      const audit = this.readAuditSnapshot(), now = nowUtc(), newId = this.allocateId(prefix);
+      const moved = { ...before, id: newId, project: key, updatedAt: now };
+      const alias = JSON.stringify({ _alias: true, movedTo: newId, movedAt: now, movedBy: actor }, null, 2);
+      assertTicketAdminCandidate(moved);
+      try {
+        files.file(`${newId}.json`, JSON.stringify(moved, null, 2));
+        files.file(`${id}.json`, alias);
+        this.appendAudits([{ ticketId: id, action: "updated", actor, changes: { movedTo: [id, newId] } },
+          { ticketId: newId, action: "created", actor, changes: { movedFrom: [id, newId] } }]);
+        const persisted = this.get(newId);
+        if (persisted && ticketsEqual(persisted, moved) && ticketsEqual(this.get(id)!, persisted)) return persisted;
+      } catch { /* Restore while holding the same mutex. */ }
+      try { files.file(`${id}.json`, original); unlinkSync(this.ticketPath(newId)); this.restoreAuditSnapshot(audit); } catch { /* The result remains unverified. */ }
+      return ticketAdminFail("TICKET_ADMIN_UNAVAILABLE");
+    });
+  }
+
+  /** Generic native administrative fields only. Compare the
    * complete snapshot under the same mutex, including at the final write fence.
    * No linked evidence, lifecycle or full-ticket replacement is accepted. */
   updateAdministrativeFields(id: string, expectedVersion: string, fields: TicketAdminFields, actor: string, assertCurrent: () => void): Ticket {
@@ -713,7 +871,7 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, patch, actor, this.context, undefined, () => {
       const checked: unknown = assertCurrent();
       if (checked instanceof Promise) void checked.catch(() => {});
-      if (checked !== undefined) ticketAdminFail("TICKET_ADMIN_SESSION");
+      if (checked !== undefined) ticketAdminFail("TICKET_ADMIN_INPUT");
       validateTicketAdminFields(patch);
       const current = this.get(id);
       if (!current || statusVersion(current) !== expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
@@ -727,7 +885,7 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, { add_linked_branch: { repo: expected.repo, branch: expected.branch, linkedBy: actor } }, actor, this.context, expected);
   }
 
-  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void): Ticket {
+  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false, lifecycleAudit?: "cancel" | "archive" | "unarchive"): Ticket {
     if (Object.prototype.hasOwnProperty.call(input, "linkedBranches")) {
       throw new Error("Direct linkedBranches replacement is not allowed. Correction: use add_linked_branch so repository and Git evidence are authenticated.");
     }
@@ -735,7 +893,7 @@ export class TicketStore {
     const guarded = input.status !== undefined && principal !== undefined;
     const check = () => {
       assertCurrent?.();
-      assertLifecycleOwnership(input.status, context);
+      if (!ordinary) assertLifecycleOwnership(input.status, context);
       if (guarded) {
         const ticket = this.get(id);
         if (!ticket) throw new Error(`Ticket not found: ${id}`);
@@ -790,6 +948,9 @@ export class TicketStore {
         this.appendAudits([
           ...linkedAuditIntents,
           { ticketId: id, action: "updated", actor, changes },
+          ...(lifecycleAudit === "cancel" ? [{ ticketId: id, action: "deleted" as const, actor, changes: { status: [current.status, "cancelled"] as [unknown, unknown] } }]
+            : lifecycleAudit && !isDeepStrictEqual(current.tags, next.tags) ? [{ ticketId: id, action: lifecycleAudit === "archive" ? "archived" as const : "unarchived" as const, actor,
+              changes: { tags: [current.tags, next.tags] as [unknown, unknown] } }] : []),
         ]);
       } catch (error) {
         let restored = false;

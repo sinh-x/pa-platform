@@ -336,13 +336,13 @@ test("all current public modes: direct native administration for selected and cr
       return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
     };
     for (const project of ["selected", "other"]) {
-      const create = { action: "create", project, requestId: `create-${project}`, fields: { title: `${team}/${mode} administration` } };
+      const create = { action: "create", project, requestId: `create-${selected}-${team}-${mode}-${project}`, fields: { title: `${team}/${mode} administration` } };
       const created = await call(create); assert.equal((await call(create)).reusedIntent, true);
       assert.equal(new TicketStore().get(String(created.id))!.assignee, "sinh", "validated default is not a team/mode agent name");
       const inspected = await call({ action: "inspect", project, id: created.id });
       const updated = await call({ action: "update", project, id: created.id, expectedVersion: inspected.version,
         fields: { title: "Updated", summary: "Summary", description: "Description", assignee: "sinh", priority: "high", estimate: "L", type: "bug", tags: ["admin"], blockedBy: [] } });
-      const status = { action: "set-status", project, id: created.id, requestId: `status-${project}`, expectedVersion: updated.version, status: "review-uat" };
+      const status = { action: "set-status", project, id: created.id, requestId: `status-${selected}-${team}-${mode}-${project}`, expectedVersion: updated.version, status: "review-uat" };
       assert.equal((await call(status)).status, "review-uat"); assert.equal((await call(status)).reusedIntent, true);
       await call({ action: "comment", project, id: created.id, content: "Native actor" });
       const store = new TicketStore(); assert.equal(store.get(String(created.id))!.comments[0]!.author, `${team}/${mode}`);
@@ -352,8 +352,10 @@ test("all current public modes: direct native administration for selected and cr
       assert.equal(Check(tool.parameters, { ...legacy, privileged: true }), false);
       await call(legacy);
       assert.equal(store.get(String(created.id))!.comments.at(-1)!.author, `${team}/${mode}`);
-      for (const author of ["sinh", "foreign/agent", `${team}/invented-agent`]) {
-        assert.equal((await tool.execute("spoof", { action: "comment", id: created.id, author, content: "No spoof" }, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_INPUT");
+      assert.equal((await tool.execute("bare-author", { action: "comment", id: created.id, author: "sinh", content: "Invalid label" }, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_INPUT");
+      for (const author of ["foreign/agent", `${team}/invented-agent`]) {
+        await call({ action: "comment", id: created.id, author, content: "Legacy label is not audit identity" });
+        assert.equal(store.get(String(created.id))!.comments.at(-1)!.author, `${team}/${mode}`);
       }
       const stale = await tool.execute("stale", { action: "update", project, id: created.id, expectedVersion: inspected.version, fields: { title: "Not written" } }, undefined, undefined, f.context);
       assert.equal(stale.details.code, "TICKET_ADMIN_STALE");
@@ -369,7 +371,7 @@ test("all current public modes: direct native administration for selected and cr
       [pi => { pi.registerTool?.(createPaTicketTool()); }, registerDocumentModule]);
       for (const handler of handlers.get("session_start") ?? []) await handler({}, f.context);
       assert.deepEqual(active, ["pa_ticket"]);
-      const input = { action: "create", project: "other", requestId: "guarded", fields: { title: "Infrastructure" } };
+      const input = { action: "create", project: "other", requestId: `guarded-${team}-${mode}`, fields: { title: "Infrastructure" } };
       assert.doesNotThrow(() => assertPolicyDocumentTool(f.id, { toolName: "pa_ticket", input }, f.context));
       for (const handler of handlers.get("tool_call") ?? []) assert.equal(await handler({ toolName: "pa_ticket", input }, f.context), undefined);
       assert.notEqual((await tools.get("pa_ticket")!.execute("guarded", input, undefined, undefined, f.context)).isError, true);
@@ -429,7 +431,7 @@ test("real native document publication and its own queue intent remain distinct 
   assert.equal(new TicketStore().get(id)!.status, "pending-implementation");
   assert.notEqual((await generic("Settled native queue is not a blanket stage fence")).isError, true);
 }));
-test("PAP-345 native comment forms stay independent; status ignores only terminal peers with no recorded PID", async () => fixture(async (_root, repo, config) => {
+test("ordinary native comments and status do not alter or depend on a peer deployment", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 210, "coordinator", "coordinate", false), tool = createPaTicketTool(), store = new TicketStore();
   const invoke = (input: Record<string, unknown>) => tool.execute("comment-custody", input, undefined, undefined, f.context);
   const created = await invoke({ action: "create", project: "selected", requestId: "comment-custody", fields: { title: "Live-owned comment target" } });
@@ -452,26 +454,23 @@ test("PAP-345 native comment forms stay independent; status ignores only termina
       assert.deepEqual(queryDeploymentStatus(other), custody);
       const status = legacy ? "implementing" : "requirement-review";
       const changed = await invoke({ action: "set-status", project: "selected", id, requestId: `guard-${state}-${legacy}`, expectedVersion: JSON.parse(reply.content[0]!.text).version, status });
-      if (state === "terminal-no-pid") {
-        assert.notEqual(changed.isError, true, changed.content[0]!.text);
-        assert.equal(store.get(id)!.status, status);
-        assert.deepEqual(queryDeploymentStatus(other), custody);
-      } else {
-        assert.equal(changed.details.code, "TICKET_STATUS_OWNER");
-        assert.deepEqual(store.get(id), after);
-      }
+      assert.notEqual(changed.isError, true, changed.content[0]!.text);
+      assert.equal(store.get(id)!.status, status);
+      assert.deepEqual(queryDeploymentStatus(other), custody);
     }
   }
   const before = store.get(id), audit = store.readAudit();
   for (const input of [
     { action: "comment", project: "other", id, content: "Wrong scope" },
-    { action: "comment", id, author: "builder/implement", content: "Spoof" },
+    { action: "comment", id, author: "sinh", content: "Invalid legacy label" },
     { action: "comment", project: "selected", id, content: " " },
     { action: "comment", project: "selected", id, content: "-----BEGIN PRIVATE; KEY-----" },
   ]) assert.equal((await invoke(input)).details.code, "TICKET_ADMIN_INPUT");
   process.env.PA_MODE = "invented";
-  assert.equal((await invoke({ action: "comment", project: "selected", id, content: "Drifted caller" })).details.code, "TICKET_ADMIN_SESSION");
-  assert.deepEqual(store.get(id), before); assert.deepEqual(store.readAudit(), audit);
+  assert.notEqual((await invoke({ action: "comment", project: "selected", id, content: "Drifted audit identity" })).isError, true);
+  assert.equal(store.get(id)!.comments.length, before!.comments.length + 1);
+  assert.equal(store.get(id)!.comments.at(-1)!.author, "unknown");
+  assert.equal(store.readAudit().length, audit.length + 1);
 }));
 
 test("PAP-345 native incomplete status intents defer without writes and recover only the original coordinates", async () => {
@@ -533,6 +532,37 @@ test("PAP-345 concurrent native comments/status serialize and lost acknowledgeme
   const before = store.readAudit();
   assert.equal((await tool.execute("aborted-before-write", modern, controller.signal, undefined, f.context)).details.code, "TICKET_ADMIN_SESSION");
   assert.deepEqual(store.readAudit(), before); assert.equal(store.get(id)!.comments.length, 3);
+}));
+
+test("ordinary Analyst can resolve a cross-producer link written by the local CLI", async () => fixture(async (root, repo, config) => {
+  const f = launch(repo, config, 205, "analyst", "analyze", false), tool = createPaTicketTool();
+  const created = await tool.execute("create", { action: "create", project: "other", requestId: "reference-target", fields: { title: "Reference fixture" } }, undefined, undefined, f.context);
+  assert.notEqual(created.isError, true, created.content[0]!.text);
+  const ticket = JSON.parse(created.content[0]!.text);
+  const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+  const store = new TicketStore(), producer = "d-374501", path = "reports/cross-producer.html";
+  const dir = join(process.env.PA_AI_USAGE_HOME ?? root, "deployments", producer, "artifacts", "reports");
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "cross-producer.html"), "<p>Reading view fixture</p>");
+  const scope = { schemaVersion: "pa-ticket-reference/v1", project: "other", ticket: ticket.id };
+  const artifact = { producer, path, kind: "report-html" };
+  const raw = (data: Record<string, unknown>) => JSON.stringify({ ...scope, ...data });
+  const ppa = (request: string) => promisify(execFile)(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "document", "--request", request], { cwd: repo, env: { ...process.env, NO_COLOR: "1" } });
+  const add = { action: "add-if-missing", artifact, expectedVersion: ticket.version, requestId: "cli-link" };
+  const result = await ppa(raw(add)); assert.equal(result.stderr, "");
+  const added = JSON.parse(result.stdout); assert.equal(added.state, "verified-changed"); assert.equal(added.attachment.addedBy, "unknown");
+  const native = (data: Record<string, unknown>) => tool.execute("ordinary-document", { action: "document", request: raw(data) }, undefined, undefined, f.context);
+  const resolved = await native({ action: "resolve", artifact }); assert.notEqual(resolved.isError, true, resolved.content[0]!.text);
+  assert.equal(JSON.parse(resolved.content[0]!.text).referenceSha256, added.referenceSha256);
+  assert.doesNotMatch(resolved.content[0]!.text, /Reading view fixture/);
+  const denied = await native({ ...add, requestId: "new-stale-id" }); assert.equal(denied.details.code, "REFERENCE_STALE");
+  const diagnostic = denied.content[0]!.text;
+  assert.match(diagnostic, /^Ticket reference edit not started/); assert.ok(diagnostic.length <= 2000);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(diagnostic.split(`${label}:`).length, 2);
+  const remove = await native({ action: "remove", target: { ...artifact, referenceSha256: added.referenceSha256 }, expectedVersion: added.version, requestId: "native-unlink" });
+  assert.notEqual(remove.isError, true, remove.content[0]!.text);
+  assert.equal(store.get(ticket.id)!.doc_refs.length, 0); assert.equal(store.readAudit().at(-1)!.actor, "analyst/analyze");
+  assert.equal(JSON.parse((await ppa(raw(add))).stdout).state, "superseded");
+  assert.equal(readFileSync(join(dir, "cross-producer.html"), "utf8"), "<p>Reading view fixture</p>");
 }));
 
 test("malformed native requests do not initialize an absent ticket directory", async () => fixture(async (_root, repo, config) => {
@@ -600,7 +630,7 @@ test("linked worktree authentication retains physical and registered common-root
 test("native identity: genuine child lineage, sibling process spoof, stale anchor, environment/session and association drift fail closed", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 100, "coordinator", "coordinate", false), tool = createPaTicketTool();
   const input = { action: "create", project: "selected", requestId: "safe", fields: { title: "Safe" } };
-  const deny = async () => assert.equal((await tool.execute("denied", input, undefined, undefined, f.context)).details.code, "TICKET_ADMIN_SESSION");
+  const deny = () => assert.throws(() => authenticatePiTicketCaller(f.context), /TICKET_ADMIN_SESSION/);
   const source = fileURLToPath(new URL("../ticket-session.ts", import.meta.url));
   const script = `import { authenticatePiTicketCaller } from ${JSON.stringify(source)}; console.log(authenticatePiTicketCaller({cwd:process.cwd(),mode:'tui',sessionManager:{getSessionId:()=> 'native-admin-session'}}).team);`;
   assert.equal(execFileSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, "--input-type=module", "-e", script], { cwd: repo, env: process.env, encoding: "utf8" }).trim(), "coordinator");

@@ -514,7 +514,7 @@ complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcom
 complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcommand_from sweep' -l dry-run -d 'Preview only'
 complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcommand_from sweep' -l fix -d 'Write fallback markers'
 
-complete -c ppa -n '__fish_seen_subcommand_from ticket; and not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive' -a 'create update list show attach comment move delete check-refs subticket archive unarchive'
+complete -c ppa -n '__fish_seen_subcommand_from ticket; and not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive document' -a 'create update list show attach comment move delete check-refs subticket archive unarchive'
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from show update attach comment move delete archive unarchive' -a '(__ppa_ticket_ids)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l project -d 'Project' -r -a '(__ppa_projects)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l title -d 'Title' -r
@@ -682,6 +682,9 @@ complete -c ppa -n '__ppa_document_path document review' -a serve -d 'Explicitly
 complete -c ppa -n '__ppa_document_path document review' -l help -d 'Show local review grammar and trust limits'
 complete -c ppa -n '__ppa_document_path document review serve' -l port -r -d 'Required loopback port (1–65535)'
 complete -c ppa -n '__ppa_document_path document review serve' -l help -d 'Show local review server help'
+complete -c ppa -n '__ppa_document_path ticket' -a document -d 'Inspect or edit ordinary ticket links'
+complete -c ppa -f -n '__ppa_document_path ticket document' -l request -r -d 'One pa-ticket-reference/v1 JSON request'
+complete -c ppa -n '__ppa_document_path ticket document' -l help -d 'Show ordinary ticket link grammar'
 
 # Shared advisory operation contract; domain failures are data
 complete -c ppa -n __fish_use_subcommand -a operation -d 'Factual capabilities and bounded checks'
