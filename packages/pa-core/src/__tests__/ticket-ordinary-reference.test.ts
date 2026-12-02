@@ -51,7 +51,7 @@ function setup(root: string) {
 }
 
 test("mixed preflight on an empty ticket has no effects; Add attaches and reuses without restamping", () => fixture(f => {
-  const { call, store, get, original, version, report, pkg, file } = f;
+  const { root, call, store, get, original, version, report, pkg, file } = f;
   store.update(original.id, { doc_refs: [] });
   const baseline = get(), v0 = version(), audits = store.readAudit(), names = readdirSync(getTicketsDir()).sort();
   const saved = [report, pkg].map(a => readFileSync(file(a)));
@@ -70,6 +70,10 @@ test("mixed preflight on an empty ticket has no effects; Add attaches and reuses
   for (const artifact of [link, large, { ...pkg, sha256: "b".repeat(64) }]) {
     assert.throws(() => call({ ...preflight, artifact }), match("preflight-artifact-unverified"));
   }
+  const sensitive = { ...report, path: "reports/screened.html" }, marker = "PAP377_PRIVATE_FIXTURE_MARKER";
+  writeFileSync(join(root, "config", "sensitive-patterns.yaml"), `contents:\n - '${marker}'\n`);
+  writeFileSync(file(sensitive), `<p>${marker}</p>`);
+  assert.throws(() => call({ ...preflight, artifact: sensitive }), (error: unknown) => match("preflight-artifact-unverified")(error) && !String(error).includes(marker));
   assert.throws(() => call({ ...preflight, artifact: { ...report, path: "reports/../reading.html" } }), /REFERENCE_INPUT/);
   assert.throws(() => call({ ...preflight, proposedAction: "replace", artifact: report }), /REFERENCE_INPUT/);
   for (const action of ["preflight", "add", "add-if-missing"]) {
@@ -86,8 +90,12 @@ test("mixed preflight on an empty ticket has no effects; Add attaches and reuses
   assert.throws(() => call({ ...add, requestId: "changed-second-item", artifact: pkg, expectedVersion: first.version }), /REFERENCE_UNRESOLVED/);
   assert.equal(get().doc_refs.length, 1);
   writeFileSync(file(pkg), saved[1]!);
-  const second = call({ ...add, requestId: "new-package", artifact: pkg, expectedVersion: first.version });
-  assert.equal(second.state, "verified-changed"); assert.equal(second.attachment.primary, false);
+  const addPackage = { ...add, requestId: "new-package", artifact: pkg, expectedVersion: first.version };
+  assert.throws(() => call(addPackage, "analyst/analyze", stage => { if (stage === "intent") throw Error("Lost second acknowledgement"); }), /REFERENCE_UNCERTAIN/);
+  assert.deepEqual(get().doc_refs.map(ref => ref.path), [first.attachment.path]);
+  assert.throws(() => call({ ...addPackage, requestId: "replacement-for-second" }), /REFERENCE_UNCERTAIN/);
+  const second = call(addPackage);
+  assert.equal(second.replay, true); assert.equal(second.state, "verified-changed"); assert.equal(second.attachment.primary, false);
   const beforeReuse = get();
   assert.equal(call({ ...preflight, artifact: report }).state, "compatible-existing");
   assert.deepEqual(call({ ...add, requestId: "reuse", expectedVersion: second.version }).attachment, first.attachment);

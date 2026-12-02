@@ -27,7 +27,7 @@ export class TicketAdminError extends Error {
   constructor(readonly code: TicketAdminCode, inspectTarget = false) {
     const [headline, reason, action, resume] = inspectTarget ? [
       "Ticket inspection stopped: the exact project and ticket were not verified.",
-      "The project key is not registered or the exact ticket is not available under that key. No ticket was returned or looked up under another key by this request.",
+      "The project key is not registered or the exact ticket is not available under that key. This request returned no ticket and did not switch projects.",
       "Confirm the registered project key with the project owner, or use an authorized ticket lookup to confirm the project.",
       "Repeat inspection only with the confirmed registered key and exact ticket ID.",
     ] : {

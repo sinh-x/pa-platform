@@ -31,11 +31,12 @@ const exact = (v: unknown, keys: string[]): v is Record<string, unknown> => obje
 
 export type OrdinaryReferenceCode = "REFERENCE_INPUT" | "REFERENCE_DENIED" | "REFERENCE_UNRESOLVED" | "REFERENCE_STALE" | "REFERENCE_CONFLICT" | "REFERENCE_UNCERTAIN";
 const readFailures = {
-  "link-absent": ["Resolve found no matching ticket link.", "Resolve checks existing links only; the source file was not checked.", "Use read-only Preflight for the proposed Add.", "Use Resolve again only after the exact link is present."],
+  "link-absent": ["Resolve found no matching ticket link.", "Resolve checks existing links only; the source file was not checked.", "Use native read-only Preflight on an admitted Pi route for the proposed Add.", "Use Resolve again only after the exact link is present."],
   "link-conflict": ["Ticket link check stopped: existing references conflict.", "The locator matches a protected, ambiguous or incompatible reference. No artifact was verified.", "Inspect the ticket's references without changing them.", "Continue only after the exact link and intended selector are reconciled. Do not overwrite a conflicting link."],
   "linked-artifact-unverified": ["Resolve found the link but could not verify its artifact.", "The linked file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to verify the saved file for the exact link.", "Repeat Resolve only after confirming the linked source is available and matches its selector."],
   "preflight-artifact-unverified": ["Preflight could not verify the artifact.", "The requested file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to check the saved file and, for packages, its whole-file digest.", "Repeat Preflight with the confirmed selector before starting any batch writes."],
   "snapshot-changed": ["Ticket link check did not return a result: the ticket changed.", "The check no longer describes one ticket version.", "Inspect the current ticket version and compare the intended selectors.", "Repeat the read for the confirmed version; use only observations from that same version together."],
+  "read-unverified": ["Ticket link check did not return a verified result.", "The ticket snapshot or reference state could not be verified. This check made no attachment change.", "Ask the ticket owner to inspect the same project, ticket and locator.", "Repeat the read after the owner verifies the relevant ticket state."],
 } as const;
 type ReadFailure = keyof typeof readFailures;
 export class OrdinaryReferenceError extends Error {
@@ -48,7 +49,11 @@ export class OrdinaryReferenceError extends Error {
       REFERENCE_CONFLICT: ["Ticket reference edit not started: the links or request conflict.", "The target is protected, duplicated or not the exact expected link, or the request ID is bound to different input.", "Inspect the current links and original request without changing them.", "Continue only after confirming the correct ordinary link or original input. Do not replace a protected or uncertain effect."],
       REFERENCE_UNCERTAIN: ["Ticket reference outcome is unverified.", "The ticket, retained operation or audit could not establish a settled result. A partial effect is possible.", "Ask the ticket owner to inspect the same links and retained request.", "Reconcile only the original effect before continuing. Preserve its ID and version; do not substitute a new request."],
     }[code];
-    super(`${headline}\nCondition: The reference operation did not return a verified result.\nSource: Ordinary ticket references (${code}).\nReason: ${reason}\nCorrection: ${action} Impact: read-only. Actor: agent or operator. New approval: not required to ask or inspect. Prerequisite: preserve the exact ticket, artifact locator and original request if supplied.\nResume Action: ${resume}`);
+    const condition = causeKind === "link-absent" || causeKind === "linked-artifact-unverified" ? "Existing-link readback did not return a verified result."
+      : causeKind === "preflight-artifact-unverified" ? "The read-only check for a new link did not verify the saved file."
+      : code === "REFERENCE_DENIED" ? "The current route blocked this request before any new attachment effect."
+      : "The reference operation did not return a verified result.";
+    super(`${headline}\nCondition: ${condition}\nSource: Ordinary ticket references (${code}).\nReason: ${reason}\nCorrection: ${action} Impact: read-only. Actor: agent or operator. New approval: not required to ask or inspect. Prerequisite: preserve the exact ticket, artifact locator and original request if supplied.\nResume Action: ${resume}`);
   }
 }
 export const referenceFail = (code: OrdinaryReferenceCode, causeKind?: ReadFailure): never => { throw new OrdinaryReferenceError(code, causeKind); };
@@ -241,9 +246,10 @@ export function ordinaryReferenceAuditComplete(ticket: string, intent: OrdinaryR
 export function ordinaryReferenceService(raw: string, store: TicketStore, owner: OrdinaryReferenceOwner = {}): unknown {
   const request = parseOrdinaryReferenceRequest(raw);
   const header = { schemaVersion: schema, action: request.action, ticket: request.ticket, project: request.project, executionAdmitted: false };
+  const readOnly = request.action === "list" || request.action === "resolve" || request.action === "preflight";
   try {
     if (!Object.hasOwn(loadReposYaml(), request.project) || !text(owner.actor ?? "unknown", actorLabel)) return referenceFail("REFERENCE_INPUT");
-    if (request.action !== "list" && request.action !== "resolve" && request.action !== "preflight") return { ...header, ...store.applyOrdinaryReference(request, owner) };
+    if (!readOnly) return { ...header, ...store.applyOrdinaryReference(request, owner) };
     const scope = request.action === "preflight" ? ordinaryReferenceAddFence(request, owner.authorizeAdd) : undefined;
     const read = () => store.inspectOrdinaryReferences(request.ticket, request.project);
     const { version, refs } = read();
@@ -270,11 +276,11 @@ export function ordinaryReferenceService(raw: string, store: TicketStore, owner:
     })();
     if (read().version !== version) return referenceFail("REFERENCE_STALE", "snapshot-changed");
     scope?.confirm();
-    const output = { ...header, version, artifact: { ...request.artifact, ...artifact }, effect: "read-only" };
-    if (request.action === "preflight") return { ...output, proposedAction: request.proposedAction, state: ref ? "compatible-existing" : "not-linked" };
-    return { ...output, referenceSha256: creationDigest(ref!), attachment: projectOrdinaryRef(ref!) };
+    const output = { ...header, version, artifact: { ...request.artifact, ...artifact } };
+    if (request.action === "preflight") return { ...output, proposedAction: request.proposedAction, state: ref ? "compatible-existing" : "not-linked", effect: "read-only" };
+    return { ...output, referenceSha256: creationDigest(ref!), attachment: projectOrdinaryRef(ref!), effect: "read-only" };
   } catch (error) {
-    if (error instanceof OrdinaryReferenceError) throw error;
-    return referenceFail("REFERENCE_UNCERTAIN");
+    if (error instanceof OrdinaryReferenceError && (!readOnly || error.code !== "REFERENCE_UNCERTAIN")) throw error;
+    return referenceFail("REFERENCE_UNCERTAIN", readOnly ? "read-unverified" : undefined);
   }
 }
