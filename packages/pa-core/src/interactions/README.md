@@ -80,6 +80,16 @@ the source-only catalogue is currently null. Consumers must not convert a target
 tool. `SOURCE_ONLY_AVAILABILITY` keeps configured, installed, session registration,
 availability and admission separate and explicitly unproven/not checked.
 
+## PAP-384 named workspace check
+
+The source catalogue records only the redacted PPA CLI check and its help, both
+read-only. The optional ticket identifies the current linked checkout; it does
+not grant file access or choose another checkout. The resolver observes existing
+configuration, Git, ticket, lease and directory facts. It neither opens nor
+prints a path and has no native agent, generic forwarding, or OPA route. The new
+CLI/resolver owners are tracked with the affected config, repository and export
+sources. This is source reconciliation, not live permission or packaged pairing.
+
 ## Remaining P1 work
 
 This is not an exhaustive operation qualification. Finish semantic reconciliation
