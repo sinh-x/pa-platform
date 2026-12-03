@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildFocusList, closeDb, compareTicketIds, deriveDocRefTitle, formatDocRefBadge, matchAssignee, parseDocRefValue, TicketStore, buildBoardView, computeSprintMetrics } from "../index.js";
+import { runTicketCommand } from "../cli/commands/ticket.js";
 
 function withTicketEnv(fn: (root: string, ticketsDir: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), "pa-core-ticket-parity-"));
@@ -58,6 +59,60 @@ test("assignee matching supports team and agent filters", () => {
   assert.equal(matchAssignee("builder/team-manager", "builder", teams), true);
   assert.equal(matchAssignee("builder/team-manager", "team-manager", teams), true);
   assert.equal(matchAssignee("requirements/team-manager", "builder", teams), false);
+});
+
+test("ticket filters resolve aliases before pruning and retain raw list order and CLI dedup", () => {
+  withTicketEnv((_root, dir) => {
+    const store = new TicketStore(dir);
+    const stamp = "2026-09-17T00:00:00.000Z";
+    const put = (id: string, raw: Record<string, unknown>) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, createdAt: stamp, updatedAt: stamp, ...raw }));
+    put("AAA-1", { _alias: true, movedTo: "PAP-3" });
+    put("AAA-2", { _alias: true, movedTo: "PAP-3" });
+    put("AAA-3", { _alias: true, movedTo: "AAA-4" });
+    put("AAA-4", { _alias: true, movedTo: "AAA-3" });
+    put("AAA-5", { _alias: true, movedTo: "PAP-99" });
+    put("AAA-6", { _alias: true, movedTo: "not-an-id" });
+    put("PAP-1", { project: "other", title: "Foreign project despite prefix", updatedAt: "2026-10-01T00:00:00Z" });
+    put("PAP-2", { project: "pa-platform", summary: "Another matching project ticket" });
+    put("PAP-3", { project: "pa-platform", description: "Only in DESC", assignee: "builder/team-manager", tags: ["fixture"], priority: "high" });
+    put("PAP-4", { project: ["pa-platform"], description: "Only in DESC", doc_refs: [{ path: "example", addedAt: stamp }] });
+    put("PAP-5", {});
+    const normalized = store as unknown as { normalizeTicket: (raw: unknown) => unknown };
+    const original = normalized.normalizeTicket.bind(store); let count = 0;
+    normalized.normalizeTicket = raw => { count++; return original(raw); };
+    const ids = (filters: Parameters<TicketStore["list"]>[0]) => store.list(filters).map(t => t.id);
+    assert.deepEqual(ids({ project: "pa-platform" }), ["PAP-3", "PAP-3", "PAP-2", "PAP-3", "PAP-4"]);
+    assert.equal(count, 5, "foreign and unassigned clean records were not materialized");
+    count = 0;
+    assert.deepEqual(ids({ search: "nonmatching", excludeTags: ["archived"] }), []);
+    assert.equal(count, 1, "legacy record retains the full read even when filtered out");
+    assert.deepEqual(ids({ search: "dEsc", priority: "high", assignee: "builder", tags: ["fixture"], status: "idea" }), ["PAP-3", "PAP-3", "PAP-3"]);
+    assert.deepEqual(ids({ project: "unknown", search: "untitled" }), ["PAP-5"]);
+    assert.deepEqual(store.get("AAA-1"), store.get("PAP-3"));
+    assert.equal(store.get("AAA-3"), undefined);
+    const stdout: string[] = [], stderr: string[] = [];
+    assert.equal(runTicketCommand(["list", "--project", "pa-platform", "--search", "desc", "--json"], { stdout: s => stdout.push(s), stderr: s => stderr.push(s) }, true), 0);
+    assert.deepEqual(stderr, []);
+    assert.deepEqual(JSON.parse(stdout.join("\n")).map((t: { id: string }) => t.id), ["PAP-3", "PAP-4"]);
+  });
+});
+
+test("filtered-out malformed records still fail normalization or parsing", () => {
+  withTicketEnv((_root, dir) => {
+    const store = new TicketStore(dir), path = join(dir, "PAP-1.json");
+    for (const [raw, expected] of [
+      [{ updatedAt: "invalid" }, /invalid timestamp/],
+      [{ doc_refs: {} }, /map is not a function/],
+      [{ comments: [null] }, /Cannot read properties of null/],
+      [{ from: { toString: "not callable" } }, /Cannot convert object/],
+    ] as const) {
+      writeFileSync(path, JSON.stringify({ id: "PAP-1", project: "other", ...raw }));
+      assert.throws(() => store.list({ project: "pa-platform" }), expected);
+      assert.throws(() => store.list({ search: "no-match" }), expected);
+    }
+    writeFileSync(path, "{\"torn\":");
+    assert.throws(() => store.list({ project: "pa-platform" }), SyntaxError);
+  });
 });
 
 test("board, focus, and metrics build from TicketStore", () => {

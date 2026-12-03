@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./cli/ticket": {
+      "types": "./dist/cli/commands/ticket.d.ts",
+      "import": "./dist/cli/commands/ticket.js"
+    },
     "./context-reader": {
       "types": "./dist/context-reader.d.ts",
       "import": "./dist/context-reader.js"
