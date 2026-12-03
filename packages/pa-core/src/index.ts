@@ -45,6 +45,8 @@ export * from "./mode-capabilities.js";
 export * from "./mode-capability-selection.js";
 export * from "./public-web/reader.js";
 export * from "./repos.js";
+export { observeWorkspaceConfig, isExactWorkspacePath, WorkspaceConfigError } from "./evidence-workspace-config.js";
+export { observeWorkspaceDirectories, observeLegacyWorkspaceMarker, containsWorkspacePath, WorkspaceDirectoryError } from "./evidence-workspace-directory.js";
 export * from "./project-command-catalogue.js";
 export * from "./project-command-catalogue-files.js";
 export * from "./repo-setup.js";
