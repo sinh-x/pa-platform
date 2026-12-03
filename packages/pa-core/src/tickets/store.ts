@@ -826,7 +826,8 @@ export class TicketStore {
   }
 
   get(id: string): Ticket | undefined {
-    return this.readTicket(id, new Set<string>());
+    const raw = this.readTicket(id, new Set<string>());
+    return raw === undefined ? undefined : this.normalizeTicket(raw);
   }
 
   update(id: string, input: UpdateTicketInput, actor = "pa-core", context = this.context): Ticket {
@@ -1213,12 +1214,14 @@ export class TicketStore {
   }
 
   list(filters: TicketListFilters = {}): Ticket[] {
-    return readdirSync(this.dir)
-      .filter((file) => file.endsWith(".json") && file !== "counter.json")
-      .map((file) => this.get(file.slice(0, -5)))
-      .filter((ticket): ticket is Ticket => !!ticket)
-      .filter((ticket) => matchesFilters(ticket, filters))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const tickets: Ticket[] = [];
+    for (const file of readdirSync(this.dir)) {
+      if (!file.endsWith(".json") || file === "counter.json") continue;
+      const raw = this.readTicket(file.slice(0, -5), new Set<string>());
+      if (raw === undefined || excludesCleanTicket(raw, filters)) continue;
+      tickets.push(this.normalizeTicket(raw));
+    }
+    return tickets.filter(ticket => matchesFilters(ticket, filters)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   getProjectCounts(): Array<{ key: string; count: number }> {
@@ -1297,7 +1300,7 @@ export class TicketStore {
     return path;
   }
 
-  private readTicket(id: string, visited: Set<string>): Ticket | undefined {
+  private readTicket(id: string, visited: Set<string>): Record<string, unknown> | undefined {
     if (!isCanonicalTicketId(id) || visited.has(id)) return undefined;
     visited.add(id);
     const path = this.ticketPath(id);
@@ -1320,8 +1323,7 @@ export class TicketStore {
     if (raw["_alias"] === true) {
       return isCanonicalTicketId(raw["movedTo"]) ? this.readTicket(raw["movedTo"], visited) : undefined;
     }
-    if (raw["id"] !== id) return undefined;
-    return this.normalizeTicket(raw);
+    return raw["id"] === id ? raw : undefined;
   }
 
   private readCreationCounters(): CounterStore {
@@ -1362,11 +1364,11 @@ export class TicketStore {
   private normalizeTicket(raw: Record<string, unknown>): Ticket {
     return {
       id: String(raw["id"] ?? ""),
-      project: String(raw["project"] ?? "unknown"),
-      title: String(raw["title"] ?? "(untitled)"),
-      summary: String(raw["summary"] ?? ""),
-      description: String(raw["description"] ?? ""),
-      status: (raw["status"] as Ticket["status"] | undefined) ?? "idea",
+      project: String(raw["project"] ?? TICKET_FILTER_DEFAULTS.project),
+      title: String(raw["title"] ?? TICKET_FILTER_DEFAULTS.title),
+      summary: String(raw["summary"] ?? TICKET_FILTER_DEFAULTS.summary),
+      description: String(raw["description"] ?? TICKET_FILTER_DEFAULTS.description),
+      status: (raw["status"] as Ticket["status"] | undefined) ?? TICKET_FILTER_DEFAULTS.status,
       priority: (raw["priority"] as Ticket["priority"] | undefined) ?? "medium",
       type: (raw["type"] as Ticket["type"] | undefined) ?? "task",
       assignee: String(raw["assignee"] ?? ""),
@@ -1583,19 +1585,57 @@ function normalizeLinkedCommits(commits: LinkedCommit[]): LinkedCommit[] {
   return commits.map((commit) => ({ ...commit, timestamp: normalizeTimestamp(commit.timestamp), linkedAt: normalizeTimestamp(commit.linkedAt) }));
 }
 
+const TICKET_FILTER_DEFAULTS = { project: "unknown", title: "(untitled)", summary: "", description: "", status: "idea" } as const;
+
+function matchesProjectStatus(project: string, status: unknown, filters: TicketListFilters): boolean {
+  return (!filters.project || filters.project === project) && (!filters.status || filters.status === status);
+}
+
+function matchesTicketSearch(id: string, title: string, summary: string, description: string, search: string): boolean {
+  return `${id} ${title} ${summary} ${description}`.toLowerCase().includes(search.toLowerCase());
+}
+
+/** Only omit obvious non-matches after resolving aliases. A filtered-out row
+ * can still fail normalization; non-scalar or nested records take the original
+ * path. Keep this proof in step with normalizeTicket. */
+function excludesCleanTicket(raw: Record<string, unknown>, filters: TicketListFilters): boolean {
+  const search = filters.search;
+  // Assignee matching consults team files. Never skip an earlier filter that
+  // may have its own error or observation semantics.
+  const canSearch = typeof search === "string" && !!search && !filters.assignee
+    && [filters.tags, filters.excludeTags, filters.excludeTypes, raw.tags].every(value => value == null || Array.isArray(value));
+  if (!filters.project && !filters.status && !canSearch) return false;
+  const project = raw.project ?? TICKET_FILTER_DEFAULTS.project;
+  const status = raw.status ?? TICKET_FILTER_DEFAULTS.status;
+  const title = raw.title ?? TICKET_FILTER_DEFAULTS.title, summary = raw.summary ?? TICKET_FILTER_DEFAULTS.summary;
+  const description = raw.description ?? TICKET_FILTER_DEFAULTS.description;
+  if (typeof project !== "string" || typeof title !== "string" || typeof summary !== "string" || typeof description !== "string") return false;
+  if (matchesProjectStatus(project, status, filters) && (!canSearch || matchesTicketSearch(raw.id as string, title, summary, description, search))) return false;
+  // All possible throwing coercions and collection/timestamp normalization
+  // must be known safe before rejecting a candidate without materializing it.
+  for (const field of ["assignee", "from", "to", "nextSubTicketCounter"]) {
+    if (raw[field] !== null && typeof raw[field] === "object") return false;
+  }
+  for (const field of ["doc_refs", "linkedBranches", "linkedCommits", "comments", "subTickets"]) {
+    const value = raw[field];
+    if (value != null && (!Array.isArray(value) || value.length !== 0)) return false;
+  }
+  for (const field of ["createdAt", "updatedAt", "resolvedAt"]) {
+    const value = raw[field];
+    if (typeof value === "string" && value && !Number.isFinite(Date.parse(value))) return false;
+  }
+  return true;
+}
+
 function matchesFilters(ticket: Ticket, filters: TicketListFilters): boolean {
-  if (filters.project && ticket.project !== filters.project) return false;
-  if (filters.status && ticket.status !== filters.status) return false;
+  if (!matchesProjectStatus(ticket.project, ticket.status, filters)) return false;
   if (filters.assignee && !matchAssignee(ticket.assignee, filters.assignee)) return false;
   if (filters.priority && ticket.priority !== filters.priority) return false;
   if (filters.type && ticket.type !== filters.type) return false;
   if (filters.tags?.some((tag) => !ticket.tags.includes(tag))) return false;
   if (filters.excludeTags?.some((tag) => ticket.tags.includes(tag))) return false;
   if (filters.excludeTypes?.some((type) => ticket.type === type)) return false;
-  if (filters.search) {
-    const haystack = `${ticket.id} ${ticket.title} ${ticket.summary} ${ticket.description}`.toLowerCase();
-    if (!haystack.includes(filters.search.toLowerCase())) return false;
-  }
+  if (filters.search && !matchesTicketSearch(ticket.id, ticket.title, ticket.summary, ticket.description, filters.search)) return false;
   return true;
 }
 
