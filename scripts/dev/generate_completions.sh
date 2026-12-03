@@ -58,6 +58,11 @@ perl \
 
 printf '%s\n' \
   '' \
+  '# Pi-only redacted named evidence workspace check' \
+  "complete -c ppa -n __fish_use_subcommand -a evidence-workspace -d 'Verify a named evidence workspace assignment'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and not __fish_seen_subcommand_from check' -f -a check" \
+  "complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and __fish_seen_subcommand_from check' -f -l ticket -r -d 'Exact ticket for the current linked checkout'" \
+  '' \
   '# Pi-only observational protected-review contract preflight' \
   "complete -c ppa -n __fish_use_subcommand -a review -d 'Protected review preflight'" \
   "complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subcommand_from artifact document; and not __fish_seen_subcommand_from preflight' -a preflight -d 'Static checks only; grants no authority'" \

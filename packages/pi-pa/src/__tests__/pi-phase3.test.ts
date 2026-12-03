@@ -23,6 +23,7 @@ import { registerLocalSourceToolsModule } from "../pi-extension/local-source-too
 import { registerLocalContentResultModule } from "../pi-extension/local-content-security.js";
 import { registerDocumentModule } from "../pi-extension/document-tool.js";
 import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
+import { registerPrivateReleaseModule } from "../pi-extension/private-release-tool.js";
 import { registerHerdrLifecycleModule } from "../pi-extension/herdr-lifecycle.js";
 import { removePi, setupPi, statusPi } from "../setup.js";
 
@@ -88,8 +89,9 @@ test("trusted entrypoint registers only selected editors while preserving attrib
     "examples/extensions/status-line.ts",
     "examples/extensions/overlay-qa-tests.ts",
   ]);
-  assert.equal(PI_PA_MODULES.length, 15);
+  assert.equal(PI_PA_MODULES.length, 16);
   assert.ok(PI_PA_MODULES.includes(registerOrdinaryReportModule), "ordinary report registration is composed without exposing the tool in this unbound fixture");
+  assert.ok(PI_PA_MODULES.includes(registerPrivateReleaseModule), "private release registration is composed but not exposed without the selected route");
   assert.ok(PI_PA_MODULES.includes(registerHerdrLifecycleModule), "default-off lifecycle is composed without adding a peer tool");
   assert.ok(PI_PA_MODULES.includes(registerLocalSourceToolsModule), "secured built-in overrides retain shared admission");
   assert.ok(PI_PA_MODULES.includes(registerLocalContentResultModule), "local result protection is a separate module, not a role grant");

@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import yaml from "js-yaml";
 import { loadConfig, normalizeRepoConfig } from "./config.js";
 import { expandHome, getPlatformHomeDir, getUserConfigPath } from "./paths.js";
+import { readReviewEvidenceFile } from "./validation/review-contract.js";
 
 // Ported from PA repos.ts at frozen PA source on 2026-04-26; search paths adjusted for pa-platform coexistence.
 
@@ -241,10 +242,10 @@ interface GitWorkingTreeEvidence {
   kind: "primary" | "linked";
 }
 
-function gitWorkingTreeEvidence(path: string): GitWorkingTreeEvidence {
-  const worktreeRoot = absolutePhysicalGitPath(gitOutput(["rev-parse", "--path-format=absolute", "--show-toplevel"], path));
-  const gitDir = absolutePhysicalGitPath(gitOutput(["rev-parse", "--path-format=absolute", "--git-dir"], path));
-  const gitCommonDir = absolutePhysicalGitPath(gitOutput(["rev-parse", "--path-format=absolute", "--git-common-dir"], path));
+function gitWorkingTreeEvidence(path: string, git = gitOutput): GitWorkingTreeEvidence {
+  const worktreeRoot = absolutePhysicalGitPath(git(["rev-parse", "--path-format=absolute", "--show-toplevel"], path));
+  const gitDir = absolutePhysicalGitPath(git(["rev-parse", "--path-format=absolute", "--git-dir"], path));
+  const gitCommonDir = absolutePhysicalGitPath(git(["rev-parse", "--path-format=absolute", "--git-common-dir"], path));
   return { worktreeRoot, gitDir, gitCommonDir, kind: gitDir === gitCommonDir ? "primary" : "linked" };
 }
 
@@ -269,22 +270,22 @@ function registeredPhysicalWorktrees(repoRoot: string): readonly string[] {
   return worktrees;
 }
 
-function isAuthenticatedLinkedWorktree(evidence: GitWorkingTreeEvidence): boolean {
+function isAuthenticatedLinkedWorktree(evidence: GitWorkingTreeEvidence, read = (path: string) => readFileSync(path, "utf8")): boolean {
   try {
     if (evidence.kind !== "linked") return false;
     const dotGit = join(evidence.worktreeRoot, ".git");
     if (!lstatSync(dotGit).isFile() || lstatSync(dotGit).isSymbolicLink()) return false;
-    const pointer = readFileSync(dotGit, "utf8").trim();
+    const pointer = read(dotGit).trim();
     if (!pointer.startsWith("gitdir:")) return false;
     const pointerPath = pointer.slice("gitdir:".length).trim();
     const resolvedPointer = realpathSync(isAbsolute(pointerPath) ? pointerPath : resolve(evidence.worktreeRoot, pointerPath));
     if (resolvedPointer !== evidence.gitDir) return false;
 
-    const reversePointer = readFileSync(join(evidence.gitDir, "gitdir"), "utf8").trim();
+    const reversePointer = read(join(evidence.gitDir, "gitdir")).trim();
     const resolvedReverse = realpathSync(isAbsolute(reversePointer) ? reversePointer : resolve(evidence.gitDir, reversePointer));
     if (resolvedReverse !== dotGit) return false;
 
-    const commonPointer = readFileSync(join(evidence.gitDir, "commondir"), "utf8").trim();
+    const commonPointer = read(join(evidence.gitDir, "commondir")).trim();
     const resolvedCommon = realpathSync(isAbsolute(commonPointer) ? commonPointer : resolve(evidence.gitDir, commonPointer));
     if (resolvedCommon !== evidence.gitCommonDir) return false;
 
@@ -292,6 +293,42 @@ function isAuthenticatedLinkedWorktree(evidence: GitWorkingTreeEvidence): boolea
   } catch {
     return false;
   }
+}
+
+// A feature-specific observational Git port. Inherited GIT_DIR, config and
+// work-tree variables cannot replace the physical current or canonical checkout.
+function workspaceGit(args: string[], cwd: string): string {
+  const env = { PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" };
+  const raw = execFileSync("git", ["--no-pager", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", ...args], {
+    cwd, env, stdio: ["ignore", "pipe", "ignore"], timeout: 3000, maxBuffer: 1024 * 1024,
+  });
+  return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+}
+function workspaceGitPath(args: string[], cwd: string): string {
+  const value = workspaceGit(args, cwd);
+  if (!value.endsWith("\n") || /[\r\n\x00]/.test(value.slice(0, -1))) throw new Error("Git path unavailable");
+  return value.slice(0, -1);
+}
+interface EvidenceWorkspaceGit { git: GitWorkingTreeEvidence; registrations: string[]; branch: string | null; head: string | null; identity: string[] }
+/** Git facts only, never an authorization or a lease lookup. */
+export function observeEvidenceWorkspaceGit(root: string, canonical?: EvidenceWorkspaceGit): EvidenceWorkspaceGit {
+  if (root !== realpathSync(root)) throw new Error("Git identity unavailable");
+  const marker = lstatSync(join(root, ".git"));
+  if (canonical ? !marker.isFile() : !marker.isDirectory()) throw new Error("Git marker unavailable");
+  const git = gitWorkingTreeEvidence(root, workspaceGitPath);
+  if (git.worktreeRoot !== root || (canonical ? git.kind !== "linked" || git.gitCommonDir !== canonical.git.gitCommonDir ||
+    dirname(git.gitDir) !== join(git.gitCommonDir, "worktrees") || !canonical.registrations.includes(root) ||
+    !isAuthenticatedLinkedWorktree(git, path => new TextDecoder("utf-8", { fatal: true }).decode(readReviewEvidenceFile(path, 4096, "workspace registration"))) :
+    git.kind !== "primary" || git.gitDir !== join(root, ".git"))) throw new Error("Git identity unavailable");
+  const registrations = canonical ? [] : workspaceGit(["worktree", "list", "--porcelain", "-z"], root).split("\0")
+    .filter(x => x.startsWith("worktree ")).map(x => x.slice("worktree ".length));
+  if (!canonical && (!registrations.includes(root) || new Set(registrations).size !== registrations.length)) throw new Error("Git registrations unavailable");
+  const branch = canonical ? workspaceGitPath(["symbolic-ref", "--short", "HEAD"], root) : null;
+  const head = canonical ? workspaceGitPath(["rev-parse", "--verify", "HEAD^{commit}"], root) : null;
+  const identity = [root, git.gitDir, git.gitCommonDir, join(root, ".git")].map(path => {
+    const stat = lstatSync(path, { bigint: true }); return `${stat.dev}:${stat.ino}`;
+  });
+  return { git, registrations: registrations.sort(), branch, head, identity };
 }
 
 function isLinkedGitWorkingTree(path: string): boolean {

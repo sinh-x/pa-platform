@@ -80,6 +80,16 @@ the source-only catalogue is currently null. Consumers must not convert a target
 tool. `SOURCE_ONLY_AVAILABILITY` keeps configured, installed, session registration,
 availability and admission separate and explicitly unproven/not checked.
 
+## PAP-384 named workspace check
+
+The source catalogue records only the redacted PPA CLI check and its help, both
+read-only. The optional ticket identifies the current linked checkout; it does
+not grant file access or choose another checkout. The resolver observes existing
+configuration, Git, ticket, lease and directory facts. It neither opens nor
+prints a path and has no native agent, generic forwarding, or OPA route. The new
+CLI/resolver owners are tracked with the affected config, repository and export
+sources. This is source reconciliation, not live permission or packaged pairing.
+
 ## Remaining P1 work
 
 This is not an exhaustive operation qualification. Finish semantic reconciliation
@@ -107,6 +117,16 @@ argv, CWD, command forms, aliases, operation effects or their owners; the PPA
 and native Pi admission checks still run. The package regression verifies that
 empty `NODE_OPTIONS` still refuses and the raw bundled host still rejects
 `NODE_PATH`. No catalogue binding or availability claim changes.
+
+PAP-365 inventories `pa_private_release_json:create` as a write and `verify`
+as a read. Both belong only to the native foreground Linux Pi/Rogue-One route;
+registration and each file operation retain their own authenticated deployment
+and session checks. Create is confined to named private JSON in the current
+deployment's release-preparation directory; verify reopens an existing artifact
+and returns digest metadata only. There is no CLI alias, native/delegation
+binding from discovery, shell exception, release approval, or AWS effect. The
+inventory tracks the Pi handler and core artifact owner in addition to the
+reconciled exports, module registration, and session proof.
 
 ## Ticket-owner creation primitive
 

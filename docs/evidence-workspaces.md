@@ -1,0 +1,34 @@
+# Named evidence workspaces (PPA)
+
+Named workspaces locate existing private evidence. They do not produce or move artifacts, open folders, grant file access, or alter the PA deployment, ticket, or Treehouse lifecycle.
+
+## Configuration contract for PAPC-119
+
+The selected PAPC checkout supplies committed `config.yaml`. The examples below show only the new fields and are not a live mapping. Add assignments to the existing full repository records:
+
+```yaml
+evidence_workspaces:
+  shared: { locator: projects/shared }
+  independent: { locator: projects/independent }
+repos:
+  alpha: { path: /example/repos/alpha, evidenceWorkspace: shared }
+  beta: { path: /example/repos/beta, evidenceWorkspace: shared }
+  gamma: { path: /example/repos/gamma, evidenceWorkspace: independent }
+  delta: { path: /example/repos/delta }
+```
+
+A workspace ID starts with a lowercase letter, contains lowercase ASCII letters, digits and hyphens, and is at most 64 characters. A locator is a slash-separated relative directory name: each component starts with an ASCII letter or digit, can contain ASCII letters, digits, dots, underscores and hyphens, and cannot end in a dot. Limits are 64 definitions, 16 locator components, 128 characters per component, and 512 per locator. Duplicate keys, undefined IDs, same/nested destinations under different IDs, and workspace fields supplied from the wrong config source are refused. A shared ID is an assignment, not cross-repository authority.
+
+Only the operator-local PA `config.yaml` supplies the top-level `evidence_workspace_root` (an exact absolute path). It is not copied into repository records and has no default or inference. Use existing owner-private directories on a supported Linux filesystem; from the configured root down, directories must be readable and searchable by the owner without group/other access. Symlinks, unproven mount identity, and overlap with checkouts, Git metadata, or protected PA locations are refused. Changes in observed evidence during the check are not verified. The check does not create storage.
+
+Pair the exact PAP and PAPC candidates and exercise the shared, distinct, and unassigned cases before adopting real assignments. Source fixture results do not replace packaged qualification or operator acceptance.
+
+## Check an assignment
+
+From the physical canonical checkout root, run `ppa evidence-workspace check`. From the exact linked checkout root, use `ppa evidence-workspace check --ticket ID`, replacing `ID` with its exact ticket ID. The check matches the registered checkout, materialized branch and recorded HEAD, and existing Treehouse lease. It never selects or allocates another checkout.
+
+The same redacted output applies on local and headless hosts: stdout and exit 0 for verified; stderr and exit 1 for unassigned or refused; stderr and exit 2 for unsupported syntax. There is no path-output or Open mode. A successful check is a point-in-time observation, not a file-access decision.
+
+### Reconcile a legacy marker explicitly
+
+If an opted-in repository has `.local/project-workspace.json` in the canonical or requesting checkout, or the check cannot establish its absence, the check refuses. Ask the project owner to review the old setup and reconcile it separately before retrying. PPA never reads the marker's contents, imports it as a mapping, changes it, or falls back to it. Unassigned repositories and existing project-owned legacy routes are unchanged.

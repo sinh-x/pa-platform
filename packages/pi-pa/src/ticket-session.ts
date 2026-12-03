@@ -84,8 +84,39 @@ function authenticatePiTicketSession(context: PiTicketContext, env: NodeJS.Proce
     if (ticket !== (status.ticket_id || null)) return deny();
     const owner = d.fingerprint(status.pid), current = d.fingerprint(d.pid);
     if (!owner || !current || !isDeepStrictEqual(owner, d.anchor(deploymentId, directory)) || !d.inLineage(d.pid, owner)) return deny();
-    return { deploymentId, status, mode: status.mode, start, owner, current, sessionId, ticket, repo, edges, associationActor };
+    return { deploymentId, directory, status, mode: status.mode, start, owner, current, sessionId, ticket, repo, edges, associationActor };
   } catch { return deny(); }
+}
+
+function privateReleaseRoute(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
+  return process.platform === "linux" && env.PA_PI_EXECUTION_MODE === "foreground" && env.PA_ROGUE_ONE === "1"
+    && status.status === "running" && start.runtime === "pi" && status.runtime === "pi" && start.binary === "ppa" && status.binary === "ppa"
+    && start.team === "rogue-one" && status.team === start.team && env.PA_TEAM === start.team
+    && start.mode === "rogue-one" && status.mode === start.mode && env.PA_MODE === start.mode
+    && start.rogue_one === true && status.rogue_one === true && start.invocation_channel === "cli" && status.invocation_channel === "cli"
+    && start.mode_capability_binding === undefined && status.mode_capability_binding === undefined
+    && !DOCUMENT_SESSION_VERSIONS.some(version => start.note === version)
+    && !status.builder_authority && !status.parent_deployment_id && !status.ticket_slot_id && !status.repository_permit;
+}
+
+/** Registration is a route selection, never a grant. No registry creation. */
+export function privateReleaseDeployment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const id = env.PA_DEPLOYMENT_ID;
+  if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_TEAM !== "rogue-one" || env.PA_PI_EXECUTION_MODE !== "foreground") return;
+  try {
+    const status = queryReadonlyDeploymentStatus(id, true);
+    const starts = queryReadonlyDeploymentEvents(id, true).filter(event => event.event === "started");
+    if (starts.length === 1 && starts[0] && status && privateReleaseRoute(starts[0], status, env)) return id;
+  } catch { /* Missing native selection must not advertise this writer. */ }
+}
+
+/** Same registry, process-incarnation and registered worktree proof as ticket
+ * administration, but only the owning Rogue-One Pi TUI can use this writer. */
+export function authenticatePiPrivateReleaseCaller(context: PiTicketContext, env: NodeJS.ProcessEnv = process.env) {
+  const { deploymentId, directory, status, start, owner, current, sessionId, repo } = authenticatePiTicketSession(context, env, {});
+  if (context.mode !== "tui" || !privateReleaseRoute(start, status, env) || !isDeepStrictEqual(current, owner)
+    || (env.PA_REPO_KEY !== undefined && env.PA_REPO_KEY !== repo.repoKey)) return ticketAdminFail("TICKET_ADMIN_SESSION");
+  return { deploymentId, directory, sessionSha256: creationDigest({ start, owner, sessionId, repo, startedAt: status.started_at }) };
 }
 
 /** Generic administration is unchanged: no document-profile or report gate. */
