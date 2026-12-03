@@ -155,11 +155,20 @@ function observe(request: TicketWorktreeRecoveryRequest, dependencies: Dependenc
     const inspectionCommand = safeDeployment ? `ppa pi inspect-recovery --repo ${request.repo} --ticket ${request.ticket} --deployment-id ${safeDeployment}` : undefined;
     return { view: view({ outcome, branch: linked.branch, baseSha: linked.baseSha, recordedHeadSha: linked.headSha, currentHeadSha: snapshot.head,
       ...(safeDeployment ? { deploymentId: safeDeployment } : {}), ...(recovery ? { recoveryCause: recovery.cause } : {}), observationDigest,
-      ...(refreshCommand ? { refreshCommand } : {}), ...(inspectionCommand ? { inspectionCommand } : {}) }), canonical, physical, git };
+      ...(refreshCommand ? { refreshCommand } : {}), ...(inspectionCommand ? { inspectionCommand } : {}) }), canonical, physical, git, lease, snapshot,
+      ticketSha256: digest(ticketBytes) };
   } catch { return { view: view() }; }
 }
 export function inspectTicketWorktreeRecovery(request: TicketWorktreeRecoveryRequest, dependencies: Dependencies = {}): TicketWorktreeRecoveryView {
   return observe({ ...request, action: "inspect", expectedObservation: undefined }, dependencies).view;
+}
+/** Internal checkout-owner observation for new admissions. Unlike the recovery
+ * CLI projection this includes physical coordinates. No capacity is reserved. */
+export function observeFreeTicketWorktree(repo: string, ticket: string, canonicalRoot: string, treehouse?: TreehouseClient) {
+  const { view, canonical, physical, lease, snapshot, ticketSha256 } = observe({ action: "inspect", repo, ticket, json: false }, { cwd: canonicalRoot, treehouse });
+  if (view.outcome !== "observed" || !view.observationDigest || !view.baseSha || !canonical || !physical || !lease || !snapshot || !ticketSha256
+    || snapshot.dirty || snapshot.statusPorcelainV2Base64 !== "") return null;
+  return { canonical, physical, lease, snapshot, ticketSha256, baseSha: view.baseSha, observationSha256: view.observationDigest };
 }
 export function refreshTicketWorktreeHead(request: TicketWorktreeRecoveryRequest, dependencies: Dependencies = {}): TicketWorktreeRecoveryView {
   const initial = observe(request, dependencies);
