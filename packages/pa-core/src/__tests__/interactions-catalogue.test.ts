@@ -597,6 +597,21 @@ test("PAP-365 classifies private release creation and verification as separate n
   }
 });
 
+test("PAP-384 only inventories the redacted PPA workspace check and help", () => {
+  const rows = interactionCatalogue.filter(row => row.family === "evidence-workspace");
+  assert.deepEqual(rows.map(row => row.operationId), ["evidence-workspace.help", "evidence-workspace.check"]);
+  assert.deepEqual(operation("evidence-workspace.help").cliForms, ["evidence-workspace --help", "evidence-workspace check --help"]);
+  assert.deepEqual(operation("evidence-workspace.check").cliForms, ["evidence-workspace check", "evidence-workspace check --ticket <ID>"]);
+  for (const row of rows) {
+    assert.equal(row.effectClass, "read");
+    assert.match(row.reason, /^PPA-only/);
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.deepEqual(row.aliases, []);
+    assert.deepEqual(row.nativeForms, []);
+    assert.deepEqual([row.nativeBinding, row.delegationBinding, row.requestSchemaRef, row.resultSchemaRef], [null, null, null, null]);
+  }
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";
