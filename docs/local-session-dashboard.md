@@ -191,6 +191,40 @@ refresh states. Plain output does not rely on color. The existing inventory tabl
 JSON schema, status/stream contract and OPA command surface remain unchanged;
 PPA inventory help only links the new explicit dashboard help.
 
+## Project dashboard read contracts (PAP-386)
+
+These owner-side readers are not wired to the current dashboard page or HTTP
+routes. They do not change `ppa sessions`, the v1 payloads, or service startup.
+
+- **Projects:** reuse PA's registered repository keys. The reader requires a
+  declared registry and caps config files at 512 KiB each and the catalogue at
+  512 projects. It exposes keys as labels; paths and descriptions remain private.
+- **Tickets:** read existing canonical records only, with no lock, initialization,
+  alias following, or raw ticket output. A read visits at most 16,384 directory
+  entries and 8,192 ticket files, with 1 MiB per file, 32 MiB total, and a
+  best-effort two-second read/recheck window. It refuses to publish a revision
+  if it detects the store changing during recheck. This is an observation, not
+  a transactional snapshot of the live store. Pages hold 32 cards, are bound to
+  the project and in-memory revision, and never reread the store. Active counts
+  use the same canonical stages as the cards, including blocked tickets; closed
+  tickets are still available. A partial read returns observed cards but no
+  complete totals. Up to 64 blocker IDs are shown per card; only a verified
+  same-project target gives a closed or outstanding disposition.
+- **Sessions:** verified-open facts come from the existing capture and final
+  incarnation check. Project membership needs an exact registered association;
+  workspace/tab grouping uses scoped IDs, not labels. Observe elapsed time on
+  Linux from compatible boot uptime and `getconf CLK_TCK`, using the launch
+  process's verified start ticks. The projection contains only rounded minutes
+  (`0` means less than a minute) or unknown, never clock or process fingerprints.
+  Activity needs a unique same-capture HerdR match and a stable reported state
+  in both topology reads. It has a separate observation timestamp. Missing
+  activity/timing does not change process liveness; incomplete topology does
+  not by itself invalidate adequately covered process counts.
+
+Each read records its own observation window and coverage. Unknown source
+coverage must not be presented as a fresh zero. Source and Linux process tests
+are not qualification of a supported isolated PPA/HerdR dashboard host.
+
 ## Scope exclusions and qualification
 
 No start/stop/focus/attach, pane input, browser launch, deployment reconciliation,
