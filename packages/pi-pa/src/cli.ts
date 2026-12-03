@@ -75,6 +75,18 @@ if (process.argv[2] === "sessions") {
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string };
   process.stdout.write(`ppa ${pkg.version}\n`);
   process.exit(0);
+} else if (process.argv[2] === "ticket" && [undefined, "--help", "-h", "help", "list", "show"].includes(process.argv[3])) {
+  // These subcommands cannot dispatch a writer. Use the same parser, output
+  // and PPA discriminator as core dispatch without constructing Pi hooks.
+  const { runTicketCommand } = await import("@pa-platform/pa-core/cli/ticket");
+  try {
+    process.exitCode = runTicketCommand(process.argv.slice(3), {
+      stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`),
+    }, true);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
 } else if (process.argv[2] === "review") {
   const { runReviewPreflightCommand } = await import("./review-preflight.js");
   process.exitCode = runReviewPreflightCommand(process.argv.slice(3));
