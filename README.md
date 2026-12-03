@@ -54,6 +54,8 @@ Fresh launches capture bounded selected working-tree configuration and literal c
 
 Configured Rogue-One through OPA, background deployment, Agent API deployment and WebSocket session execution is unavailable until those consumers support full retention. These routes reject before runtime spawn; operator API authentication still applies. Source tests do not establish installed qualification or human acceptance.
 
+For local release preparation, see [private release JSON in Pi](docs/artifacts/private-release-json.md) for the bounded artifact writer and non-production verification procedure.
+
 ### Pi Adapter
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.

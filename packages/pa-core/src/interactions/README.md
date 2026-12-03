@@ -108,6 +108,16 @@ and native Pi admission checks still run. The package regression verifies that
 empty `NODE_OPTIONS` still refuses and the raw bundled host still rejects
 `NODE_PATH`. No catalogue binding or availability claim changes.
 
+PAP-365 inventories `pa_private_release_json:create` as a write and `verify`
+as a read. Both belong only to the native foreground Linux Pi/Rogue-One route;
+registration and each file operation retain their own authenticated deployment
+and session checks. Create is confined to named private JSON in the current
+deployment's release-preparation directory; verify reopens an existing artifact
+and returns digest metadata only. There is no CLI alias, native/delegation
+binding from discovery, shell exception, release approval, or AWS effect. The
+inventory tracks the Pi handler and core artifact owner in addition to the
+reconciled exports, module registration, and session proof.
+
 ## Ticket-owner creation primitive
 
 `TicketStore.createWithIntent` extends the existing ticket owner, not the

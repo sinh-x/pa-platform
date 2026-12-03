@@ -580,6 +580,23 @@ test("PAP-369 describes ordinary report access without widening document permiss
   assert.ok(Object.hasOwn(manifest.sources, "packages/pi-pa/src/pi-extension/ordinary-report-tool.ts"));
 });
 
+test("PAP-365 classifies private release creation and verification as separate native-only effects", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const source of ["packages/pa-core/src/artifacts/private-release-json.ts", "packages/pi-pa/src/pi-extension/private-release-tool.ts",
+    "packages/pi-pa/src/pi-extension/index.ts", "packages/pi-pa/src/ticket-session.ts"]) assert.ok(Object.hasOwn(manifest.sources, source));
+  const rows = interactionCatalogue.filter(row => row.family === "private-release");
+  assert.deepEqual(rows.map(row => row.operationId), ["private-release.create", "private-release.verify"]);
+  for (const [action, effect] of [["create", "write"], ["verify", "read"]] as const) {
+    const row = operation(`private-release.${action}`);
+    assert.deepEqual(row.channels, ["native"]);
+    assert.deepEqual(row.nativeForms, [`pa_private_release_json:${action}`]);
+    assert.deepEqual(row.cliForms, []);
+    assert.deepEqual(row.aliases, []);
+    assert.equal(row.effectClass, effect);
+    assert.deepEqual([row.nativeBinding, row.delegationBinding, row.requestSchemaRef, row.resultSchemaRef], [null, null, null, null]);
+  }
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";

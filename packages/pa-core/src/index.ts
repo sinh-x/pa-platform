@@ -108,6 +108,7 @@ export * from "./serve-lifecycle.js";
 export * from "./semantic/index.js";
 export * from "./decision-payload.js";
 export * from "./artifacts/phase-report.js";
+export * from "./artifacts/private-release-json.js";
 export { readArtifactFile, openArtifactDirectory } from "./artifacts/manifest.js";
 export * from "./evaluator/index.js";
 export * from "./skills/index.js";
