@@ -144,12 +144,12 @@ test("Ordinary native ticket administration has exact finite forms and no extra 
 });
 
 test("exact ordinary reference forms describe data effects without a live binding", () => {
-  for (const action of ["list", "resolve", "add-if-missing", "remove", "replace"]) {
-    const row = operation(`ticket.reference.${action}`);
-    assert.deepEqual(row.channels, ["cli", "native"]);
+  for (const action of ["list", "resolve", "preflight", "add", "add-if-missing", "remove", "replace"]) {
+    const row = operation(`ticket.reference.${action}`), nativeOnly = ["preflight", "add", "add-if-missing"].includes(action);
+    assert.deepEqual(row.channels, nativeOnly ? ["native"] : ["cli", "native"]);
     assert.deepEqual(row.nativeForms, [`pa_ticket:document(${action})`]);
-    assert.deepEqual(row.cliForms, [`ticket document --request {action:${action}}`]);
-    assert.equal(row.effectClass, action === "list" || action === "resolve" ? "read" : "write");
+    assert.deepEqual(row.cliForms, nativeOnly ? [] : [`ticket document --request {action:${action}}`]);
+    assert.equal(row.effectClass, ["list", "resolve", "preflight"].includes(action) ? "read" : "write");
     assert.equal(row.nativeBinding, null);
     assert.match(row.reason, /No file write, protected publication, approval, execution or acceptance effect/);
   }

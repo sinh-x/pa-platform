@@ -269,7 +269,10 @@
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
               --prefix PATH : "${runtimePath}"
 
+            # Keep dev-shell module lookup out of the PPA coordinator from its
+            # first Node exec. The direct bundled-host guard remains unchanged.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/ppa \
+              --unset NODE_PATH \
               --add-flags "$share/packages/pi-pa/dist/cli.js" \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
               --set PA_PI_SQLITE_NATIVE_BINDING "$share/native-addons/pi-node-24/better_sqlite3.node" \

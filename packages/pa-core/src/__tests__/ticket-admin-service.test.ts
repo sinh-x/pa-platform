@@ -21,7 +21,7 @@ function fixture(run: (root: string, store: TicketStore, caller: TicketAdminCall
   try {
     for (const key of Object.keys(process.env)) if (/^PA_/.test(key)) delete process.env[key];
     const config = join(root, "config"); mkdirSync(config);
-    writeFileSync(join(config, "config.yaml"), `repos:\n selected:\n  path: ${root}\n  prefix: SEL\n other:\n  path: ${config}\n  prefix: OTH\n pa-platform:\n  path: ${root}\n  prefix: PAP\n`);
+    writeFileSync(join(config, "config.yaml"), `repos:\n selected:\n  path: ${root}\n  prefix: SEL\n other:\n  path: ${config}\n  prefix: OTH\n pa-platform:\n  path: ${root}\n  prefix: PAP\n work-andafit-movement:\n  path: ${config}\n  prefix: MVM\n`);
     Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), NO_COLOR: "1" });
     emitStartedEvent({ deploymentId: "d-334100", team: "builder", mode: "implement", runtime: "pi" });
     const caller = { deploymentId: "d-334100", team: "builder", mode: "implement", repoKey: "selected", identitySha256: "a".repeat(64) };
@@ -59,6 +59,26 @@ test("generic owner: cross-project create/replay, field CAS, status replay and n
   assert.ok(store.readAudit().filter(row => row.actor !== "requirements/analyze").every(row => row.actor === "builder/implement"));
   assert.equal(call({ action: "inspect", project: "other", id: created.id }).version, statusVersion(store.get("OTH-001")!));
 }));
+test("inspect asks for the registered project without leaking or guessing it", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store });
+  const project = "work-andafit-movement";
+  const { id } = call({ action: "create", project, requestId: "movement-fixture", fields: { title: "Private fixture title" } });
+  const before = store.readAudit();
+  assert.equal(call({ action: "inspect", project, id }).project, project);
+  let wrongKey = "";
+  for (const key of ["andafit-movement", "other"]) {
+    assert.throws(() => call({ action: "inspect", project: key, id }), (error: unknown) => {
+      if (!(error instanceof TicketAdminError)) return false;
+      assert.equal(error.code, "TICKET_ADMIN_INPUT");
+      assert.match(error.message, /Confirm the registered project key.*authorized ticket lookup/);
+      assert.doesNotMatch(error.message, /work-andafit-movement|Private fixture title/);
+      if (wrongKey) assert.equal(error.message, wrongKey); else wrongKey = error.message;
+      return true;
+    });
+  }
+  assert.deepEqual(store.readAudit(), before);
+}));
+
 test("native administration fences unsettled creation and reauthenticates at the actual field write boundary", () => fixture((_root, store, caller) => {
   const input = { project: "other", title: "Original creation", summary: "", description: "", status: "idea" as const, priority: "medium" as const,
     type: "task" as const, estimate: "M" as const, assignee: "sinh", from: "", to: "", tags: [], blockedBy: [], comments: [], doc_refs: [] };

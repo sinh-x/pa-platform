@@ -253,6 +253,7 @@ for variant in "${variant_names[@]}"; do
   node22_smoke=$(PA_REGISTRY_DB="$smoke_root/$variant-node22.db" ADDON_PATH="$node22_addon" \
     "$store_output/bin/pa-platform-node" --input-type=module --eval \
     "const core = await import('$store_output/share/pa-platform/packages/pa-core/dist/index.js'); const native = core.verifyRegistryNativeAddon(process.env.ADDON_PATH); const statuses = core.queryDeploymentStatuses(); core.closeDb(); process.stdout.write(JSON.stringify({...native, registryQuery: 'queryDeploymentStatuses', queryRows: statuses.length, close: 'explicit'}));")
+  PA_TEST_PPA_ROOT="$store_output" "$store_output/bin/pa-platform-node" --test scripts/dev/ppa-wrapper-environment.test.mjs >&2
   preflight=$(PATH="$smoke_root/empty-bin" "$store_output/bin/ppa" pi preflight)
   tool_smoke=$(PATH="$smoke_root/conflicting-bin" "$store_output/bin/ppa" pi smoke-tools)
   test ! -e "$smoke_root/path-pi-executed"

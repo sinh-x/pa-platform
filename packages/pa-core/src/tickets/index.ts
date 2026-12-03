@@ -2,7 +2,7 @@ export * from "./store.js";
 export * from "./admin-service.js";
 export { ticketBranchObservation, BranchObservationError } from "./branch-observation.js";
 export { reportAttachmentService, ReportAttachmentError, reportFail, type ReportAttachmentCaller } from "./report-attachment.js";
-export { ordinaryReferenceService, parseOrdinaryReferenceRequest, OrdinaryReferenceError } from "./ordinary-reference.js";
+export { ordinaryReferenceService, parseOrdinaryReferenceRequest, isOrdinaryReferenceAdd, OrdinaryReferenceError, type OrdinaryReferenceAuthorizer } from "./ordinary-reference.js";
 export * from "./comment-admission.js";
 export { creationDigest } from "./create-intent.js";
 export * from "./status-intent.js";

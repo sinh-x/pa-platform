@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getDeployPaths, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, readProcessFingerprint, processIsWithinFingerprintLineage,
   resolveRepoExecutionPath, isCanonicalTicketId, parseModeCapabilityBinding, modeCapabilitySessionMatches, modeCapabilityRouteMatches,
   hasModeResources, modeCapabilityActor, creationDigest, isRogueOneTeam, reportFail, ticketAdminFail,
-  type ReportAttachmentCaller, type TicketAdminCaller } from "@pa-platform/pa-core";
+  type OrdinaryReferenceAuthorizer, type ReportAttachmentCaller, type TicketAdminCaller } from "@pa-platform/pa-core";
 import { DOCUMENT_SESSION_VERSIONS } from "./document-session.js";
 import { readPiProcessIdentity } from "./process-identity.js";
 
@@ -29,10 +29,12 @@ export function ordinaryPiReportDeployment(env: NodeJS.ProcessEnv = process.env)
 
 type Start = ReturnType<PiTicketSessionDependencies["events"]>[number];
 type Status = NonNullable<ReturnType<PiTicketSessionDependencies["status"]>>;
-function ordinaryForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
-  return env.PA_PI_EXECUTION_MODE === "foreground" && !isRogueOneTeam(status.team) && !start.rogue_one && !status.rogue_one
-    && start.mode_capability_binding === undefined && status.mode_capability_binding === undefined
+function unselectedForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
+  return env.PA_PI_EXECUTION_MODE === "foreground" && start.mode_capability_binding === undefined && status.mode_capability_binding === undefined
     && !DOCUMENT_SESSION_VERSIONS.some(version => start.note === version);
+}
+function ordinaryForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
+  return unselectedForeground(start, status, env) && !isRogueOneTeam(status.team) && !start.rogue_one && !status.rogue_one;
 }
 
 /** Registry PID, immutable launch, private incarnation anchor and real lineage
@@ -122,6 +124,16 @@ export function authenticatePiTicketCaller(context: PiTicketContext, env: NodeJS
   const { deploymentId, status, mode, start, owner, current, sessionId, ticket, repo } = authenticatePiTicketSession(context, env, overrides);
   return { deploymentId, repoKey: repo.repoKey, team: status.team, mode,
     identitySha256: creationDigest({ start, owner, current, sessionId, ticket, repo, startedAt: status.started_at }) };
+}
+
+/** Existing exact target checks live with the ticket owner. This adapter proves
+ * only the current session's own producer; no target association or caller-
+ * supplied grant can establish custody of a different deployment's artifact. */
+export function authorizePiOrdinaryReference(context: PiTicketContext, scope: Parameters<OrdinaryReferenceAuthorizer>[0], env = process.env): ReturnType<OrdinaryReferenceAuthorizer> {
+  const { deploymentId, start, status, mode, owner, current, sessionId, ticket, repo, edges } = authenticatePiTicketSession(context, env, {});
+  if (context.mode !== "tui" || !unselectedForeground(start, status, env) || scope.artifact.producer !== deploymentId) return undefined;
+  return { deploymentId, producer: deploymentId, actor: `${status.team}/${mode}`,
+    identitySha256: creationDigest({ start, owner, current, sessionId, ticket, repo, edges, startedAt: status.started_at }) };
 }
 
 /** Same native proof as ticket administration, narrowed to the ordinary TUI.

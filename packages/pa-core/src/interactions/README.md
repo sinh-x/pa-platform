@@ -101,6 +101,13 @@ its source digest. Never refresh hashes solely to silence a failing test. The
 independent high-risk invariants are additional regression checks, not a complete
 permission engine or exhaustive command parser.
 
+PAP-380 renews only the `flake.nix` digest. The packaged `bin/ppa` wrapper
+removes inherited `NODE_PATH` before the fixed Node exec. It does not change
+argv, CWD, command forms, aliases, operation effects or their owners; the PPA
+and native Pi admission checks still run. The package regression verifies that
+empty `NODE_OPTIONS` still refuses and the raw bundled host still rejects
+`NODE_PATH`. No catalogue binding or availability claim changes.
+
 ## Ticket-owner creation primitive
 
 `TicketStore.createWithIntent` extends the existing ticket owner, not the

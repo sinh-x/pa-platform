@@ -29,31 +29,73 @@ const text = (v: unknown, re: RegExp): v is string => typeof v === "string" && v
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const exact = (v: unknown, keys: string[]): v is Record<string, unknown> => object(v) && Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key));
 
-export type OrdinaryReferenceCode = "REFERENCE_INPUT" | "REFERENCE_UNRESOLVED" | "REFERENCE_STALE" | "REFERENCE_CONFLICT" | "REFERENCE_UNCERTAIN";
+export type OrdinaryReferenceCode = "REFERENCE_INPUT" | "REFERENCE_DENIED" | "REFERENCE_UNRESOLVED" | "REFERENCE_STALE" | "REFERENCE_CONFLICT" | "REFERENCE_UNCERTAIN";
+const readFailures = {
+  "link-absent": ["Resolve found no matching ticket link.", "Resolve checks existing links only; the source file was not checked.", "Use native read-only Preflight on an admitted Pi route for the proposed Add.", "Use Resolve again only after the exact link is present."],
+  "link-conflict": ["Ticket link check stopped: existing references conflict.", "The locator matches a protected, ambiguous or incompatible reference. No artifact was verified.", "Inspect the ticket's references without changing them.", "Continue only after the exact link and intended selector are reconciled. Do not overwrite a conflicting link."],
+  "linked-artifact-unverified": ["Resolve found the link but could not verify its artifact.", "The linked file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to verify the saved file for the exact link.", "Repeat Resolve only after confirming the linked source is available and matches its selector."],
+  "preflight-artifact-unverified": ["Preflight could not verify the artifact.", "The requested file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to check the saved file and, for packages, its whole-file digest.", "Repeat Preflight with the confirmed selector before starting any batch writes."],
+  "snapshot-changed": ["Ticket link check did not return a result: the ticket changed.", "The check no longer describes one ticket version.", "Inspect the current ticket version and compare the intended selectors.", "Repeat the read for the confirmed version; use only observations from that same version together."],
+  "read-unverified": ["Ticket link check did not return a verified result.", "The ticket snapshot or reference state could not be verified. This check made no attachment change.", "Ask the ticket owner to inspect the same project, ticket and locator.", "Repeat the read after the owner verifies the relevant ticket state."],
+} as const;
+type ReadFailure = keyof typeof readFailures;
 export class OrdinaryReferenceError extends Error {
-  constructor(readonly code: OrdinaryReferenceCode) {
-    const [headline, reason, action, resume] = {
+  constructor(readonly code: OrdinaryReferenceCode, readonly causeKind?: ReadFailure) {
+    const [headline, reason, action, resume] = causeKind ? readFailures[causeKind] : {
       REFERENCE_INPUT: ["Ticket reference request not accepted.", "The registered ticket, ordinary artifact selector or requested operation is invalid.", "Check the target and select an ordinary report or analysis package.", "Submit a corrected request after confirming the exact target and available operation."],
+      REFERENCE_DENIED: ["Attachment check or Add not started: producer scope was not verified.", "This route did not establish a current authenticated session with access to the selected producer's artifact for Add. No file metadata was returned.", "Ask the runtime owner which authenticated native route and producer scope are available.", "Continue only on a route that proves the required scope. An Add request checks admission again."],
       REFERENCE_UNRESOLVED: ["Ticket reference could not be resolved.", "The exact link or safe artifact bytes could not be verified. No artifact content was returned.", "Inspect the current ticket links and ask the artifact producer to verify the named file if needed.", "Repeat the lookup only after confirming the exact link and artifact. For a write, recheck the ticket version too."],
       REFERENCE_STALE: ["Ticket reference edit not started: the ticket changed.", "The ticket no longer matches the supplied snapshot version.", "Inspect the current links and compare them with the intended edit.", "If the edit is still needed, use a new request with the inspected version. The write checks it again."],
       REFERENCE_CONFLICT: ["Ticket reference edit not started: the links or request conflict.", "The target is protected, duplicated or not the exact expected link, or the request ID is bound to different input.", "Inspect the current links and original request without changing them.", "Continue only after confirming the correct ordinary link or original input. Do not replace a protected or uncertain effect."],
       REFERENCE_UNCERTAIN: ["Ticket reference outcome is unverified.", "The ticket, retained operation or audit could not establish a settled result. A partial effect is possible.", "Ask the ticket owner to inspect the same links and retained request.", "Reconcile only the original effect before continuing. Preserve its ID and version; do not substitute a new request."],
     }[code];
-    super(`${headline}\nCondition: The reference operation did not return a verified result.\nSource: Ordinary ticket references (${code}).\nReason: ${reason}\nCorrection: ${action} Impact: read-only. Actor: agent or operator. New approval: not required to ask or inspect. Prerequisite: preserve the exact ticket, artifact locator and original request if supplied.\nResume Action: ${resume}`);
+    const condition = causeKind === "link-absent" || causeKind === "linked-artifact-unverified" ? "Existing-link readback did not return a verified result."
+      : causeKind === "preflight-artifact-unverified" ? "The read-only check for a new link did not verify the saved file."
+      : code === "REFERENCE_DENIED" ? "The current route blocked this request before any new attachment effect."
+      : "The reference operation did not return a verified result.";
+    super(`${headline}\nCondition: ${condition}\nSource: Ordinary ticket references (${code}).\nReason: ${reason}\nCorrection: ${action} Impact: read-only. Actor: agent or operator. New approval: not required to ask or inspect. Prerequisite: preserve the exact ticket, artifact locator and original request if supplied.\nResume Action: ${resume}`);
   }
 }
-export const referenceFail = (code: OrdinaryReferenceCode): never => { throw new OrdinaryReferenceError(code); };
+export const referenceFail = (code: OrdinaryReferenceCode, causeKind?: ReadFailure): never => { throw new OrdinaryReferenceError(code, causeKind); };
 
 type Locator = { producer: string; path: string };
 export type OrdinaryArtifactSelector = Locator & ({ kind: "report-html" } | { kind: "analysis-package"; sha256: string });
 export type OrdinaryReferenceTarget = OrdinaryArtifactSelector & { referenceSha256: string };
 type Scope = { schemaVersion: typeof schema; project: string; ticket: string };
 type Versioned = Scope & { expectedVersion: string; requestId: string };
-export type OrdinaryReferenceMutation =
-  | (Versioned & { action: "add-if-missing"; artifact: OrdinaryArtifactSelector })
+type OrdinaryReferenceAdd = Versioned & { action: "add" | "add-if-missing"; artifact: OrdinaryArtifactSelector };
+type Preflight = Scope & { action: "preflight"; proposedAction: "add"; artifact: OrdinaryArtifactSelector };
+export type OrdinaryReferenceMutation = OrdinaryReferenceAdd
   | (Versioned & { action: "remove"; target: OrdinaryReferenceTarget })
   | (Versioned & { action: "replace"; target: OrdinaryReferenceTarget; artifact: OrdinaryArtifactSelector });
-type Request = OrdinaryReferenceMutation | (Scope & { action: "list"; offset?: number; expectedVersion?: string }) | (Scope & { action: "resolve"; artifact: OrdinaryArtifactSelector });
+type Request = OrdinaryReferenceMutation | Preflight | (Scope & { action: "list"; offset?: number; expectedVersion?: string }) | (Scope & { action: "resolve"; artifact: OrdinaryArtifactSelector });
+
+export function isOrdinaryReferenceAdd(request: Request): request is OrdinaryReferenceAdd {
+  return request.action === "add" || request.action === "add-if-missing";
+}
+
+/** Trusted in-process adapter only. The request supplies neither identity nor
+ * a grant. An adapter may attest only producer custody it can prove. */
+export type OrdinaryReferenceAuthorizer = (scope: Readonly<{ project: string; ticket: string; artifact: Readonly<OrdinaryArtifactSelector> }>) =>
+  { deploymentId: string; producer: string; actor: string; identitySha256: string } | undefined;
+export type OrdinaryReferenceOwner = { actor?: string; authorizeAdd?: OrdinaryReferenceAuthorizer; afterPersist?: (stage: "intent" | "ticket" | "audit") => void };
+
+export function ordinaryReferenceAddFence(request: OrdinaryReferenceAdd | Preflight, authorize: OrdinaryReferenceAuthorizer | undefined) {
+  const scope = Object.freeze({ project: request.project, ticket: request.ticket, artifact: Object.freeze({ ...request.artifact }) });
+  const read = () => {
+    try {
+      const caller = authorize?.(scope);
+      if (caller && text(caller.deploymentId, producerId) && caller.producer === scope.artifact.producer
+        && text(caller.actor, actorLabel) && caller.actor.includes("/") && text(caller.identitySha256, sha)
+        && Object.hasOwn(loadReposYaml(), scope.project)) return { ...caller };
+    } catch { /* No native proof; never disclose the underlying exception. */ }
+    return referenceFail("REFERENCE_DENIED");
+  };
+  const initial = read();
+  return { actor: initial.actor, confirm: () => {
+    if (!isDeepStrictEqual(initial, read())) referenceFail("REFERENCE_DENIED");
+  } };
+}
 
 function selector(v: unknown, target: boolean): v is OrdinaryArtifactSelector & { referenceSha256?: string } {
   if (!object(v) || !exact(v, ["producer", "path", "kind", ...(v.kind === "analysis-package" ? ["sha256"] : []), ...(target ? ["referenceSha256"] : [])])
@@ -70,10 +112,12 @@ export function parseOrdinaryReferenceRequest(raw: string): Request {
     const mutation = [...scope, "expectedVersion", "requestId"];
     const fields = row.action === "list" ? [...scope, ...(Object.hasOwn(row, "offset") ? ["offset", "expectedVersion"] : [])]
       : row.action === "resolve" ? [...scope, "artifact"]
-        : row.action === "add-if-missing" ? [...mutation, "artifact"]
-          : row.action === "remove" ? [...mutation, "target"]
-            : row.action === "replace" ? [...mutation, "target", "artifact"] : [];
-    if (!fields.length || !exact(row, fields) || fields.includes("artifact") && !selector(row.artifact, false) || fields.includes("target") && !selector(row.target, true)
+        : row.action === "preflight" ? [...scope, "proposedAction", "artifact"]
+          : row.action === "add" || row.action === "add-if-missing" ? [...mutation, "artifact"]
+            : row.action === "remove" ? [...mutation, "target"]
+              : row.action === "replace" ? [...mutation, "target", "artifact"] : [];
+    if (!fields.length || !exact(row, fields) || row.action === "preflight" && row.proposedAction !== "add"
+      || fields.includes("artifact") && !selector(row.artifact, false) || fields.includes("target") && !selector(row.target, true)
       || fields.includes("expectedVersion") && (!text(row.expectedVersion, sha) || row.action !== "list" && !text(row.requestId, requestId))
       || fields.includes("offset") && (!Number.isSafeInteger(row.offset) || Number(row.offset) < 0)) return referenceFail("REFERENCE_INPUT");
     return JSON.parse(JSON.stringify(row)) as Request;
@@ -145,7 +189,7 @@ export function planOrdinaryReference(request: OrdinaryReferenceMutation, refs: 
   if (request.action === "remove") return { index: refs.indexOf(old!), oldRef: old!, newRef: null };
   const existing = one(refs, request.artifact);
   if (existing) {
-    if (request.action !== "add-if-missing") return referenceFail("REFERENCE_CONFLICT");
+    if (!isOrdinaryReferenceAdd(request)) return referenceFail("REFERENCE_CONFLICT");
     return { index: refs.indexOf(existing), oldRef: existing, newRef: existing };
   }
   const artifact = request.artifact;
@@ -199,12 +243,14 @@ export function ordinaryReferenceAuditComplete(ticket: string, intent: OrdinaryR
 }
 
 /** Ordinary ticket metadata only; neither reads back artifact content nor changes its bytes. */
-export function ordinaryReferenceService(raw: string, store: TicketStore, actor = "unknown", afterPersist?: (stage: "intent" | "ticket" | "audit") => void): unknown {
+export function ordinaryReferenceService(raw: string, store: TicketStore, owner: OrdinaryReferenceOwner = {}): unknown {
   const request = parseOrdinaryReferenceRequest(raw);
   const header = { schemaVersion: schema, action: request.action, ticket: request.ticket, project: request.project, executionAdmitted: false };
+  const readOnly = request.action === "list" || request.action === "resolve" || request.action === "preflight";
   try {
-    if (!Object.hasOwn(loadReposYaml(), request.project) || !text(actor, actorLabel)) return referenceFail("REFERENCE_INPUT");
-    if (request.action !== "list" && request.action !== "resolve") return { ...header, ...store.applyOrdinaryReference(request, actor, afterPersist) };
+    if (!Object.hasOwn(loadReposYaml(), request.project) || !text(owner.actor ?? "unknown", actorLabel)) return referenceFail("REFERENCE_INPUT");
+    if (!readOnly) return { ...header, ...store.applyOrdinaryReference(request, owner) };
+    const scope = request.action === "preflight" ? ordinaryReferenceAddFence(request, owner.authorizeAdd) : undefined;
     const read = () => store.inspectOrdinaryReferences(request.ticket, request.project);
     const { version, refs } = read();
     if (request.action === "list") {
@@ -216,13 +262,25 @@ export function ordinaryReferenceService(raw: string, store: TicketStore, actor 
       const next = offset + 16 < entries.length ? offset + 16 : null;
       return { ...header, version, entries: entries.slice(offset, offset + 16), nextOffset: next, effect: "read-only" };
     }
-    const ref = one(refs, request.artifact);
-    if (!ref) return referenceFail("REFERENCE_UNRESOLVED");
-    const { identity: _identity, ...artifact } = observeArtifact(request.artifact);
-    if (read().version !== version) return referenceFail("REFERENCE_STALE");
-    return { ...header, version, artifact: { ...request.artifact, ...artifact }, referenceSha256: creationDigest(ref), attachment: projectOrdinaryRef(ref), effect: "read-only" };
+    const ref = (() => {
+      try { return one(refs, request.artifact); }
+      catch (error) {
+        if (error instanceof OrdinaryReferenceError && error.code === "REFERENCE_CONFLICT") return referenceFail("REFERENCE_CONFLICT", "link-conflict");
+        throw error;
+      }
+    })();
+    if (request.action === "resolve" && !ref) return referenceFail("REFERENCE_UNRESOLVED", "link-absent");
+    const { identity: _identity, ...artifact } = (() => {
+      try { return observeArtifact(request.artifact); }
+      catch { return referenceFail("REFERENCE_UNRESOLVED", request.action === "resolve" ? "linked-artifact-unverified" : "preflight-artifact-unverified"); }
+    })();
+    if (read().version !== version) return referenceFail("REFERENCE_STALE", "snapshot-changed");
+    scope?.confirm();
+    const output = { ...header, version, artifact: { ...request.artifact, ...artifact } };
+    if (request.action === "preflight") return { ...output, proposedAction: request.proposedAction, state: ref ? "compatible-existing" : "not-linked", effect: "read-only" };
+    return { ...output, referenceSha256: creationDigest(ref!), attachment: projectOrdinaryRef(ref!), effect: "read-only" };
   } catch (error) {
-    if (error instanceof OrdinaryReferenceError) throw error;
-    return referenceFail("REFERENCE_UNCERTAIN");
+    if (error instanceof OrdinaryReferenceError && (!readOnly || error.code !== "REFERENCE_UNCERTAIN")) throw error;
+    return referenceFail("REFERENCE_UNCERTAIN", readOnly ? "read-unverified" : undefined);
   }
 }
