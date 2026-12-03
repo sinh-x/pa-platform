@@ -333,6 +333,12 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     "An authenticated ordinary foreground Pi session can add only its own non-primary report reference to its current same-project ticket. Document sessions still require ticket.report-add and ticket.report-read; the restricted document profile cannot add. The native owner checks custody, the full ticket snapshot and original intent. No approval, status, primary, Git, or CLI upsert effect."),
   ...["capabilities", "inspect"].map(action => nativeEntry(`ticket.branch.${action}`, "pa_ticket_branch", action, "read", `${pi}pi-extension/ticket-branch-tool.ts`,
     "explicitly selected ticket.branch-observe; registered repository and associated ticket; no ref or link writes, checkout, lease, or launch")),
+  nativeEntry("private-release.create", "pa_private_release_json", "create", "write", `${pi}pi-extension/private-release-tool.ts`,
+    "authenticated foreground Linux Pi/Rogue-One deployment artifact owner",
+    "Exclusively creates one bounded, sensitive-checked release JSON file in the current deployment’s owned private release-prep task directory and verifies exact bytes. No caller-supplied path, overwrite, shell-output exception, release authorization or AWS effect."),
+  nativeEntry("private-release.verify", "pa_private_release_json", "verify", "read", `${pi}pi-extension/private-release-tool.ts`,
+    "authenticated foreground Linux Pi/Rogue-One deployment artifact owner",
+    "Reopens one named private release JSON file in the current deployment and compares its expected digest under the same ownership, mode and content checks. Returns metadata only and creates no files or directories."),
   // Native-only operations are not invented CLI subcommands. Exact profile and
   // journal semantics remain with these source handlers; no binding is inferred.
   ...["admit", "revise", "request-step", "reconcile"].map(action => nativeEntry(`workflow.native.${action}`, "pa_workflow", action, "write", `${pi}pi-extension/workflow.ts`, "selected workflow journal")),
@@ -382,6 +388,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "ticket.status.inspect": "read", "ticket.status.set": "write",
   "ticket.report.capabilities": "read", "ticket.report.list": "read", "ticket.report.resolve": "read", "ticket.report.add-if-missing": "write",
   "ticket.branch.capabilities": "read", "ticket.branch.inspect": "read",
+  "private-release.create": "write", "private-release.verify": "read",
   "document.content-review.prepare": "write", "document.content-review.list": "read", "document.content-review.show": "read",
   "document.content-review.review": "write", "document.content-review.request": "write", "document.content-review.decide": "write",
   "document.content-publication.authorize": "write", "document.content-publication.status": "read", "document.content-publication.publish": "write",
