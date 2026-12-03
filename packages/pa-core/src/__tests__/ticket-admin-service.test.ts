@@ -154,6 +154,26 @@ test("scalar CAS independently verifies append and restores exact bytes, includi
   });
 });
 
+test("a reentrant partial intent is visible at the scalar CAS final fence", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, local: true });
+  const { id } = call({ action: "create", project: "other", requestId: "reentrant-seed", fields: { title: "Reentrant fixture" } });
+  const before = store.get(String(id))!, version = statusVersion(before), audit = store.readAudit();
+  const identity = { scope: "d".repeat(64), requestId: "original-partial" };
+  let checks = 0;
+  assert.throws(() => store.updateAdministrativeFields(before.id, version, { summary: "Must not persist" }, "local", () => {
+    if (++checks !== 2) return;
+    assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, {
+      assertCurrent() {}, afterPersist(stage) { if (stage === "intent") throw new Error("Synthetic interruption"); },
+    }), /Synthetic interruption/);
+  }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.deepEqual(store.get(before.id), before);
+  assert.deepEqual(store.readAudit(), audit);
+  assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", { ...identity, requestId: "other-request" }, { assertCurrent() {} }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.equal(store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, { assertCurrent() {} }).reused, true);
+  assert.equal(store.readAudit().length, audit.length + 1);
+  assert.equal(store.readAudit().at(-1)?.actor, "fixture/original");
+}));
+
 test("incomplete auto-draft appends fence every generic mutation after terminal owner exit, but original recovery remains available", () => {
   for (const stop of ["intent", "ticket"] as const) fixture((root, store, caller) => {
     const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, authenticate: () => caller });

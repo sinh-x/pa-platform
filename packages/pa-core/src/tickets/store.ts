@@ -4,13 +4,13 @@ import { checkOrdinaryReferenceSource, isOrdinaryReferenceAdd, ordinaryReference
 import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
-import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks } from "./status-intent.js";
+import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks, type TicketStatusIntent } from "./status-intent.js";
 import { assertOrdinaryTicketIntegrity, assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
 import { TicketPlanningIntentError, ticketPlanningVersion, validatePlanningPatch, validPlanningDigest, assertPlanningScope, planningKey, readPlanningIntent, planningIntents, publishPlanningIntent, planningAudit, planningAuditComplete, type TicketPlanningPatch, type TicketPlanningHooks } from "./planning-intent.js";
 import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
-import { TicketCreateIntentError, creationDigest, creationKey, creationReservations, publishCreationIntent, readCreationIntent, type TicketCreateIntentIdentity, type TicketCreateIntentHooks } from "./create-intent.js";
+import { TicketCreateIntentError, creationDigest, creationKey, creationReservations, publishCreationIntent, readCreationIntent, type TicketCreateIntentIdentity, type TicketCreateIntentHooks, type TicketCreateIntentRecord } from "./create-intent.js";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -250,13 +250,17 @@ export class TicketStore {
       const record = readCreationIntent(this.dir, creationKey(identity));
       if (!record) return undefined;
       const current = this.get(record.ticket.id);
-      const audits = this.readCreationAudits().entries.filter(row => row.ticket_id === record.ticket.id && row.action === "created");
-      const expected: AuditEntry = { ticket_id: record.ticket.id, action: "created", actor: record.actor, timestamp: record.ticket.createdAt,
-        changes: { status: ["", record.ticket.status], assignee: ["", record.ticket.assignee] } };
-      if (audits.length > 1 || audits.length === 1 && (!current || current.project !== record.ticket.project || creationDigest(audits[0]) !== creationDigest(expected))
-        || audits.length === 0 && current && !isDeepStrictEqual(current, record.ticket)) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
-      return { record: structuredClone(record), ticket: current, complete: audits.length === 1 };
+      return { record: structuredClone(record), ticket: current, complete: this.creationComplete(record, current, this.readCreationAudits().entries) };
     });
+  }
+
+  private creationComplete(record: TicketCreateIntentRecord, current: Ticket | undefined, entries: AuditEntry[]): boolean {
+    const audits = entries.filter(row => row.ticket_id === record.ticket.id && row.action === "created");
+    const expected: AuditEntry = { ticket_id: record.ticket.id, action: "created", actor: record.actor, timestamp: record.ticket.createdAt,
+      changes: { status: ["", record.ticket.status], assignee: ["", record.ticket.assignee] } };
+    if (audits.length > 1 || audits.length === 1 && (!current || current.project !== record.ticket.project || creationDigest(audits[0]) !== creationDigest(expected))
+      || audits.length === 0 && current && !isDeepStrictEqual(current, record.ticket)) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+    return audits.length === 1;
   }
 
   /** Finite scalar planning data primitive, NOT native role/lifecycle authority.
@@ -495,7 +499,7 @@ export class TicketStore {
         scope?.confirm();
         return result(intent, before);
       }
-      this.assertHandoffSettledExcept(ticket, undefined, undefined, () => referenceFail("REFERENCE_UNCERTAIN"), undefined, key);
+      this.assertHandoffSettledExcept(ticket, { reference: key, pending: () => referenceFail("REFERENCE_UNCERTAIN") });
       assertOrdinaryTicketIntegrity(before.value);
       let source: ReturnType<typeof checkOrdinaryReferenceSource> | undefined;
       if (!intent) {
@@ -575,7 +579,7 @@ export class TicketStore {
     };
     return this.withTransaction(() => {
       assertCurrent();
-      this.assertHandoffSettledExcept(ticket, undefined, undefined, () => reportFail("REPORT_UNCERTAIN"), key);
+      this.assertHandoffSettledExcept(ticket, { report: key, pending: () => reportFail("REPORT_UNCERTAIN") });
       const intents = observe(), history = audit().entries;
       let intent = intents.find(row => row.key === key);
       const replay = !!intent;
@@ -653,11 +657,10 @@ export class TicketStore {
       check();
       // Administration cannot overwrite another native operation's uncertain
       // effect. Only this exact status intent may reconcile its own partials.
-      this.assertHandoffSettledExcept(id, undefined, key);
-      let record = readStatusIntent(this.dir, key);
+      const audit: CasAuditScope = {};
+      let record = this.assertHandoffSettledExcept(id, { status: key, audit });
       const reused = record !== undefined;
       if (record && (record.payloadSha256 !== payloadSha256 || record.before.id !== id || record.expectedVersion !== expectedVersion || record.actor !== actor || record.status !== status)) statusFail("TICKET_STATUS_CONFLICT");
-      for (const pending of statusIntents(this.dir)) if (pending.before.id === id && pending.key !== key && !statusAuditComplete(pending, this.readCreationAudits().entries)) statusFail("TICKET_STATUS_UNCERTAIN");
       if (!record) {
         const before = this.get(id);
         if (!before) return statusFail("TICKET_STATUS_INPUT");
@@ -673,7 +676,7 @@ export class TicketStore {
       candidate = record.after;
       if (!isDeepStrictEqual(this.normalizeTicket(record.before as unknown as Record<string, unknown>), record.before)
         || !isDeepStrictEqual(this.normalizeTicket(record.after as unknown as Record<string, unknown>), record.after)) statusFail("TICKET_STATUS_UNCERTAIN");
-      if (!statusAuditComplete(record, this.readCreationAudits().entries)) {
+      if (!statusAuditComplete(record, this.readCreationAudits(audit).entries)) {
         const current = this.get(id);
         if (!isDeepStrictEqual(current, record.before) && !isDeepStrictEqual(current, record.after)) statusFail("TICKET_STATUS_UNCERTAIN");
         if (isDeepStrictEqual(current, record.before)) {
@@ -683,7 +686,8 @@ export class TicketStore {
         }
         check();
         if (!isDeepStrictEqual(this.get(id), record.after)) statusFail("TICKET_STATUS_UNCERTAIN");
-        const previous = this.readCreationAudits().raw;
+        const previous = this.readCreationAudits(audit).raw;
+        audit.observed = undefined;
         new AdvisoryFiles(this.dir).file("audit.jsonl", `${previous}${JSON.stringify(statusAudit(record))}\n`); observed("audit");
       }
       check();
@@ -775,34 +779,40 @@ export class TicketStore {
     this.withTransaction(() => {
       const key = handoffKey({ scope: subjectSha256, requestId: `branch-link-${operationId}` }), original = readHandoffIntent(this.dir, key);
       if (original && (original.before.id !== id || original.change.kind !== "materialize" || original.change.operationId !== operationId)) handoffFail("TICKET_HANDOFF_CONFLICT");
-      this.assertHandoffSettledExcept(id, original?.key);
+      this.assertHandoffSettledExcept(id, { handoff: original?.key });
     });
   }
   /** Same exact-snapshot owners, with an append-specific no-write result. Must
    * run under the append's outer transaction; never reconciles another intent. */
   assertCommentAppendCompatible(id: string): void {
-    try { this.assertHandoffSettledExcept(id, undefined, undefined, () => commentFail("TICKET_COMMENT_PENDING")); }
+    try { this.assertHandoffSettledExcept(id, { pending: () => commentFail("TICKET_COMMENT_PENDING") }); }
     catch (error) {
       if (error instanceof TicketCommentError) throw error;
       commentFail("TICKET_COMMENT_UNPROVEN");
     }
   }
 
-  private assertHandoffSettledExcept(id: string, originalKey?: string, originalStatusKey?: string,
-    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string, originalReferenceKey?: string, casAudit?: CasAuditScope): void {
-    this.withTransaction(() => {
-      const audits = this.readCreationAudits(casAudit).entries;
-      for (const file of readdirSync(this.dir).filter(name => /^\.ticket-create-[a-f0-9]{64}\.json$/.test(name))) {
+  private assertHandoffSettledExcept(id: string, { handoff, status, report, reference, audit,
+    pending = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"),
+  }: { handoff?: string; status?: string; report?: string; reference?: string; audit?: CasAuditScope; pending?: () => never } = {}): TicketStatusIntent | undefined {
+    return this.withTransaction(() => {
+      const audits = this.readCreationAudits(audit).entries;
+      // This inventory ends at the next possible publication/callback. Each
+      // fence enumerates again, and retains the existing lazy family order.
+      const names = readdirSync(this.dir);
+      for (const file of names.filter(name => /^\.ticket-create-[a-f0-9]{64}\.json$/.test(name))) {
         const record = readCreationIntent(this.dir, file.slice(15, -5));
         if (!record) return handoffFail("TICKET_HANDOFF_UNCERTAIN");
-        if (record.ticket.id === id && !this.inspectCreationWithIntent({ scope: record.scope, requestId: record.requestId })?.complete) pending();
+        if (record.ticket.id === id && !this.creationComplete(record, this.get(id), audits)) pending();
       }
-      if (handoffIntents(this.dir).some(record => record.before.id === id && record.key !== originalKey && !handoffAuditComplete(record, audits))
-        || planningIntents(this.dir).some(record => record.before.id === id && !planningAuditComplete(record, audits))
-        || autoDraftAppendIntents(this.dir).some(record => record.before.id === id && !autoDraftAppendAuditComplete(record, audits))
-        || statusIntents(this.dir).some(record => record.before.id === id && record.key !== originalStatusKey && !statusAuditComplete(record, audits))
-        || readReportIntents(this.dir, id).some(record => record.key !== originalReportKey && !reportAuditComplete(id, record, audits))
-        || readOrdinaryReferenceIntents(this.dir, readdirSync(this.dir), id).some(record => record.key !== originalReferenceKey && !ordinaryReferenceAuditComplete(id, record, audits))) pending();
+      if (handoffIntents(this.dir, names).some(record => record.before.id === id && record.key !== handoff && !handoffAuditComplete(record, audits))
+        || planningIntents(this.dir, names).some(record => record.before.id === id && !planningAuditComplete(record, audits))
+        || autoDraftAppendIntents(this.dir, names).some(record => record.before.id === id && !autoDraftAppendAuditComplete(record, audits))) pending();
+      const statuses = statusIntents(this.dir, names);
+      if (statuses.some(record => record.before.id === id && record.key !== status && !statusAuditComplete(record, audits))
+        || readReportIntents(this.dir, id, names).some(record => record.key !== report && !reportAuditComplete(id, record, audits))
+        || readOrdinaryReferenceIntents(this.dir, names, id).some(record => record.key !== reference && !ordinaryReferenceAuditComplete(id, record, audits))) pending();
+      return status === undefined ? undefined : statuses.find(record => record.key === status);
     });
   }
 
@@ -905,7 +915,7 @@ export class TicketStore {
       validateTicketAdminFields(patch);
       const current = this.get(id);
       if (!current || statusVersion(current) !== expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
-      this.assertHandoffSettledExcept(id, undefined, undefined, undefined, undefined, undefined, audit);
+      this.assertHandoffSettledExcept(id, { audit });
     }, candidate => { assertCurrent(); assertTicketAdminCandidate(candidate); }, false, undefined, audit);
   }
 
