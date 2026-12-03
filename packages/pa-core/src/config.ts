@@ -9,6 +9,7 @@ export interface RawRepoConfig extends RepoConfig {
   main_branch?: string;
   develop_branch?: string;
   feature_branch_pattern?: string;
+  evidenceWorkspace?: unknown;
 }
 
 interface RawConfig {
@@ -70,7 +71,8 @@ export function loadConfig(configPath = getUserConfigPath()): PlatformConfig {
 }
 
 export function normalizeRepoConfig(repo: RawRepoConfig): RepoConfig {
-  const { main_branch, develop_branch, feature_branch_pattern, ...canonical } = repo;
+  // The named workspace consumer validates tracked assignments separately.
+  const { main_branch, develop_branch, feature_branch_pattern, evidenceWorkspace: _workspace, ...canonical } = repo;
   const mainBranch = repo.mainBranch ?? main_branch;
   const developBranch = repo.developBranch ?? develop_branch;
   // Preserve invalid present policy for the admitting owner to reject; only
