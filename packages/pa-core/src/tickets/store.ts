@@ -11,7 +11,7 @@ import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { TicketCreateIntentError, creationDigest, creationKey, creationReservations, publishCreationIntent, readCreationIntent, type TicketCreateIntentIdentity, type TicketCreateIntentHooks } from "./create-intent.js";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -50,10 +50,19 @@ export interface TicketLinkedHeadExpectation {
   readonly headSha: string;
 }
 
+interface AuditBytes { bytes: Buffer; identity: string | undefined }
+interface StrictAudits { raw: string; entries: AuditEntry[] }
+interface CasAuditScope { observed?: AuditBytes & StrictAudits }
+
+function fileIdentity(stat: Stats): string {
+  return `${stat.dev}:${stat.ino}:${stat.uid}:${stat.gid}:${stat.mode}:${stat.nlink}`;
+}
+
 export class TicketStore {
   private readonly dir: string;
   private readonly context: TicketMutationContext;
   private transactionDepth = 0;
+  private assertTransactionOwner?: () => void;
 
   constructor(dir = getTicketsDir(), context: TicketMutationContext = {}, initialize = true) {
     this.dir = dir;
@@ -114,11 +123,13 @@ export class TicketStore {
 
   private withTransaction<T>(operation: () => T): T {
     if (this.transactionDepth > 0) return operation();
-    return withTicketTransactionMutex(this.dir, () => {
+    return withTicketTransactionMutex(this.dir, assertOwner => {
       this.transactionDepth += 1;
+      this.assertTransactionOwner = assertOwner;
       try {
         return operation();
       } finally {
+        this.assertTransactionOwner = undefined;
         this.transactionDepth -= 1;
       }
     });
@@ -778,9 +789,9 @@ export class TicketStore {
   }
 
   private assertHandoffSettledExcept(id: string, originalKey?: string, originalStatusKey?: string,
-    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string, originalReferenceKey?: string): void {
+    pending: () => never = () => handoffFail("TICKET_HANDOFF_UNCERTAIN"), originalReportKey?: string, originalReferenceKey?: string, casAudit?: CasAuditScope): void {
     this.withTransaction(() => {
-      const audits = this.readCreationAudits().entries;
+      const audits = this.readCreationAudits(casAudit).entries;
       for (const file of readdirSync(this.dir).filter(name => /^\.ticket-create-[a-f0-9]{64}\.json$/.test(name))) {
         const record = readCreationIntent(this.dir, file.slice(15, -5));
         if (!record) return handoffFail("TICKET_HANDOFF_UNCERTAIN");
@@ -884,6 +895,9 @@ export class TicketStore {
   updateAdministrativeFields(id: string, expectedVersion: string, fields: TicketAdminFields, actor: string, assertCurrent: () => void): Ticket {
     if (!isCanonicalTicketId(id) || !validPlanningDigest(expectedVersion)) ticketAdminFail("TICKET_ADMIN_INPUT");
     const patch = validateTicketAdminFields(fields);
+    // Private to this synchronous scalar CAS. Reentrant writers have their own
+    // scopes and every observation checks ownership and the actual disk bytes.
+    const audit: CasAuditScope = {};
     return this.updateWithLinkedHeadExpectation(id, patch, actor, this.context, undefined, () => {
       const checked: unknown = assertCurrent();
       if (checked instanceof Promise) void checked.catch(() => {});
@@ -891,8 +905,8 @@ export class TicketStore {
       validateTicketAdminFields(patch);
       const current = this.get(id);
       if (!current || statusVersion(current) !== expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
-      this.assertHandoffSettled(id);
-    }, candidate => { assertCurrent(); assertTicketAdminCandidate(candidate); });
+      this.assertHandoffSettledExcept(id, undefined, undefined, undefined, undefined, undefined, audit);
+    }, candidate => { assertCurrent(); assertTicketAdminCandidate(candidate); }, false, undefined, audit);
   }
 
   /** Existing ticket writer/audit owner, with native Git resolution compared to
@@ -901,7 +915,7 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, { add_linked_branch: { repo: expected.repo, branch: expected.branch, linkedBy: actor } }, actor, this.context, expected);
   }
 
-  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false, lifecycleAudit?: "cancel" | "archive" | "unarchive"): Ticket {
+  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false, lifecycleAudit?: "cancel" | "archive" | "unarchive", casAudit?: CasAuditScope): Ticket {
     if (Object.prototype.hasOwnProperty.call(input, "linkedBranches")) {
       throw new Error("Direct linkedBranches replacement is not allowed. Correction: use add_linked_branch so repository and Git evidence are authenticated.");
     }
@@ -949,10 +963,14 @@ export class TicketStore {
       next = this.normalizeTicket(next as unknown as Record<string, unknown>);
 
       const changes = diffTicket(current, next);
-      const auditSnapshot = this.readAuditSnapshot();
+      const auditSnapshot = casAudit ? undefined : this.readAuditSnapshot();
+      // CAS observes bytes for rollback at the last settlement/version fence,
+      // after candidate callbacks. Preserve legacy check order on other routes.
+      if (casAudit) assertCandidate?.(next);
       check();
-      assertCandidate?.(next);
-      let persisted: Ticket;
+      if (!casAudit) assertCandidate?.(next);
+      const casBefore = casAudit?.observed;
+      let auditAttempted = false, persisted: Ticket;
       try {
         this.writeTicket(next);
         const readback = this.get(id);
@@ -961,22 +979,48 @@ export class TicketStore {
         }
         persisted = readback;
         assertCandidate?.(persisted);
-        this.appendAudits([
+        if (casBefore) {
+          const currentAudit = this.readCasAuditBytes();
+          if (currentAudit.identity !== casBefore.identity || !currentAudit.bytes.equals(casBefore.bytes)) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+        }
+        // Never answer readback from an observation taken before an effect.
+        if (casAudit) casAudit.observed = undefined;
+        auditAttempted = true;
+        const appended = this.appendAudits([
           ...linkedAuditIntents,
           { ticketId: id, action: "updated", actor, changes },
           ...(lifecycleAudit === "cancel" ? [{ ticketId: id, action: "deleted" as const, actor, changes: { status: [current.status, "cancelled"] as [unknown, unknown] } }]
             : lifecycleAudit && !isDeepStrictEqual(current.tags, next.tags) ? [{ ticketId: id, action: lifecycleAudit === "archive" ? "archived" as const : "unarchived" as const, actor,
               changes: { tags: [current.tags, next.tags] as [unknown, unknown] } }] : []),
         ]);
+        if (casBefore) {
+          const after = this.readCasAuditBytes(), length = casBefore.bytes.length;
+          if (!appended || !after.identity || casBefore.identity !== undefined && after.identity !== casBefore.identity
+            || !after.bytes.subarray(0, length).equals(casBefore.bytes) || !after.bytes.subarray(length).equals(Buffer.from(appended))) {
+            throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+          }
+        }
       } catch (error) {
         let restored = false;
         try {
+          if (casBefore) this.assertTransactionOwner!();
           this.writeTicket(current);
-          this.restoreAuditSnapshot(auditSnapshot);
-          const restorationReadback = this.get(id);
-          restored = restorationReadback !== undefined
-            && ticketsEqual(restorationReadback, current)
-            && this.readAuditSnapshot() === auditSnapshot;
+          if (casBefore) {
+            if (casAudit) casAudit.observed = undefined;
+            if (auditAttempted) {
+              const observed = this.readCasAuditBytes();
+              if (casBefore.identity !== undefined && observed.identity !== casBefore.identity) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+              this.restoreAuditSnapshot(casBefore.identity === undefined ? undefined : casBefore.bytes);
+            }
+            const restorationReadback = this.get(id), audit = this.readCasAuditBytes();
+            restored = restorationReadback !== undefined && ticketsEqual(restorationReadback, current)
+              && (audit.identity === undefined) === (casBefore.identity === undefined) && audit.bytes.equals(casBefore.bytes);
+          } else {
+            this.restoreAuditSnapshot(auditSnapshot);
+            const restorationReadback = this.get(id);
+            restored = restorationReadback !== undefined && ticketsEqual(restorationReadback, current)
+              && this.readAuditSnapshot() === auditSnapshot;
+          }
         } catch {
           restored = false;
         }
@@ -1186,10 +1230,44 @@ export class TicketStore {
     return readFileSync(path, "utf-8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as AuditEntry);
   }
 
-  private readCreationAudits(): { raw: string; entries: AuditEntry[] } {
+  private readCasAuditBytes(): AuditBytes {
+    if (!this.assertTransactionOwner) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+    try {
+      const path = resolve(this.dir, "audit.jsonl");
+      const observe = () => {
+        this.assertTransactionOwner!();
+        try { return lstatSync(path); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      };
+      const before = observe();
+      const sameRead = (expected: Stats, actual: Stats) => expected.size === actual.size && expected.ctimeMs === actual.ctimeMs
+        && expected.mtimeMs === actual.mtimeMs && fileIdentity(expected) === fileIdentity(actual);
+      let bytes: Buffer | undefined;
+      try {
+        bytes = new AdvisoryFiles(this.dir).file("audit.jsonl", undefined, false, (opened, closed) => {
+          if (!before || !sameRead(before, opened) || !sameRead(opened, closed)) throw new Error();
+        }) as Buffer;
+      } catch (error) { if (before || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      const after = observe();
+      if (!before && !after && !bytes) return { bytes: Buffer.alloc(0), identity: undefined };
+      if (!before?.isFile() || !after || !bytes || before.size !== bytes.length || !sameRead(before, after)) throw new Error();
+      return { bytes, identity: fileIdentity(after) };
+    } catch { throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN"); }
+  }
+
+  private readCreationAudits(scope?: CasAuditScope): StrictAudits {
+    if (scope) {
+      const observation = this.readCasAuditBytes(), old = scope.observed;
+      if (old && old.identity === observation.identity && old.bytes.equals(observation.bytes)) return old;
+      return scope.observed = { ...observation, ...this.parseAuditBytes(observation.bytes) };
+    }
     let bytes: Buffer;
     try { bytes = new AdvisoryFiles(this.dir).file("audit.jsonl") as Buffer; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { raw: "", entries: [] }; throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN"); }
+    return this.parseAuditBytes(bytes);
+  }
+
+  private parseAuditBytes(bytes: Buffer): StrictAudits {
     let raw: string;
     try { raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN"); }
     // A torn final row is unknown; never concatenate a new event onto it.
@@ -1313,7 +1391,7 @@ export class TicketStore {
     this.appendAudits([{ ticketId, action, actor, changes }]);
   }
 
-  private appendAudits(intents: AuditIntent[]): void {
+  private appendAudits(intents: AuditIntent[]): string | undefined {
     if (intents.length === 0) return;
     const entries = intents.map((intent): AuditEntry => ({
       ticket_id: intent.ticketId,
@@ -1322,7 +1400,9 @@ export class TicketStore {
       timestamp: nowUtc(),
       changes: intent.changes,
     }));
-    writeFileSync(resolve(this.dir, "audit.jsonl"), `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "a" });
+    const appended = `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+    writeFileSync(resolve(this.dir, "audit.jsonl"), appended, { flag: "a" });
+    return appended;
   }
 
   private readAuditSnapshot(): string | undefined {
@@ -1330,7 +1410,7 @@ export class TicketStore {
     return existsSync(path) ? readFileSync(path, "utf-8") : undefined;
   }
 
-  private restoreAuditSnapshot(snapshot: string | undefined): void {
+  private restoreAuditSnapshot(snapshot: string | Buffer | undefined): void {
     const path = resolve(this.dir, "audit.jsonl");
     if (snapshot === undefined) {
       if (existsSync(path)) unlinkSync(path);
@@ -1340,9 +1420,10 @@ export class TicketStore {
   }
 }
 
-function withTicketTransactionMutex<T>(dir: string, operation: () => T): T {
+function withTicketTransactionMutex<T>(dir: string, operation: (assertOwner: () => void) => T): T {
   const mutexPath = resolve(dir, TICKET_TRANSACTION_MUTEX_FILE);
   if (realpathSync(dir) !== resolve(dir)) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+  const directory = lstatSync(dir);
   // This owner is now reachable from a finite native writer. Never chmod or
   // lock through an aliased/special file; pin the verified inode for flock.
   const descriptor = openSync(mutexPath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
@@ -1362,9 +1443,14 @@ function withTicketTransactionMutex<T>(dir: string, operation: () => T): T {
     holder.stdin.on("error", () => { /* handshake timeout reports helper failure */ });
     try {
       waitForTicketTransactionPath(readyPath, "acquire");
-      const currentMutex = statSync(mutexPath);
-      if (realpathSync(dir) !== resolve(dir) || realpathSync(mutexPath) !== mutexPath || currentMutex.dev !== mutex.dev || currentMutex.ino !== mutex.ino || currentMutex.nlink !== 1) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
-      return operation();
+      const assertOwner = () => {
+        const currentMutex = lstatSync(mutexPath);
+        if (!existsSync(readyPath) || realpathSync(dir) !== resolve(dir) || fileIdentity(lstatSync(dir)) !== fileIdentity(directory)
+          || !currentMutex.isFile() || currentMutex.dev !== mutex.dev || currentMutex.ino !== mutex.ino || currentMutex.nlink !== 1
+          || currentMutex.uid !== mutex.uid || currentMutex.gid !== mutex.gid || (currentMutex.mode & 0o7777) !== 0o600) throw new TicketCreateIntentError("TICKET_CREATE_UNCERTAIN");
+      };
+      assertOwner();
+      return operation(assertOwner);
     } finally {
       holder.stdin.end("release\n");
       try { waitForTicketTransactionPath(donePath, "release"); }
