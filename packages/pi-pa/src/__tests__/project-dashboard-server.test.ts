@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { readDashboardProjects, readDashboardTickets } from "@pa-platform/pa-core";
+import { startSessionDashboard } from "../session-dashboard-server.js";
+
+test("project landing and bounded scoped pages use the local listener; the classic dashboard remains available", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
+  let reads = 0;
+  for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: "Widget ticket" }));
+  for (let i = 1; i < 35; i++) writeFileSync(join(dir, `CLOSED-${i}.json`), JSON.stringify({ id: `CLOSED-${i}`, project: "widget-lab", status: "done", title: "Historical ticket" }));
+  writeFileSync(join(dir, "ARC-1.json"), JSON.stringify({ id: "ARC-1", project: "archive-lab", status: "done", title: "Archive ticket" }));
+  const server = await startSessionDashboard({ port: 0, projectReaders: {
+    projects: () => readDashboardProjects(() => ({ "widget-lab": { path: "/private/widget" }, "archive-lab": { path: "/private/archive" } })),
+    tickets: () => { reads++; return readDashboardTickets(dir); },
+    sessions: async () => ({ state: "unavailable", reasons: ["fixture-unavailable"], capture: { startedAt: "2026-12-03T00:00:00Z", endedAt: "2026-12-03T00:00:00Z" } }),
+  } });
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); });
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const read = (path: string) => fetch(base + path, { headers: { "X-PPA-Sessions": "1" }, credentials: "omit" });
+  assert.match(await (await fetch(base + "/")).text(), /\/projects\.js/);
+  assert.match(await (await fetch(base + "/projects")).text(), /\/projects\.js/);
+  assert.match(await (await fetch(base + "/sessions-legacy")).text(), /\/dashboard\.js/);
+  assert.equal((await fetch(base + "/v2/project-tickets")).status, 403);
+  assert.equal((await fetch(base + "/v2/project-tickets", { method: "POST", headers: { "X-PPA-Sessions": "1" } })).status, 405);
+  assert.equal(reads, 0);
+  const session = await (await read("/v2/project-sessions")).json() as { state: string };
+  assert.equal(session.state, "unavailable");
+  const index = await (await read("/v2/project-tickets")).json() as { state: string; data: { revision: string; totals: Record<string, { outstanding: number }> } };
+  assert.equal(index.state, "complete");
+  assert.equal(index.data.totals["widget-lab"]?.outstanding, 34);
+  assert.equal(index.data.totals["archive-lab"]?.outstanding, 0);
+  assert.doesNotMatch(JSON.stringify(index), /private\/|Widget ticket|Archive ticket/);
+  const query = `revision=${index.data.revision}`;
+  const path = `/v2/project-tickets?project=widget-lab&${query}`;
+  const page = await (await read(`${path}&group=active`)).json() as { rows: Array<{ project: string; id: string }>; next: { offset: number; group: string }; observedStages: { idea: number; done: number } };
+  assert.deepEqual(page.next.group, "active");
+  assert.deepEqual([page.observedStages.idea, page.observedStages.done], [34, 34]);
+  const closed = await (await read(`${path}&group=closed`)).json() as typeof page;
+  assert.equal(closed.rows.length, 32);
+  assert.ok(closed.rows.every(row => row.id.startsWith("CLOSED-")));
+  assert.deepEqual(closed.next.group, "closed");
+  assert.equal((await read(`${path}&group=other`)).status, 400);
+  assert.equal(page.rows.length, 32);
+  assert.ok(page.rows.every(row => row.project === "widget-lab"));
+  const next = await (await read(`${path}&group=active&offset=${page.next.offset}`)).json() as typeof page;
+  const closedNext = await (await read(`${path}&group=closed&offset=${closed.next.offset}`)).json() as typeof page;
+  assert.deepEqual(closedNext.rows.map(row => row.id), ["CLOSED-33", "CLOSED-34"]);
+  assert.deepEqual(next.rows.map(row => row.id), ["DEMO-33", "DEMO-34"]);
+  assert.equal(reads, 1);
+  assert.equal((await read(`/v2/project-tickets?project=archive-lab&${query}&offset=32`)).status, 400);
+  assert.equal((await read(`/v2/project-tickets?project=unknown&${query}`)).status, 404);
+  assert.equal((await read(`/v2/project-tickets?project=widget-lab&project=archive-lab&${query}`)).status, 400);
+  await read("/v2/project-tickets");
+  assert.equal((await read(`/v2/project-tickets?project=widget-lab&${query}`)).status, 409);
+  assert.equal(reads, 2);
+});

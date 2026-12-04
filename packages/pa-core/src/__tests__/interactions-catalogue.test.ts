@@ -697,6 +697,19 @@ test("PAP-303 inventory tracks private observation/lifecycle dependencies withou
   }
 });
 
+test("PAP-386 read foundations introduce no CLI form or installed binding", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const path of ["packages/pa-core/src/dashboard-projects.ts", "packages/pa-core/src/tickets/dashboard-read.ts",
+    "packages/pi-pa/src/project-dashboard-sessions.ts", "packages/pi-pa/src/session-elapsed.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, path), `untracked dashboard read owner: ${path}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.equal(dashboard.nativeBinding, null);
+});
+
 test("PAP-372 boot module tracks the dashboard listener without adding interaction forms", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   assert.ok(Object.hasOwn(manifest.sources, "nix/ppa-session-dashboard.nix"));

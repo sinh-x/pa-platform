@@ -279,7 +279,7 @@
               --set PA_REQUIRE_PI_SQLITE_NATIVE_BINDING "1" \
               --set PA_TREEHOUSE_BINARY "${treehouse}/bin/treehouse" \
               --set PA_AXI_PATH "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}"}" \
-              --prefix PATH : "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}:"}${runtimePath}"
+              --prefix PATH : "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}:"}${pkgs.lib.makeBinPath [ (pkgs.lib.getBin pkgs.glibc) ]}:${runtimePath}"
 
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa-platform-node \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
