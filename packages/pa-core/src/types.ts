@@ -149,7 +149,7 @@ export interface RegistryEvent {
   worktree_root?: string;
   repository_slot?: "orchestrator" | "implement";
   parent_deployment_id?: string;
-  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement";
+  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement" | "foreground-phase";
   treehouse_path?: string;
   treehouse_lease_id?: string;
   treehouse_lease_holder?: string;
@@ -247,7 +247,7 @@ export interface DeploymentStatus {
   worktree_root?: string;
   repository_slot?: "orchestrator" | "implement";
   parent_deployment_id?: string;
-  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement";
+  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement" | "foreground-phase";
   treehouse_path?: string;
   treehouse_lease_id?: string;
   treehouse_lease_holder?: string;

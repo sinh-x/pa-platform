@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { acquireRepositoryTicketSlot, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
-  readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, type WorkflowEffectOwner } from "@pa-platform/pa-core";
+import { acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+  readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
 import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
-import { readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
+import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
+import { recordPiProcessIdentity } from "../process-identity.js";
+import { PiAdapter } from "../adapter.js";
 import { TreehouseClient } from "../treehouse.js";
 
 async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true) {
   const f = ticketOwnerFixture(), env = process.env;
   try { await check(await prepare(f, queued, source)); }
-  finally { process.env = env; f.close(); }
+  finally { closeDb(); process.env = env; f.close(); }
 }
 async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
@@ -198,3 +202,73 @@ test("publication and queue permission alone cannot reserve phase writer capacit
     { terminal: approvingTerminal, treehouse: f.treehouse }), /WORKFLOW_AUTHORITY/);
   assert.deepEqual(f.calls, []);
 }, true, false));
+
+async function reserveForDispatch(f: Awaited<ReturnType<typeof prepare>>) {
+  const request = { ...f.selector, assignment, requestId: "operator" }, deploymentId = "d-000001";
+  assert.equal((await reserveOperatorBuilderFirstPhase(request, deploymentId, { terminal: approvingTerminal, treehouse: f.treehouse })).outcome, "reserved");
+  const gate = prepareBuilderPhaseDispatchGate(request, deploymentId, f.treehouse);
+  const { slotId, repositoryPermit, deploymentDirectory } = observeRetainedRepositoryTicketSlot(f.canonical, f.selector.ticket);
+  mkdirSync(deploymentDirectory, { recursive: true, mode: 0o700 });
+  const binding = { deployment_id: deploymentId, team: "builder", mode: "implement", runtime: "pi" as const, binary: "ppa", builder_authority: "foreground-phase" as const,
+    ticket_id: request.ticket, repo_root: f.canonical, repo: f.checkout, worktree_root: f.checkout,
+    treehouse_path: f.checkout, treehouse_lease_id: request.leaseId, treehouse_lease_holder: `pa:${request.repo}:${request.ticket}`,
+    branch_state: "materialized" as const, branch_base_sha: request.startSha, branch_head_sha: request.startSha,
+    ticket_slot_id: slotId, repository_permit: repositoryPermit };
+  const read = () => readOriginalBuilderPhaseAttempt({ ...request, deploymentId });
+  return { request, gate, read, binding, deploymentDirectory,
+    start: (note = gate.note) => appendRegistryEvent({ ...binding, event: "started", timestamp: new Date().toISOString(), note }) };
+}
+
+test("selected gate consumes dispatch once, binds a real stopped child, and never infers release after a lost reply", async () => withFixture(async f => {
+  const { gate, read, start, binding, deploymentDirectory } = await reserveForDispatch(f);
+  assert.equal(read().dispatch, "not-requested");
+  assert.throws(() => gate.beforeSpawn());
+  start();
+  assert.equal(gate.beforeSpawn(), undefined);
+  assert.equal(read().dispatch, "dispatching");
+  assert.equal(read().runtimeRelease, "unproven");
+  assert.throws(() => gate.beforeSpawn(), /dispatch transition/);
+  assert.throws(() => prepareBuilderPhaseDispatchGate({ ...f.selector, assignment, requestId: "operator" }, gate.deploymentId, f.treehouse), /builder-phase-dispatch/);
+  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+  const closed = once(child, "close");
+  try {
+    await once(child, "spawn");
+    const fp = readProcessFingerprint(child.pid!)!;
+    assert.throws(() => gate.bindStoppedChild(fp), /builder-phase-child/);
+    child.kill("SIGSTOP");
+    for (let i = 0; i < 100 && !/^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, "utf8")); i++) await sleep(5);
+    assert.equal(recordPiProcessIdentity(gate.deploymentId, deploymentDirectory, fp.pid), true);
+    appendRegistryEvent({ ...binding, event: "pid", timestamp: new Date().toISOString(), pid: fp.pid });
+    writeFileSync(join(f.checkout, "tracked.txt"), "changed while child is stopped\n");
+    assert.throws(() => gate.bindStoppedChild(fp), /builder-phase-checkout/);
+    assert.equal(read().dispatch, "dispatching");
+    writeFileSync(join(f.checkout, "tracked.txt"), "fixture\n");
+    assert.equal(gate.bindStoppedChild(fp), undefined);
+    assert.equal(read().dispatch, "child-bound");
+    assert.equal(read().runtimeRelease, "unproven");
+    assert.throws(() => gate.bindStoppedChild(fp), /dispatch transition/);
+  } finally { child.kill("SIGKILL"); await closed; }
+  assert.equal(read().dispatch, "child-bound");
+  assert.equal(read().executionAdmitted, false);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
+}));
+
+test("wrong launch identity, changed inputs and fallback Pi cannot cross the phase dispatch gate", async () => withFixture(async f => {
+  const { gate, read, start } = await reserveForDispatch(f);
+  assert.throws(() => validateDeploymentCorrelationEvidence({ builderAuthority: "foreground-phase" }), /native launcher/);
+  assert.throws(() => start("ordinary-native-launch"), /foreground phase start/);
+  start(`foreground-builder-phase/v1:${"a".repeat(64)}`);
+  assert.throws(() => gate.beforeSpawn(), /builder-phase-registry/);
+  assert.equal(read().dispatch, "not-requested");
+  writeFileSync(f.uat, "changed after reservation\n");
+  assert.throws(() => gate.beforeSpawn(), /WORKFLOW_SOURCE/);
+  assert.equal(read().dispatch, "not-requested");
+  let runner = 0;
+  const adapter = new PiAdapter({ runCommand: async () => { runner++; throw Error("unexpected fixture spawn"); } });
+  adapter.registerBuilderPhaseDispatch(gate);
+  const result = await adapter.spawn({ deployId: gate.deploymentId, mode: "foreground", primerPath: join(f.root, "absent-primer.md") });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.errorMessage ?? "", /bundled runtime could not be verified/);
+  assert.equal(runner, 0);
+  assert.equal(read().dispatch, "not-requested");
+}));

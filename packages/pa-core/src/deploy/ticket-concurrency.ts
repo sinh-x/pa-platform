@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
-import { assertExecutionWorktreeOwner, observeReadonlyRepositoryAuthority, readProcessFingerprint, type ExecutionWorktreeTransaction, type ProcessFingerprint } from "./repository-admission.js";
+import { assertExecutionWorktreeOwner, observeReadonlyRepositoryAuthority, processIsWithinFingerprintLineage, readProcessFingerprint, type ExecutionWorktreeTransaction, type ProcessFingerprint } from "./repository-admission.js";
 import { queryReadonlyDeploymentEvents, queryReadonlyHelperRegistry } from "../registry/index.js";
 import { parseIdlePreparationReservation, type IdlePreparationReservation } from "./execution-custody.js";
 import { authenticateNativeExecutionRestart, assertNativeRestartProcessDead, type NativeExecutionRestartSource } from "./execution-restart.js";
@@ -35,7 +35,11 @@ export interface RepositoryTicketSlot {
   readonly materializationIntent?: OrdinaryMaterializationIntent;
   /** Staged foreground phase. No legacy path may transfer or settle this slot. */
   readonly foregroundPhase?: ForegroundBuilderPhaseIntent;
+  /** Dispatch is fenced before spawn. A missing child is not a no-start proof. */
+  readonly foregroundDispatch?: ForegroundBuilderPhaseDispatch;
 }
+export type ForegroundBuilderPhaseDispatch = Readonly<{ state: "dispatching" }>
+  | Readonly<{ state: "child-bound"; child: ProcessFingerprint }>;
 export interface ForegroundBuilderPhaseIntent {
   readonly schemaVersion: "foreground-builder-phase/v1";
   readonly requestId: string;
@@ -255,6 +259,36 @@ function acquireTicketCapacity(options: RepositoryTicketSlotRequest, foreground?
   });
 }
 
+/** The original launcher alone may cross each dispatch edge once. The verifier
+ * runs synchronously under the existing capacity mutex and cannot replace the
+ * slot or replay an ambiguous spawn. A child binding is NOT proof of release. */
+export function advanceForegroundBuilderPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
+  return withTicketMutex(expected.canonicalRepoRoot, () => {
+    const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
+    if (!isForegroundDispatch(next) || !slot.foregroundPhase || JSON.stringify(slot) !== JSON.stringify(expected)
+      || slot.processFingerprint.pid !== process.pid || !fingerprintsEqual(slot.processFingerprint, readProcessFingerprint(process.pid))
+      || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : slot.foregroundDispatch?.state !== "dispatching")) {
+      throw new Error("foreground phase dispatch transition unavailable");
+    }
+    const dispatch = structuredClone(next);
+    const assertChild = () => {
+      if (dispatch.state === "child-bound" && (dispatch.child.pid === process.pid
+        || !fingerprintsEqual(dispatch.child, readProcessFingerprint(dispatch.child.pid))
+        || !processIsWithinFingerprintLineage(dispatch.child.pid, slot.processFingerprint))) throw new Error("foreground phase child incarnation unavailable");
+    };
+    assertChild();
+    if (verify() !== undefined) throw new Error("foreground phase dispatch verification must be synchronous");
+    assertChild();
+    const path = repositoryTicketSlotPath(slot.canonicalRepoRoot, slot.ticket);
+    if (JSON.stringify(readSlot(path)) !== JSON.stringify(slot)) throw new Error("foreground phase dispatch compare-and-swap failed");
+    const updated = { ...slot, foregroundDispatch: dispatch };
+    replaceAtomic(path, updated, randomUUID);
+    const current = observeRetainedRepositoryTicketSlot(slot.canonicalRepoRoot, slot.ticket);
+    if (JSON.stringify(current) !== JSON.stringify(updated)) throw new Error("foreground phase dispatch readback unavailable");
+    return current;
+  });
+}
+
 export function transferRepositoryTicketSlot(options: RepositoryTicketSlotHandoff & {
   nextProcessFingerprint: ProcessFingerprint;
   dependencies?: Pick<RepositoryTicketSlotDependencies, "getProcessFingerprint" | "createToken">;
@@ -445,7 +479,15 @@ function isSlot(value: unknown): value is RepositoryTicketSlot {
     && typeof row["acquiredAt"] === "string" && Number.isFinite(Date.parse(row["acquiredAt"] as string))
     && (row["materializationIntent"] === undefined || isOrdinaryIntent(row["materializationIntent"]))
     && (row.foregroundPhase === undefined || row.materializationIntent === undefined && isForegroundPhase(row.foregroundPhase)
-      && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot);
+      && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot)
+    && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && isForegroundDispatch(row.foregroundDispatch));
+}
+
+function isForegroundDispatch(value: unknown): value is ForegroundBuilderPhaseDispatch {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  if (row.state === "dispatching") return Object.keys(row).length === 1;
+  return row.state === "child-bound" && Object.keys(row).sort().join(",") === "child,state" && isFingerprint(row.child);
 }
 
 function isForegroundPhase(value: unknown): value is ForegroundBuilderPhaseIntent {

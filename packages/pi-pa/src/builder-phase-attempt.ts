@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
 import {
-  assertNoSensitiveMatch, getDeployPaths, JsonWorkflowError, loadRepoEntry, observeRetainedRepositoryTicketSlot,
-  operatorTerminal, readProcessFingerprint, reserveForegroundBuilderPhaseCapacity, workflowDigest,
-  type ForegroundBuilderPhaseIntent,
+  advanceForegroundBuilderPhaseDispatch, assertNoSensitiveMatch, getDeployPaths, JsonWorkflowError, loadRepoEntry, observeRetainedRepositoryTicketSlot,
+  operatorTerminal, queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus, readProcessFingerprint, reserveForegroundBuilderPhaseCapacity, workflowDigest,
+  type ForegroundBuilderPhaseIntent, type ProcessFingerprint, type RepositoryTicketSlot,
 } from "@pa-platform/pa-core";
 import { inspectBuilderFirstPhase, type BuilderFirstPhaseSelector } from "./builder-phase-intake.js";
 import type { TreehouseClient } from "./treehouse.js";
+import { readPiProcessIdentity } from "./process-identity.js";
 
 export interface BuilderPhaseAssignment {
   readonly phaseId: string;
@@ -47,10 +49,10 @@ function cloneAssignment(raw: BuilderPhaseAssignment): BuilderPhaseAssignment {
 
 /** Read-only phase snapshot, never an execution token. An exact operator choice
  * may narrow the approved package but cannot supply commands or broaden scope. */
-export function inspectFirstBuilderAssignment(input: BuilderPhaseRequest, treehouse?: TreehouseClient) {
+export function inspectFirstBuilderAssignment(input: BuilderPhaseRequest, treehouse?: TreehouseClient, phaseSlot?: RepositoryTicketSlot) {
   const assignment = cloneAssignment(input.assignment);
   if (typeof input.requestId !== "string" || !identifier.test(input.requestId)) return deny("builder-phase-request", "WORKFLOW_CONTRACT");
-  const evidence = inspectBuilderFirstPhase(input, treehouse, true);
+  const evidence = inspectBuilderFirstPhase(input, treehouse, true, phaseSlot);
   const { scope } = evidence.pair;
   if (assignment.paths.some(path => !scope.files.includes(path) && !scope.newPaths.includes(path)
     && !scope.directories.some(dir => path.startsWith(`${dir}/`)))
@@ -104,6 +106,58 @@ export async function reserveOperatorBuilderFirstPhase(request: BuilderPhaseRequ
     assignmentSha256: intent.assignmentSha256, executionAdmitted: false as const };
 }
 
+export interface BuilderPhaseDispatchGate {
+  readonly deploymentId: string;
+  readonly worktreeRoot: string;
+  readonly repoRoot: string;
+  readonly ticket: string;
+  readonly note: string;
+  beforeSpawn(): void;
+  bindStoppedChild(child: ProcessFingerprint): void;
+}
+
+/** Private selected-PPA handoff, not a route or a source grant. The deployment
+ * owner must prepare a scoped worker before using this gate. The note binds the
+ * private launch record to the exact reservation, never to caller prose. */
+export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, deploymentId: string, treehouse?: TreehouseClient): BuilderPhaseDispatchGate {
+  const input = structuredClone(request);
+  const repoRoot = loadRepoEntry(input.repo)?.path;
+  if (!repoRoot || !identifier.test(input.repo) || !ticketId.test(input.ticket) || !deployment.test(deploymentId)) return deny("builder-phase-dispatch");
+  const directory = getDeployPaths(deploymentId).deployDir;
+  let expected = observeRetainedRepositoryTicketSlot(repoRoot, input.ticket);
+  const intent = expected.foregroundPhase;
+  if (!intent || expected.foregroundDispatch || expected.deploymentId !== deploymentId || expected.deploymentDirectory !== directory
+    || expected.canonicalRepoRoot !== repoRoot || expected.canonicalRepoKey !== input.repo || expected.ticket !== input.ticket
+    || intent.requestId !== input.requestId || intent.worktreeRoot !== input.worktreeRoot || intent.startSha !== input.startSha
+    || intent.subjectSha256 !== input.subjectSha256) return deny("builder-phase-dispatch");
+  const note = `foreground-builder-phase/v1:${digest([deploymentId, intent])}`;
+  function verify(child?: ProcessFingerprint) {
+    const current = inspectFirstBuilderAssignment(input, treehouse, expected);
+    if (current.assignmentSha256 !== intent!.assignmentSha256 || digest(current.evidence) !== intent!.observationSha256) {
+      return deny("builder-phase-dispatch-drift", "WORKFLOW_UNCERTAIN");
+    }
+    const starts = queryReadonlyDeploymentEvents(deploymentId).filter(e => e.event === "started"), start = starts[0];
+    const status = queryReadonlyDeploymentStatus(deploymentId);
+    if (starts.length !== 1 || !start || !status || status.status !== "running" || start.note !== note
+      || start.rogue_one || start.fallback || start.parent_deployment_id || start.resumed_from_deployment_id
+      || [start, status].some(e => e.team !== "builder" || e.mode !== "implement" || e.runtime !== "pi" || e.binary !== "ppa"
+        || e.builder_authority !== "foreground-phase" || e.ticket_id !== input.ticket || e.repo_root !== repoRoot || e.repo !== input.worktreeRoot || e.worktree_root !== input.worktreeRoot
+        || e.treehouse_path !== input.worktreeRoot || e.treehouse_lease_id !== current.evidence.leaseId || e.treehouse_lease_holder !== current.evidence.leaseHolder
+        || e.branch_head_sha !== intent!.startSha || e.branch_base_sha !== current.evidence.pair.baseSha
+        || e.ticket_slot_id !== expected.slotId || e.repository_permit !== expected.repositoryPermit)) return deny("builder-phase-registry");
+    if (child) {
+      const stat = readFileSync(`/proc/${child.pid}/stat`, "utf8");
+      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "T" || status.pid !== child.pid
+        || digest(readPiProcessIdentity(deploymentId, directory)) !== digest(child)) return deny("builder-phase-child");
+    }
+    if (!child && status.pid != null) return deny("builder-phase-registry");
+  }
+  return Object.freeze({ deploymentId, worktreeRoot: input.worktreeRoot, repoRoot, ticket: input.ticket, note,
+    beforeSpawn() { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "dispatching" }, () => verify()); },
+    bindStoppedChild(child: ProcessFingerprint) { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "child-bound", child }, () => verify(child)); },
+  });
+}
+
 /** Inspect by the ORIGINAL request and deployment. No current approval/lease
  * inference, transfer, replay, or guessing that missing evidence means no spawn. */
 export function readOriginalBuilderPhaseAttempt(input: { repo: string; ticket: string; requestId: string; deploymentId: string }) {
@@ -118,6 +172,7 @@ export function readOriginalBuilderPhaseAttempt(input: { repo: string; ticket: s
       || intent.requestId !== input.requestId) return unknown;
     return { outcome: "reservation-observed" as const, requestId: intent.requestId, deploymentId: slot.deploymentId,
       phaseId: intent.phaseId, startSha: intent.startSha, subjectSha256: intent.subjectSha256,
-      assignmentSha256: intent.assignmentSha256, observationSha256: intent.observationSha256, executionAdmitted: false as const };
+      assignmentSha256: intent.assignmentSha256, observationSha256: intent.observationSha256,
+      dispatch: slot.foregroundDispatch?.state ?? "not-requested", runtimeRelease: "unproven" as const, executionAdmitted: false as const };
   } catch { return unknown; }
 }

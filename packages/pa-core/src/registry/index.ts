@@ -144,7 +144,14 @@ export function validateRegistryEvent(event: RegistryEvent): void {
       || event.repo_root !== event.review_checkout.repoRoot || event.ticket_id !== event.review_checkout.ticket)) {
     throw new Error(correlationConflictDiagnostic("review candidate must match the exact Pi review start roots and ticket"));
   }
+  if (event.builder_authority === "foreground-phase" && event.event === "started"
+    && (event.team !== "builder" || event.mode !== "implement" || event.runtime !== "pi" || event.binary !== "ppa"
+      || event.rogue_one || event.fallback || event.resumed_from_deployment_id || event.pid != null || !event.repo_root
+      || event.repo_root === event.worktree_root || event.repo !== event.worktree_root || !/^foreground-builder-phase\/v1:[0-9a-f]{64}$/.test(event.note ?? ""))) {
+    throw new Error(correlationConflictDiagnostic("foreground phase start must be a fresh exact native Builder launch"));
+  }
   validateDeploymentCorrelationEvidence(correlationToValidationInput(event), {
+    allowForegroundPhase: true,
     ticketId: event.ticket_id,
     worktreeRoot: event.worktree_root,
     requireWorktreeMatch: event.event === "started" && hasTreehouseBinding(event),
@@ -1421,7 +1428,7 @@ function correlationFromRow(row: Record<string, unknown>): Pick<DeploymentStatus
       branchHeadSha: nullableValue(row["branch_head_sha"]),
       ticketSlotId: nullableValue(row["ticket_slot_id"]),
       repositoryPermit: nullableValue(row["repository_permit"]),
-    }, { ticketId: nullableValue(row["ticket_id"]), worktreeRoot: nullableValue(row["worktree_root"]), requireWorktreeMatch: row["treehouse_path"] != null && row["worktree_root"] != null });
+    }, { allowForegroundPhase: true, ticketId: nullableValue(row["ticket_id"]), worktreeRoot: nullableValue(row["worktree_root"]), requireWorktreeMatch: row["treehouse_path"] != null && row["worktree_root"] != null });
     return {
       ...(evidence.reviewCheckout ? { review_checkout: evidence.reviewCheckout } : {}),
       parent_deployment_id: evidence.parentDeploymentId,

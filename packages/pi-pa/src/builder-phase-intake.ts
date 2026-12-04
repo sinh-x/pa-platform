@@ -3,7 +3,7 @@ import {
   adoptedWorkflow, assertRetainedConfigIdentity, assertWorkflowMarkerAvailable, getTicketsDir,
   JsonWorkflowError, loadRepoEntry, packageDecision, parseReviewEvidenceJson, parseReviewMatrixPlan,
   readCanonicalWorkflowArtifact, readReviewEvidenceFile, readWorkflowEvidence, requireDecision,
-  withExistingWorkflowJournal, workflowDigest, type Ticket,
+  withExistingWorkflowJournal, workflowDigest, type RepositoryTicketSlot, type Ticket,
 } from "@pa-platform/pa-core";
 import { observeFreeTicketWorktree } from "./ticket-worktree-recovery.js";
 import type { TreehouseClient } from "./treehouse.js";
@@ -90,10 +90,10 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requ
 /** Observe the already attributed checkout only; this cannot acquire a lease,
  * claim writer custody, start Pi or approve a later phase. A later admission
  * must recheck current evidence under the existing capacity owner. */
-export function inspectBuilderFirstPhase(input: BuilderFirstPhaseSelector, treehouse?: TreehouseClient, requireSourcePermissions = false) {
+export function inspectBuilderFirstPhase(input: BuilderFirstPhaseSelector, treehouse?: TreehouseClient, requireSourcePermissions = false, phaseSlot?: RepositoryTicketSlot) {
   const pair = readBuilderPhasePackage(input, requireSourcePermissions);
   if (input.startSha !== pair.initialSha) return fail("WORKFLOW_AUTHORITY", "builder-phase-start", "builder-phase-owner");
-  const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse);
+  const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse, phaseSlot);
   if (!checkout || checkout.ticketSha256 !== pair.ticketSha256 || checkout.canonical.repoRoot !== pair.repoRoot
     || checkout.physical.worktreeRoot === pair.repoRoot || checkout.physical.worktreeRoot !== input.worktreeRoot
     || checkout.lease.leaseId !== input.leaseId || checkout.snapshot.branch !== pair.branch || checkout.snapshot.head !== input.startSha
