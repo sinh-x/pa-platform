@@ -29,7 +29,7 @@ const fail = (code: JsonWorkflowError["code"], gate: string, owner: string): nev
 /** Initial input discovery; deliberately runs before checkout observation or
  * setup. This consumes document approval only, never the package's source
  * permissions. The producer's retained route is not a phase-worker selector. */
-export function readBuilderPhasePackage(input: BuilderPhasePackageSelector) {
+export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requireSourcePermissions = false) {
   if (!/^[A-Z][A-Z0-9]*-[0-9]+$/.test(input.ticket) || input.ticket.length > 64
     || ![input.repo, input.runId, input.decisionId].every(id => /^[a-z][a-z0-9.-]{0,127}$/.test(id))
     || !/^[a-f0-9]{64}$/.test(input.subjectSha256)) return fail("WORKFLOW_CONTRACT", "builder-phase-selection", "builder-phase-owner");
@@ -50,7 +50,8 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector) {
     assertWorkflowMarkerAvailable(input.repo, input.ticket, true, { get: () => ticket }, state.runId);
     assertRetainedConfigIdentity(state);
     if (packageDecision(state) !== input.decisionId) return fail("WORKFLOW_AUTHORITY", "builder-phase-decision", "document-owner");
-    requireDecision(state, input.decisionId, ["artifact.publish-pair", "ticket.queue.advance"]);
+    requireDecision(state, input.decisionId, ["artifact.publish-pair", "ticket.queue.advance",
+      ...(requireSourcePermissions ? ["source.edit-scoped", "check.execute-scoped", "git.commit-local"] as const : [])]);
     if (state.pending.length || ["publication.pair", "ticket.queue"].some(operation => {
       const steps = state.definition.steps.filter(step => step.operation.id === operation);
       return steps.length !== 1 || state.outcomes[steps[0]!.id] !== "completed";
@@ -76,6 +77,9 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector) {
       repo: input.repo, repoRoot, ticket: input.ticket, ticketSha256: workflowDigest(raw),
       runId: state.runId, workflowRevision: state.revision, subjectId: subject.subjectId, subjectRevision: subject.revision,
       subjectSha256: state.subjectSha256, decisionId: input.decisionId, scopeSha256: workflowDigest(JSON.stringify(subject.scope)),
+      scope: Object.freeze({ files: Object.freeze([...subject.scope.files]), newPaths: Object.freeze([...subject.scope.newPaths]),
+        directories: Object.freeze([...subject.scope.directories]), requirements: Object.freeze([...subject.scope.requirements]),
+        acceptanceCriteria: Object.freeze([...subject.scope.acceptanceCriteria]), checks: Object.freeze(subject.scope.checks.map(check => check.commandId)) }),
       requirements: Object.freeze({ ...subject.requirements }), uat: Object.freeze({ ...subject.uat }), matrix: Object.freeze({ ...subject.matrix }),
       branch: subject.handoff.branch, baseSha: subject.handoff.baseSha,
       initialSha: subject.handoff.type === "fresh" ? subject.handoff.baseSha : subject.handoff.featureSha,
@@ -86,15 +90,15 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector) {
 /** Observe the already attributed checkout only; this cannot acquire a lease,
  * claim writer custody, start Pi or approve a later phase. A later admission
  * must recheck current evidence under the existing capacity owner. */
-export function inspectBuilderFirstPhase(input: BuilderFirstPhaseSelector, treehouse?: TreehouseClient) {
-  const pair = readBuilderPhasePackage(input);
+export function inspectBuilderFirstPhase(input: BuilderFirstPhaseSelector, treehouse?: TreehouseClient, requireSourcePermissions = false) {
+  const pair = readBuilderPhasePackage(input, requireSourcePermissions);
   if (input.startSha !== pair.initialSha) return fail("WORKFLOW_AUTHORITY", "builder-phase-start", "builder-phase-owner");
   const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse);
   if (!checkout || checkout.ticketSha256 !== pair.ticketSha256 || checkout.canonical.repoRoot !== pair.repoRoot
     || checkout.physical.worktreeRoot === pair.repoRoot || checkout.physical.worktreeRoot !== input.worktreeRoot
     || checkout.lease.leaseId !== input.leaseId || checkout.snapshot.branch !== pair.branch || checkout.snapshot.head !== input.startSha
     || checkout.baseSha !== pair.baseSha) return fail("WORKFLOW_CONFLICT", "builder-phase-checkout", "checkout-owner");
-  const current = readBuilderPhasePackage(input);
+  const current = readBuilderPhasePackage(input, requireSourcePermissions);
   if (JSON.stringify(current) !== JSON.stringify(pair)) return fail("WORKFLOW_UNCERTAIN", "builder-phase-readback", "document-owner");
   return Object.freeze({ schemaVersion: "pa-builder-first-phase-observation/v1" as const, pair,
     worktreeRoot: checkout.physical.worktreeRoot, gitDir: checkout.physical.gitDir, gitCommonDir: checkout.physical.gitCommonDir,

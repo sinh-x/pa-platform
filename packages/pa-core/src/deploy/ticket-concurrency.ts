@@ -33,6 +33,19 @@ export interface RepositoryTicketSlot {
   readonly acquiredAt: string;
   /** Native ordinary materializer intent under this same live capacity owner. */
   readonly materializationIntent?: OrdinaryMaterializationIntent;
+  /** Staged foreground phase. No legacy path may transfer or settle this slot. */
+  readonly foregroundPhase?: ForegroundBuilderPhaseIntent;
+}
+export interface ForegroundBuilderPhaseIntent {
+  readonly schemaVersion: "foreground-builder-phase/v1";
+  readonly requestId: string;
+  readonly phaseId: string;
+  readonly worktreeRoot: string;
+  readonly startSha: string;
+  readonly subjectSha256: string;
+  readonly assignmentSha256: string;
+  readonly observationSha256: string;
+  readonly initiatorSha256: string;
 }
 export interface OrdinaryMaterializationIntent {
   readonly schemaVersion: "ordinary-materialization/v1";
@@ -82,7 +95,7 @@ export function observeReadonlyRepositoryTicketSlot(canonicalRepoRoot: string, t
   if ((stat.mode & 0o777) !== 0o600 || stat.nlink !== 1 || stat.uid !== process.getuid?.()) throw new Error("helper capacity evidence is not protected");
   const bytes = readReviewEvidenceFile(path, MAX_REPOSITORY_TICKET_SLOT_BYTES, "helper capacity");
   const slot: unknown = path.endsWith(".prepared.json") ? preparedSlotView(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))) : JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  if (!isSlot(slot) || !fingerprintsEqual(slot.processFingerprint, getProcessFingerprint(slot.processFingerprint.pid))) throw new Error("helper capacity evidence is malformed or stale");
+  if (!isSlot(slot) || slot.foregroundPhase || !fingerprintsEqual(slot.processFingerprint, getProcessFingerprint(slot.processFingerprint.pid))) throw new Error("helper capacity evidence is malformed or stale");
   return { slot, identity: createHash("sha256").update(`${stat.dev}:${stat.ino}:${stat.ctimeMs}:`).update(bytes).digest("hex") };
 }
 
@@ -117,7 +130,7 @@ export function authenticateRepositoryTicketSlot(options: {
       return { status: "rejected", reason: inspected.state === "stale" ? "stale-process" : inspected.state === "prepared" ? "identity-mismatch" : inspected.state === "invalid-preparation" ? "malformed" : inspected.state };
     }
     const slot = inspected.slot;
-    if (slot.canonicalRepoKey !== options.canonicalRepoKey
+    if (slot.foregroundPhase || slot.canonicalRepoKey !== options.canonicalRepoKey
       || slot.canonicalRepoRoot !== root
       || slot.ticket !== options.ticket
       || slot.deploymentId !== options.deploymentId
@@ -149,7 +162,7 @@ export function preparedRepositoryTicketReservationPath(canonicalRepoRoot: strin
   return join(ticketSlotDirectory(canonicalRepoRoot), `${createHash("sha256").update(required(ticket, "ticket")).digest("hex")}.prepared.json`);
 }
 
-export function acquireRepositoryTicketSlot(options: {
+interface RepositoryTicketSlotRequest {
   canonicalRepoKey: string;
   canonicalRepoRoot: string;
   ticket: string;
@@ -159,7 +172,22 @@ export function acquireRepositoryTicketSlot(options: {
   pid?: number;
   processFingerprint?: ProcessFingerprint;
   dependencies?: Partial<RepositoryTicketSlotDependencies>;
-}): RepositoryTicketSlotAcquisition {
+}
+export function acquireRepositoryTicketSlot(options: RepositoryTicketSlotRequest): RepositoryTicketSlotAcquisition {
+  return acquireTicketCapacity(options);
+}
+
+/** Trusted foreground launcher seam only. Authenticate the immutable actor and
+ * input again under the ordinary ticket-slot mutex before capacity publication.
+ * No spawn, writer grant, Treehouse allocation or adoption. */
+export function reserveForegroundBuilderPhaseCapacity(
+  options: Pick<RepositoryTicketSlotRequest, "canonicalRepoKey" | "canonicalRepoRoot" | "ticket" | "deploymentId" | "deploymentDirectory">,
+  reread: () => ForegroundBuilderPhaseIntent,
+): RepositoryTicketSlotAcquisition {
+  return acquireTicketCapacity(options, reread);
+}
+
+function acquireTicketCapacity(options: RepositoryTicketSlotRequest, foreground?: () => ForegroundBuilderPhaseIntent): RepositoryTicketSlotAcquisition {
   const root = physicalRoot(options.canonicalRepoRoot);
   const dependencies = resolvedDependencies(options.dependencies);
   const directory = ticketSlotDirectory(root);
@@ -201,6 +229,8 @@ export function acquireRepositoryTicketSlot(options: {
     if (!fingerprint || !fingerprintsEqual(fingerprint, observed) || fingerprint.pid !== pid) {
       throw new Error(`ticket-concurrency: cannot verify process start fingerprint for PID ${pid}`);
     }
+    const phase = foreground ? structuredClone(foreground()) : undefined;
+    if (foreground && (!isForegroundPhase(phase) || phase.worktreeRoot === root)) throw new Error("invalid foreground phase reservation");
     const slot: RepositoryTicketSlot = Object.freeze({
       schemaVersion: 1,
       slotToken: required(dependencies.createToken(), "slot token"),
@@ -213,9 +243,14 @@ export function acquireRepositoryTicketSlot(options: {
       repositoryPermit,
       processFingerprint: Object.freeze({ ...fingerprint }),
       acquiredAt: dependencies.now().toISOString(),
+      ...(phase ? { foregroundPhase: Object.freeze(phase) } : {}),
     });
     assertSlot(slot);
     publishExclusive(slotPath, slot, dependencies.createToken);
+    if (phase) {
+      syncPreparedCapacityDirectory(root);
+      if (JSON.stringify(readSlot(slotPath)) !== JSON.stringify(slot)) throw new Error("foreground phase reservation readback failed");
+    }
     return { status: "acquired", slotPath, slot, recovered, diagnostic: ticketDiagnostic(options, `acquired ticket slot ${slot.slotId} and repository permit ${repositoryPermit}${recovered ? ` after recovering ${recovered} stale entries` : ""}`, "continue with Treehouse acquisition and release only matching PA evidence on failure or terminal handling") };
   });
 }
@@ -229,7 +264,7 @@ export function transferRepositoryTicketSlot(options: RepositoryTicketSlotHandof
     const path = executionSlotPath(options.canonicalRepoRoot, options.ticket);
     const slot = readSlot(path);
     if (slot === undefined) return { status: "absent" };
-    if (slot === null || !slotMatchesHandoff(slot, options)) return { status: "invalid-evidence" };
+    if (slot === null || slot.foregroundPhase || !slotMatchesHandoff(slot, options)) return { status: "invalid-evidence" };
     if (!secureEqual(slot.slotToken, options.slotToken)) return { status: "token-mismatch" };
     if (!fingerprintsEqual(options.nextProcessFingerprint, dependencies.getProcessFingerprint(options.nextProcessFingerprint.pid))) return { status: "invalid-evidence" };
     const transferred = Object.freeze({ ...slot, processFingerprint: Object.freeze({ ...options.nextProcessFingerprint }) });
@@ -247,7 +282,7 @@ export function releaseRepositoryTicketSlot(options: RepositoryTicketSlotHandoff
     const path = executionSlotPath(options.canonicalRepoRoot, options.ticket);
     const slot = readSlot(path);
     if (slot === undefined) return { status: "absent" };
-    if (slot === null || !slotMatchesHandoff(slot, options)) return { status: "invalid-evidence" };
+    if (slot === null || slot.foregroundPhase || !slotMatchesHandoff(slot, options)) return { status: "invalid-evidence" };
     if (!secureEqual(slot.slotToken, options.slotToken)) return { status: "token-mismatch" };
     // Every terminal caller (including the background runner) must retain the
     // permit if matching worktree custody failed to settle. Registry binding,
@@ -408,7 +443,21 @@ function isSlot(value: unknown): value is RepositoryTicketSlot {
     && (row["repositoryPermit"] === 1 || row["repositoryPermit"] === 2 || row["repositoryPermit"] === 3 || row["repositoryPermit"] === 4)
     && isFingerprint(row["processFingerprint"])
     && typeof row["acquiredAt"] === "string" && Number.isFinite(Date.parse(row["acquiredAt"] as string))
-    && (row["materializationIntent"] === undefined || isOrdinaryIntent(row["materializationIntent"]));
+    && (row["materializationIntent"] === undefined || isOrdinaryIntent(row["materializationIntent"]))
+    && (row.foregroundPhase === undefined || row.materializationIntent === undefined && isForegroundPhase(row.foregroundPhase)
+      && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot);
+}
+
+function isForegroundPhase(value: unknown): value is ForegroundBuilderPhaseIntent {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  const matches = (key: string, pattern: RegExp) => typeof row[key] === "string" && pattern.test(row[key]);
+  return Object.keys(row).sort().join(",") === "assignmentSha256,initiatorSha256,observationSha256,phaseId,requestId,schemaVersion,startSha,subjectSha256,worktreeRoot"
+    && row.schemaVersion === "foreground-builder-phase/v1"
+    && ["phaseId", "requestId"].every(key => matches(key, /^[a-z][a-z0-9.-]{0,127}$/))
+    && matches("startSha", /^[0-9a-f]{40}$/)
+    && ["subjectSha256", "assignmentSha256", "observationSha256", "initiatorSha256"].every(key => matches(key, /^[0-9a-f]{64}$/))
+    && bounded(row.worktreeRoot) && isAbsolute(row.worktreeRoot as string) && resolve(row.worktreeRoot as string) === row.worktreeRoot;
 }
 
 function isOrdinaryIntent(value: unknown): value is OrdinaryMaterializationIntent {
@@ -548,7 +597,7 @@ export function withPreparedTicketCapacity<T>(options: {
           || custody.owner.canonicalRepoRoot !== root || custody.owner.worktreeRoot !== binding.worktreeRoot
           || custody.owner.directExecutionCustody !== native.custody
           || JSON.stringify(custody.owner.processFingerprint) !== JSON.stringify(native.actor.process)) throw new Error("native restart repository handoff is not proven");
-        if (binding.repoKey !== key || binding.repoRoot !== root || expected.canonicalRepoKey !== key || expected.canonicalRepoRoot !== root
+        if (expected.foregroundPhase || binding.repoKey !== key || binding.repoRoot !== root || expected.canonicalRepoKey !== key || expected.canonicalRepoRoot !== root
           || expected.ticket !== binding.ticket || expected.deploymentId !== native.previous.deploymentId) throw new Error("native restart capacity identity conflicts");
         assertNativeRestartProcessDead(expected.processFingerprint);
         const next: RepositoryTicketSlot = Object.freeze({ ...expected, deploymentId: native.actor.deploymentId,

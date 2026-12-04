@@ -1,0 +1,123 @@
+import {
+  assertNoSensitiveMatch, getDeployPaths, JsonWorkflowError, loadRepoEntry, observeRetainedRepositoryTicketSlot,
+  operatorTerminal, readProcessFingerprint, reserveForegroundBuilderPhaseCapacity, workflowDigest,
+  type ForegroundBuilderPhaseIntent,
+} from "@pa-platform/pa-core";
+import { inspectBuilderFirstPhase, type BuilderFirstPhaseSelector } from "./builder-phase-intake.js";
+import type { TreehouseClient } from "./treehouse.js";
+
+export interface BuilderPhaseAssignment {
+  readonly phaseId: string;
+  readonly paths: readonly string[];
+  readonly criteria: readonly string[];
+  readonly checks: readonly string[];
+}
+export interface BuilderPhaseRequest extends BuilderFirstPhaseSelector {
+  readonly requestId: string;
+  readonly assignment: BuilderPhaseAssignment;
+}
+const identifier = /^[a-z][a-z0-9.-]{0,127}$/;
+const deployment = /^d-[a-f0-9]{6}$/;
+const ticketId = /^[A-Z][A-Z0-9]*-[0-9]{1,12}$/;
+const deny = (gate: string, code: JsonWorkflowError["code"] = "WORKFLOW_AUTHORITY"): never => {
+  throw new JsonWorkflowError(code, gate, "builder-phase-owner");
+};
+const digest = (value: unknown) => workflowDigest(JSON.stringify(value));
+
+function cloneAssignment(raw: BuilderPhaseAssignment): BuilderPhaseAssignment {
+  const list = (values: readonly string[], valid: (value: string) => boolean) => {
+    if (!Array.isArray(values) || values.length < 1 || values.length > 64
+      || [...values].some(value => typeof value !== "string" || !valid(value)) || new Set(values).size !== values.length) {
+      return deny("builder-phase-assignment", "WORKFLOW_CONTRACT");
+    }
+    return Object.freeze([...values]);
+  };
+  if (!raw || Object.keys(raw).sort().join(",") !== "checks,criteria,paths,phaseId"
+    || typeof raw.phaseId !== "string" || !identifier.test(raw.phaseId)) return deny("builder-phase-assignment", "WORKFLOW_CONTRACT");
+  const paths = list(raw.paths, path => path.length <= 240 && path.split("/").every(part =>
+    /^(?:[A-Za-z0-9_@-]|\.(?!\.?$))[A-Za-z0-9._@+-]*$/.test(part) && part.toLowerCase() !== ".git"));
+  const criteria = list(raw.criteria, value => /^(?:FR|AC)-[0-9]{1,12}$/.test(value));
+  const checks = list(raw.checks, value => identifier.test(value));
+  const plan = Object.freeze({ phaseId: raw.phaseId, paths, criteria, checks });
+  if (Buffer.byteLength(JSON.stringify(plan)) > 4096) return deny("builder-phase-assignment", "WORKFLOW_CONTRACT");
+  assertNoSensitiveMatch("content", JSON.stringify(plan));
+  for (const path of plan.paths) assertNoSensitiveMatch("path", path);
+  return plan;
+}
+
+/** Read-only phase snapshot, never an execution token. An exact operator choice
+ * may narrow the approved package but cannot supply commands or broaden scope. */
+export function inspectFirstBuilderAssignment(input: BuilderPhaseRequest, treehouse?: TreehouseClient) {
+  const assignment = cloneAssignment(input.assignment);
+  if (typeof input.requestId !== "string" || !identifier.test(input.requestId)) return deny("builder-phase-request", "WORKFLOW_CONTRACT");
+  const evidence = inspectBuilderFirstPhase(input, treehouse, true);
+  const { scope } = evidence.pair;
+  if (assignment.paths.some(path => !scope.files.includes(path) && !scope.newPaths.includes(path)
+    && !scope.directories.some(dir => path.startsWith(`${dir}/`)))
+    || assignment.criteria.some(id => !scope.requirements.includes(id) && !scope.acceptanceCriteria.includes(id))
+    || assignment.checks.some(id => !scope.checks.includes(id))) return deny("builder-phase-approved-scope");
+  return Object.freeze({ assignment, assignmentSha256: digest(assignment), evidence });
+}
+
+/** Deliberately not wired into deploy. A later protected launcher must supply
+ * its own deployment ID and use native process registration and the start gate.
+ * The optional terminal and Treehouse ports are trusted isolated-test seams. */
+export async function reserveOperatorBuilderFirstPhase(request: BuilderPhaseRequest, deploymentId: string, ports: {
+  terminal?: Pick<ReturnType<typeof operatorTerminal>, "assertAvailable" | "confirm">;
+  treehouse?: TreehouseClient;
+} = {}) {
+  if (!deployment.test(deploymentId)) return deny("builder-phase-deployment", "WORKFLOW_CONTRACT");
+  const input = structuredClone(request);
+  const terminal = ports.terminal ?? operatorTerminal();
+  function identity() {
+    terminal.assertAvailable();
+    const processAnchor = readProcessFingerprint(process.pid);
+    if (!processAnchor) return deny("builder-phase-operator");
+    return digest(["foreground-operator/v1", deploymentId, processAnchor]);
+  }
+  const initiatorSha256 = identity();
+  const before = inspectFirstBuilderAssignment(input, ports.treehouse);
+  const intent: ForegroundBuilderPhaseIntent = Object.freeze({ schemaVersion: "foreground-builder-phase/v1",
+    requestId: input.requestId, phaseId: before.assignment.phaseId, worktreeRoot: before.evidence.worktreeRoot,
+    startSha: before.evidence.startSha, subjectSha256: before.evidence.pair.subjectSha256,
+    assignmentSha256: before.assignmentSha256, observationSha256: digest(before.evidence), initiatorSha256 });
+  const confirmation = digest(["builder-phase-reserve/v1", before.evidence.pair.repo, before.evidence.pair.ticket, deploymentId, intent]);
+  const prompt = [
+    `Reserve one ${input.ticket} foreground Builder phase? This reserves capacity; it does not start the worker.`,
+    `Phase: ${before.assignment.phaseId}  Starting commit: ${before.evidence.startSha}`,
+    `Paths: ${before.assignment.paths.join(", ")}`,
+    `Criteria: ${before.assignment.criteria.join(", ")}`,
+    `Checks: ${before.assignment.checks.join(", ")}`,
+    `Type ${confirmation} to reserve, or press Enter to cancel: `,
+  ].join("\n");
+  if (await terminal.confirm(prompt, confirmation) !== true) return { outcome: "cancelled" as const, executionAdmitted: false as const };
+  const reservation = reserveForegroundBuilderPhaseCapacity({ canonicalRepoKey: input.repo, canonicalRepoRoot: before.evidence.pair.repoRoot,
+    ticket: input.ticket, deploymentId, deploymentDirectory: getDeployPaths(deploymentId).deployDir }, () => {
+    if (identity() !== initiatorSha256) return deny("builder-phase-operator");
+    const current = inspectFirstBuilderAssignment(input, ports.treehouse);
+    if (current.assignmentSha256 !== intent.assignmentSha256 || digest(current.evidence) !== intent.observationSha256
+      || identity() !== initiatorSha256) return deny("builder-phase-reservation-drift", "WORKFLOW_UNCERTAIN");
+    return intent;
+  });
+  if (reservation.status === "rejected") return { outcome: "blocked" as const, reason: reservation.reason, executionAdmitted: false as const };
+  return { outcome: "reserved" as const, requestId: intent.requestId, deploymentId, phaseId: intent.phaseId,
+    assignmentSha256: intent.assignmentSha256, executionAdmitted: false as const };
+}
+
+/** Inspect by the ORIGINAL request and deployment. No current approval/lease
+ * inference, transfer, replay, or guessing that missing evidence means no spawn. */
+export function readOriginalBuilderPhaseAttempt(input: { repo: string; ticket: string; requestId: string; deploymentId: string }) {
+  const unknown = { outcome: "unknown" as const, executionAdmitted: false as const };
+  if (!identifier.test(input.repo) || !ticketId.test(input.ticket) || !identifier.test(input.requestId) || !deployment.test(input.deploymentId)) return unknown;
+  try {
+    const root = loadRepoEntry(input.repo)?.path;
+    if (!root) return unknown;
+    const slot = observeRetainedRepositoryTicketSlot(root, input.ticket), intent = slot.foregroundPhase;
+    if (!intent || slot.canonicalRepoKey !== input.repo || slot.canonicalRepoRoot !== root || slot.ticket !== input.ticket
+      || slot.deploymentId !== input.deploymentId || slot.deploymentDirectory !== getDeployPaths(slot.deploymentId).deployDir
+      || intent.requestId !== input.requestId) return unknown;
+    return { outcome: "reservation-observed" as const, requestId: intent.requestId, deploymentId: slot.deploymentId,
+      phaseId: intent.phaseId, startSha: intent.startSha, subjectSha256: intent.subjectSha256,
+      assignmentSha256: intent.assignmentSha256, observationSha256: intent.observationSha256, executionAdmitted: false as const };
+  } catch { return unknown; }
+}

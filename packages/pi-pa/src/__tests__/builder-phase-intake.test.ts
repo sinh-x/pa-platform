@@ -3,18 +3,20 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createTicketWorkflowOwners, preparedRepositoryTicketReservationPath, type WorkflowEffectOwner } from "@pa-platform/pa-core";
+import { acquireRepositoryTicketSlot, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+  readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
 import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
+import { readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
 import { TreehouseClient } from "../treehouse.js";
 
-async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true) {
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true) {
   const f = ticketOwnerFixture(), env = process.env;
-  try { await check(await prepare(f, queued)); }
+  try { await check(await prepare(f, queued, source)); }
   finally { process.env = env; f.close(); }
 }
-async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean) {
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
   process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
@@ -29,7 +31,9 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   git(canonical, "worktree", "add", "-b", branch, checkout, startSha);
   f.bundle.repository.root = canonical;
   f.bundle.handoff.baseSha = startSha;
+  if (!source) f.bundle.requestedPermissions = ["artifact.publish-pair", "ticket.queue.advance"];
   for (const [key, bytes] of fixtureEvidence(f.bundle)) f.evidence.set(key, bytes);
+  f.bundle.scope.checks = [{ matrixSource: f.bundle.matrix.ref, matrixSha256: f.bundle.matrix.sha256, commandId: "command-01" }];
   f.selection = { ...f.selection, configRoot: config, definitions: f.selection.definitions.map(d => ({ ...d, configRoot: config })) };
   const requirements = join(f.root, f.bundle.requirements.ref.slice("requirements:".length)), uat = join(f.root, f.bundle.uat.ref.slice("uat:".length));
   mkdirSync(dirname(requirements), { recursive: true });
@@ -58,7 +62,7 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   } });
   const selector = { repo: "example", ticket, runId: run.runId, decisionId: decision.decisionId, subjectSha256: run.subjectSha256,
     worktreeRoot: checkout, startSha, leaseId };
-  return { ...f, canonical, checkout, git, ticketPath, selector, calls, requirements, uat, state,
+  return { ...f, canonical, checkout, git, ticketPath, selector, calls, requirements, uat, state, treehouse,
     setStatusProbe: (probe: () => void) => { onStatus = probe; }, inspect: (override: Partial<typeof selector> = {}) => inspectBuilderFirstPhase({ ...selector, ...override }, treehouse) };
 }
 
@@ -128,3 +132,69 @@ test("crossed roots, changed lease, occupied or dirty checkout cannot qualify", 
   assert.equal(readFileSync(join(f.checkout, "tracked.txt"), "utf8"), "dirty\n");
   assert.equal(f.git(f.canonical, "status", "--porcelain"), "");
 }));
+
+const assignment = Object.freeze({ phaseId: "phase-one", paths: ["src/a.ts"], criteria: ["AC-01"], checks: ["command-01"] });
+const approvingTerminal = { assertAvailable() {}, confirm: async () => true };
+
+test("different request IDs arriving at the same capacity owner cannot reserve two phase writers", async () => withFixture(async f => {
+  let arrivals = 0;
+  let unblock!: () => void;
+  const waiting = new Promise<void>(resolve => { unblock = resolve; });
+  const terminal = { assertAvailable() {}, async confirm() { if (++arrivals === 2) unblock(); await waiting; return true; } };
+  const request = { ...f.selector, assignment, requestId: "original" };
+  const effects = await Promise.all([
+    reserveOperatorBuilderFirstPhase(request, "d-000001", { terminal, treehouse: f.treehouse }),
+    reserveOperatorBuilderFirstPhase({ ...request, requestId: "contending" }, "d-000002", { terminal, treehouse: f.treehouse }),
+  ]);
+  assert.equal(arrivals, 2);
+  assert.deepEqual(effects.map(e => e.outcome).sort(), ["blocked", "reserved"]);
+  assert.ok(effects.every(e => e.executionAdmitted === false));
+  const winner = effects.find(e => e.outcome === "reserved")!;
+  const slot = observeRetainedRepositoryTicketSlot(f.canonical, f.selector.ticket);
+  assert.equal(slot.deploymentId, winner.deploymentId);
+  assert.equal(slot.foregroundPhase?.requestId, winner.requestId);
+  // Simulate response loss: a fresh read does not reenter confirmation, reserve
+  // capacity or admit another process, and cannot reinterpret the loser's ID.
+  const lookup = { repo: f.selector.repo, ticket: f.selector.ticket, requestId: winner.requestId, deploymentId: winner.deploymentId };
+  const beforeRead = readOriginalBuilderPhaseAttempt(lookup);
+  assert.equal(beforeRead.outcome, "reservation-observed");
+  assert.deepEqual(readOriginalBuilderPhaseAttempt(lookup), beforeRead);
+  assert.equal(readOriginalBuilderPhaseAttempt({ ...lookup, requestId: "unrelated" }).outcome, "unknown");
+  assert.equal(acquireRepositoryTicketSlot({ ...slot, deploymentId: "d-000003", deploymentDirectory: getDeployPaths("d-000003").deployDir }).status, "rejected");
+  assert.equal(releaseRepositoryTicketSlot(slot).status, "invalid-evidence");
+  assert.equal(transferRepositoryTicketSlot({ ...slot, nextProcessFingerprint: readProcessFingerprint(process.pid)! }).status, "invalid-evidence");
+  assert.equal((f.db.prepare("SELECT count(*) AS n FROM deployments").get() as { n: number }).n, 0);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
+}));
+
+test("only a fresh exact operator selection within the approved package can reserve capacity", async () => withFixture(async f => {
+  const request = { ...f.selector, assignment, requestId: "operator" };
+  const ports = { terminal: approvingTerminal, treehouse: f.treehouse };
+  const reserve = (patch: Partial<typeof assignment>) => reserveOperatorBuilderFirstPhase({ ...request, assignment: { ...assignment, ...patch } }, "d-000001", ports);
+  await assert.rejects(reserve({ paths: ["../outside"] }), /builder-phase-assignment/);
+  await assert.rejects(reserve({ paths: ["src/not-approved.ts"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserve({ checks: ["arbitrary-command"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserve({ criteria: ["AC-99"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports,
+    terminal: { ...approvingTerminal, assertAvailable() { throw Error("fixture: unmanaged operator unavailable"); } } }), /fixture: unmanaged operator unavailable/);
+  const canceled = await reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports, terminal: { ...approvingTerminal, confirm: async () => false } });
+  assert.equal(canceled.outcome, "cancelled");
+  const read = () => readOriginalBuilderPhaseAttempt({ ...request, deploymentId: "d-000001" });
+  assert.equal(read().outcome, "unknown");
+  let changed = false;
+  await assert.rejects(reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports, terminal: { ...approvingTerminal, async confirm() {
+    changed = true;
+    writeFileSync(f.uat, "changed during confirmation");
+    return true;
+  } } }), /WORKFLOW_SOURCE/);
+  assert.equal(changed, true);
+  assert.equal(read().outcome, "unknown");
+}));
+
+test("publication and queue permission alone cannot reserve phase writer capacity", async () => withFixture(async f => {
+  assert.equal(f.inspect().executionAdmitted, false);
+  f.calls.length = 0;
+  await assert.rejects(reserveOperatorBuilderFirstPhase({ ...f.selector, assignment, requestId: "operator" }, "d-000001",
+    { terminal: approvingTerminal, treehouse: f.treehouse }), /WORKFLOW_AUTHORITY/);
+  assert.deepEqual(f.calls, []);
+}, true, false));

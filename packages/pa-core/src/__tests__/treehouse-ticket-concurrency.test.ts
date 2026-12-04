@@ -7,7 +7,7 @@ import test from "node:test";
 import { acquireRepositoryTicketSlot, authenticateRepositoryTicketSlot, MAX_REPOSITORY_TICKET_SLOT_BYTES, releaseRepositoryTicketSlot, repositoryTicketSlotPath, withVacantPreparationWorktree, type ProcessFingerprint } from "../deploy/index.js";
 import { materializeTicketBranch } from "../tickets/materialization.js";
 import { TicketStore } from "../tickets/store.js";
-import { observeReadonlyRepositoryTicketSlot, transferRepositoryTicketSlot, preparedRepositoryTicketReservationPath, withPreparedRepositoryTicketOwner, withPreparedTicketCapacity, type PreparedTicketCapacityTransaction } from "../deploy/ticket-concurrency.js";
+import { observeReadonlyRepositoryTicketSlot, observeRetainedRepositoryTicketSlot, transferRepositoryTicketSlot, preparedRepositoryTicketReservationPath, withPreparedRepositoryTicketOwner, withPreparedTicketCapacity, type PreparedTicketCapacityTransaction } from "../deploy/ticket-concurrency.js";
 import { parseIdlePreparationReservation } from "../deploy/execution-custody.js";
 import { acquireRepositoryMutationLease, captureRepositoryGitSnapshot, readProcessFingerprint, releaseRepositoryMutationLease, repositoryMutationLeasePath } from "../deploy/repository-admission.js";
 import { appendRegistryEvent, closeDb, getDb } from "../registry/index.js";
@@ -150,6 +150,43 @@ test("ticket-slot reads reject malformed and oversized persisted evidence", () =
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("foreground phase contention across processes preserves one attempt after both processes exit without a reply", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-foreground-phase-race-"));
+  const repo = initializeRepo(root), worktree = join(root, "phase-worktree");
+  git(["worktree", "add", "-b", "feature/PAP-1-phase", worktree], repo);
+  const script = `
+    const api = await import(process.argv[1]);
+    const [repo, worktree, id, sha] = process.argv.slice(2);
+    const result = api.reserveForegroundBuilderPhaseCapacity({ canonicalRepoKey: "registered", canonicalRepoRoot: repo,
+      ticket: "PAP-1", deploymentId: "d-00000" + id, deploymentDirectory: repo + "/d-00000" + id }, () => ({
+      schemaVersion: "foreground-builder-phase/v1", requestId: "request-" + id, phaseId: "phase-one", worktreeRoot: worktree,
+      startSha: sha, subjectSha256: "a".repeat(64), assignmentSha256: "b".repeat(64), observationSha256: "c".repeat(64), initiatorSha256: "d".repeat(64),
+    }));
+    // No readback leaves the child: inject response loss after native publication.
+    process.exitCode = result.status === "acquired" ? 0 : 3;
+  `;
+  const sha = git(["rev-parse", "HEAD"], worktree).toString().trim();
+  const run = (id: string) => new Promise<number | null>((resolve, reject) => {
+    const child = spawn(process.execPath, ["--import=tsx", "--input-type=module", "--eval", script, "--",
+      new URL("../deploy/ticket-concurrency.ts", import.meta.url).href, repo, worktree, id, sha], { stdio: "ignore", timeout: 10_000 });
+    child.once("error", reject); child.once("close", resolve);
+  });
+  try {
+    const results = await Promise.all([run("1"), run("2")]);
+    assert.deepEqual([...results].sort(), [0, 3]);
+    const winner = results.indexOf(0) + 1;
+    const path = repositoryTicketSlotPath(repo, "PAP-1"), bytes = readFileSync(path);
+    const slot = observeRetainedRepositoryTicketSlot(repo, "PAP-1");
+    assert.equal(slot.deploymentId, `d-00000${winner}`);
+    assert.equal(slot.foregroundPhase?.requestId, `request-${winner}`);
+    assert.equal(slot.foregroundPhase?.worktreeRoot, worktree);
+    assert.equal(readProcessFingerprint(slot.processFingerprint.pid), undefined);
+    assert.equal(await run("3"), 3);
+    assert.deepEqual(readFileSync(path), bytes);
+    assert.equal(git(["rev-parse", "HEAD"], worktree).toString().trim(), sha);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("concurrent ticket-slot contenders atomically admit four distinct tickets", async () => {
