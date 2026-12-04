@@ -93,6 +93,24 @@ test("same-slot reassignment invalidates the capture; fresh read can show new le
   assert.deepEqual(recovered.data.rows[0]?.ticket, { state: "verified", id: "DOC-18" });
 });
 
+test("incompatible or ambiguous evidence never falls back to legacy status", async t => {
+  const { dir, root, output } = fixture(t);
+  let calls = 0;
+  const reader = worktreesReader({ repositories: () => ({ docs: { path: root } }),
+    provider: async () => { calls++; return Buffer.from(JSON.stringify({ ...output, schema: "treehouse-vNext" })); },
+  });
+  const incompatible = await reader("docs", () => true);
+  assert.equal(incompatible.state, "unavailable");
+  assert.deepEqual(incompatible.reasons, ["provider-unavailable"]);
+  assert.equal(calls, 1);
+  const emptyCandidate = worktreesReader({ repositories: () => ({ docs: { path: root }, "other-docs": { path: join(dir, "other", "docs") } }),
+    provider: async () => Buffer.from(JSON.stringify({ ...output, presence: "absent", rows: [] })),
+  });
+  const ambiguous = await emptyCandidate("docs", () => true);
+  assert.equal(ambiguous.state, "unavailable");
+  assert.deepEqual(ambiguous.reasons, ["pool-unavailable"]);
+});
+
 test("absent, empty, unsupported statuses and withheld labels stay distinct", async t => {
   const { root, first, second, output, write } = fixture(t);
   let value: unknown = { ...output, presence: "absent", rows: [], base: "Unknown/$private" };

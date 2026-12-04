@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -187,10 +187,24 @@ try {
   assert.match(await body(), /DOC-19/);
   assert.doesNotMatch(await body(), /DOC-99/);
   assert.deepEqual(preserved(), before);
+  if (process.getuid() !== 0) {
+    // A populated read-only pool requiring reconciliation must not be shown
+    // as empty or reuse old ticket data on failure.
+    Object.assign(slots[1], { owner_pid: 2147483647, owner_started_at: 1 }); save();
+    const oldState = readFileSync(stateFile);
+    chmodSync(pool, 0o500);
+    try {
+      await refresh('Worktrees unavailable');
+      assert.doesNotMatch(await body(), /DOC-19|pool is empty/i);
+      assert.deepEqual(readFileSync(stateFile), oldState);
+    } finally { chmodSync(pool, 0o700); }
+    await refresh('DOC-19');
+  }
   console.log(JSON.stringify({ host: ppa ? 'packaged' : 'built', mockupSha256: digest(m1), compare,
     checks: ['keyboard from All Projects', 'reload and Back', 'failed refresh clears rows and IDs', 'partial strips counts', 'stale explicitly previous',
       'new lease sampled anew', 'absent pool', 'A → B → A ignores a late result', 'only owner metadata changed', 'private data withheld'],
     differences: ['Live timestamps and project shell', 'PAP-390 status-write notice and dedicated refresh', 'Safe fixture uses an actual process for In use'],
+    readOnlyPool: process.getuid() !== 0 ? 'failed closed without replacing state; recovered after permissions restored' : 'not exercised as root',
     humanUat: false }));
 } catch (error) {
   process.exitCode = 1;
