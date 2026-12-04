@@ -216,7 +216,7 @@ export function ticketAdminService(raw: string, owner: { store: TicketStore;
     }
     if (statusVersion(ticket) !== request.expectedVersion) ticketAdminFail("TICKET_ADMIN_STALE");
     checkIntegrity();
-    owner.store.assertHandoffSettled(request.id);
+    if (request.action !== "update") owner.store.assertHandoffSettled(request.id);
     if (request.action === "move") return result(owner.store.moveOrdinaryTicket(request.id, request.destinationProject, actor), { previousId: request.id });
     if (request.action === "archive" || request.action === "unarchive") {
       return result(owner.store.updateOrdinaryTicket(request.id, {}, actor, { archive: request.action === "archive" }), { effect: "archive-tag-only" });

@@ -1,6 +1,6 @@
 {
   "name": "@pa-platform/pa-core",
-  "version": "0.1.216",
+  "version": "0.1.217",
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
   "main": "dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./cli/ticket": {
+      "types": "./dist/cli/commands/ticket.d.ts",
+      "import": "./dist/cli/commands/ticket.js"
     },
     "./context-reader": {
       "types": "./dist/context-reader.d.ts",

@@ -80,8 +80,8 @@ export function readAutoDraftAppendIntent(dir: string, key: string): AutoDraftAp
     assertAutoDraftAppendScope(record.before, input); return record;
   } catch { return fail("TICKET_APPEND_UNCERTAIN"); }
 }
-export function autoDraftAppendIntents(dir: string): AutoDraftAppendIntent[] {
-  const names = readdirSync(dir); if (names.length > 20_000 || names.some(name => name.startsWith(".ticket-auto-draft-") && !/^\.ticket-auto-draft-[a-f0-9]{64}\.json$(?![\s\S])/.test(name))) return fail("TICKET_APPEND_UNCERTAIN");
+export function autoDraftAppendIntents(dir: string, names = readdirSync(dir)): AutoDraftAppendIntent[] {
+  if (names.length > 20_000 || names.some(name => name.startsWith(".ticket-auto-draft-") && !/^\.ticket-auto-draft-[a-f0-9]{64}\.json$(?![\s\S])/.test(name))) return fail("TICKET_APPEND_UNCERTAIN");
   return names.filter(name => /^\.ticket-auto-draft-[a-f0-9]{64}\.json$/.test(name)).map(name => {
     const record = readAutoDraftAppendIntent(dir, name.slice(".ticket-auto-draft-".length, -5)); if (!record) return fail("TICKET_APPEND_UNCERTAIN"); return record;
   });

@@ -114,8 +114,8 @@ export function assertOrdinaryReportRef(ref: DocRef, path: string): void {
 
 export interface ReportIntent { key: string; binding: string; before: string; after: string; ref: DocRef; duplicate: boolean; at: string; actor: string }
 export function reportIntentName(ticket: string, key: string): string { return `.ticket-report-${ticket}-${key}.json`; }
-export function readReportIntents(dir: string, ticket: string): ReportIntent[] {
-  const prefix = `.ticket-report-${ticket}-`, files = readdirSync(dir).filter(name => name.startsWith(prefix) && /^[a-f0-9]{64}\.json$/.test(name.slice(prefix.length)));
+export function readReportIntents(dir: string, ticket: string, names = readdirSync(dir)): ReportIntent[] {
+  const prefix = `.ticket-report-${ticket}-`, files = names.filter(name => name.startsWith(prefix) && /^[a-f0-9]{64}\.json$/.test(name.slice(prefix.length)));
   if (files.length > 1024) return reportFail("REPORT_UNCERTAIN");
   return files.map(name => {
     const bytes = new AdvisoryFiles(dir, 8192).file(name) as Buffer;
