@@ -141,6 +141,22 @@ test("exact read screens entire fields, bounds collections and uses only exact d
   assert.deepEqual(readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name), "utf8")]), before);
 });
 
+test("ticket prose preserves ordinary slashes and formatting, not locators or secrets", t => {
+  const { dir, ticket } = fixture(t);
+  const summary = "  Compare before/after.\n\nUse and/or without changing spacing.  ";
+  const locators = ["https://example.test/private", "/home/fixture/report", "../private/report", "~/report", "C:\\Users\\fixture", "docs/private.txt", "local/data/archive", "\\\\server\\share"];
+  ticket("DEMO-1", { title: "Review input/output", summary, description: "Scope: UI/API/UAT",
+    comments: [{ content: summary }, ...locators.map(path => ({ content: "Read " + path })), { content: `before/after ${"x".repeat(64)}` }] });
+  const result = readDashboardTicket("widget-lab", "DEMO-1", dir);
+  assert.equal(result.state, "available");
+  if (result.state !== "available") return;
+  assert.deepEqual(result.data.summary, { state: "available", text: summary, truncated: false });
+  assert.deepEqual(result.data.description, { state: "available", text: "Scope: UI/API/UAT", truncated: false });
+  assert.deepEqual(result.data.comments.items[0]?.content, result.data.summary);
+  for (const comment of result.data.comments.items.slice(1)) assert.deepEqual(comment.content, { state: "withheld" });
+  assert.equal(readDashboardTickets(dir).data?.page("widget-lab")?.rows[0]?.title, "Review input/output");
+});
+
 test("exact read distinguishes absence or wrong scope from uncertainty; card and detail validate Created identically", t => {
   const { dir, ticket, path } = fixture(t);
   const values = [undefined, "2055-01-01T00:00:00Z", "2020-03-08T03:00:00", "2021-02-29T00:00:00Z", "2020-03-08T03:00:00-04:00"];

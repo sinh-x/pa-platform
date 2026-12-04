@@ -275,8 +275,10 @@ The ticket detail uses the same guarded local GET slot at `/v2/project-ticket`
 with exactly one canonical `project` and `ticket` selector. This reads only that
 record and its bounded direct blocker references, not the board revision. Wrong
 project, moved or missing records show not found; an uncertain read shows
-unavailable with an exact retry. Free text is screened before clipping, with
-separate not-recorded, withheld and unavailable states. Attachment and stored
+unavailable with an exact retry. Ordinary slashes in ticket prose (such as
+`before/after`) display as written. The dashboard still screens the whole field
+for apparent paths, URLs and sensitive content before clipping it, with separate
+not-recorded, withheld and unavailable states. Attachment and stored
 development references are metadata only, not file links or live Git state.
 Associated sessions are a separately timed, coverage-labelled observation matched
 on both project and ticket. No ticket fields or session state can be edited here.

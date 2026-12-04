@@ -3,7 +3,7 @@ import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDashboardProjectKey, readDashboardConfig, type DashboardObservation } from "../dashboard-projects.js";
 import { getTicketsDir } from "../paths.js";
-import { screenSessionObjective } from "../registry/session-objectives.js";
+import { OBJECTIVE_TEXT_LIMIT, screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
 import { findSensitiveMatch, loadSensitivePatterns, type SensitivePatternSet } from "../sensitive-patterns.js";
 import { maskSecrets } from "../activity/index.js";
 import { parseReviewEvidenceJson, readReviewEvidenceFile } from "../validation/review-contract.js";
@@ -74,7 +74,7 @@ function priority(value: unknown): TicketPriority | null {
 function projectCard(id: string, raw: Record<string, unknown>, patterns: SensitivePatternSet | undefined, asOf: number): DashboardTicketCard {
   if (raw.id !== id || !isDashboardProjectKey(raw.project) || !STATUSES.includes(raw.status as TicketStatus)) throw new Error();
   const status = raw.status as TicketStatus;
-  const title = patterns ? screenSessionObjective(raw.title, patterns) : null;
+  const title = patterns ? screenDashboardTicketProse(raw.title, patterns) : null;
   const blockerIds = raw.blockedBy === undefined ? [] : raw.blockedBy;
   const bounded = Array.isArray(blockerIds) ? blockerIds.slice(0, DASHBOARD_TICKET_LIMITS.blockers) : [];
   const exact = bounded.filter(isCanonicalTicketId);
@@ -90,12 +90,12 @@ type DetailText = { state: "available"; text: string; truncated: boolean } | { s
 function text(value: unknown, patterns: SensitivePatternSet | undefined): DetailText {
   if (value == null || value === "") return { state: "not-recorded" };
   if (!patterns) return { state: "unavailable" };
-  const checked = screenSessionObjective(value, patterns);
+  const checked = screenDashboardTicketProse(value, patterns);
   if (checked.state !== "available") return { state: checked.state === "unavailable" && checked.reason === "not-recorded" ? "not-recorded" : checked.state };
-  // Screen the full source before clipping; unlike card previews, keep line breaks.
-  const plain = (value as string).replace(/\r\n?/g, "\n").trim();
-  const admitted = plain.slice(0, 1024).replace(/[\uD800-\uDBFF]$/u, "");
-  return { state: "available", text: admitted, truncated: plain.length > admitted.length };
+  // Preserve the admitted plain text; only the existing display bound clips it.
+  const original = value as string;
+  const admitted = original.slice(0, OBJECTIVE_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, "");
+  return { state: "available", text: admitted, truncated: original.length > admitted.length };
 }
 function oneOf<T extends string>(value: unknown, choices: readonly T[]): T | null {
   return choices.includes(value as T) ? value as T : null;
