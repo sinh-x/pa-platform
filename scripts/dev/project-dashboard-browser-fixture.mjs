@@ -113,6 +113,12 @@ try {
         const fragment = name==='mockup'?(view==='overview'?'all/overview':`widget-lab/${view}`):(view==='overview'?'/':`/widget-lab/${view}`);
         const url=addr(host)+path+'#'+fragment;
         await browser.request('Page.navigate',{url});
+        if(name==='candidate'&&view==='overview'){
+          await waitFor(()=>evaluate(`location.href===${JSON.stringify(url)} && !!document.querySelector('#show-all-projects')`));
+          assert.equal(await evaluate(`document.querySelector('h1').textContent==='Active projects overview' && !document.querySelector('#show-all-projects').checked && !document.querySelector('main').innerText.includes('archive-lab')`),true);
+          await evaluate(`document.querySelector('#show-all-projects').click()`);
+          await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='All projects overview' && document.querySelector('main').innerText.includes('archive-lab')`));
+        }
         const state=await waitFor(async()=>evaluate(`location.href===${JSON.stringify(url)} && (${view==='tickets'?"document.querySelectorAll('[data-stage]').length===9":view==='sessions'?"document.body.innerText.includes('Design') && document.body.innerText.includes('DEMO-16')":"document.body.innerText.includes('archive-lab') || document.body.innerText.includes('Archive Lab')"}) && ({width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:document.querySelector('h1').textContent,sidebar:document.querySelector('aside').innerText,lanes:[...document.querySelectorAll('[data-stage]')].map(x=>x.dataset.stage),text:document.querySelector('main').innerText,closed:document.querySelectorAll('details[open]').length})`));
         assert.equal(state.width,width);
         assert.equal(state.scroll,state.client,`${name} ${view}: page overflow`);
@@ -171,7 +177,7 @@ try {
   sessionMode='unavailable';await browser.request('Page.reload');
   await waitFor(()=>evaluate(`document.querySelector('#status').textContent.includes('Sessions: unavailable')`));
   assert.doesNotMatch(await evaluate(`document.querySelector('#status').textContent`),/historical/);
-  const recovery=['archive project reachable and browser back/forward restores exact scope','keyboard opens closed stages','session failure kept history while ticket remained fresh','partial observation kept sidebar membership','complete recovery removed inactive membership without leaving current project','first unavailable session capture was not an empty or historical capture'];
+  const recovery=['active projects are the default and the all-projects toggle exposes the archive project','archive project reachable and browser back/forward restores exact scope','keyboard opens closed stages','session failure kept history while ticket remained fresh','partial observation kept sidebar membership','complete recovery removed inactive membership without leaving current project','first unavailable session capture was not an empty or historical capture'];
   const manifest={mockupSha256:digest(mockBytes),observed,recovery,limitations:['Fixture agent reports are synthetic over real HerdR protocol.','Elapsed differs from offline mockup; processes are fresh.','Automated layout observations are not independent visual review or human UAT.']};
   if(evidence){
     const bytes=JSON.stringify({...manifest,captures});

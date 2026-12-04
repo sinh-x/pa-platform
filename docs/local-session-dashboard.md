@@ -11,7 +11,7 @@ ppa sessions dashboard --port 8787
 ```
 
 Open the printed `http://127.0.0.1:8787/` address manually on the same host. Keep
-this foreground command running. The All Projects landing page reads each source once; use **Refresh observations**
+this foreground command running. The project landing page reads each source once; use **Refresh observations**
 for a new reading. The classic inventory is available at `/sessions-legacy` and
 uses **Refresh capture**. Ctrl-C closes only this listener, not any listed
 session. The page requires JavaScript; `ppa sessions` remains the plain-text/JSON
@@ -197,8 +197,10 @@ PPA inventory help only links the new explicit dashboard help.
 
 ## Project dashboard read contracts (PAP-386)
 
-**All Projects** is the landing page. Projects without verified-open sessions
-remain visible there. Each project links to Overview, Sessions and Tickets.
+The landing page defaults to projects with verified-open sessions. Turn on
+**Show all registered projects** to include projects without sessions, or open
+them directly by their project links. Each project links to Overview, Sessions
+and Tickets.
 Overview shows exact counts where coverage allows, plus a bounded list of tickets
 with verified blockers. Sessions group by scoped workspace and tab identifiers.
 Tickets stay in their native stages and do not disappear when sessions end.
@@ -214,7 +216,9 @@ If another refresh replaced it, select **Refresh observations**.
 Projects, sessions and tickets record independent observation windows. A failed
 refresh retains the last complete observation in that view as historical. A
 partial session observation does not remove prior sidebar membership. Partial
-counts are marked unknown; temporary source failure does not imply zero.
+counts show the positive number observed when known, explicitly labelled
+partial; an unverified zero is shown as unknown. Expand **Why some counts are
+incomplete** to see which sources could not be fully read.
 
 - **Projects:** reuse PA's registered repository keys. The reader requires a
   declared registry and caps config files at 512 KiB each and the catalogue at
@@ -257,7 +261,8 @@ On the exact candidate and an isolated fixture, open the printed loopback
 address. Use keyboard navigation and repeat at a narrow viewport. Record the
 candidate commit, fixture, viewport and pass/fail for each step:
 
-1. From All Projects, open a project with no sessions. Verify that it still
+1. From the landing page, enable **Show all registered projects** and open a
+   project with no sessions. Verify that it still
    has an overview and board; back and forward should restore the exact scope.
 2. Open a project with a mapped and an unplaced session. Check the workspace
    and tab hierarchy, elapsed text, separate activity badge and unknown state.

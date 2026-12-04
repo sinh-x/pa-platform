@@ -101,6 +101,8 @@ test("store unavailable is not empty; unreadable/oversized records don't produce
   assert.deepEqual(view.reasons, ["ticket-read-limit", "ticket-record-unavailable"]);
   assert.deepEqual(view.data.page("widget-lab")?.rows.map(row => row.id), ["DEMO-1"]);
   assert.equal(view.data.totals("widget-lab"), null);
+  assert.equal(view.data.observedOutstanding("widget-lab"), 1);
+  assert.equal(view.data.observedOutstanding("empty-project"), 0);
   assert.equal(view.data.totals("empty-project"), null);
   assert.deepEqual(view.data.attention("widget-lab"), { count: null, observed: [] });
 });

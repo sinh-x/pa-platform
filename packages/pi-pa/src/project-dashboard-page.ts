@@ -9,7 +9,16 @@ const stages={'idea':'Idea','requirement-review':'Requirement review','pending-a
 const sources={projects:null,sessions:null,tickets:null},history={projects:null,sessions:null,tickets:null},members=new Map();
 let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
-let refreshing=false, everRefreshed=false, page=null, pageError='', pendingPage=null, sessionOffset=0;
+let refreshing=false, everRefreshed=false, page=null, pageError='', pendingPage=null, sessionOffset=0, showAllProjects=false;
+const coverageNotes={
+ 'herdr-coverage-incomplete':'HerdR location coverage is incomplete.',
+ 'herdr-roster-malformed-or-over-limit':'The HerdR session list could not be fully interpreted.',
+ 'process-liveness-unverified':'Some process identities could not be verified.',
+ 'invalid-deployment-metadata':'Some launch records could not be matched.',
+ 'ticket-record-unavailable':'Some ticket records could not be read or verified.',
+ 'ticket-read-limit':'The ticket read reached its observation limit.',
+ 'project-metadata-withheld':'Some project metadata could not be displayed.',
+};
 const node=(type,text,cls)=>{const n=document.createElement(type);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const link=(title,href)=>{const n=node('a',title);n.href=href;return n;};
 const route=(project,which)=>'#/'+project+'/'+which;
@@ -46,14 +55,28 @@ function sourceStatus(key,title){
  return title+': '+current.state+' · '+stamp(capture)+(age!==null&&age>=1?' · stale ('+age+'m old)':'');
 }
 const historical=key=>sources[key]?.state==='unavailable'&&history[key];
-function metric(n,key){return countText(n)+(n!==null&&historical(key)?' (historical)':'');}
+const observedTickets=p=>displayed('tickets')?.data?.observedOutstanding?.[p]??0;
+function metric(n,key,observed=0){
+ const label=n!==null?countText(n):observed>0?observed+' observed (partial)':'Unknown';
+ return label+(label!=='Unknown'&&historical(key)?' (historical)':'');
+}
+function sourceDetail(){
+ const box=node('ul');
+ for(const [key,label] of [['projects','Projects'],['sessions','Sessions'],['tickets','Tickets']]){
+  const status=sources[key];if(!status||status.state==='complete')continue;
+  const notes=[...new Set((status.reasons||[]).map(reason=>coverageNotes[reason]).filter(Boolean))];
+  box.append(node('li',label+': '+(notes.length?notes.join(' '):status.state==='unavailable'?'No new observation is available.':'Coverage is incomplete.')));
+ }
+ return box.children.length?disclosure('Why some counts are incomplete',box):null;
+}
 function tabs(project,active){
  const nav=node('nav',undefined,'scope-nav');nav.setAttribute('aria-label',project.label+' views');
  for(const [key,label] of Object.entries(labels)){
   const a=link(label,route(project.key,key));if(active===key)a.setAttribute('aria-current','page');
   if(key!=='overview'){const n=key==='sessions'?sessionCount(project.key):ticketCount(project.key),source=key==='sessions'?'sessions':'tickets';
-   const b=badge(metric(n,source));b.setAttribute('aria-hidden','true');a.append(b);
-   a.setAttribute('aria-label',label+': '+metric(n,source)+(key==='sessions'?' verified-open':' outstanding'));}
+   const text=metric(n,source,key==='sessions'?scoped(project.key).length:observedTickets(project.key));
+   const b=badge(text);b.setAttribute('aria-hidden','true');a.append(b);
+   a.setAttribute('aria-label',label+': '+text+(key==='sessions'?' verified-open':' outstanding'));}
   nav.append(a);
  }
  return nav;
@@ -77,21 +100,29 @@ function updateMembership(){
  for(const project of catalogue())if(rows.has(project.key))members.set(project.key,project);
 }
 function summary(project){
- const all=project?[project]:catalogue(), ticketData=displayed('tickets')?.data;
- const total=(source,values)=>values.some(n=>n===null)||(!project&&(sources.projects?.state!=='complete'||!displayed(source)?.data))?null:values.reduce((sum,n)=>sum+n,0);
+ const registered=catalogue(), all=project?[project]:showAllProjects?registered:registered.filter(p=>members.has(p.key));
+ const ticketData=displayed('tickets')?.data, sum=values=>values.reduce((total,n)=>total+n,0);
+ const total=(source,values)=>values.some(n=>n===null)||(!project&&(sources.projects?.state!=='complete'||!displayed(source)?.data||!all.length&&!showAllProjects&&!sessionView()?.countsComplete))?null:sum(values);
+ if(!project){
+  const options=node('div',undefined,'row project-filter'), label=node('label'), toggle=node('input');
+  toggle.type='checkbox';toggle.id='show-all-projects';toggle.checked=showAllProjects;
+  toggle.onchange=()=>{showAllProjects=toggle.checked;render(false);el('show-all-projects').focus();};
+  label.append(toggle,node('span','Show all registered projects'));
+  options.append(label,node('span',showAllProjects?'Registered projects':'Projects with verified-open sessions','muted'));view.append(options);
+ }
  const metrics=node('div',undefined,'metrics');
- for(const [title,source,value] of [['Verified-open sessions','sessions',total('sessions',all.map(p=>sessionCount(p.key)))],
-  ['Outstanding tickets','tickets',total('tickets',all.map(p=>ticketCount(p.key)))],
-  ['Tickets with verified blockers','tickets',total('tickets',all.map(p=>ticketData?.attention?.[p.key]?.count??null))]]){
-  const panel=section(title);panel.append(node('strong',metric(value,source),'metric'));metrics.append(panel);
+ for(const [title,source,value,observed] of [['Verified-open sessions','sessions',total('sessions',all.map(p=>sessionCount(p.key))),sum(all.map(p=>scoped(p.key).length))],
+  ['Outstanding tickets','tickets',total('tickets',all.map(p=>ticketCount(p.key))),sum(all.map(p=>observedTickets(p.key)))],
+  ['Tickets with verified blockers','tickets',total('tickets',all.map(p=>ticketData?.attention?.[p.key]?.count??null)),sum(all.map(p=>ticketData?.attention?.[p.key]?.observed.length??0))]]){
+  const panel=section(title);panel.append(node('strong',metric(value,source,observed),'metric'));metrics.append(panel);
  }
  view.append(metrics);
  if(!project){
   const grid=node('div',undefined,'project-grid');for(const p of all){
-   const panel=section(p.label);panel.append(node('p',metric(sessionCount(p.key),'sessions')+' verified-open · '+metric(ticketCount(p.key),'tickets')+' outstanding','muted'));
+   const panel=section(p.label);panel.append(node('p',metric(sessionCount(p.key),'sessions',scoped(p.key).length)+' verified-open · '+metric(ticketCount(p.key),'tickets',observedTickets(p.key))+' outstanding','muted'));
    panel.append(link('Open '+p.label+' overview',route(p.key,'overview')));grid.append(panel);
   }
-  if(!all.length)grid.append(node('p',sources.projects?.state==='complete'?'No registered projects.':'Project catalogue unavailable.'));
+  if(!all.length)grid.append(node('p',showAllProjects?(sources.projects?.state==='complete'?'No registered projects.':'Project catalogue unavailable.'):(sessionView()?.countsComplete?'No projects with verified-open sessions.':'No active projects could be verified in this observation.')+' Use Show all registered projects to browse tickets.'));
   view.append(grid);
  }
  const row=node('div',undefined,'overview-columns'), attention=section('Needs attention'), facts=section(project?'Session snapshot':'Session coverage');
@@ -106,7 +137,7 @@ function summary(project){
   for(const session of scoped(project.key).slice(0,3))facts.append(node('p',(session.team||'Session')+' · '+(session.location?.workspaceLabel||'Location unknown')+' · '+elapsed(session.elapsedMinutes),'entry'));
   if(!scoped(project.key).length)facts.append(node('p',sessionView()?.countsComplete?'No verified-open sessions observed.':'Session evidence incomplete.','muted'));
   facts.append(link('Open Sessions',route(project.key,'sessions')));
- }else facts.append(node('p','The sidebar lists projects with verified-open sessions. Use the project cards above to open projects without sessions.','muted'));
+ }else facts.append(node('p','The sidebar lists projects with verified-open sessions. Use Show all registered projects to browse projects without sessions.','muted'));
  row.append(attention,facts);view.append(row);
 }
 function elapsed(n){return n===null?'Alive time unknown':n===0?'<1m alive':(n>=60?Math.floor(n/60)+'h ':'')+n%60+'m alive';}
@@ -169,9 +200,10 @@ function selection(){
 }
 function render(focus){
  const {project,which}=selection();renderSidebar(project,which);view.replaceChildren();
- view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):'All projects overview'));
+ view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):showAllProjects?'All projects overview':'Active projects overview'));
  if(project)view.append(tabs(project,which));
  if(!everRefreshed)return;
+ const detail=sourceDetail();if(detail)view.append(detail);
  if(which==='sessions')sessions(project);else if(which==='tickets')tickets(project);else summary(project);
  if(focus)main.focus();
 }
@@ -209,6 +241,6 @@ export const PROJECT_CSS = `:root{color-scheme:light;background:#f1f5f8;color:#2
 *{box-sizing:border-box}body{margin:0}h1,h2,h3,h4,p{margin:0}h1{font-size:clamp(1.6rem,4vw,2.5rem);line-height:1.15;margin-bottom:12px}h2{font-size:1.12rem}h3,h4{font-size:1rem}a{color:var(--teal);text-underline-offset:3px}a,summary,p,h1,h2,h3,h4{overflow-wrap:anywhere}a:focus-visible,summary:focus-visible,button:focus-visible,.board:focus-visible,main:focus-visible{outline:3px solid #168b96;outline-offset:3px}summary,button{cursor:pointer}button{font:inherit;padding:5px 9px;color:var(--navy);background:white;border:1px solid #a4b5c4;border-radius:6px}.muted,#status{color:var(--muted)}.row,.scope-nav,.toolbar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
 .layout{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}aside{position:sticky;top:0;height:100vh;overflow:auto;padding:20px 15px;background:var(--navy);color:#e6f0f6}aside a{color:inherit}aside h2{margin-top:18px;color:#bad5e3;font-size:.9rem}.brand{display:block;margin-bottom:14px;color:white;font-size:1.15rem}.nav-group{border-top:1px solid #42647a;margin:9px 0;padding-top:7px}.nav-group .scope-nav{display:grid;gap:2px;margin:4px 0}.nav-group a,#all{padding:4px 7px;border-radius:4px;text-decoration:none}.nav-group a{display:flex;justify-content:space-between;gap:7px}.nav-group a[aria-current=page],#all[aria-current=page]{background:#285968;color:white}.badge{display:inline-block;padding:1px 6px;margin-left:4px;border-radius:6px;background:#dff1ef;color:#115859;font-size:.85rem;font-weight:700}
 main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 40px;margin:0 auto}.toolbar,#status,.scope-nav{margin-bottom:12px}.panel,.card{background:white;border:1px solid var(--line);border-radius:8px;min-width:0;padding:12px;margin-bottom:9px}.panel>*+*,.card>*+*,details>p{margin-top:5px}.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:9px}.tab{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}.tab h3{margin-bottom:5px}.blocker{color:#704a09;background:#fff2d7;padding:4px}.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(185px,1fr);gap:8px;overflow-x:auto;align-items:stretch;padding:3px 3px 12px;scroll-snap-type:x proximity}.lane{background:#e8eef3;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;scroll-snap-align:start}.lane h3{margin-bottom:7px}.skip{position:absolute;left:8px;top:8px;background:white;padding:8px;transform:translateY(-160%);z-index:3}.skip:focus{transform:none}
-.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{display:block;font-size:1.55rem}.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.entry{border-top:1px solid var(--line);padding-top:7px}.sidebar-history{font-size:.85rem;color:#bad5e3}
+.project-filter{margin-bottom:12px}.project-filter label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.project-filter input:focus-visible{outline:2px solid #168b96;outline-offset:2px}#view>details{margin-bottom:10px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{display:block;font-size:1.55rem}.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.entry{border-top:1px solid var(--line);padding-top:7px}.sidebar-history{font-size:.85rem;color:#bad5e3}
 @media(max-width:780px){.overview-columns{grid-template-columns:1fr}.layout{display:block}aside{position:static;height:auto;padding:12px 16px}aside h2{margin-top:8px}#sidebar{display:flex;flex-wrap:wrap;gap:5px 16px}.nav-group{margin:2px 0}.nav-group .scope-nav{display:flex}.brand{margin:0 0 5px}}
 @media(max-width:470px){.metrics{grid-template-columns:1fr;gap:0}.board{grid-auto-columns:minmax(170px,71vw)}}`;

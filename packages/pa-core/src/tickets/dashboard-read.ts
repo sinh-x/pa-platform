@@ -36,6 +36,7 @@ export interface DashboardTicketSlice {
 export interface DashboardTicketRevision {
   revision: string;
   totals(project: string): DashboardTicketTotals | null;
+  observedOutstanding(project: string): number;
   attention(project: string): DashboardTicketAttention;
   page(project: string, cursor?: DashboardTicketCursor): DashboardTicketSlice | null;
 }
@@ -161,6 +162,7 @@ export function readDashboardTickets(dir = getTicketsDir()): DashboardObservatio
   const totals = (project: string) => complete && isDashboardProjectKey(project) ? structuredClone(tallies.get(project) ?? emptyTotals()) : null;
   const data: DashboardTicketRevision = {
     revision, totals,
+    observedOutstanding: project => tallies.get(project)?.outstanding ?? 0,
     attention: project => structuredClone(attention.get(project) ?? { count: complete && isDashboardProjectKey(project) ? 0 : null, observed: [] }),
     page(project, cursor) {
       if (!isDashboardProjectKey(project)) return null;
