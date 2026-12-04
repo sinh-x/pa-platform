@@ -105,10 +105,10 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     const projectRoute = PROJECT_DATA_ROUTES.has(path);
     if (!projectRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
-      if (path === "/") send(200, assets.html, "text/html; charset=utf-8");
+      if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
+      else if (path === "/sessions-legacy") send(200, assets.html, "text/html; charset=utf-8");
       else if (path === "/dashboard.js") send(200, assets.script, "text/javascript; charset=utf-8");
       else if (path === "/dashboard.css") send(200, assets.css, "text/css; charset=utf-8");
-      else if (path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/projects.js") send(200, PROJECT_SCRIPT, "text/javascript; charset=utf-8");
       else if (path === "/projects.css") send(200, PROJECT_CSS, "text/css; charset=utf-8");
       else reject(404, "route");

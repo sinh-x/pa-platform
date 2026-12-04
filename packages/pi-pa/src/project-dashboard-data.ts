@@ -41,6 +41,7 @@ export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
     return { status: 200, body: { state, capture, ...(state === "partial" && { reasons: snapshot.reasons }), data: {
       revision: snapshot.data.revision, active: ACTIVE_STATUSES, closed: TERMINAL_STATUSES,
       totals: Object.fromEntries([...keys].map(key => [key, snapshot.data.totals(key)])),
+      attention: Object.fromEntries([...keys].map(key => [key, snapshot.data.attention(key)])),
     } } };
   };
 }

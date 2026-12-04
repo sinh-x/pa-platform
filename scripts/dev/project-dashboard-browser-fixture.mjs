@@ -10,9 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { getDb, closeDb, getDeploymentDir } from '../../packages/pa-core/dist/index.js';
 import { recordPiProcessIdentity } from '../../packages/pi-pa/dist/process-identity.js';
 import { startSessionDashboard } from '../../packages/pi-pa/dist/session-dashboard-server.js';
+import { readProjectDashboardSessions } from '../../packages/pi-pa/dist/project-dashboard-sessions.js';
 
 const [chrome, mockup, evidence] = process.argv.slice(2);
-assert.ok(evidence === undefined || evidence === '/fixture/evidence/p2-browser-pairs.json');
+assert.ok(evidence === undefined || evidence === '/fixture/evidence/p3-browser-pairs.json');
 assert.ok(chrome?.startsWith('/nix/store/') && mockup === '/fixture/mockup.html', 'Use the isolated machine fixture inputs');
 assert.equal(process.env.HOME, '/tmp/fixture-home');
 assert.equal(process.env.PA_PLATFORM_CONFIG, '/tmp/fixture-config');
@@ -85,7 +86,14 @@ try {
     assert.equal(recordPiProcessIdentity(id,dir,pid),true);insert.run(id,team,mode,pid,scope[key],ticket);
   });
   closeDb();
-  candidate=await startSessionDashboard({port:0});
+  let sessionMode='default';
+  candidate=await startSessionDashboard({port:0,projectReaders:{sessions:async()=>{
+    const capture=await readProjectDashboardSessions();
+    if(sessionMode==='unavailable')return {state:'unavailable',capture:capture.capture,reasons:['fixture-offline']};
+    if(sessionMode==='partial'&&capture.state!=='unavailable')return {state:'partial',capture:capture.capture,reasons:['fixture-truncated'],data:{...capture.data,countsComplete:false,rows:capture.data.rows.filter(row=>row.project!=='widget-lab')}};
+    if(sessionMode==='without-widget'&&capture.state==='complete')return {...capture,data:{...capture.data,rows:capture.data.rows.filter(row=>row.project!=='widget-lab')}};
+    return capture;
+  }}});
   const mockBytes=readFileSync(resolve(mockup));
   assert.equal(digest(mockBytes),'58d208d0f0c957734429d8f901bea2efa7257b6a7ba0f9decb7ffad0f8254555');
   baseline=createServer((_req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(mockBytes);});
@@ -100,7 +108,7 @@ try {
   for(const width of [1440,390]) {
     await browser.request('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
     await browser.request('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
-    for(const [name,host,path] of [['mockup',baseline,'/'],['candidate',candidate,'/projects']]) {
+    for(const [name,host,path] of [['mockup',baseline,'/'],['candidate',candidate,'/']]) {
       for(const view of ['overview','sessions','tickets']) {
         const fragment = name==='mockup'?(view==='overview'?'all/overview':`widget-lab/${view}`):(view==='overview'?'/':`/widget-lab/${view}`);
         const url=addr(host)+path+'#'+fragment;
@@ -124,7 +132,47 @@ try {
       }
     }
   }
-  const manifest={mockupSha256:digest(mockBytes),observed,limitations:['Fixture agent reports are synthetic over real HerdR protocol.','Elapsed differs from offline mockup; processes are fresh.','Automated layout observations are not independent visual review or human UAT.']};
+  const candidateRoot=addr(candidate)+'/';
+  const go=async fragment=>{await browser.request('Page.navigate',{url:candidateRoot+'#'+fragment});await waitFor(()=>evaluate(`location.hash===${JSON.stringify('#'+fragment)}`));};
+  const refresh=async ()=>{await evaluate(`document.querySelector('#refresh').click()`);await waitFor(()=>evaluate(`!document.querySelector('#refresh').disabled && !document.querySelector('#status').textContent.startsWith('Refreshing')`));};
+  const body=()=>evaluate(`document.body.innerText`);
+  await go('/archive-lab/overview');
+  await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='archive-lab'`));
+  assert.match(await body(),/No verified-open sessions observed/);
+  await go('/widget-lab/tickets');
+  await waitFor(()=>evaluate(`document.querySelectorAll('[data-stage]').length===9`));
+  const historyBefore=await browser.request('Page.getNavigationHistory');
+  await browser.request('Page.navigateToHistoryEntry',{entryId:historyBefore.entries[historyBefore.currentIndex-1].id});
+  await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='archive-lab'`));
+  await browser.request('Page.navigateToHistoryEntry',{entryId:historyBefore.entries[historyBefore.currentIndex].id});
+  await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='widget-lab / Tickets'`));
+  await browser.request('Page.bringToFront');
+  const closed=await evaluate(`(() => {const s=[...document.querySelectorAll('summary')].find(x=>x.textContent.startsWith('Closed stages'));s.focus();return document.activeElement===s && !s.parentElement.open;})()`);
+  assert.equal(closed,true);
+  await browser.request('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,text:' ',unmodifiedText:' '});
+  await browser.request('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
+  await waitFor(()=>evaluate(`(() => {const board=document.querySelector('[aria-label="Closed PA ticket stages"]');return board.parentElement.open && board.textContent.includes('Document legacy session cards');})()`));
+  sessionMode='unavailable';
+  const idea='/tmp/fixture-usage/tickets/DEMO-24.json', ideaRecord=JSON.parse(readFileSync(idea,'utf8'));
+  writeFileSync(idea,JSON.stringify({...ideaRecord,title:'Fresh ticket despite failed sessions'}));
+  await refresh();
+  await waitFor(()=>evaluate(`document.body.innerText.includes('Fresh ticket despite failed sessions')`));
+  assert.match(await body(),/Sessions: unavailable · historical observation/);
+  assert.match(await body(),/Tickets: complete/);
+  assert.match(await body(),/No verified-open session observed \(historical\)/);
+  sessionMode='partial';await refresh();
+  assert.match(await body(),/Sessions: partial/);
+  assert.match(await evaluate(`document.querySelector('aside').innerText`),/widget-lab[\s\S]*Previously observed/);
+  sessionMode='without-widget';await refresh();
+  assert.match(await body(),/Sessions: complete/);
+  assert.doesNotMatch(await evaluate(`document.querySelector('aside').innerText`),/widget-lab/);
+  assert.match(await body(),/widget-lab \/ Tickets/);
+  await waitFor(()=>evaluate(`document.body.innerText.includes('Fresh ticket despite failed sessions')`));
+  sessionMode='unavailable';await browser.request('Page.reload');
+  await waitFor(()=>evaluate(`document.querySelector('#status').textContent.includes('Sessions: unavailable')`));
+  assert.doesNotMatch(await evaluate(`document.querySelector('#status').textContent`),/historical/);
+  const recovery=['archive project reachable and browser back/forward restores exact scope','keyboard opens closed stages','session failure kept history while ticket remained fresh','partial observation kept sidebar membership','complete recovery removed inactive membership without leaving current project','first unavailable session capture was not an empty or historical capture'];
+  const manifest={mockupSha256:digest(mockBytes),observed,recovery,limitations:['Fixture agent reports are synthetic over real HerdR protocol.','Elapsed differs from offline mockup; processes are fresh.','Automated layout observations are not independent visual review or human UAT.']};
   if(evidence){
     const bytes=JSON.stringify({...manifest,captures});
     assert.ok(Buffer.byteLength(bytes)<4*1024*1024);

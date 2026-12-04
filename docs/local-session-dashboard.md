@@ -11,10 +11,13 @@ ppa sessions dashboard --port 8787
 ```
 
 Open the printed `http://127.0.0.1:8787/` address manually on the same host. Keep
-this foreground command running. The initial page load captures once; use **Refresh
-capture** for each new observation. Ctrl-C closes only this listener, not any listed
+this foreground command running. The All Projects landing page reads each source once; use **Refresh observations**
+for a new reading. The classic inventory is available at `/sessions-legacy` and
+uses **Refresh capture**. Ctrl-C closes only this listener, not any listed
 session. The page requires JavaScript; `ppa sessions` remains the plain-text/JSON
 alternative. No browser installation, external assets or new dependency is required.
+
+## Classic session inventory
 
 Deployment, ticket and repository-key filters are exact AND intersections. Filter
 edits apply only when Refresh is selected; the applied filters remain displayed
@@ -150,8 +153,9 @@ or forward this listener. No real objective text belongs in reports or logs.
 
 ## Transport and refresh
 
-`GET /` serves a bundled page; `/dashboard.js` and `/dashboard.css` are its only
-assets. `GET /v1/sessions` requires `X-PPA-Sessions: 1`. Allowed query parameters
+`GET /` and `GET /projects` serve the project dashboard. `GET /sessions-legacy`
+serves the classic page with `/dashboard.js` and `/dashboard.css`.
+`GET /v1/sessions` requires `X-PPA-Sessions: 1`. Allowed query parameters
 are `deployment`, `ticket`, `repo` and `all=true|false`, each once. Exact AND filters
 use the CLI validator; unknown or duplicate parameters fail before collection.
 The sessions route returns exactly the shared `ppa-sessions/v1` JSON. The dashboard
@@ -193,12 +197,24 @@ PPA inventory help only links the new explicit dashboard help.
 
 ## Project dashboard read contracts (PAP-386)
 
-On the same loopback listener, `/projects` serves the project-dashboard preview.
-The existing `/` session dashboard, `ppa sessions`, the v1 payloads, and service
-startup are unchanged. The preview is read-only and uses the same browser guards
-and manual refresh. Projects, sessions and tickets are observed separately.
-Ticket continuation reads the latest in-memory revision without rescanning the
-store; if another refresh replaced it, select **Refresh observations**.
+**All Projects** is the landing page. Projects without verified-open sessions
+remain visible there. Each project links to Overview, Sessions and Tickets.
+Overview shows exact counts where coverage allows, plus a bounded list of tickets
+with verified blockers. Sessions group by scoped workspace and tab identifiers.
+Tickets stay in their native stages and do not disappear when sessions end.
+
+The classic view is still available from the sidebar and at `/sessions-legacy`.
+`ppa sessions`, the v1 payloads, listener startup and the local trust model are
+unchanged. The dashboard uses the same GET-only browser guards, manual refresh
+and single read slot for `/v2/projects`, `/v2/project-sessions` and
+`/v2/project-tickets`. Tickets can be paged with exact project and revision keys;
+continuations read the latest in-memory revision without rescanning the store.
+If another refresh replaced it, select **Refresh observations**.
+
+Projects, sessions and tickets record independent observation windows. A failed
+refresh retains the last complete observation in that view as historical. A
+partial session observation does not remove prior sidebar membership. Partial
+counts are marked unknown; temporary source failure does not imply zero.
 
 - **Projects:** reuse PA's registered repository keys. The reader requires a
   declared registry and caps config files at 512 KiB each and the catalogue at
@@ -234,6 +250,26 @@ are not qualification of a supported isolated PPA/HerdR dashboard host.
 No start/stop/focus/attach, pane input, browser launch, deployment reconciliation,
 registry/ticket/configuration writes or general Agent API exposure. Closing this
 foreground server must not control any displayed session.
+
+### Operator acceptance walkthrough (PAP-386)
+
+On the exact candidate and an isolated fixture, open the printed loopback
+address. Use keyboard navigation and repeat at a narrow viewport. Record the
+candidate commit, fixture, viewport and pass/fail for each step:
+
+1. From All Projects, open a project with no sessions. Verify that it still
+   has an overview and board; back and forward should restore the exact scope.
+2. Open a project with a mapped and an unplaced session. Check the workspace
+   and tab hierarchy, elapsed text, separate activity badge and unknown state.
+3. Find a blocked ticket without a session, then use the keyboard to expand
+   the closed stages. Scroll the board horizontally without moving the page.
+4. With the fixture operator, fail only session refresh and refresh again.
+   Check that ticket data stays current and previously observed session data
+   is labelled historical. Recover with a complete session capture; projects
+   that are no longer active should leave the sidebar, not All Projects.
+
+Use synthetic evidence only. A screenshot or automated browser run does not
+record these operator results.
 
 Positive/negative checks cover exact projection parity, filters, hostile HTTP
 requests, concurrent refresh/disconnect, capture failure/deadline, PID reuse,

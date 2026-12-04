@@ -6,7 +6,7 @@ import test from "node:test";
 import { readDashboardProjects, readDashboardTickets } from "@pa-platform/pa-core";
 import { startSessionDashboard } from "../session-dashboard-server.js";
 
-test("project preview and bounded scoped ticket pages use the existing local listener, without altering the classic root", async t => {
+test("project landing and bounded scoped pages use the local listener; the classic dashboard remains available", async t => {
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
   let reads = 0;
   for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: "Widget ticket" }));
@@ -20,8 +20,9 @@ test("project preview and bounded scoped ticket pages use the existing local lis
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   const read = (path: string) => fetch(base + path, { headers: { "X-PPA-Sessions": "1" }, credentials: "omit" });
-  assert.match(await (await fetch(base + "/")).text(), /\/dashboard\.js/);
+  assert.match(await (await fetch(base + "/")).text(), /\/projects\.js/);
   assert.match(await (await fetch(base + "/projects")).text(), /\/projects\.js/);
+  assert.match(await (await fetch(base + "/sessions-legacy")).text(), /\/dashboard\.js/);
   assert.equal((await fetch(base + "/v2/project-tickets")).status, 403);
   assert.equal((await fetch(base + "/v2/project-tickets", { method: "POST", headers: { "X-PPA-Sessions": "1" } })).status, 405);
   assert.equal(reads, 0);

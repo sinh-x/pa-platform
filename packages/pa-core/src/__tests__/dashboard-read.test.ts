@@ -54,6 +54,8 @@ test("ticket totals use canonical lanes; exact project scope, safe fields, block
     blockers: [{ id: "DEMO-2", disposition: "outstanding" }, { id: "DEMO-7", disposition: "closed" },
       { id: "DEMO-10", disposition: "unverified" }, { id: "DEMO-11", disposition: "unverified" }] });
   assert.deepEqual(observation.data.page("widget-lab-other")?.rows.map(row => row.id), ["DEMO-10"]);
+  assert.deepEqual(observation.data.attention("widget-lab"), { count: 1, observed: [{ id: "DEMO-1", blocker: "DEMO-2", title: null }] });
+  assert.deepEqual(observation.data.attention("widget-lab-other"), { count: 0, observed: [] });
   assert.equal(observation.data.totals("empty-project")?.outstanding, 0);
   assert.equal(observation.data.page("Widget-Lab"), null);
   assert.doesNotMatch(JSON.stringify(page), /private|description|comments|movedTo|Raw/);
@@ -100,6 +102,7 @@ test("store unavailable is not empty; unreadable/oversized records don't produce
   assert.deepEqual(view.data.page("widget-lab")?.rows.map(row => row.id), ["DEMO-1"]);
   assert.equal(view.data.totals("widget-lab"), null);
   assert.equal(view.data.totals("empty-project"), null);
+  assert.deepEqual(view.data.attention("widget-lab"), { count: null, observed: [] });
 });
 
 test("aggregate ticket byte budget bounds a large store with independently readable records", t => {

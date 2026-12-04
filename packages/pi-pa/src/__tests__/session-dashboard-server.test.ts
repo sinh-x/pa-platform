@@ -44,7 +44,7 @@ test("HTTP and CLI capture are factually identical, fresh, minimized and exact-f
     assert.equal(JSON.parse((await get(server, "/v1/sessions?ticket=PAP-287")).body).rows.length, 0);
     host.candidates = () => ({ complete: true, candidates: [] });
     assert.equal(JSON.parse((await get(server)).body).rows.length, 0); assert.equal(reads, 3);
-    const page = await get(server, "/"); assert.equal(page.status, 200); assert.match(page.headers["content-type"]!, /text\/html/); assert.equal(page.body, DASHBOARD_HTML);
+    const page = await get(server, "/sessions-legacy"); assert.equal(page.status, 200); assert.match(page.headers["content-type"]!, /text\/html/); assert.equal(page.body, DASHBOARD_HTML);
     assert.equal((await get(server, "/dashboard.js")).body, DASHBOARD_SCRIPT); assert.equal((await get(server, "/dashboard.css")).body, DASHBOARD_CSS); assert.equal(reads, 3);
   } finally { await close(server); }
 });
@@ -84,7 +84,7 @@ test("browser navigation and static assets ignore ambient cookies without relaxi
   const server = await startSessionDashboard({ port: 0, capture: async () => { reads++; return snapshot; } });
   const cookie = "unrelated-local-service=synthetic-fixture";
   try {
-    for (const [path, body, site] of [["/", DASHBOARD_HTML, "none"], ["/dashboard.js", DASHBOARD_SCRIPT, "same-origin"], ["/dashboard.css", DASHBOARD_CSS, "same-origin"]] as const) {
+    for (const [path, body, site] of [["/sessions-legacy", DASHBOARD_HTML, "none"], ["/dashboard.js", DASHBOARD_SCRIPT, "same-origin"], ["/dashboard.css", DASHBOARD_CSS, "same-origin"]] as const) {
       const result = await get(server, path, { Cookie: cookie, "Sec-Fetch-Site": site });
       assert.equal(result.status, 200, path); assert.equal(result.body, body);
       assert.equal(result.headers["cache-control"], "no-store"); assert.equal(result.headers["set-cookie"], undefined);

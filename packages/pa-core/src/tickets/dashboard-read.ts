@@ -24,6 +24,11 @@ export interface DashboardTicketCard {
 }
 export interface DashboardTicketCursor { revision: string; project: string; offset: number }
 export interface DashboardTicketTotals { outstanding: number; stages: Record<TicketStatus, number> }
+export interface DashboardTicketAttention {
+  count: number | null;
+  observed: Array<{ id: string; title: string | null; blocker: string }>;
+}
+const ATTENTION_LIMIT = 3;
 export interface DashboardTicketSlice {
   revision: string; rows: DashboardTicketCard[]; totals: DashboardTicketTotals | null; next: DashboardTicketCursor | null;
 }
@@ -31,6 +36,7 @@ export interface DashboardTicketSlice {
 export interface DashboardTicketRevision {
   revision: string;
   totals(project: string): DashboardTicketTotals | null;
+  attention(project: string): DashboardTicketAttention;
   page(project: string, cursor?: DashboardTicketCursor): DashboardTicketSlice | null;
 }
 
@@ -134,11 +140,28 @@ export function readDashboardTickets(dir = getTicketsDir()): DashboardObservatio
     counts.stages[card.status]++;
     if (ACTIVE.has(card.status)) counts.outstanding++;
   }
-  for (const rows of projects.values()) rows.sort((a, b) => compareTicketIds(a.id, b.id));
+  const attention = new Map<string, DashboardTicketAttention>();
+  for (const [project, rows] of projects) {
+    rows.sort((a, b) => compareTicketIds(a.id, b.id));
+    const observed: DashboardTicketAttention["observed"] = [];
+    let count = 0, dependenciesComplete = complete;
+    for (const row of rows) {
+      if (!ACTIVE.has(row.status)) continue;
+      const blocker = row.blockers.find(item => item.disposition === "outstanding");
+      if (!blocker) {
+        if (!row.blockersComplete || row.blockers.some(item => item.disposition === "unverified")) dependenciesComplete = false;
+        continue;
+      }
+      count++;
+      if (observed.length < ATTENTION_LIMIT) observed.push({ id: row.id, title: row.title, blocker: blocker.id });
+    }
+    attention.set(project, { count: dependenciesComplete ? count : null, observed });
+  }
   const revision = randomUUID();
   const totals = (project: string) => complete && isDashboardProjectKey(project) ? structuredClone(tallies.get(project) ?? emptyTotals()) : null;
   const data: DashboardTicketRevision = {
     revision, totals,
+    attention: project => structuredClone(attention.get(project) ?? { count: complete && isDashboardProjectKey(project) ? 0 : null, observed: [] }),
     page(project, cursor) {
       if (!isDashboardProjectKey(project)) return null;
       const rows = projects.get(project) ?? [];
