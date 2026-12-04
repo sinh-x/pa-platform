@@ -1,16 +1,17 @@
 export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
 <a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><h2>Projects with open sessions</h2><div id="sidebar"></div><p><a href="/sessions-legacy">Classic session dashboard</a></p></aside>
-<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Read-only · Local to this host</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div></body></html>`;
+<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local to this host · Worktrees may update Treehouse pool metadata</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div></body></html>`;
 
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
-const labels={overview:'Overview',sessions:'Sessions',tickets:'Tickets'};
+const labels={overview:'Overview',sessions:'Sessions',tickets:'Tickets',worktrees:'Worktrees'};
 const stages={'idea':'Idea','requirement-review':'Requirement review','pending-approval':'Pending approval','pending-implementation':'Pending implementation','implementing':'Implementing','review-uat':'Review / UAT','done':'Done','rejected':'Rejected','cancelled':'Cancelled'};
 const sources={projects:null,sessions:null,tickets:null},history={projects:null,sessions:null,tickets:null},members=new Map();
 let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
 let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, showAllProjects=false, closedOpen=false;
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
+let worktreeAttempt=null, worktreeAgeTimer;
 const coverageNotes={
  'herdr-coverage-incomplete':'HerdR location coverage is incomplete.',
  'herdr-roster-malformed-or-over-limit':'The HerdR session list could not be fully interpreted.',
@@ -74,7 +75,7 @@ function tabs(project,active){
  const nav=node('nav',undefined,'scope-nav');nav.setAttribute('aria-label',project.label+' views');
  for(const [key,label] of Object.entries(labels)){
   const a=link(label,route(project.key,key));if(active===key)a.setAttribute('aria-current','page');
-  if(key!=='overview'){const n=key==='sessions'?sessionCount(project.key):ticketCount(project.key),source=key==='sessions'?'sessions':'tickets';
+  if(key==='sessions'||key==='tickets'){const n=key==='sessions'?sessionCount(project.key):ticketCount(project.key),source=key==='sessions'?'sessions':'tickets';
    const text=metric(n,source,key==='sessions'?scoped(project.key).length:observedTickets(project.key));
    const b=badge(text);b.setAttribute('aria-hidden','true');a.append(b);
    a.setAttribute('aria-label',label+': '+text+(key==='sessions'?' verified-open':' outstanding'));}
@@ -212,17 +213,84 @@ function tickets(project){
  if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed');}
  view.append(closed);
 }
+const worktreeStatuses={'available':'Available','leased':'Leased','in-use':'In use','dirty':'Dirty','damaged':'Damaged','unverified':'Unverified','unknown':'Unknown'};
+const worktreeFailures={busy:'Another Worktrees observation is still running.',
+ 'project-unavailable':'The selected repository could not be verified.',
+ 'provider-unavailable':'The required Treehouse dashboard provider could not be used.',
+ 'provider-timeout':'The Treehouse observation did not finish in time.',
+ 'pool-unavailable':'The pool could not be verified for this repository.',
+ 'pool-changed':'The pool or repository selection changed during the observation.'};
+function worktrees(){
+ const setup=section('Treehouse setup'), pool=section('Managed worktrees');
+ setup.append(node('p','Opening or refreshing this view can update Treehouse pool metadata. It does not acquire or return leases.','muted'));
+ view.append(setup,pool);
+ const capture=node('p',undefined,'muted');capture.setAttribute('role','status');pool.append(capture);
+ const attempt=worktreeAttempt, result=attempt?.result, data=result?.data;
+ if(!result){capture.textContent='Observing Treehouse…';return;}
+ if(!data){
+  capture.textContent='Worktrees unavailable. '+(worktreeFailures[result.reasons?.[0]]||'A new observation is not available.')+' Refresh Worktrees to retry.';
+  return;
+ }
+ setup.append(node('p','Pool: '+(data.presence==='present'?'Observed':'Not observed')),node('p','Effective base branch: '+(data.base||'Unknown')+(data.baseOrigin==='configured'?' (configured)':data.baseOrigin==='repository-default'?' (repository default)':'')),
+  node('p','Configured slot limit: '+countText(data.maxTrees)));
+ const updateAge=()=>{
+  const end=result.capture?.endedAt, age=Date.now()-Date.parse(end);
+  capture.textContent='Observed '+stamp(end)+' · '+(result.state==='partial'?'Partial coverage':'Complete sample')+(age>=60000?' · Stale: previous observation; rows and tickets are not current.':'');
+  if(Number.isFinite(age)&&age<60000)worktreeAgeTimer=setTimeout(updateAge,Math.max(1,60000-age));
+ };
+ updateAge();
+ if(data.presence==='absent'){pool.append(node('p','No pool observed for this repository.'));return;}
+ if(data.sampledCount===null)pool.append(node('p','Some slots could not be confirmed. Complete counts are unavailable.'));
+ else {
+  const counts=Object.entries(worktreeStatuses).flatMap(([status,label])=>{
+   const count=data.rows.filter(row=>row.status===status).length;return count?[label+': '+count]:[];
+  });
+  pool.append(node('p','Managed slots in this sample: '+data.sampledCount+(data.sampledCount===0?' · The pool is empty.':' · '+counts.join(' · '))));
+ }
+ if(!data.rows.length)return;
+ const wrap=node('div',undefined,'worktree-table'), table=node('table'), head=node('thead'), headings=node('tr'), body=node('tbody');
+ wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label','Observed Treehouse slots');
+ for(const name of ['Pool slot','Branch','Treehouse status','Ticket']){const cell=node('th',name);cell.scope='col';headings.append(cell);}
+ head.append(headings);table.append(head,body);wrap.append(table);pool.append(wrap);
+ for(const row of data.rows){
+  const tr=node('tr'), slot=node('th',row.slot), ticket=node('td');slot.scope='row';
+  tr.append(slot,node('td',row.detached?'Detached':row.branch||'Unknown'),node('td',worktreeStatuses[row.status]||'Unknown'),ticket);
+  if(row.ticket.state==='no-active-lease'){
+   const dash=node('span','—');dash.setAttribute('aria-hidden','true');ticket.append(dash,node('span','No active lease','sr-only'));
+  }else ticket.textContent=row.ticket.state==='verified'?row.ticket.id:'Unknown';
+  body.append(tr);
+ }
+ pool.append(node('p','Ticket: a verified ID matches the observed lease. — means no active lease; Unknown means the association could not be verified.','muted'));
+}
+function syncWorktrees(force=false){
+ const {project,which}=selection();
+ if(!everRefreshed||which!=='worktrees'){worktreeAttempt=null;return;}
+ if(!force&&worktreeAttempt?.project===project.key)return;
+ const attempt={project:project.key,result:null};worktreeAttempt=attempt;
+ void (async()=>{
+  try{
+   const response=await fetch('/v2/project-worktrees?project='+encodeURIComponent(attempt.project),{method:'POST',credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal:AbortSignal.timeout(16000)});
+   const body=await response.json();
+   attempt.result=['complete','partial','unavailable'].includes(body.state)?body:{state:'unavailable',reasons:[body.error]};
+  }catch{attempt.result={state:'unavailable'};}
+  const current=selection();
+  if(worktreeAttempt===attempt&&current.which==='worktrees'&&current.project?.key===attempt.project)render(false);
+ })();
+}
 function selection(){
  const parts=location.hash.split('/'), project=parts.length===3&&parts[0]==='#'?catalogue().find(p=>p.key===parts[1]):null;
  return {project,which:project&&Object.hasOwn(labels,parts[2])?parts[2]:'overview'};
 }
 function render(focus){
- const {project,which}=selection();renderSidebar(project,which);view.replaceChildren();
+ const {project,which}=selection();syncWorktrees();clearTimeout(worktreeAgeTimer);
+ refresh.textContent=which==='worktrees'?'Refresh Worktrees':'Refresh observations';
+ refresh.disabled=which==='worktrees'?!worktreeAttempt?.result:refreshing||pendingPage;
+ renderSidebar(project,which);view.replaceChildren();
  view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):showAllProjects?'All projects overview':'Active projects overview'));
  if(project)view.append(tabs(project,which));
  if(!everRefreshed)return;
  const detail=sourceDetail();if(detail)view.append(detail);
- if(which==='sessions')sessions(project);else if(which==='tickets')tickets(project);else summary(project);
+ if(which==='sessions')sessions(project);else if(which==='tickets')tickets(project);else if(which==='worktrees')worktrees();else summary(project);
  if(focus)main.focus();
 }
 async function json(path){
@@ -258,8 +326,9 @@ async function readAll(){
  el('status').textContent=[sourceStatus('projects','Projects'),sourceStatus('sessions','Sessions'),sourceStatus('tickets','Tickets')].join(' | ');
  render(false);
 }
-window.addEventListener('hashchange',()=>{sessionOffset=0;pageErrors.active='';pageErrors.closed='';closedOpen=false;render(true);});
-el('skip').onclick=event=>{event.preventDefault();main.focus();};refresh.onclick=readAll;
+window.addEventListener('hashchange',()=>{sessionOffset=0;pageErrors.active='';pageErrors.closed='';closedOpen=false;worktreeAttempt=null;render(true);});
+el('skip').onclick=event=>{event.preventDefault();main.focus();};
+refresh.onclick=()=>{if(selection().which==='worktrees'){syncWorktrees(true);render(false);}else void readAll();};
 render(false);void readAll();
 })();`;
 
@@ -269,4 +338,5 @@ export const PROJECT_CSS = `:root{color-scheme:light;background:#f1f5f8;color:#2
 main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 40px;margin:0 auto}.toolbar,#status,.scope-nav{margin-bottom:12px}.panel,.card{background:white;border:1px solid var(--line);border-radius:8px;min-width:0;padding:12px;margin-bottom:9px}.panel>*+*,.card>*+*,details>p{margin-top:5px}.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:9px}.tab{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}.tab h3{margin-bottom:5px}.blocker{color:#704a09;background:#fff2d7;padding:4px}.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(185px,1fr);gap:8px;overflow-x:auto;align-items:stretch;padding:3px 3px 12px;scroll-snap-type:x proximity}.lane{background:#e8eef3;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;scroll-snap-align:start}.lane h3{margin-bottom:7px}.skip{position:absolute;left:8px;top:8px;background:white;padding:8px;transform:translateY(-160%);z-index:3}.skip:focus{transform:none}
 .project-filter{margin-bottom:12px}.project-filter label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.project-filter input:focus-visible{outline:2px solid #168b96;outline-offset:2px}#view>details{margin-bottom:10px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{display:block;font-size:1.55rem}.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.entry{border-top:1px solid var(--line);padding-top:7px}.sidebar-history{font-size:.85rem;color:#bad5e3}
 @media(max-width:780px){.overview-columns{grid-template-columns:1fr}.layout{display:block}aside{position:static;height:auto;padding:12px 16px}aside h2{margin-top:8px}#sidebar{display:flex;flex-wrap:wrap;gap:5px 16px}.nav-group{margin:2px 0}.nav-group .scope-nav{display:flex}.brand{margin:0 0 5px}}
+.worktree-table{overflow:auto}.worktree-table:focus-visible{outline:3px solid #168b96;outline-offset:3px}.worktree-table table{width:100%;border-collapse:collapse}.worktree-table th,.worktree-table td{text-align:left;vertical-align:top;padding:.5em;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:470px){.metrics{grid-template-columns:1fr;gap:0}.board{grid-auto-columns:minmax(170px,71vw)}}`;

@@ -3,19 +3,21 @@ import { startSessionDashboard } from "./session-dashboard-server.js";
 
 export const DASHBOARD_USAGE = `Usage: ppa sessions dashboard --port PORT
 
-Start a dedicated read-only local PPA/Pi session dashboard in the foreground.
+Start a dedicated local PPA/Pi dashboard in the foreground.
   --port PORT   Required numeric port from 1 through 65535 on 127.0.0.1 only
   --help, -h    Show help without listening or collecting
 
 Open the printed local address yourself; no browser is launched.
-Initial page load captures once; Refresh capture manually reads fresh evidence.
+Initial page load captures once; Refresh observations reads fresh evidence.
+Opening or refreshing Worktrees may update Treehouse pool metadata for the
+selected repository. It does not acquire, return or repair worktrees.
 Exact deployment/ticket/repository filters, candidate diagnostics and grouping
 are available in the page. Open means alive, not actively working.
 The page labels incomplete coverage and captures at least 60 seconds old as stale.
 Local OS processes are trusted: no separate user authentication. Browser Host,
 origin and custom-header checks are not protection from other local programs.
 Do not proxy, publish or forward this port, or use it on an untrusted shared host.
-No session controls, terminal content, lifecycle reconciliation or registry writes.
+No session controls, terminal content, session lifecycle reconciliation or registry writes.
 Press Ctrl-C to close only this dashboard server, not displayed sessions.`;
 
 export function parseDashboardArgs(args: string[]): number | "help" | null {
@@ -48,7 +50,7 @@ export async function runSessionDashboardCommand(args: string[], io: Required<Cl
     process.once("SIGINT", stop); process.once("SIGTERM", stop);
     server.once("close", () => { process.off("SIGINT", stop); process.off("SIGTERM", stop); });
     server.on("error", () => { io.stderr(dashboardFailure("listen")); process.exitCode = 1; stop(); });
-    io.stdout(`Local session dashboard listening at http://127.0.0.1:${address.port}/\nOpen this address manually. Refresh captures read-only observations; open is not actively working.\nLocal processes are trusted; there is no separate user authentication. Do not forward or publish this port.\nPress Ctrl-C to close only this dashboard server. No displayed session is controlled.`);
+    io.stdout(`Local session dashboard listening at http://127.0.0.1:${address.port}/\nOpen this address manually. Worktrees may update Treehouse pool metadata; other views only read.\nLocal processes are trusted; there is no separate user authentication. Do not forward or publish this port.\nPress Ctrl-C to close only this dashboard server. No displayed session is controlled.`);
     return 0;
   } catch { io.stderr(dashboardFailure("listen")); return 1; }
 }

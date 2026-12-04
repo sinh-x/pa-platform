@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { readDashboardProjects, readDashboardTickets } from "@pa-platform/pa-core";
 import { startSessionDashboard } from "../session-dashboard-server.js";
+import { worktreesReader } from "../project-dashboard-worktrees.js";
 
 test("project landing and bounded scoped pages use the local listener; the classic dashboard remains available", async t => {
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
@@ -57,4 +58,47 @@ test("project landing and bounded scoped pages use the local listener; the class
   await read("/v2/project-tickets");
   assert.equal((await read(`/v2/project-tickets?project=widget-lab&${query}`)).status, 409);
   assert.equal(reads, 2);
+});
+
+test("only a guarded exact Worktrees POST can invoke status; holds its slot until settlement", async t => {
+  const root = mkdtempSync(join(tmpdir(), "worktrees-route-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let calls = 0;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const server = await startSessionDashboard({ port: 0,
+    projectReaders: { projects: () => readDashboardProjects(() => ({ docs: { path: root } })) },
+    worktrees: worktreesReader({ repositories: () => ({ docs: { path: root } }), provider: async cwd => {
+      assert.equal(cwd, root); calls++; entered.resolve(); await release.promise;
+      return Buffer.from(JSON.stringify({ schema: "ppa-treehouse-dashboard/v1", presence: "absent", maxTrees: 16, rows: [] }));
+    } }),
+  });
+  t.after(async () => { release.resolve(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`, path = "/v2/project-worktrees", url = `${base}${path}?project=docs`;
+  const headers = { "X-PPA-Sessions": "1", Origin: base };
+  const send = (query: string, options: RequestInit = {}) => fetch(`${base}${path}${query}`, { method: "POST", headers, ...options });
+  assert.equal((await fetch(url, { headers })).status, 405);
+  assert.equal((await send("?project=docs", { headers: { "X-PPA-Sessions": "1" } })).status, 403);
+  assert.equal((await send("?project=docs", { headers: { ...headers, Origin: "https://elsewhere.invalid" } })).status, 403);
+  assert.equal((await send("?project=docs", { headers: { ...headers, Cookie: "a=b" } })).status, 400);
+  assert.equal((await send("?project=docs", { body: "unexpected" })).status, 400);
+  for (const query of ["", "?project=%64ocs", "?project=docs&project=docs", "?project=../docs", "?project=docs&root=/tmp"]) {
+    assert.equal((await send(query)).status, 400);
+  }
+  assert.equal((await send("?project=unknown")).status, 404);
+  assert.equal(calls, 0);
+  const controller = new AbortController();
+  const pending = assert.rejects(send("?project=docs", { signal: controller.signal }), { name: "AbortError" });
+  await entered.promise;
+  controller.abort(); await pending;
+  const busy = await send("?project=docs"); assert.equal(busy.status, 503); assert.deepEqual(await busy.json(), { error: "busy" });
+  assert.equal((await fetch(`${base}/v2/projects`, { headers })).status, 200);
+  assert.equal(calls, 1);
+  release.resolve();
+  let response = await send("?project=docs");
+  for (let i = 0; response.status === 503 && i < 10; i++) response = await send("?project=docs");
+  assert.equal(response.status, 200);
+  const sample = await response.json() as { data: { presence: string; rows: unknown[] } };
+  assert.deepEqual([sample.data.presence, sample.data.rows], ["absent", []]);
+  assert.equal(calls, 2);
 });

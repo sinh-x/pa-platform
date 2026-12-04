@@ -7,6 +7,8 @@ export interface ProjectDashboardReaders {
   tickets?: typeof readDashboardTickets;
   sessions?: typeof readProjectDashboardSessions;
 }
+export const PROJECT_WORKTREES_ROUTE = "/v2/project-worktrees";
+
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const PROJECT_DATA_ROUTES = new Set(["/v2/projects", "/v2/project-sessions", "/v2/project-tickets"]);
 
