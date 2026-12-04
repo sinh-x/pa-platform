@@ -193,8 +193,12 @@ PPA inventory help only links the new explicit dashboard help.
 
 ## Project dashboard read contracts (PAP-386)
 
-These owner-side readers are not wired to the current dashboard page or HTTP
-routes. They do not change `ppa sessions`, the v1 payloads, or service startup.
+On the same loopback listener, `/projects` serves the project-dashboard preview.
+The existing `/` session dashboard, `ppa sessions`, the v1 payloads, and service
+startup are unchanged. The preview is read-only and uses the same browser guards
+and manual refresh. Projects, sessions and tickets are observed separately.
+Ticket continuation reads the latest in-memory revision without rescanning the
+store; if another refresh replaced it, select **Refresh observations**.
 
 - **Projects:** reuse PA's registered repository keys. The reader requires a
   declared registry and caps config files at 512 KiB each and the catalogue at

@@ -14,4 +14,5 @@ export * from "./materialization.js";
 export * from "./board.js";
 export * from "./metrics.js";
 export * from "./focus.js";
+export { ACTIVE_STATUSES, TERMINAL_STATUSES } from "./types.js";
 export type * from "./types.js";

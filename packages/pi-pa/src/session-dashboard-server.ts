@@ -5,6 +5,8 @@ import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
 import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "./session-dashboard-page.js";
 import { parseSessionsArgs } from "./session-cli.js";
+import { projectDashboardData, PROJECT_DATA_ROUTES, type ProjectDashboardReaders } from "./project-dashboard-data.js";
+import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
 import type { SessionFilters } from "./session-inventory.js";
 
 export const DASHBOARD_LIMITS = { sockets: 16, headerBytes: 8192, headerMs: 2000, overallMs: 15_000, responseBytes: 32 * 1024 * 1024 } as const;
@@ -15,6 +17,7 @@ export interface DashboardServerOptions {
   capture?: typeof captureSessions;
   objectivePreviews?: typeof readSessionObjectivePreviews;
   assets?: DashboardAssets;
+  projectReaders?: ProjectDashboardReaders;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -54,6 +57,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const overallMs = deadline(options.deadlines?.overallMs, DASHBOARD_LIMITS.overallMs);
   const capture = options.capture ?? captureSessions;
   const assets = options.assets ?? { html: DASHBOARD_HTML, script: DASHBOARD_SCRIPT, css: DASHBOARD_CSS };
+  const projectData = projectDashboardData(options.projectReaders);
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
   let active = false;
@@ -98,24 +102,37 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     const split = raw.indexOf("?"), path = split === -1 ? raw : raw.slice(0, split);
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
-    if (path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    const projectRoute = PROJECT_DATA_ROUTES.has(path);
+    if (!projectRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/") send(200, assets.html, "text/html; charset=utf-8");
       else if (path === "/dashboard.js") send(200, assets.script, "text/javascript; charset=utf-8");
       else if (path === "/dashboard.css") send(200, assets.css, "text/css; charset=utf-8");
+      else if (path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
+      else if (path === "/projects.js") send(200, PROJECT_SCRIPT, "text/javascript; charset=utf-8");
+      else if (path === "/projects.css") send(200, PROJECT_CSS, "text/css; charset=utf-8");
       else reject(404, "route");
       return;
     }
     // The data route keeps its cookie-free contract; the bundled fetch omits credentials.
     if (headers(request, "cookie").length) { reject(400, "headers"); return; }
     if (!exact("x-ppa-sessions", "1")) { reject(403, "request-header"); return; }
-    const filters = parseDashboardQuery(split === -1 ? "" : raw.slice(split + 1));
-    if (!filters) { reject(400, "filters"); return; }
+    const query = split === -1 ? undefined : raw.slice(split + 1);
+    const filters = projectRoute ? null : parseDashboardQuery(query ?? "");
+    if (!projectRoute && !filters) { reject(400, "filters"); return; }
     if (active) { reject(503, "busy"); return; }
     active = true;
     void (async () => {
       try {
-        const snapshot = await capture(filters);
+        if (projectRoute) {
+          const current = () => !response.destroyed && !request.socket.destroyed && performance.now() < (expiresAt.get(request.socket) ?? 0);
+          const result = await projectData(path, query, current);
+          const body = JSON.stringify(result.body);
+          if (Buffer.byteLength(body) > DASHBOARD_LIMITS.responseBytes) { reject(503, "response-limit"); return; }
+          send(result.status, body);
+          return;
+        }
+        const snapshot = await capture(filters!);
         if (response.destroyed || request.socket.destroyed) return;
         const body = JSON.stringify(path === "/v1/dashboard" ? addDashboardObjectives(snapshot, options.objectivePreviews) : snapshot);
         if (Buffer.byteLength(body) > DASHBOARD_LIMITS.responseBytes) { reject(503, "response-limit"); return; }
