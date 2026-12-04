@@ -8,7 +8,7 @@ import { findSensitiveMatch, loadSensitivePatterns, type SensitivePatternSet } f
 import { maskSecrets } from "../activity/index.js";
 import { parseReviewEvidenceJson, readReviewEvidenceFile } from "../validation/review-contract.js";
 import { compareTicketIds } from "./board.js";
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type TicketPriority, type TicketStatus } from "./types.js";
+import { ACTIVE_STATUSES, STANDARD_DOC_REF_TYPES, TERMINAL_STATUSES, type TicketPriority, type TicketStatus } from "./types.js";
 import { isCanonicalTicketId } from "./validate.js";
 
 const STATUSES = [...ACTIVE_STATUSES, ...TERMINAL_STATUSES];
@@ -18,7 +18,7 @@ export const DASHBOARD_TICKET_LIMITS = Object.freeze({ entries: 16_384, files: 8
 type TicketReadReason = "ticket-store-unavailable" | "ticket-store-changed" | "ticket-read-limit" | "ticket-record-unavailable";
 export interface DashboardTicketCard {
   id: string; project: string; status: TicketStatus;
-  title: string | null; priority: TicketPriority | null; assignee: string | null;
+  title: string | null; priority: TicketPriority | null; assignee: string | null; createdAt: string | null;
   blockersComplete: boolean;
   blockers: Array<{ id: string; disposition: "outstanding" | "closed" | "unverified" }>;
 }
@@ -55,26 +55,151 @@ function assignee(value: unknown, patterns: SensitivePatternSet | undefined) {
       && value.split("/").every(part => screenSessionObjective(part, patterns).state === "available") ? value : null;
   } catch { return null; }
 }
-function projectCard(id: string, raw: Record<string, unknown>, patterns: SensitivePatternSet | undefined): DashboardTicketCard {
+function timestamp(value: unknown): string | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return null;
+  // Date.parse normalizes impossible calendar dates; check the source day first.
+  const day = new Date(value.slice(0, 10) + "T00:00:00Z");
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms) || !Number.isFinite(+day) || day.toISOString().slice(0, 10) !== value.slice(0, 10) || value.slice(11, 13) === "24") return null;
+  const iso = new Date(ms).toISOString();
+  return iso.length === 24 ? iso : null;
+}
+function created(value: unknown, asOf: number): string | null {
+  const iso = timestamp(value);
+  return iso && Date.parse(iso) <= asOf ? iso : null;
+}
+function priority(value: unknown): TicketPriority | null {
+  return value === "critical" || value === "high" || value === "medium" || value === "low" ? value : null;
+}
+function projectCard(id: string, raw: Record<string, unknown>, patterns: SensitivePatternSet | undefined, asOf: number): DashboardTicketCard {
   if (raw.id !== id || !isDashboardProjectKey(raw.project) || !STATUSES.includes(raw.status as TicketStatus)) throw new Error();
   const status = raw.status as TicketStatus;
   const title = patterns ? screenSessionObjective(raw.title, patterns) : null;
   const blockerIds = raw.blockedBy === undefined ? [] : raw.blockedBy;
   const bounded = Array.isArray(blockerIds) ? blockerIds.slice(0, DASHBOARD_TICKET_LIMITS.blockers) : [];
   const exact = bounded.filter(isCanonicalTicketId);
-  const priority = raw.priority;
   return { id, project: raw.project, status,
     title: title?.state === "available" ? title.preview : null,
-    priority: priority === "critical" || priority === "high" || priority === "medium" || priority === "low" ? priority : null,
-    assignee: assignee(raw.assignee, patterns),
+    priority: priority(raw.priority), assignee: assignee(raw.assignee, patterns), createdAt: created(raw.createdAt, asOf),
     blockersComplete: Array.isArray(blockerIds) && exact.length === blockerIds.length,
     blockers: [...new Set(exact)].sort(compareTicketIds).map(id => ({ id, disposition: "unverified" })) };
+}
+
+const DETAIL_LIMITS = { entries: 12, totalBytes: 8 * 1024 * 1024, responseBytes: 192 * 1024 } as const;
+type DetailText = { state: "available"; text: string; truncated: boolean } | { state: "withheld" | "not-recorded" | "unavailable" };
+function text(value: unknown, patterns: SensitivePatternSet | undefined): DetailText {
+  if (value == null || value === "") return { state: "not-recorded" };
+  if (!patterns) return { state: "unavailable" };
+  const checked = screenSessionObjective(value, patterns);
+  if (checked.state !== "available") return { state: checked.state === "unavailable" && checked.reason === "not-recorded" ? "not-recorded" : checked.state };
+  // Screen the full source before clipping; unlike card previews, keep line breaks.
+  const plain = (value as string).replace(/\r\n?/g, "\n").trim();
+  const admitted = plain.slice(0, 1024).replace(/[\uD800-\uDBFF]$/u, "");
+  return { state: "available", text: admitted, truncated: plain.length > admitted.length };
+}
+function oneOf<T extends string>(value: unknown, choices: readonly T[]): T | null {
+  return choices.includes(value as T) ? value as T : null;
+}
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+function collection<T>(input: unknown, project: (value: unknown) => T | null) {
+  if (input === undefined) return { state: "not-recorded" as const, items: [] as T[] };
+  if (!Array.isArray(input)) return { state: "unavailable" as const, items: [] as T[] };
+  const items = input.slice(0, DETAIL_LIMITS.entries).map(project).filter((item): item is NonNullable<T> => item !== null);
+  return { state: items.length === input.length ? "complete" as const : "partial" as const, items };
+}
+const estimate = (value: unknown) => oneOf(value, ["XS", "S", "M", "L", "XL"]);
+function branchLabel(value: unknown, patterns: SensitivePatternSet | undefined): string | null {
+  // Only a simple ref or an established branch category, never arbitrary path fragments.
+  if (typeof value !== "string" || !/^(?:(?:feature|hotfix|release|fix)\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)) return null;
+  return assignee(value, patterns);
+}
+function detailFields(raw: Record<string, unknown>, card: DashboardTicketCard, patterns: SensitivePatternSet | undefined) {
+  const prose = (value: unknown) => text(value, patterns);
+  const actor = (value: unknown) => assignee(value, patterns);
+  const sha = (value: unknown) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value.slice(0, 12) : null;
+  return { ...card, title: prose(raw.title), summary: prose(raw.summary), description: prose(raw.description),
+    type: oneOf(raw.type, ["feature", "bug", "task", "review-request", "work-report", "fyi", "idea", "question"]),
+    estimate: estimate(raw.estimate), from: actor(raw.from), to: actor(raw.to),
+    updatedAt: timestamp(raw.updatedAt), resolvedAt: timestamp(raw.resolvedAt), tags: collection(raw.tags, prose),
+    subtickets: collection(raw.subTickets, value => {
+      const item = record(value), id = item?.id;
+      if (!item || typeof id !== "string" || !id.startsWith(card.id + "-ST-") || !/^\d{1,12}$/.test(id.slice(card.id.length + 4))) return null;
+      return { id, title: prose(item.title), summary: prose(item.summary), status: oneOf(item.status, ["open", "in-progress", "done"]),
+        assignee: actor(item.assignee), priority: priority(item.priority), estimate: estimate(item.estimate),
+        createdAt: timestamp(item.createdAt), updatedAt: timestamp(item.updatedAt) };
+    }), comments: collection(raw.comments, value => {
+      const item = record(value);
+      return item && { author: actor(item.author), content: prose(item.content), timestamp: timestamp(item.timestamp), editedAt: timestamp(item.editedAt) };
+    }), attachments: collection(raw.doc_refs, value => {
+      const item = record(value);
+      return item && { title: prose(item.title), type: oneOf(item.type, STANDARD_DOC_REF_TYPES), addedAt: timestamp(item.addedAt), addedBy: actor(item.addedBy) };
+    }), branches: collection(raw.linkedBranches, value => {
+      const item = record(value);
+      return item && { repo: actor(item.repo), branch: branchLabel(item.branch, patterns), state: oneOf(item.state, ["planned", "materialized"]), head: sha(item.headSha ?? item.sha) };
+    }), commits: collection(raw.linkedCommits, value => {
+      const item = record(value);
+      return item && { repo: actor(item.repo), sha: sha(item.sha), message: prose(item.message), author: actor(item.author), timestamp: timestamp(item.timestamp) };
+    }) };
+}
+export type DashboardTicketDetail = ReturnType<typeof detailFields>;
+export type DashboardTicketDetailRead = { state: "available"; observedAt: string; data: DashboardTicketDetail } | { state: "not-found" | "unavailable" };
+
+/** Exact existing-only read for a project already admitted by the dashboard
+ * catalogue. Never enumerate the store, follow aliases, or use list revisions. */
+export function readDashboardTicket(project: string, id: string, dir = getTicketsDir()): DashboardTicketDetailRead {
+  const notFound = { state: "not-found" } as const, unavailable = { state: "unavailable" } as const;
+  if (!isDashboardProjectKey(project) || !isCanonicalTicketId(id)) return notFound;
+  const root = resolve(dir), asOf = new Date(), expires = performance.now() + DASHBOARD_TICKET_LIMITS.deadlineMs;
+  let bytes = 0;
+  const seen = new Map<string, string>();
+  const read = (id: string) => {
+    if (performance.now() >= expires) throw new Error();
+    const path = join(root, id + ".json");
+    let info: Identity;
+    try { info = identity(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+    if (!info.info.isFile() || info.info.nlink !== 1n || info.info.size > DASHBOARD_TICKET_LIMITS.fileBytes) throw new Error();
+    const size = Number(info.info.size);
+    bytes += size + 1;
+    if (bytes > DETAIL_LIMITS.totalBytes) throw new Error();
+    const raw = record(parseReviewEvidenceJson(readReviewEvidenceFile(path, size, "dashboard-ticket"), "dashboard-ticket"));
+    if (identity(path).version !== info.version || !raw) throw new Error();
+    seen.set(path, info.version);
+    if (raw._alias === true && isCanonicalTicketId(raw.movedTo)) return null;
+    if (raw._alias !== undefined || raw.id !== id || !isDashboardProjectKey(raw.project) || !STATUSES.includes(raw.status as TicketStatus)) throw new Error();
+    return raw.project === project ? raw : null;
+  };
+  try {
+    const before = identity(root);
+    if (!before.info.isDirectory() || realpathSync(root) !== root) return unavailable;
+    const raw = read(id);
+    let result: DashboardTicketDetailRead = notFound;
+    if (raw) {
+      let patterns: SensitivePatternSet | undefined;
+      try { patterns = loadSensitivePatterns(undefined, readDashboardConfig); } catch { /* withhold free text */ }
+      const card = projectCard(id, raw, patterns, +asOf);
+      for (const blocker of card.blockers) {
+        if (blocker.id === id) continue;
+        try {
+          const target = read(blocker.id);
+          if (target) blocker.disposition = ACTIVE.has(target.status as TicketStatus) ? "outstanding" : "closed";
+        } catch { /* independently unverified */ }
+      }
+      const data = detailFields(raw, card, patterns);
+      if (Buffer.byteLength(JSON.stringify(data)) > DETAIL_LIMITS.responseBytes) return unavailable;
+      result = { state: "available", observedAt: asOf.toISOString(), data };
+    }
+    for (const [path, version] of seen) if (identity(path).version !== version) return unavailable;
+    return performance.now() < expires && identity(root).version === before.version ? result : unavailable;
+  } catch { return unavailable; }
 }
 
 /** Existing-only owner read. The revision is the set of rechecked observations,
  * not a transactional ticket-store lock or authority to change a ticket. */
 export function readDashboardTickets(dir = getTicketsDir()): DashboardObservation<DashboardTicketRevision, TicketReadReason> {
-  const startedAt = new Date().toISOString();
+  const now = new Date(), startedAt = now.toISOString();
   const capture = () => ({ startedAt, endedAt: new Date().toISOString() });
   const unavailable = (reason: TicketReadReason) => ({ state: "unavailable" as const, capture: capture(), reasons: [reason] });
   const limits = DASHBOARD_TICKET_LIMITS;
@@ -112,7 +237,7 @@ export function readDashboardTickets(dir = getTicketsDir()): DashboardObservatio
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error();
           if (raw._alias === true && isCanonicalTicketId(raw.movedTo)) continue; // Never follow a moved ID.
           if (raw._alias !== undefined) throw new Error();
-          byId.set(id, projectCard(id, raw, patterns));
+          byId.set(id, projectCard(id, raw, patterns, +now));
         } catch { reasons.add("ticket-record-unavailable"); }
       }
     } finally { directory.closeSync(); }
