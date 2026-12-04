@@ -1,16 +1,20 @@
+import { TICKET_DETAIL_CSS, TICKET_DETAIL_SCRIPT } from "./project-dashboard-ticket-detail.js";
+
 export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
 <a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><h2>Projects with open sessions</h2><div id="sidebar"></div><p><a href="/sessions-legacy">Classic session dashboard</a></p></aside>
-<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Read-only · Local to this host</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div></body></html>`;
+<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Read-only · Local to this host</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
 
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
 const labels={overview:'Overview',sessions:'Sessions',tickets:'Tickets'};
 const stages={'idea':'Idea','requirement-review':'Requirement review','pending-approval':'Pending approval','pending-implementation':'Pending implementation','implementing':'Implementing','review-uat':'Review / UAT','done':'Done','rejected':'Rejected','cancelled':'Cancelled'};
-const sources={projects:null,sessions:null,tickets:null},history={projects:null,sessions:null,tickets:null},members=new Map();
+const sources={projects:null,sessions:null,tickets:null},lastComplete={projects:null,sessions:null,tickets:null},members=new Map();
 let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
 let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, showAllProjects=false, closedOpen=false;
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
+const modal=el('ticket-modal');
+let retained=null, restored=null, boardStatus='', navKey='', generation=0, detailSessions=null, readQueue=Promise.resolve();
 const coverageNotes={
  'herdr-coverage-incomplete':'HerdR location coverage is incomplete.',
  'herdr-roster-malformed-or-over-limit':'The HerdR session list could not be fully interpreted.',
@@ -30,9 +34,9 @@ function button(title,action){const n=node('button',title);n.type='button';n.onc
 function setSource(key,next){
  if(!next||!['complete','partial','unavailable'].includes(next.state))next={state:'unavailable'};
  sources[key]=next;
- if(next.state==='complete')history[key]=next;
+ if(next.state==='complete')lastComplete[key]=next;
 }
-const displayed=key=>sources[key]?.state==='unavailable' ? history[key] : sources[key];
+const displayed=key=>sources[key]?.state==='unavailable' ? lastComplete[key] : sources[key];
 const sessionView=()=>displayed('sessions')?.data;
 const scoped=project=>byProject.get(project)||[];
 const ticketKey=(project,ticket)=>JSON.stringify([project,ticket]);
@@ -55,7 +59,7 @@ function sourceStatus(key,title){
  const age=capture?Math.max(0,Math.floor((Date.now()-Date.parse(capture))/60000)):null;
  return title+': '+current.state+' · '+stamp(capture)+(age!==null&&age>=1?' · stale ('+age+'m old)':'');
 }
-const historical=key=>sources[key]?.state==='unavailable'&&history[key];
+const historical=key=>sources[key]?.state==='unavailable'&&lastComplete[key];
 const observedTickets=p=>displayed('tickets')?.data?.observedOutstanding?.[p]??0;
 function metric(n,key,observed=0){
  const label=n!==null?countText(n):observed>0?observed+' observed (partial)':'Unknown';
@@ -89,7 +93,7 @@ function renderSidebar(project,active){
  if(!members.size)sidebar.append(node('p',sessionView()?.countsComplete?'No verified-open projects observed.':'Session membership unavailable.'));
 }
 function catalogue(){
- const last=history.projects?.data||[], current=displayed('projects');
+ const last=lastComplete.projects?.data||[], current=displayed('projects');
  if(current?.state!=='partial')return current?.data||[];
  return [...new Map([...last,...current.data].map(p=>[p.key,p])).values()].sort((a,b)=>a.key.localeCompare(b.key));
 }
@@ -166,101 +170,269 @@ function sessions(project){
   if(sessionOffset)nav.append(button('Previous sessions',()=>{sessionOffset-=size;render(true);}));
   if(sessionOffset+size<rows.length)nav.append(button('Next sessions',()=>{sessionOffset+=size;render(true);}));view.append(nav);}
 }
-function ticketCard(row){
- const n=node('article',undefined,'card');n.append(node('h4',row.id),node('p',row.title||'Title unavailable'),node('p','Owner: '+(row.assignee||'unknown'),'muted'),badge(row.priority||'Priority unknown'));
+${TICKET_DETAIL_SCRIPT}
+function ticketCard(row,asOf){
+ const n=node('article',undefined,'card ticket-card'), a=link('',route(row.project,'tickets')+'/'+row.id);
+ a.dataset.ticket=row.id;
+ a.append(node('span',row.id,'ticket-id'),node('span',row.title||'Title unavailable','ticket-card-title'));
+ a.onclick=event=>{
+  if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();openCard(row,a);
+ };
+ const meta=node('div',undefined,'row ticket-meta');
+ meta.append(badge(row.priority||'Priority unknown'),node('span',row.assignee||'Unassigned or unknown'),node('span','Age: '+ageLabel(row.createdAt,asOf)));
+ n.append(a,meta);
  const matched=howMany(row.project,row.id), previous=historical('sessions');
- n.append(node('p',matched?matched+' verified-open '+(matched===1?'session':'sessions')+(previous?' (historical)':''):sessionView()?.countsComplete?'No verified-open session observed'+(previous?' (historical)':''):'Session evidence incomplete','muted'));
- for(const blocker of row.blockers)n.append(node('p',(blocker.disposition==='outstanding'?'Blocked by ':blocker.disposition==='closed'?'Closed dependency: ':'Unverified dependency: ')+blocker.id,'blocker'));
- if(!row.blockersComplete)n.append(node('p','Dependency evidence incomplete.','muted'));
- n.append(disclosure('Ticket details',node('p','Stage: '+stages[row.status]),link('Project Sessions',route(row.project,'sessions'))));return n;
+ const sessionNote=matched?matched+' verified-open'+(sessionView()?.countsComplete?'':' (partial)'):sessionView()?.countsComplete?'No verified-open session observed':'Session evidence incomplete';
+ n.append(node('p',sessionNote+(previous?' (historical)':''),'muted ticket-signal'));
+ const first=row.blockers.find(b=>b.disposition==='outstanding')||row.blockers.find(b=>b.disposition==='unverified');
+ if(first)n.append(node('p',blockerLabel(first)+(row.blockers.length>1?' · +'+(row.blockers.length-1):''),'blocker ticket-signal'));
+ if(!row.blockersComplete)n.append(node('p','Dependency evidence incomplete.','muted ticket-signal'));
+ return n;
 }
-function board(response,columns,title){
+function board(response,columns,title,asOf){
  const n=node('div',undefined,'board');n.setAttribute('role','region');n.setAttribute('aria-label',title);n.tabIndex=0;
  for(const key of columns){const lane=node('section',undefined,'lane');lane.dataset.stage=key;
   const exact=response.totals?.stages?.[key]??null, observed=response.observedStages?.[key]??0;
-  const inStage=response.rows.filter(row=>row.status===key);
-  lane.append(node('h3',stages[key]+' · '+metric(exact,'tickets',observed)));
+  const inStage=response.rows.filter(row=>row.status===key), heading=node('h3',stages[key]);
+  heading.append(badge(exact!==null?String(exact):observed?observed+' observed · partial':'Unknown'));
+  lane.append(heading);
   const empty=exact===0?'No tickets in this stage.':exact===null&&!observed?'No tickets observed in this stage.':'No cards on this page.';
-  lane.append(...(inStage.length?inStage.map(ticketCard):[node('p',empty,'muted')]));n.append(lane);}
+  lane.append(...(inStage.length?inStage.map(row=>ticketCard(row,asOf)):[node('p',empty,'muted')]));n.append(lane);}
  return n;
 }
-function ticketGroup(host,project,snapshot,group){
- const page=pages[group], error=pageErrors[group];
+const lockedBoard=()=>Boolean(boardStatus&&boardStatus!=='lost');
+const pageMessage={'':'Active and closed pages are independent.',checking:'Restored board · checking the observation revision.',historical:'Restored historical board · refresh observations to use current pages.',unverified:'Revision unverified · refresh observations to use current pages.',lost:'The previous board position is no longer available. Showing current pages.'};
+function updateBoardStatus(){
+ const notice=el('board-recovery');if(notice)notice.textContent=pageMessage[boardStatus];
+ for(const control of view.querySelectorAll('[data-page-enabled]'))control.disabled=lockedBoard()||control.dataset.pageEnabled==='false';
+}
+function ticketGroup(host,project,snapshot,group,asOf){
+ const page=pages[group], error=pageErrors[group], label=group==='active'?'Active':'Closed';
+ const wrapper=node('section',undefined,'ticket-group');host.append(wrapper);
+ wrapper.append(node('h2',label+' tickets'));
  if(page?.project!==project||page.revision!==snapshot.revision){
-  host.append(node('p',error||'Loading '+group+' tickets…'));
-  if(!error&&!refreshing)void readPage(project,snapshot.revision,group,0);return;
+  wrapper.append(node('p',error||(lockedBoard()?'This page was not retained. Refresh observations to see current cards.':'Loading '+group+' tickets…')));
+  if(!error&&!refreshing&&!lockedBoard())void readPage(project,snapshot.revision,group,0);return;
  }
- if(error)host.append(node('p',error));
- const {rows,next,pageSize}=page.response;
- host.append(board(page.response,snapshot[group],group==='active'?'Active PA ticket stages':'Closed PA ticket stages'));
- if(page.offset||next){
-  const controls=node('div',undefined,'row');controls.append(node('p',(group==='active'?'Active':'Closed')+' ticket cards '+(page.offset+1)+'–'+(page.offset+rows.length)));
-  if(page.offset)controls.append(button('Previous '+group+' tickets',()=>{void readPage(project,page.revision,group,Math.max(0,page.offset-pageSize));}));
-  if(next)controls.append(button('Next '+group+' tickets',()=>{void readPage(project,page.revision,group,next.offset);}));host.append(controls);
+ if(error)wrapper.append(node('p',error));
+ const {rows,next,pageSize,totals,observedStages}=page.response;
+ const count=snapshot[group].reduce((sum,stage)=>sum+(totals?.stages[stage]??observedStages[stage]??0),0);
+ const controls=node('div',undefined,'row ticket-paging');controls.setAttribute('role','group');controls.setAttribute('aria-label',label+' ticket pages');
+ const position=rows.length?'Page '+(page.offset/pageSize+1)+' · cards '+(page.offset+1)+'–'+(page.offset+rows.length):totals?'No cards':'No cards observed';
+ controls.append(node('strong',position+(totals?' of '+count:' · '+count+' observed, total unknown')));
+ for(const [direction,enabled,offset] of [['Previous',page.offset>0,Math.max(0,page.offset-pageSize)],['Next',Boolean(next),next?.offset]]){
+  const step=button(direction+' '+group+' tickets',()=>{void readPage(project,page.revision,group,offset);});
+  step.dataset.pageEnabled=String(enabled);step.disabled=!enabled||lockedBoard();controls.append(step);
  }
+ wrapper.append(controls,board(page.response,snapshot[group],label+' PA ticket stages',asOf));
 }
 function tickets(project){
- const snapshot=displayed('tickets')?.data;if(!snapshot){view.append(node('p','Tickets unavailable. Refresh observations to retry.'));return;}
- ticketGroup(view,project.key,snapshot,'active');
+ const observation=restored?.observation||displayed('tickets'), snapshot=observation?.data;
+ const notice=node('p',pageMessage[boardStatus],'board-recovery muted');notice.id='board-recovery';notice.setAttribute('role','status');view.append(notice);
+ if(!snapshot){view.append(node('p','Tickets unavailable. Refresh observations to retry.'));return;}
+ const asOf=observation.capture?.startedAt;
+ view.append(node('p','Stage badges count the full observation, not just this page. Age as of '+stamp(asOf)+' · '+(restored?.wasHistorical||historical('tickets')?'Historical observation · ':'')+observation.state,'muted board-reference'));
+ ticketGroup(view,project.key,snapshot,'active',asOf);
  const closed=disclosure('Closed stages · Done, Rejected, Cancelled');closed.open=closedOpen;
  closed.ontoggle=()=>{
   if(!closed.isConnected||closedOpen===closed.open)return;
   closedOpen=closed.open;
-  if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed');}
+  if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed',asOf);}
   else closed.querySelector('div')?.remove();
  };
- if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed');}
+ if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed',asOf);}
  view.append(closed);
 }
 function selection(){
- const parts=location.hash.split('/'), project=parts.length===3&&parts[0]==='#'?catalogue().find(p=>p.key===parts[1]):null;
- return {project,which:project&&Object.hasOwn(labels,parts[2])?parts[2]:'overview'};
+ const parts=location.hash.split('/');
+ const routeProject=parts[0]==='#'&&/^[a-z][a-z0-9._-]{0,127}$/.test(parts[1]||'')?parts[1]:null;
+ const child=parts[0]==='#'&&parts[2]==='tickets'&&parts.length>=4;
+ const key=child||parts.length===3?routeProject:null;
+ const project=key?catalogue().find(p=>p.key===key):null;
+ const which=(key||child)&&Object.hasOwn(labels,parts[2])?parts[2]:'overview';
+ const ticket=child&&parts.length===4&&/^[A-Z][A-Z0-9]*-\d{1,63}$/.test(parts[3])&&parts[3].length<=64?parts[3]:null;
+ return {project,key,which,ticket,child};
 }
 function render(focus){
- const {project,which}=selection();renderSidebar(project,which);view.replaceChildren();
- view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):showAllProjects?'All projects overview':'Active projects overview'));
+ const {project,key,which,child}=selection();if(child)return;
+ main.classList.remove('standalone-ticket');
+ renderSidebar(project,which);delete view.dataset.boardEntry;view.replaceChildren();
+ view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):key&&which==='tickets'?'Project Tickets':showAllProjects?'All projects overview':'Active projects overview'));
  if(project)view.append(tabs(project,which));
- if(!everRefreshed)return;
- const detail=sourceDetail();if(detail)view.append(detail);
- if(which==='sessions')sessions(project);else if(which==='tickets')tickets(project);else summary(project);
+ if(everRefreshed){
+  const detail=sourceDetail();if(detail)view.append(detail);
+  if(which==='sessions'&&project)sessions(project);
+  else if(which==='tickets'){
+   if(project)tickets(project);else view.append(node('p','Project unavailable. Select a registered project or refresh observations.'));
+  }else summary(project);
+ }
  if(focus)main.focus();
 }
-async function json(path){
- const response=await fetch(path,{credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal:AbortSignal.timeout(16000)});
- if(!response.ok)throw new Error('Dashboard read unavailable');return response.json();
+function json(path,wanted=()=>true){
+ // The listener has one data slot. Serialize reads within this document, but
+ // don't start a queued detail read after its route has already been replaced.
+ const read=readQueue.then(async()=>{
+  if(!wanted())throw new Error('Dashboard selection changed');
+  const response=await fetch(path,{credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal:AbortSignal.timeout(16000)});
+  if(!response.ok)throw Object.assign(new Error('Dashboard read unavailable'),{status:response.status});return response.json();
+ });
+ readQueue=read.catch(()=>{});return read;
 }
+function showDetail(selection,origin){
+ const {key,ticket}=selection, gen=generation;
+ const host=origin?modal:view;
+ if(!origin){delete view.dataset.boardEntry;main.classList.add('standalone-ticket');renderSidebar(selection.project,'tickets');}
+ const header=node('header',undefined,'ticket-detail-header'), heading=node('div');
+ const title=node(origin?'h2':'h1',ticket?'Ticket '+ticket:'Ticket details');title.id='ticket-title';
+ heading.append(node('p',key||'Project Tickets','ticket-kicker'),title);header.append(heading);
+ const body=node('div',undefined,'ticket-detail-body'), status=node('p','Loading ticket…');status.setAttribute('role','status');
+ body.append(status);host.replaceChildren(header,body);
+ if(origin){
+  const close=button('Close',dismissTicket);header.append(close);
+  if(!modal.open)modal.showModal();modal.scrollTop=0;close.focus();
+ }else{
+  header.append(link('Tickets',key?route(key,'tickets'):'#/'));main.focus();
+ }
+ const current=()=>gen===generation&&host.contains(body);
+ let attempt=0;
+ async function read(){
+  const run=++attempt, wanted=()=>current()&&run===attempt;
+  title.textContent=ticket?'Ticket '+ticket:'Ticket details';status.textContent='Loading ticket…';body.replaceChildren(status);
+  if(!ticket||!key){status.textContent='Ticket not found. Use an exact project and ticket link.';return;}
+  try{
+   const result=await json('/v2/project-ticket?'+new URLSearchParams({project:key,ticket}),wanted);
+   if(!wanted())return;
+   const data=result.data;
+   if(result.state!=='available'||data?.id!==ticket||data?.project!==key||!Object.hasOwn(stages,data.status))throw new Error('Wrong ticket scope');
+   title.textContent=data.title.state==='available'?ticket+' · '+data.title.text+(data.title.truncated?'…':''):ticket+' · '+(data.title.state==='withheld'?'Title withheld':'Title unavailable');
+   body.replaceChildren();showTicket(body,data,origin?.observation.capture?.startedAt||result.observedAt,result.observedAt);
+   if(!sources.sessions){
+    detailSessions??=json('/v2/project-sessions').then(value=>{if(!sources.sessions){setSource('sessions',value);reindexSessions();updateMembership();}},()=>{
+     if(!sources.sessions)setSource('sessions',{state:'unavailable'});
+    }).finally(()=>{detailSessions=null;});
+    await detailSessions;
+    if(wanted())body.querySelector('[data-associated]').textContent=associated(key,ticket);
+   }
+  }catch(error){
+   if(!wanted())return;
+   title.textContent='Ticket '+ticket;
+   status.textContent=error.status===404?'Ticket not found in this project.':'Ticket unavailable. The observation could not be verified.';
+   const retry=button('Retry ticket',()=>{title.tabIndex=-1;title.focus();void read();});body.replaceChildren(status,retry);
+  }
+ }
+ void read();
+}
+function openCard(row,anchor){
+ const observation=restored?.observation||displayed('tickets');if(!observation?.data)return;
+ const id=crypto.randomUUID(), href=route(row.project,'tickets');
+ const coordinates={id,activeOffset:pages.active?.offset??null,closedOffset:pages.closed?.offset??null,closedOpen};
+ retained={id,href,project:row.project,ticket:row.id,closedOpen,pages:{...pages},errors:{...pageErrors},
+  x:window.scrollX,y:window.scrollY,laneScroll:[...view.querySelectorAll('.board')].map(board=>board.scrollLeft),
+  wasHistorical:boardStatus==='historical'||restored?.wasHistorical||Boolean(historical('tickets')),
+  observation:{state:observation.state,capture:observation.capture,data:{revision:observation.data.revision,active:observation.data.active,closed:observation.data.closed}}};
+ view.dataset.boardEntry=id;
+ window.history.replaceState({ticketBoard:coordinates},'',href);
+ window.history.scrollRestoration='manual';
+ window.history.pushState({ticketOrigin:id},'',anchor.href);
+ window.history.scrollRestoration='manual';navigate();
+}
+async function verifyRestored(origin,gen){
+ try{
+  const query=new URLSearchParams({project:origin.project,revision:origin.observation.data.revision,group:'active'});
+  await json('/v2/project-tickets?'+query,()=>gen===generation&&restored===origin);
+  if(gen!==generation||restored!==origin)return;
+  boardStatus='';
+ }catch(error){
+  if(gen!==generation||restored!==origin)return;
+  boardStatus=error.status===409?'historical':'unverified';
+ }
+ updateBoardStatus();
+ if(!boardStatus&&(!pages.active||closedOpen&&!pages.closed))render(false);
+}
+function navigate(initial=false){
+ const selected=selection(), state=window.history.state;
+ const key=JSON.stringify([location.hash,state?.ticketBoard?.id,state?.ticketOrigin]);
+ if(navKey===key)return;navKey=key;generation++;dismissing=false;
+ if(selected.child){
+  const origin=retained&&state?.ticketOrigin===retained.id&&selected.key===retained.project&&selected.ticket===retained.ticket?retained:null;
+  if(!origin&&modal.open)modal.close();
+  showDetail(selected,origin);return;
+ }
+ if(modal.open)modal.close();modal.replaceChildren();
+ sessionOffset=0;restored=null;boardStatus='';closedOpen=false;
+ Object.assign(pages,{active:null,closed:null});Object.assign(pageErrors,{active:'',closed:''});
+ if(state?.ticketBoard&&selected.which==='tickets'){
+  if(retained?.id===state.ticketBoard.id&&retained.href===location.hash){
+   restored=retained;closedOpen=restored.closedOpen;Object.assign(pages,restored.pages);Object.assign(pageErrors,restored.errors);
+   boardStatus=restored.wasHistorical?'historical':'checking';
+  }else boardStatus='lost';
+ }
+ if(restored&&view.dataset.boardEntry===restored.id)updateBoardStatus();
+ else render(!initial&&!restored);
+ if(restored){
+  view.dataset.boardEntry=restored.id;
+  const anchor=[...view.querySelectorAll('[data-ticket]')].find(link=>link.dataset.ticket===restored.ticket)||main;
+  if(document.activeElement!==anchor)anchor.focus({preventScroll:true});
+  view.querySelectorAll('.board').forEach((board,i)=>{board.scrollLeft=restored.laneScroll[i]||0;});
+  window.scrollTo(restored.x,restored.y);
+  if(boardStatus==='checking')void verifyRestored(restored,generation);
+ }
+ if(!everRefreshed)void readAll();
+}
+let dismissing=false;
+function dismissTicket(){
+ if(dismissing)return;
+ dismissing=true;window.history.back();
+}
+modal.addEventListener('cancel',event=>{event.preventDefault();dismissTicket();});
+modal.addEventListener('keydown',event=>{
+ if(event.key!=='Tab')return;
+ const focusable=[...modal.querySelectorAll('button:not(:disabled),summary,a[href]')].filter(el=>el.getClientRects().length);
+ const first=focusable[0],last=focusable.at(-1);
+ if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+ else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+});
 async function readPage(project,revision,group,offset){
- if(pendingPage||refreshing)return;
+ if(pendingPage||refreshing||lockedBoard())return;
  pendingPage=true;refresh.disabled=true;
+ const gen=generation, current=()=>gen===generation;
  const keepFocus=view.contains(document.activeElement);
  try{
   const query=new URLSearchParams({project,revision,group});if(offset)query.set('offset',String(offset));
-  const response=await json('/v2/project-tickets?'+query);
-  const allowed=displayed('tickets')?.data?.[group]||[];
+  const response=await json('/v2/project-tickets?'+query,current);
+  if(!current())return;
+  const allowed=(restored?.observation||displayed('tickets'))?.data?.[group]||[];
   if(response.revision!==revision||!Array.isArray(response.rows)||response.rows.some(row=>row.project!==project||!allowed.includes(row.status)))throw new Error('Wrong revision or scope');
   pages[group]={project,revision,offset,response};pageErrors[group]='';
- }catch{pageErrors[group]='Ticket cards unavailable. Refresh observations to retry.';}
- finally{
-  pendingPage=false;refresh.disabled=false;
-  const current=selection().project?.key===project;
-  render(false);
-  if(keepFocus&&current&&group==='closed')view.querySelector('details:last-child > summary')?.focus();
-  else if(keepFocus&&current)main.focus();
+ }catch(error){if(current()){
+  pageErrors[group]='Ticket cards unavailable. Refresh observations to retry.';
+  if(restored&&error.status===409)boardStatus='historical';
+ }}finally{
+  pendingPage=false;refresh.disabled=refreshing;
+  if(!selection().child&&(!restored||current()))render(false);
+  if(keepFocus&&current()&&group==='closed')view.querySelector('details:last-child > summary')?.focus();
+  else if(keepFocus&&current())main.focus();
  }
 }
 async function readAll(){
  if(refreshing||pendingPage)return;
+ const gen=generation;
  refreshing=true;refresh.disabled=true;el('status').textContent='Refreshing observations. Displayed results are previous observations.';
  for(const [kind,path] of [['projects','/v2/projects'],['sessions','/v2/project-sessions'],['tickets','/v2/project-tickets']]){
   try{setSource(kind,await json(path));}catch{setSource(kind,{state:'unavailable'});}
  }
+ if(gen===generation&&restored){
+  if(sources.tickets.state==='unavailable')boardStatus='unverified';
+  else {restored=null;boardStatus='';}
+ }
  reindexSessions();updateMembership();pageErrors.active='';pageErrors.closed='';sessionOffset=0;refreshing=false;everRefreshed=true;refresh.disabled=false;
  el('status').textContent=[sourceStatus('projects','Projects'),sourceStatus('sessions','Sessions'),sourceStatus('tickets','Tickets')].join(' | ');
- render(false);
+ if(!selection().child)render(false);
 }
-window.addEventListener('hashchange',()=>{sessionOffset=0;pageErrors.active='';pageErrors.closed='';closedOpen=false;render(true);});
+window.addEventListener('hashchange',()=>navigate());window.addEventListener('popstate',()=>navigate());
 el('skip').onclick=event=>{event.preventDefault();main.focus();};refresh.onclick=readAll;
-render(false);void readAll();
+navigate(true);
 })();`;
 
 export const PROJECT_CSS = `:root{color-scheme:light;background:#f1f5f8;color:#203548;font:14px/1.5 system-ui,sans-serif;--line:#dce5ed;--muted:#50667a;--teal:#096e73;--navy:#15344a}
@@ -269,4 +441,15 @@ export const PROJECT_CSS = `:root{color-scheme:light;background:#f1f5f8;color:#2
 main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 40px;margin:0 auto}.toolbar,#status,.scope-nav{margin-bottom:12px}.panel,.card{background:white;border:1px solid var(--line);border-radius:8px;min-width:0;padding:12px;margin-bottom:9px}.panel>*+*,.card>*+*,details>p{margin-top:5px}.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:9px}.tab{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}.tab h3{margin-bottom:5px}.blocker{color:#704a09;background:#fff2d7;padding:4px}.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(185px,1fr);gap:8px;overflow-x:auto;align-items:stretch;padding:3px 3px 12px;scroll-snap-type:x proximity}.lane{background:#e8eef3;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;scroll-snap-align:start}.lane h3{margin-bottom:7px}.skip{position:absolute;left:8px;top:8px;background:white;padding:8px;transform:translateY(-160%);z-index:3}.skip:focus{transform:none}
 .project-filter{margin-bottom:12px}.project-filter label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.project-filter input:focus-visible{outline:2px solid #168b96;outline-offset:2px}#view>details{margin-bottom:10px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{display:block;font-size:1.55rem}.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.entry{border-top:1px solid var(--line);padding-top:7px}.sidebar-history{font-size:.85rem;color:#bad5e3}
 @media(max-width:780px){.overview-columns{grid-template-columns:1fr}.layout{display:block}aside{position:static;height:auto;padding:12px 16px}aside h2{margin-top:8px}#sidebar{display:flex;flex-wrap:wrap;gap:5px 16px}.nav-group{margin:2px 0}.nav-group .scope-nav{display:flex}.brand{margin:0 0 5px}}
-@media(max-width:470px){.metrics{grid-template-columns:1fr;gap:0}.board{grid-auto-columns:minmax(170px,71vw)}}`;
+@media(max-width:470px){.metrics{grid-template-columns:1fr;gap:0}}
+.board{grid-auto-flow:row;grid-template-columns:repeat(6,minmax(0,1fr));align-items:start;overflow:visible;scroll-snap-type:none}.board[aria-label^=Closed]{grid-template-columns:repeat(3,minmax(0,1fr))}
+.lane h3{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:5px}.lane h3 .badge,.ticket-meta .badge{margin:0}
+.ticket-group{margin:10px 0}.ticket-paging{margin:6px 3px 8px}.board-recovery,.board-reference{font-size:.9rem;margin-bottom:5px}
+@media(max-width:730px){.board-recovery{min-height:3em}}
+.ticket-card{padding:8px;margin-bottom:6px}.ticket-card a{display:block;text-decoration:none}.ticket-card a:hover .ticket-card-title{text-decoration:underline}
+.ticket-id{display:block;color:var(--teal);font-size:.86rem;font-weight:700}.ticket-card-title{display:block;color:var(--navy);line-height:1.35;font-weight:650}
+.ticket-meta,.ticket-signal{font-size:.83rem;line-height:1.35}.ticket-meta{gap:3px 7px;color:var(--muted)}.ticket-meta .badge{font-size:inherit}
+.standalone-ticket :is(.toolbar,#status){display:none}
+@media(max-width:1200px){.board{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:730px){.board,.board[aria-label^=Closed]{grid-template-columns:minmax(0,1fr)}}
+${TICKET_DETAIL_CSS}`;

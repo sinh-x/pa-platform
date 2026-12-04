@@ -131,7 +131,7 @@ try {
           if(name==='mockup')assert.deepEqual(state.lanes.slice(6),['done','rejected','cancelled']);
           else assert.equal(state.lanes.length,6);
           assert.match(state.text,/Blocked by DEMO-09/);assert.equal(state.closed,0);
-          assert.equal(await evaluate(`(() => {const board=document.querySelector('[aria-label="Active PA ticket stages"]');board.focus();return document.activeElement===board && (innerWidth>500 || board.scrollWidth>board.clientWidth);})()`),true);
+          assert.equal(await evaluate(`(() => {const board=document.querySelector('[aria-label="Active PA ticket stages"]');board.focus();const columns=new Set([...board.children].map(lane=>lane.offsetLeft));return document.activeElement===board && (innerWidth>500 ? columns.size>1 : columns.size===1);})()`),true);
           await evaluate(`document.activeElement.blur()`);
         }
         const data=(await browser.request('Page.captureScreenshot',{format:'png'})).data;

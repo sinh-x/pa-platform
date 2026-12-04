@@ -710,6 +710,20 @@ test("PAP-386 read foundations introduce no CLI form or installed binding", () =
   assert.equal(dashboard.nativeBinding, null);
 });
 
+test("PAP-388 ticket details stay inside the existing local dashboard operation", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const name of ["project-dashboard-page", "project-dashboard-data", "project-dashboard-ticket-detail", "session-dashboard-server"])
+    assert.ok(Object.hasOwn(manifest.sources, `packages/pi-pa/src/${name}.ts`), `untracked local dashboard source: ${name}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.deepEqual(dashboard.nativeForms, []);
+  assert.equal(dashboard.nativeBinding, null);
+  assert.equal(dashboard.delegationBinding, null);
+});
+
 test("PAP-372 boot module tracks the dashboard listener without adding interaction forms", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   assert.ok(Object.hasOwn(manifest.sources, "nix/ppa-session-dashboard.nix"));
