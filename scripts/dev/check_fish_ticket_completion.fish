@@ -99,6 +99,8 @@ for cli in pa-core ppa opa
     __ticket_fixture_check sub-id "$cli ticket subticket update PAP-9101 PAP-" 0 exact; or set failed 1
     __ticket_fixture_check typo "$cli ticket updat update PAP-" 0 exact; or set failed 1
     __ticket_fixture_check option-prefix "$cli ticket update --st" 0 contains --status; or set failed 1
+    __ticket_fixture_check quoted-option "$cli ticket update \"--st" 0 contains --status; or set failed 1
+    __ticket_fixture_check quoted-id "$cli ticket update \"PAP-" 1 exact PAP-9101; or set failed 1
     __ticket_fixture_check quoted-title "$update --title 'subticket update' " 0 contains; or set failed 1
     __ticket_fixture_check empty-blocked-by "$update --blocked-by " 1 exact PAP-9101 OPS-19; or set failed 1
     __ticket_fixture_check blocked-by "$update --blocked-by PAP-" 1 exact PAP-9101; or set failed 1

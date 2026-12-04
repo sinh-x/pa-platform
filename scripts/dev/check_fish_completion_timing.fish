@@ -185,4 +185,6 @@ __completion_expect_contains pa-ticket-value 'pa-core deploy --ticket ' PAP-016;
 __completion_expect_not_contains pa-ticket-post 'pa-core deploy --ticket PAP-016 ' PAP-016; or set failed 1
 __completion_expect_contains pa-ticket-post-team 'pa-core deploy --ticket PAP-016 ' builder; or set failed 1
 
+fish --no-config "$script_dir/check_fish_ticket_completion.fish"; or set failed 1
+
 exit $failed
