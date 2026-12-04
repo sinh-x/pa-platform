@@ -49,6 +49,7 @@ function putDemoTickets() {
   const names = ['Confirm fixture data policy','Inventory fixture fields','Review project switcher','Add capture age labels','Illustrate project navigation','Verify board navigation','Document legacy session cards'];
   const file = (id, fields) => writeFileSync(join('/tmp/fixture-usage/tickets',`${id}.json`), JSON.stringify({ id, ...fields }), { flag: 'wx' });
   ['24','09','21','13','17','16','02'].forEach((id,i) => file(`DEMO-${id}`,{project:'widget-lab',status:stages[i],title:names[i],assignee:[0,1,5,6].includes(i)?'Mira':'Ravi',priority:i===0||i===4?'high':i===6?'low':'medium',blockedBy:i===0?['DEMO-09']:[]}));
+  for(let n=100;n<134;n++)file('CLOSED-'+n,{project:'widget-lab',status:'done',title:'Historical fixture ticket',assignee:'Mira',priority:'low'});
   file('DOC-11',{project:'docs-lab',status:'review-uat',title:'Review integration notes',assignee:'Ravi',priority:'medium'});
   file('ARC-04',{project:'archive-lab',status:'idea',title:'Describe historical captures',assignee:'Mira',priority:'low'});
 }
@@ -119,14 +120,16 @@ try {
           await evaluate(`document.querySelector('#show-all-projects').click()`);
           await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='All projects overview' && document.querySelector('main').innerText.includes('archive-lab')`));
         }
-        const state=await waitFor(async()=>evaluate(`location.href===${JSON.stringify(url)} && (${view==='tickets'?"document.querySelectorAll('[data-stage]').length===9":view==='sessions'?"document.body.innerText.includes('Design') && document.body.innerText.includes('DEMO-16')":"document.body.innerText.includes('archive-lab') || document.body.innerText.includes('Archive Lab')"}) && ({width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:document.querySelector('h1').textContent,sidebar:document.querySelector('aside').innerText,lanes:[...document.querySelectorAll('[data-stage]')].map(x=>x.dataset.stage),text:document.querySelector('main').innerText,closed:document.querySelectorAll('details[open]').length})`));
+        const state=await waitFor(async()=>evaluate(`location.href===${JSON.stringify(url)} && (${view==='tickets'?"document.querySelectorAll('[data-stage]').length>=6":view==='sessions'?"document.body.innerText.includes('Design') && document.body.innerText.includes('DEMO-16')":"document.body.innerText.includes('archive-lab') || document.body.innerText.includes('Archive Lab')"}) && ({width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,heading:document.querySelector('h1').textContent,sidebar:document.querySelector('aside').innerText,lanes:[...document.querySelectorAll('[data-stage]')].map(x=>x.dataset.stage),text:document.querySelector('main').innerText,closed:document.querySelectorAll('details[open]').length})`));
         assert.equal(state.width,width);
         assert.equal(state.scroll,state.client,`${name} ${view}: page overflow`);
         assert.doesNotMatch(state.sidebar,/archive.lab/i);
         if(view==='overview')assert.match(state.text,/4 verified-open.*6 (open tickets|outstanding)/);
         if(view==='sessions'){assert.match(state.text,/Engineering/);assert.match(state.text,/Activity unknown/);assert.match(state.text,/Verified-open/);}
         if(view==='tickets') {
-          assert.deepEqual(state.lanes,['idea','requirement-review','pending-approval','pending-implementation','implementing','review-uat','done','rejected','cancelled']);
+          assert.deepEqual(state.lanes.slice(0,6),['idea','requirement-review','pending-approval','pending-implementation','implementing','review-uat']);
+          if(name==='mockup')assert.deepEqual(state.lanes.slice(6),['done','rejected','cancelled']);
+          else assert.equal(state.lanes.length,6);
           assert.match(state.text,/Blocked by DEMO-09/);assert.equal(state.closed,0);
           assert.equal(await evaluate(`(() => {const board=document.querySelector('[aria-label="Active PA ticket stages"]');board.focus();return document.activeElement===board && (innerWidth>500 || board.scrollWidth>board.clientWidth);})()`),true);
           await evaluate(`document.activeElement.blur()`);
@@ -146,7 +149,7 @@ try {
   await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='archive-lab'`));
   assert.match(await body(),/No verified-open sessions observed/);
   await go('/widget-lab/tickets');
-  await waitFor(()=>evaluate(`document.querySelectorAll('[data-stage]').length===9`));
+  await waitFor(()=>evaluate(`document.querySelectorAll('[data-stage]').length===6`));
   const historyBefore=await browser.request('Page.getNavigationHistory');
   await browser.request('Page.navigateToHistoryEntry',{entryId:historyBefore.entries[historyBefore.currentIndex-1].id});
   await waitFor(()=>evaluate(`document.querySelector('h1').textContent==='archive-lab'`));
@@ -157,7 +160,11 @@ try {
   assert.equal(closed,true);
   await browser.request('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32,text:' ',unmodifiedText:' '});
   await browser.request('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});
-  await waitFor(()=>evaluate(`(() => {const board=document.querySelector('[aria-label="Closed PA ticket stages"]');return board.parentElement.open && board.textContent.includes('Document legacy session cards');})()`));
+  await waitFor(()=>evaluate(`(() => {const board=document.querySelector('[aria-label="Closed PA ticket stages"]');return board?.closest('details').open && board.textContent.includes('Historical fixture ticket');})()`));
+  assert.match(await body(),/Blocked by DEMO-09/);
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='Next closed tickets').click()`);
+  await waitFor(()=>evaluate(`document.body.innerText.includes('Document legacy session cards')`));
+  assert.match(await body(),/Blocked by DEMO-09/);
   sessionMode='unavailable';
   const idea='/tmp/fixture-usage/tickets/DEMO-24.json', ideaRecord=JSON.parse(readFileSync(idea,'utf8'));
   writeFileSync(idea,JSON.stringify({...ideaRecord,title:'Fresh ticket despite failed sessions'}));

@@ -22,7 +22,8 @@ export interface DashboardTicketCard {
   blockersComplete: boolean;
   blockers: Array<{ id: string; disposition: "outstanding" | "closed" | "unverified" }>;
 }
-export interface DashboardTicketCursor { revision: string; project: string; offset: number }
+export type DashboardTicketGroup = "active" | "closed";
+export interface DashboardTicketCursor { revision: string; project: string; offset: number; group?: DashboardTicketGroup }
 export interface DashboardTicketTotals { outstanding: number; stages: Record<TicketStatus, number> }
 export interface DashboardTicketAttention {
   count: number | null;
@@ -31,6 +32,7 @@ export interface DashboardTicketAttention {
 const ATTENTION_LIMIT = 3;
 export interface DashboardTicketSlice {
   revision: string; rows: DashboardTicketCard[]; totals: DashboardTicketTotals | null; next: DashboardTicketCursor | null;
+  observedStages: DashboardTicketTotals["stages"]; pageSize: number;
 }
 /** Held only in memory; methods close over the sanitized revision, not record bytes. */
 export interface DashboardTicketRevision {
@@ -38,7 +40,7 @@ export interface DashboardTicketRevision {
   totals(project: string): DashboardTicketTotals | null;
   observedOutstanding(project: string): number;
   attention(project: string): DashboardTicketAttention;
-  page(project: string, cursor?: DashboardTicketCursor): DashboardTicketSlice | null;
+  page(project: string, cursor?: DashboardTicketCursor, group?: DashboardTicketGroup): DashboardTicketSlice | null;
 }
 
 type Identity = ReturnType<typeof identity>;
@@ -142,8 +144,12 @@ export function readDashboardTickets(dir = getTicketsDir()): DashboardObservatio
     if (ACTIVE.has(card.status)) counts.outstanding++;
   }
   const attention = new Map<string, DashboardTicketAttention>();
+  const groups = new Map<string, Record<DashboardTicketGroup, DashboardTicketCard[]>>();
   for (const [project, rows] of projects) {
     rows.sort((a, b) => compareTicketIds(a.id, b.id));
+    const grouped: Record<DashboardTicketGroup, DashboardTicketCard[]> = { active: [], closed: [] };
+    for (const row of rows) grouped[ACTIVE.has(row.status) ? "active" : "closed"].push(row);
+    groups.set(project, grouped);
     const observed: DashboardTicketAttention["observed"] = [];
     let count = 0, dependenciesComplete = complete;
     for (const row of rows) {
@@ -164,14 +170,15 @@ export function readDashboardTickets(dir = getTicketsDir()): DashboardObservatio
     revision, totals,
     observedOutstanding: project => tallies.get(project)?.outstanding ?? 0,
     attention: project => structuredClone(attention.get(project) ?? { count: complete && isDashboardProjectKey(project) ? 0 : null, observed: [] }),
-    page(project, cursor) {
-      if (!isDashboardProjectKey(project)) return null;
-      const rows = projects.get(project) ?? [];
-      if (cursor !== undefined && (!cursor || cursor.revision !== revision || cursor.project !== project || !Number.isSafeInteger(cursor.offset)
+    page(project, cursor, group) {
+      if (!isDashboardProjectKey(project) || (group !== undefined && group !== "active" && group !== "closed")) return null;
+      const rows = (group === undefined ? projects.get(project) : groups.get(project)?.[group]) ?? [];
+      if (cursor !== undefined && (!cursor || cursor.revision !== revision || cursor.project !== project || cursor.group !== group || !Number.isSafeInteger(cursor.offset)
         || cursor.offset < limits.pageSize || cursor.offset % limits.pageSize !== 0 || cursor.offset >= rows.length)) return null;
       const offset = cursor?.offset ?? 0, end = offset + limits.pageSize;
       return { revision, rows: structuredClone(rows.slice(offset, end)), totals: totals(project),
-        next: end < rows.length ? { revision, project, offset: end } : null };
+        observedStages: structuredClone(tallies.get(project)?.stages ?? emptyTotals().stages), pageSize: limits.pageSize,
+        next: end < rows.length ? { revision, project, offset: end, ...(group && { group }) } : null };
     },
   };
   return complete ? { state: "complete", capture: capture(), data } : { state: "partial", capture: capture(), data, reasons: [...reasons].sort() };

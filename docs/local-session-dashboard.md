@@ -211,7 +211,9 @@ unchanged. The dashboard uses the same GET-only browser guards, manual refresh
 and single read slot for `/v2/projects`, `/v2/project-sessions` and
 `/v2/project-tickets`. Tickets can be paged with exact project and revision keys;
 continuations read the latest in-memory revision without rescanning the store.
-If another refresh replaced it, select **Refresh observations**.
+The active board and closed disclosure page independently; opening or paging
+closed tickets does not replace the active cards. If another refresh replaced
+that revision, select **Refresh observations**.
 
 Projects, sessions and tickets record independent observation windows. A failed
 refresh retains the last complete observation in that view as historical. A

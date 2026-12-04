@@ -9,7 +9,8 @@ const stages={'idea':'Idea','requirement-review':'Requirement review','pending-a
 const sources={projects:null,sessions:null,tickets:null},history={projects:null,sessions:null,tickets:null},members=new Map();
 let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
-let refreshing=false, everRefreshed=false, page=null, pageError='', pendingPage=null, sessionOffset=0, showAllProjects=false;
+let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, showAllProjects=false, closedOpen=false;
+const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
 const coverageNotes={
  'herdr-coverage-incomplete':'HerdR location coverage is incomplete.',
  'herdr-roster-malformed-or-over-limit':'The HerdR session list could not be fully interpreted.',
@@ -173,26 +174,43 @@ function ticketCard(row){
  if(!row.blockersComplete)n.append(node('p','Dependency evidence incomplete.','muted'));
  n.append(disclosure('Ticket details',node('p','Stage: '+stages[row.status]),link('Project Sessions',route(row.project,'sessions'))));return n;
 }
-function board(rows,columns,title){
+function board(response,columns,title){
  const n=node('div',undefined,'board');n.setAttribute('role','region');n.setAttribute('aria-label',title);n.tabIndex=0;
  for(const key of columns){const lane=node('section',undefined,'lane');lane.dataset.stage=key;
-  const inStage=rows.filter(row=>row.status===key);lane.append(node('h3',stages[key]+' · '+(page.response.totals?.stages?.[key]??'Unknown')));
-  lane.append(...(inStage.length?inStage.map(ticketCard):[node('p','No cards on this page.','muted')]));n.append(lane);}
+  const exact=response.totals?.stages?.[key]??null, observed=response.observedStages?.[key]??0;
+  const inStage=response.rows.filter(row=>row.status===key);
+  lane.append(node('h3',stages[key]+' · '+metric(exact,'tickets',observed)));
+  const empty=exact===0?'No tickets in this stage.':exact===null&&!observed?'No tickets observed in this stage.':'No cards on this page.';
+  lane.append(...(inStage.length?inStage.map(ticketCard):[node('p',empty,'muted')]));n.append(lane);}
  return n;
 }
-function tickets(project){
- const snapshot=displayed('tickets');if(!snapshot?.data){view.append(node('p','Tickets unavailable. Refresh observations to retry.'));return;}
- if(page?.project!==project.key||page.revision!==snapshot.data.revision){
-  const message=pageError||'Loading ticket cards…';view.append(node('p',message));
-  if(!pageError&&!refreshing)void readPage(project.key,snapshot.data.revision,0);return;
+function ticketGroup(host,project,snapshot,group){
+ const page=pages[group], error=pageErrors[group];
+ if(page?.project!==project||page.revision!==snapshot.revision){
+  host.append(node('p',error||'Loading '+group+' tickets…'));
+  if(!error&&!refreshing)void readPage(project,snapshot.revision,group,0);return;
  }
- if(pageError)view.append(node('p',pageError));
- const {rows,next}=page.response;
- view.append(board(rows,snapshot.data.active,'Active PA ticket stages'),disclosure('Closed stages · Done, Rejected, Cancelled',board(rows,snapshot.data.closed,'Closed PA ticket stages')));
- const controls=node('div',undefined,'row');
- if(page.offset||next){controls.append(node('p','Ticket cards '+(page.offset+1)+'–'+(page.offset+rows.length)));
-  if(page.offset)controls.append(button('Previous tickets',()=>{void readPage(project.key,page.revision,Math.max(0,page.offset-32));}));
-  if(next)controls.append(button('Next tickets',()=>{void readPage(project.key,page.revision,next.offset);}));view.append(controls);}
+ if(error)host.append(node('p',error));
+ const {rows,next,pageSize}=page.response;
+ host.append(board(page.response,snapshot[group],group==='active'?'Active PA ticket stages':'Closed PA ticket stages'));
+ if(page.offset||next){
+  const controls=node('div',undefined,'row');controls.append(node('p',(group==='active'?'Active':'Closed')+' ticket cards '+(page.offset+1)+'–'+(page.offset+rows.length)));
+  if(page.offset)controls.append(button('Previous '+group+' tickets',()=>{void readPage(project,page.revision,group,Math.max(0,page.offset-pageSize));}));
+  if(next)controls.append(button('Next '+group+' tickets',()=>{void readPage(project,page.revision,group,next.offset);}));host.append(controls);
+ }
+}
+function tickets(project){
+ const snapshot=displayed('tickets')?.data;if(!snapshot){view.append(node('p','Tickets unavailable. Refresh observations to retry.'));return;}
+ ticketGroup(view,project.key,snapshot,'active');
+ const closed=disclosure('Closed stages · Done, Rejected, Cancelled');closed.open=closedOpen;
+ closed.ontoggle=()=>{
+  if(!closed.isConnected||closedOpen===closed.open)return;
+  closedOpen=closed.open;
+  if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed');}
+  else closed.querySelector('div')?.remove();
+ };
+ if(closedOpen){const content=node('div');closed.append(content);ticketGroup(content,project.key,snapshot,'closed');}
+ view.append(closed);
 }
 function selection(){
  const parts=location.hash.split('/'), project=parts.length===3&&parts[0]==='#'?catalogue().find(p=>p.key===parts[1]):null;
@@ -211,16 +229,24 @@ async function json(path){
  const response=await fetch(path,{credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal:AbortSignal.timeout(16000)});
  if(!response.ok)throw new Error('Dashboard read unavailable');return response.json();
 }
-async function readPage(project,revision,offset){
+async function readPage(project,revision,group,offset){
  if(pendingPage||refreshing)return;
  pendingPage=true;refresh.disabled=true;
+ const keepFocus=view.contains(document.activeElement);
  try{
-  const query=new URLSearchParams({project,revision});if(offset)query.set('offset',String(offset));
+  const query=new URLSearchParams({project,revision,group});if(offset)query.set('offset',String(offset));
   const response=await json('/v2/project-tickets?'+query);
-  if(response.revision!==revision||!Array.isArray(response.rows)||response.rows.some(row=>row.project!==project))throw new Error('Wrong revision or project');
-  page={project,revision,offset,response};pageError='';
- }catch{pageError='Ticket cards unavailable. Refresh observations to retry.';}
- finally{pendingPage=null;refresh.disabled=false;render(false);}
+  const allowed=displayed('tickets')?.data?.[group]||[];
+  if(response.revision!==revision||!Array.isArray(response.rows)||response.rows.some(row=>row.project!==project||!allowed.includes(row.status)))throw new Error('Wrong revision or scope');
+  pages[group]={project,revision,offset,response};pageErrors[group]='';
+ }catch{pageErrors[group]='Ticket cards unavailable. Refresh observations to retry.';}
+ finally{
+  pendingPage=false;refresh.disabled=false;
+  const current=selection().project?.key===project;
+  render(false);
+  if(keepFocus&&current&&group==='closed')view.querySelector('details:last-child > summary')?.focus();
+  else if(keepFocus&&current)main.focus();
+ }
 }
 async function readAll(){
  if(refreshing||pendingPage)return;
@@ -228,11 +254,11 @@ async function readAll(){
  for(const [kind,path] of [['projects','/v2/projects'],['sessions','/v2/project-sessions'],['tickets','/v2/project-tickets']]){
   try{setSource(kind,await json(path));}catch{setSource(kind,{state:'unavailable'});}
  }
- reindexSessions();updateMembership();pageError='';sessionOffset=0;refreshing=false;everRefreshed=true;refresh.disabled=false;
+ reindexSessions();updateMembership();pageErrors.active='';pageErrors.closed='';sessionOffset=0;refreshing=false;everRefreshed=true;refresh.disabled=false;
  el('status').textContent=[sourceStatus('projects','Projects'),sourceStatus('sessions','Sessions'),sourceStatus('tickets','Tickets')].join(' | ');
  render(false);
 }
-window.addEventListener('hashchange',()=>{sessionOffset=0;pageError='';render(true);});
+window.addEventListener('hashchange',()=>{sessionOffset=0;pageErrors.active='';pageErrors.closed='';closedOpen=false;render(true);});
 el('skip').onclick=event=>{event.preventDefault();main.focus();};refresh.onclick=readAll;
 render(false);void readAll();
 })();`;

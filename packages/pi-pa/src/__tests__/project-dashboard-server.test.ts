@@ -10,6 +10,7 @@ test("project landing and bounded scoped pages use the local listener; the class
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
   let reads = 0;
   for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: "Widget ticket" }));
+  for (let i = 1; i < 35; i++) writeFileSync(join(dir, `CLOSED-${i}.json`), JSON.stringify({ id: `CLOSED-${i}`, project: "widget-lab", status: "done", title: "Historical ticket" }));
   writeFileSync(join(dir, "ARC-1.json"), JSON.stringify({ id: "ARC-1", project: "archive-lab", status: "done", title: "Archive ticket" }));
   const server = await startSessionDashboard({ port: 0, projectReaders: {
     projects: () => readDashboardProjects(() => ({ "widget-lab": { path: "/private/widget" }, "archive-lab": { path: "/private/archive" } })),
@@ -34,10 +35,20 @@ test("project landing and bounded scoped pages use the local listener; the class
   assert.equal(index.data.totals["archive-lab"]?.outstanding, 0);
   assert.doesNotMatch(JSON.stringify(index), /private\/|Widget ticket|Archive ticket/);
   const query = `revision=${index.data.revision}`;
-  const page = await (await read(`/v2/project-tickets?project=widget-lab&${query}`)).json() as { rows: Array<{ project: string; id: string }>; next: { offset: number } };
+  const path = `/v2/project-tickets?project=widget-lab&${query}`;
+  const page = await (await read(`${path}&group=active`)).json() as { rows: Array<{ project: string; id: string }>; next: { offset: number; group: string }; observedStages: { idea: number; done: number } };
+  assert.deepEqual(page.next.group, "active");
+  assert.deepEqual([page.observedStages.idea, page.observedStages.done], [34, 34]);
+  const closed = await (await read(`${path}&group=closed`)).json() as typeof page;
+  assert.equal(closed.rows.length, 32);
+  assert.ok(closed.rows.every(row => row.id.startsWith("CLOSED-")));
+  assert.deepEqual(closed.next.group, "closed");
+  assert.equal((await read(`${path}&group=other`)).status, 400);
   assert.equal(page.rows.length, 32);
   assert.ok(page.rows.every(row => row.project === "widget-lab"));
-  const next = await (await read(`/v2/project-tickets?project=widget-lab&${query}&offset=${page.next.offset}`)).json() as typeof page;
+  const next = await (await read(`${path}&group=active&offset=${page.next.offset}`)).json() as typeof page;
+  const closedNext = await (await read(`${path}&group=closed&offset=${closed.next.offset}`)).json() as typeof page;
+  assert.deepEqual(closedNext.rows.map(row => row.id), ["CLOSED-33", "CLOSED-34"]);
   assert.deepEqual(next.rows.map(row => row.id), ["DEMO-33", "DEMO-34"]);
   assert.equal(reads, 1);
   assert.equal((await read(`/v2/project-tickets?project=archive-lab&${query}&offset=32`)).status, 400);

@@ -22,12 +22,13 @@ export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
     if (query !== undefined) {
       if (path !== "/v2/project-tickets") return failure(400, "filters");
       const params = new URLSearchParams(query), keys = [...params.keys()];
-      const project = params.get("project"), revision = params.get("revision"), offset = params.get("offset");
-      if (new Set(keys).size !== keys.length || keys.some(k => k !== "project" && k !== "revision" && k !== "offset")
-        || !isDashboardProjectKey(project) || !revision || !UUID.test(revision) || (offset !== null && !/^[1-9]\d{0,4}$/.test(offset))) return failure(400, "filters");
+      const project = params.get("project"), revision = params.get("revision"), offset = params.get("offset"), group = params.get("group") ?? undefined;
+      if (new Set(keys).size !== keys.length || keys.some(k => k !== "project" && k !== "revision" && k !== "offset" && k !== "group")
+        || !isDashboardProjectKey(project) || !revision || !UUID.test(revision) || (offset !== null && !/^[1-9]\d{0,4}$/.test(offset))
+        || (group !== undefined && group !== "active" && group !== "closed")) return failure(400, "filters");
       if (!latest || latest.data.revision !== revision) return failure(409, "revision-unavailable");
       if (!latest.projects.has(project)) return failure(404, "project-unavailable");
-      const page = latest.data.page(project, offset === null ? undefined : { revision, project, offset: Number(offset) });
+      const page = latest.data.page(project, offset === null ? undefined : { revision, project, offset: Number(offset), group }, group);
       return page ? { status: 200, body: page } : failure(400, "continuation");
     }
     if (path === "/v2/projects") return { status: 200, body: projects() };
