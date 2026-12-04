@@ -2,41 +2,52 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
-  readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence, type WorkflowEffectOwner } from "@pa-platform/pa-core";
+  NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
+  withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
 import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
 import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { PiAdapter } from "../adapter.js";
+import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
+import { checkCommittedBuilderPhaseOnce, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
 import { TreehouseClient } from "../treehouse.js";
 
-async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true) {
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string) {
   const f = ticketOwnerFixture(), env = process.env;
-  try { await check(await prepare(f, queued, source)); }
+  try { await check(await prepare(f, queued, source, executable)); }
   finally { closeDb(); process.env = env; f.close(); }
 }
-async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean) {
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
   process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
   for (const path of [canonical, config]) mkdirSync(path);
-  writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { example: { path: canonical, prefix: "EX", developBranch: "develop" } } }));
+  const pin = "project-checks.json", checkScript = 'process.stdout.write(require("node:fs").readFileSync("tracked.txt"));\n';
+  const manifest = JSON.stringify({ schemaVersion: "project-command-contract/v1", effects: ["project-read", "isolated-temp-write"], checks: [{ id: "display-phase", executable,
+    argv: ["check.cjs"], environment: {}, readPaths: ["tracked.txt"], prerequisites: [{ path: "check.cjs", sha256: workflowDigest(checkScript) }], timeoutSeconds: 5, maximumOutputBytes: 1024 }] });
+  writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { example: { path: canonical, prefix: "EX", developBranch: "develop",
+    ...(executable ? { projectCommands: { manifest: pin, sha256: workflowDigest(manifest) } } : {}) } } }));
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
   git(canonical, "init", "-b", "develop");
+  git(canonical, "config", "user.name", "Fixture");
+  git(canonical, "config", "user.email", "fixture@example.invalid");
   writeFileSync(join(canonical, "tracked.txt"), "fixture\n");
-  git(canonical, "add", "tracked.txt");
-  git(canonical, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture");
+  if (executable) { writeFileSync(join(canonical, pin), manifest); writeFileSync(join(canonical, "check.cjs"), checkScript); }
+  git(canonical, "add", "--", ...(executable ? ["tracked.txt", pin, "check.cjs"] : ["tracked.txt"]));
+  git(canonical, "commit", "-m", "fixture");
   const branch = f.bundle.handoff.branch, startSha = git(canonical, "rev-parse", "HEAD");
   git(canonical, "worktree", "add", "-b", branch, checkout, startSha);
   f.bundle.repository.root = canonical;
   f.bundle.handoff.baseSha = startSha;
   if (!source) f.bundle.requestedPermissions = ["artifact.publish-pair", "ticket.queue.advance"];
-  for (const [key, bytes] of fixtureEvidence(f.bundle)) f.evidence.set(key, bytes);
+  if (executable) f.bundle.scope.files = ["tracked.txt"];
+  for (const [key, bytes] of fixtureEvidence(f.bundle, executable ? `${basename(executable)} 'check.cjs'` : undefined)) f.evidence.set(key, bytes);
   f.bundle.scope.checks = [{ matrixSource: f.bundle.matrix.ref, matrixSha256: f.bundle.matrix.sha256, commandId: "command-01" }];
   f.selection = { ...f.selection, configRoot: config, definitions: f.selection.definitions.map(d => ({ ...d, configRoot: config })) };
   const requirements = join(f.root, f.bundle.requirements.ref.slice("requirements:".length)), uat = join(f.root, f.bundle.uat.ref.slice("uat:".length));
@@ -290,3 +301,52 @@ test("wrong launch identity, changed inputs and fallback Pi cannot cross the pha
   assert.equal(runner, 0);
   assert.equal(read().dispatch, "not-requested");
 }));
+
+function checkFixture(f: Awaited<ReturnType<typeof prepare>>) {
+  const path = join(f.root, "phase-evidence"); mkdirSync(path, { mode: 0o700 });
+  const store = new ProtectedWorkflowStore(path);
+  const [gitDir, gitCommonDir] = f.git(f.checkout, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split("\n") as [string, string];
+  const binding = { deploymentId: "d-000001", attemptSha256: "b".repeat(64), worktreeRoot: f.checkout, gitDir, gitCommonDir,
+    branch: f.bundle.handoff.branch, startSha: f.selector.startSha, paths: ["tracked.txt"] };
+  let capacity: PreparedTicketCapacityTransaction | undefined;
+  const locks = { repository: <T>(fn: () => T) => withPreparedTicketCapacity({ canonicalRepoKey: "example", canonicalRepoRoot: f.canonical }, tx => {
+    capacity = tx; try { return fn(); } finally { capacity = undefined; }
+  }), worktree: <T>(fn: () => T) => withExecutionWorktreeAdmission(f.canonical, f.checkout, capacity!, fn) };
+  const evidence = new NativeExecutionEvidence(store, path, locks);
+  const host = { store, locks, evidence, authenticate: () => binding,
+    assignment: () => ({ bindingSha256: workflowDigest(JSON.stringify(binding)), package: f.selector, checks: ["command-01"] }) };
+  return host;
+}
+
+const fixtureNode = realpathSync(process.execPath);
+test("committed-input check runs the approved sandboxed program once and retains native output for B", async t => {
+  // This source fixture is separately portable; it cannot substitute an
+  // unsandboxed launch where the supported installed namespace is unavailable.
+  if (!fixtureNode.startsWith("/nix/store/")) return t.skip("Nix-installed Node is required by the native command sandbox");
+  try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }
+  catch { return t.skip("bubblewrap namespace unavailable"); }
+  await withFixture(async f => {
+    const host = checkFixture(f);
+    writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
+    const commit = commitBuilderPhaseOnce(host);
+    const noRoster = { ...host, assignment: () => ({ ...host.assignment(), checks: ["not-approved"] }) };
+    await assert.rejects(checkCommittedBuilderPhaseOnce(noRoster), /phase-check-roster/);
+    const checked = await checkCommittedBuilderPhaseOnce(host);
+    assert.deepEqual(checked, { outcome: "passed", candidateSha: commit.endSha, phaseAccepted: false, custodyReleased: false });
+    const records = host.store.records();
+    const receipt = records.map(name => host.store.read(name)).find(record => (record as { schemaVersion?: string }).schemaVersion === "foreground-builder-check-results/v1") as { results: SourceVersion[] };
+    const evidence = host.evidence.read(receipt.results[0]!, "foreground-phase-check-result") as { process: NativeProcessResult };
+    assert.equal(host.evidence.blob(evidence.process.stdout).toString("utf8"), "committed B\n");
+    assert.equal(evidence.process.groupSettled, true);
+    assert.deepEqual(readOriginalBuilderPhaseChecks(host), checked);
+    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.deepEqual(host.store.records(), records);
+    writeFileSync(join(f.checkout, "tracked.txt"), "late drift\n");
+    assert.throws(() => readOriginalBuilderPhaseChecks(host), /phase-commit-candidate/);
+    writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
+    rmSync(join(host.evidence.root, evidence.process.stdout.name));
+    assert.throws(() => readOriginalBuilderPhaseChecks(host));
+    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), commit.endSha);
+  }, true, true, fixtureNode);
+});
