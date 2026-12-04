@@ -229,26 +229,44 @@ test("selected gate consumes dispatch once, binds a real stopped child, and neve
   assert.equal(read().runtimeRelease, "unproven");
   assert.throws(() => gate.beforeSpawn(), /dispatch transition/);
   assert.throws(() => prepareBuilderPhaseDispatchGate({ ...f.selector, assignment, requestId: "operator" }, gate.deploymentId, f.treehouse), /builder-phase-dispatch/);
-  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
-  const closed = once(child, "close");
+  const supervisor = spawn(process.execPath, ["-e", `
+    const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+    child.once('spawn', () => process.send(child.pid));
+    child.once('close', () => process.disconnect());
+    process.once('disconnect', () => child.kill('SIGKILL'));
+  `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const closed = once(supervisor, "close");
+  let pid: number | undefined;
   try {
-    await once(child, "spawn");
-    const fp = readProcessFingerprint(child.pid!)!;
-    assert.throws(() => gate.bindStoppedChild(fp), /builder-phase-child/);
-    child.kill("SIGSTOP");
-    for (let i = 0; i < 100 && !/^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, "utf8")); i++) await sleep(5);
+    [pid] = await once(supervisor, "message");
+    const fp = readProcessFingerprint(pid!)!, parent = readProcessFingerprint(supervisor.pid!)!;
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /builder-phase-child/);
+    process.kill(pid!, "SIGSTOP");
+    for (let i = 0; i < 100 && !/^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); i++) await sleep(5);
     assert.equal(recordPiProcessIdentity(gate.deploymentId, deploymentDirectory, fp.pid), true);
     appendRegistryEvent({ ...binding, event: "pid", timestamp: new Date().toISOString(), pid: fp.pid });
     writeFileSync(join(f.checkout, "tracked.txt"), "changed while child is stopped\n");
-    assert.throws(() => gate.bindStoppedChild(fp), /builder-phase-checkout/);
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /builder-phase-checkout/);
     assert.equal(read().dispatch, "dispatching");
     writeFileSync(join(f.checkout, "tracked.txt"), "fixture\n");
-    assert.equal(gate.bindStoppedChild(fp), undefined);
+    assert.equal(gate.bindStoppedChild(fp, parent), undefined);
     assert.equal(read().dispatch, "child-bound");
     assert.equal(read().runtimeRelease, "unproven");
-    assert.throws(() => gate.bindStoppedChild(fp), /dispatch transition/);
-  } finally { child.kill("SIGKILL"); await closed; }
-  assert.equal(read().dispatch, "child-bound");
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /dispatch transition/);
+    assert.throws(() => gate.observeSelectedExit(0)); // a live child is not closure
+    assert.equal(read().dispatch, "child-bound");
+  } finally {
+    if (pid) process.kill(pid, "SIGKILL");
+    else if (supervisor.connected) supervisor.disconnect();
+    await closed;
+  }
+  const [exitCode, signal] = await closed;
+  assert.equal(signal, null);
+  assert.equal(gate.observeSelectedExit(exitCode), undefined);
+  assert.equal(read().dispatch, "exit-observed");
+  assert.equal(read().observedSupervisorExitCode, exitCode);
+  assert.equal(read().runtimeRelease, "unproven");
+  assert.throws(() => gate.observeSelectedExit(exitCode), /builder-phase-exit/);
   assert.equal(read().executionAdmitted, false);
   assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
 }));

@@ -39,7 +39,8 @@ export interface RepositoryTicketSlot {
   readonly foregroundDispatch?: ForegroundBuilderPhaseDispatch;
 }
 export type ForegroundBuilderPhaseDispatch = Readonly<{ state: "dispatching" }>
-  | Readonly<{ state: "child-bound"; child: ProcessFingerprint }>;
+  | Readonly<{ state: "child-bound"; child: ProcessFingerprint; supervisor: ProcessFingerprint }>
+  | Readonly<{ state: "exit-observed"; child: ProcessFingerprint; supervisor: ProcessFingerprint; exitCode: number }>;
 export interface ForegroundBuilderPhaseIntent {
   readonly schemaVersion: "foreground-builder-phase/v1";
   readonly requestId: string;
@@ -267,14 +268,22 @@ export function advanceForegroundBuilderPhaseDispatch(expected: RepositoryTicket
     const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
     if (!isForegroundDispatch(next) || !slot.foregroundPhase || JSON.stringify(slot) !== JSON.stringify(expected)
       || slot.processFingerprint.pid !== process.pid || !fingerprintsEqual(slot.processFingerprint, readProcessFingerprint(process.pid))
-      || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : slot.foregroundDispatch?.state !== "dispatching")) {
+      || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : next.state === "child-bound"
+        ? slot.foregroundDispatch?.state !== "dispatching" : slot.foregroundDispatch?.state !== "child-bound"
+          || !fingerprintsEqual(next.child, slot.foregroundDispatch.child) || !fingerprintsEqual(next.supervisor, slot.foregroundDispatch.supervisor))) {
       throw new Error("foreground phase dispatch transition unavailable");
     }
     const dispatch = structuredClone(next);
     const assertChild = () => {
-      if (dispatch.state === "child-bound" && (dispatch.child.pid === process.pid
+      if (dispatch.state === "child-bound" && (dispatch.supervisor.pid === process.pid || dispatch.child.pid === dispatch.supervisor.pid
         || !fingerprintsEqual(dispatch.child, readProcessFingerprint(dispatch.child.pid))
-        || !processIsWithinFingerprintLineage(dispatch.child.pid, slot.processFingerprint))) throw new Error("foreground phase child incarnation unavailable");
+        || !fingerprintsEqual(dispatch.supervisor, readProcessFingerprint(dispatch.supervisor.pid))
+        || !processIsWithinFingerprintLineage(dispatch.child.pid, dispatch.supervisor)
+        || !processIsWithinFingerprintLineage(dispatch.supervisor.pid, slot.processFingerprint))) throw new Error("foreground phase child incarnation unavailable");
+      if (dispatch.state === "exit-observed") {
+        assertNativeRestartProcessDead(dispatch.child);
+        assertNativeRestartProcessDead(dispatch.supervisor);
+      }
     };
     assertChild();
     if (verify() !== undefined) throw new Error("foreground phase dispatch verification must be synchronous");
@@ -487,7 +496,11 @@ function isForegroundDispatch(value: unknown): value is ForegroundBuilderPhaseDi
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   if (row.state === "dispatching") return Object.keys(row).length === 1;
-  return row.state === "child-bound" && Object.keys(row).sort().join(",") === "child,state" && isFingerprint(row.child);
+  if (!isFingerprint(row.child) || !isFingerprint(row.supervisor) || row.child.pid === row.supervisor.pid || row.child.bootId !== row.supervisor.bootId) return false;
+  const keys = Object.keys(row).sort().join(",");
+  return row.state === "child-bound" ? keys === "child,state,supervisor"
+    : row.state === "exit-observed" && keys === "child,exitCode,state,supervisor"
+      && Number.isSafeInteger(row.exitCode) && Number(row.exitCode) >= 0 && Number(row.exitCode) <= 255;
 }
 
 function isForegroundPhase(value: unknown): value is ForegroundBuilderPhaseIntent {

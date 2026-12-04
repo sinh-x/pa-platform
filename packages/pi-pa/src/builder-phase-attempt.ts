@@ -113,7 +113,8 @@ export interface BuilderPhaseDispatchGate {
   readonly ticket: string;
   readonly note: string;
   beforeSpawn(): void;
-  bindStoppedChild(child: ProcessFingerprint): void;
+  bindStoppedChild(child: ProcessFingerprint, supervisor: ProcessFingerprint): void;
+  observeSelectedExit(exitCode: number): void;
 }
 
 /** Private selected-PPA handoff, not a route or a source grant. The deployment
@@ -131,15 +132,21 @@ export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, de
     || intent.requestId !== input.requestId || intent.worktreeRoot !== input.worktreeRoot || intent.startSha !== input.startSha
     || intent.subjectSha256 !== input.subjectSha256) return deny("builder-phase-dispatch");
   const note = `foreground-builder-phase/v1:${digest([deploymentId, intent])}`;
+  let launchStartSha256: string | undefined;
+  function registry() {
+    const starts = queryReadonlyDeploymentEvents(deploymentId).filter(e => e.event === "started"), start = starts[0];
+    const status = queryReadonlyDeploymentStatus(deploymentId);
+    if (starts.length !== 1 || !start || !status || status.status !== "running" || start.note !== note
+      || (launchStartSha256 && digest(start) !== launchStartSha256)) return deny("builder-phase-registry");
+    return { start, status };
+  }
   function verify(child?: ProcessFingerprint) {
     const current = inspectFirstBuilderAssignment(input, treehouse, expected);
     if (current.assignmentSha256 !== intent!.assignmentSha256 || digest(current.evidence) !== intent!.observationSha256) {
       return deny("builder-phase-dispatch-drift", "WORKFLOW_UNCERTAIN");
     }
-    const starts = queryReadonlyDeploymentEvents(deploymentId).filter(e => e.event === "started"), start = starts[0];
-    const status = queryReadonlyDeploymentStatus(deploymentId);
-    if (starts.length !== 1 || !start || !status || status.status !== "running" || start.note !== note
-      || start.rogue_one || start.fallback || start.parent_deployment_id || start.resumed_from_deployment_id
+    const { start, status } = registry();
+    if (start.rogue_one || start.fallback || start.parent_deployment_id || start.resumed_from_deployment_id
       || [start, status].some(e => e.team !== "builder" || e.mode !== "implement" || e.runtime !== "pi" || e.binary !== "ppa"
         || e.builder_authority !== "foreground-phase" || e.ticket_id !== input.ticket || e.repo_root !== repoRoot || e.repo !== input.worktreeRoot || e.worktree_root !== input.worktreeRoot
         || e.treehouse_path !== input.worktreeRoot || e.treehouse_lease_id !== current.evidence.leaseId || e.treehouse_lease_holder !== current.evidence.leaseHolder
@@ -151,10 +158,21 @@ export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, de
         || digest(readPiProcessIdentity(deploymentId, directory)) !== digest(child)) return deny("builder-phase-child");
     }
     if (!child && status.pid != null) return deny("builder-phase-registry");
+    launchStartSha256 = digest(start);
   }
   return Object.freeze({ deploymentId, worktreeRoot: input.worktreeRoot, repoRoot, ticket: input.ticket, note,
     beforeSpawn() { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "dispatching" }, () => verify()); },
-    bindStoppedChild(child: ProcessFingerprint) { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "child-bound", child }, () => verify(child)); },
+    bindStoppedChild(child: ProcessFingerprint, supervisor: ProcessFingerprint) {
+      expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "child-bound", child, supervisor }, () => verify(child));
+    },
+    observeSelectedExit(exitCode: number) {
+      const dispatch = expected.foregroundDispatch;
+      if (!launchStartSha256 || dispatch?.state !== "child-bound") return deny("builder-phase-exit");
+      expected = advanceForegroundBuilderPhaseDispatch(expected, { ...dispatch, state: "exit-observed", exitCode }, () => {
+        const { status } = registry();
+        if (status.pid !== dispatch.child.pid || digest(readPiProcessIdentity(deploymentId, directory)) !== digest(dispatch.child)) return deny("builder-phase-exit");
+      });
+    },
   });
 }
 
@@ -173,6 +191,8 @@ export function readOriginalBuilderPhaseAttempt(input: { repo: string; ticket: s
     return { outcome: "reservation-observed" as const, requestId: intent.requestId, deploymentId: slot.deploymentId,
       phaseId: intent.phaseId, startSha: intent.startSha, subjectSha256: intent.subjectSha256,
       assignmentSha256: intent.assignmentSha256, observationSha256: intent.observationSha256,
-      dispatch: slot.foregroundDispatch?.state ?? "not-requested", runtimeRelease: "unproven" as const, executionAdmitted: false as const };
+      dispatch: slot.foregroundDispatch?.state ?? "not-requested",
+      ...(slot.foregroundDispatch?.state === "exit-observed" ? { observedSupervisorExitCode: slot.foregroundDispatch.exitCode } : {}),
+      runtimeRelease: "unproven" as const, executionAdmitted: false as const };
   } catch { return unknown; }
 }

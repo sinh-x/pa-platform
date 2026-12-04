@@ -1558,7 +1558,14 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
           // fallback below never confers proof. Recording failure stays unknown.
           try { gateClosure?.settled(); } catch { /* No trusted settlement was recorded. */ }
           finishExit(143); // Keep the pre-admission termination status private to this path.
-        } else finishExit(exitCode, signal);
+        } else {
+          if (phaseDispatch && journalGate && runtimeAdmitted && !settled && !exited && !signal) {
+            // Only the real selected PTY wait can publish this factual result.
+            // Monitor/sidecar fallbacks and pre-dispatch closure confer nothing.
+            try { phaseDispatch.observeSelectedExit(exitCode); } catch { /* Retain uncertain custody for original-attempt inspection. */ }
+          }
+          finishExit(exitCode, signal);
+        }
       });
       const admit = (pid: number, bindPhaseChild?: () => void): void => {
         if (settled || cleanupPending) throw new Error("Pi startup was cancelled before native child admission");
@@ -1574,7 +1581,7 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
         void awaitSelectedPiChild(selected, pty.pid, journalGate).then(nativeGate => {
           if (settled || cleanupPending || exited) return;
           if (journalGate) gateClosure = launchBoundary?.bindSelectedGate?.(nativeGate.supervisor, nativeGate.fingerprint);
-          admit(nativeGate.pid, phaseDispatch ? () => phaseDispatch.bindStoppedChild(nativeGate.fingerprint) : undefined);
+          admit(nativeGate.pid, phaseDispatch ? () => phaseDispatch.bindStoppedChild(nativeGate.fingerprint, nativeGate.supervisor) : undefined);
           dispatchAttempted = true; // Any release ambiguity is permanently unproven.
           nativeGate.release();
           runtimeAdmitted = true;
