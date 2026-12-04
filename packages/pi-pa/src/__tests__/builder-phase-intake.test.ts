@@ -215,7 +215,7 @@ test("publication and queue permission alone cannot reserve phase writer capacit
 }, true, false));
 
 async function reserveForDispatch(f: Awaited<ReturnType<typeof prepare>>) {
-  const request = { ...f.selector, assignment, requestId: "operator" }, deploymentId = "d-000001";
+  const request = { ...f.selector, assignment: { ...assignment, paths: f.bundle.scope.files }, requestId: "operator" }, deploymentId = "d-000001";
   assert.equal((await reserveOperatorBuilderFirstPhase(request, deploymentId, { terminal: approvingTerminal, treehouse: f.treehouse })).outcome, "reserved");
   const gate = prepareBuilderPhaseDispatchGate(request, deploymentId, f.treehouse);
   const { slotId, repositoryPermit, deploymentDirectory } = observeRetainedRepositoryTicketSlot(f.canonical, f.selector.ticket);
@@ -230,30 +230,54 @@ async function reserveForDispatch(f: Awaited<ReturnType<typeof prepare>>) {
     start: (note = gate.note) => appendRegistryEvent({ ...binding, event: "started", timestamp: new Date().toISOString(), note }) };
 }
 
-test("selected gate consumes dispatch once, binds a real stopped child, and never infers release after a lost reply", async () => withFixture(async f => {
-  const { gate, read, start, binding, deploymentDirectory } = await reserveForDispatch(f);
+test("selected gate binds the real stopped worker process and retains exit without inferring release", async () => withFixture(async f => {
+  const { gate, read, start, binding, deploymentDirectory, request } = await reserveForDispatch(f);
   assert.equal(read().dispatch, "not-requested");
   assert.throws(() => gate.beforeSpawn());
   start();
+  assert.throws(() => gate.beforeSpawn());
+  gate.publishWorkerDescriptor();
   assert.equal(gate.beforeSpawn(), undefined);
   assert.equal(read().dispatch, "dispatching");
   assert.equal(read().runtimeRelease, "unproven");
   assert.throws(() => gate.beforeSpawn(), /dispatch transition/);
-  assert.throws(() => prepareBuilderPhaseDispatchGate({ ...f.selector, assignment, requestId: "operator" }, gate.deploymentId, f.treehouse), /builder-phase-dispatch/);
+  assert.throws(() => prepareBuilderPhaseDispatchGate(request, gate.deploymentId, f.treehouse), /builder-phase-dispatch/);
+  const fixtureTreehouse = join(f.root, "treehouse");
+  const treehouseStatus = JSON.stringify([{ path: f.checkout, status: "leased", leased: true,
+    lease_id: binding.treehouse_lease_id, lease_holder: binding.treehouse_lease_holder }]);
+  writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.3\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
+  const workerModule = new URL("../builder-phase-worker.ts", import.meta.url).href;
+  const loader = import.meta.resolve("tsx");
+  const childScript = `
+    process.kill(process.pid, 'SIGSTOP');
+    try {
+      const worker = await import(${JSON.stringify(workerModule)});
+      const host = worker.openNativeBuilderPhaseWorker({ cwd: process.cwd() });
+      const scope = host.description();
+      const existing = worker.accessBuilderPhaseFile(host, scope.paths[0]);
+      worker.accessBuilderPhaseFile(host, scope.paths[0], { expectedSha256: existing.sha256, content: 'written by the bound process\\n' });
+      const commit = worker.builderPhaseWorkerEffects.commit(host);
+      process.send({ phase: scope.phaseId, endSha: commit.endSha });
+    } catch (error) { process.send({ error: error.gateId ?? error.stack }); }
+    setInterval(()=>{},1000);
+  `;
   const supervisor = spawn(process.execPath, ["-e", `
-    const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+    const child = require('node:child_process').spawn(process.execPath, ['--import', ${JSON.stringify(loader)}, '--input-type=module', '-e', ${JSON.stringify(childScript)}],
+      { cwd: ${JSON.stringify(f.checkout)}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     child.once('spawn', () => process.send(child.pid));
+    child.on('message', value => process.send(value));
     child.once('close', () => process.disconnect());
     process.once('disconnect', () => child.kill('SIGKILL'));
-  `], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  `], { env: { ...process.env, PA_DEPLOYMENT_ID: binding.deployment_id, PA_DEPLOYMENT_DIR: deploymentDirectory,
+    PA_TEAM: "builder", PA_MODE: "implement", PA_TICKET_ID: binding.ticket_id, PA_PI_EXECUTION_MODE: "foreground", PA_REPO: f.checkout,
+    PA_WORKTREE_ROOT: f.checkout, PA_TREEHOUSE_BINARY: fixtureTreehouse }, stdio: ["ignore", "ignore", "ignore", "ipc"] });
   const closed = once(supervisor, "close");
   let pid: number | undefined;
   try {
     [pid] = await once(supervisor, "message");
     const fp = readProcessFingerprint(pid!)!, parent = readProcessFingerprint(supervisor.pid!)!;
+    for (let i = 0; i < 200 && !/^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); i++) await sleep(5);
     assert.throws(() => gate.bindStoppedChild(fp, parent), /builder-phase-child/);
-    process.kill(pid!, "SIGSTOP");
-    for (let i = 0; i < 100 && !/^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); i++) await sleep(5);
     assert.equal(recordPiProcessIdentity(gate.deploymentId, deploymentDirectory, fp.pid), true);
     appendRegistryEvent({ ...binding, event: "pid", timestamp: new Date().toISOString(), pid: fp.pid });
     writeFileSync(join(f.checkout, "tracked.txt"), "changed while child is stopped\n");
@@ -266,6 +290,10 @@ test("selected gate consumes dispatch once, binds a real stopped child, and neve
     assert.throws(() => gate.bindStoppedChild(fp, parent), /dispatch transition/);
     assert.throws(() => gate.observeSelectedExit(0)); // a live child is not closure
     assert.equal(read().dispatch, "child-bound");
+    const reply = once(supervisor, "message", { signal: AbortSignal.timeout(10_000) });
+    process.kill(pid!, "SIGCONT");
+    const result = (await reply)[0];
+    assert.deepEqual(result, { phase: "phase-one", endSha: f.git(f.checkout, "rev-parse", "HEAD") });
   } finally {
     if (pid) process.kill(pid, "SIGKILL");
     else if (supervisor.connected) supervisor.disconnect();
@@ -279,8 +307,10 @@ test("selected gate consumes dispatch once, binds a real stopped child, and neve
   assert.equal(read().runtimeRelease, "unproven");
   assert.throws(() => gate.observeSelectedExit(exitCode), /builder-phase-exit/);
   assert.equal(read().executionAdmitted, false);
-  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
-}));
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD^"), f.selector.startSha);
+  assert.equal(f.git(f.checkout, "show", "HEAD:tracked.txt"), "written by the bound process");
+  assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), f.selector.startSha);
+}, true, true, realpathSync(process.execPath)));
 
 test("wrong launch identity, changed inputs and fallback Pi cannot cross the phase dispatch gate", async () => withFixture(async f => {
   const { gate, read, start } = await reserveForDispatch(f);

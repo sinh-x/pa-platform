@@ -383,6 +383,15 @@ export class PiAdapter implements RuntimeAdapter {
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
     }
+    if (phaseDispatch) {
+      if (plan?.trustedExtension || env.PA_PI_EXECUTION_MODE !== "foreground" || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement"
+        || env.PA_REPO !== phaseDispatch.worktreeRoot || env.PA_WORKTREE_ROOT !== phaseDispatch.worktreeRoot || env.PA_TICKET_ID !== phaseDispatch.ticket
+        || dirname(opts.primerPath) !== getDeployPaths(opts.deployId).deployDir) return failure(selectedPiLaunchError("startup").message);
+      // Explicit worker only: profile extensions, skills, shell tools and MCP
+      // do not receive the phase permit. Ordinary Implement is unaffected.
+      args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/builder-phase-worker.js"));
+    }
     const piEnv = piRegistryEnvironment(env);
     if (interactive) clearPiTerminalStatus(dirname(opts.primerPath));
     if (protectedValidationLaunch && (interactive || opts.mode !== "background" || this.runCommand)) {
@@ -1310,6 +1319,7 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     // closure. They still cross the original durable attempt fence.
     journalGate = Boolean(selected && (launchBoundary?.bindSelectedGate || phaseDispatch) && !supervision.spawnPty);
     if (phaseDispatch && !journalGate) throw selectedPiLaunchError("startup");
+    phaseDispatch?.publishWorkerDescriptor();
     phaseDispatch?.beforeSpawn();
     launchBoundary?.attempting();
     spawnAttempted = true;

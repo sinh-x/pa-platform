@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import {
   advanceForegroundBuilderPhaseDispatch, assertNoSensitiveMatch, getDeployPaths, JsonWorkflowError, loadRepoEntry, observeRetainedRepositoryTicketSlot,
   operatorTerminal, queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus, readProcessFingerprint, reserveForegroundBuilderPhaseCapacity, workflowDigest,
-  type ForegroundBuilderPhaseIntent, type ProcessFingerprint, type RepositoryTicketSlot,
+  ProtectedWorkflowStore, withExecutionWorktreeAdmission, withPreparedTicketCapacity, withPreparedWorkflowLocks,
+  type ForegroundBuilderPhaseIntent, type PreparedLockOwners, type PreparedTicketCapacityTransaction, type ProcessFingerprint, type RepositoryTicketSlot,
 } from "@pa-platform/pa-core";
 import { inspectBuilderFirstPhase, type BuilderFirstPhaseSelector } from "./builder-phase-intake.js";
 import type { TreehouseClient } from "./treehouse.js";
@@ -49,15 +51,19 @@ function cloneAssignment(raw: BuilderPhaseAssignment): BuilderPhaseAssignment {
 
 /** Read-only phase snapshot, never an execution token. An exact operator choice
  * may narrow the approved package but cannot supply commands or broaden scope. */
-export function inspectFirstBuilderAssignment(input: BuilderPhaseRequest, treehouse?: TreehouseClient, phaseSlot?: RepositoryTicketSlot) {
-  const assignment = cloneAssignment(input.assignment);
-  if (typeof input.requestId !== "string" || !identifier.test(input.requestId)) return deny("builder-phase-request", "WORKFLOW_CONTRACT");
-  const evidence = inspectBuilderFirstPhase(input, treehouse, true, phaseSlot);
-  const { scope } = evidence.pair;
+export function verifyBuilderPhaseAssignment(input: BuilderPhaseAssignment, scope: ReturnType<typeof import("./builder-phase-intake.js").readBuilderPhasePackage>["scope"]) {
+  const assignment = cloneAssignment(input);
   if (assignment.paths.some(path => !scope.files.includes(path) && !scope.newPaths.includes(path)
     && !scope.directories.some(dir => path.startsWith(`${dir}/`)))
     || assignment.criteria.some(id => !scope.requirements.includes(id) && !scope.acceptanceCriteria.includes(id))
     || assignment.checks.some(id => !scope.checks.includes(id))) return deny("builder-phase-approved-scope");
+  return assignment;
+}
+export function inspectFirstBuilderAssignment(input: BuilderPhaseRequest, treehouse?: TreehouseClient, phaseSlot?: RepositoryTicketSlot) {
+  if (typeof input.requestId !== "string" || !identifier.test(input.requestId)) return deny("builder-phase-request", "WORKFLOW_CONTRACT");
+  cloneAssignment(input.assignment);
+  const evidence = inspectBuilderFirstPhase(input, treehouse, true, phaseSlot);
+  const assignment = verifyBuilderPhaseAssignment(input.assignment, evidence.pair.scope);
   return Object.freeze({ assignment, assignmentSha256: digest(assignment), evidence });
 }
 
@@ -106,12 +112,37 @@ export async function reserveOperatorBuilderFirstPhase(request: BuilderPhaseRequ
     assignmentSha256: intent.assignmentSha256, executionAdmitted: false as const };
 }
 
+export const builderPhaseLaunchNote = (deploymentId: string, intent: ForegroundBuilderPhaseIntent) => `foreground-builder-phase/v1:${digest([deploymentId, intent])}`;
+export const builderPhaseDescriptorName = (deploymentId: string, intent: ForegroundBuilderPhaseIntent) => `${digest(["foreground-phase-worker/v1", deploymentId, intent])}.intent.json`;
+export const builderPhaseEvidenceRoot = (deploymentDirectory: string) => join(deploymentDirectory, "builder-phase");
+function createBuilderPhaseEvidenceRoot(directory: string): void {
+  // Validate the deployment workspace before effect. Keep the phase journal
+  // separate from process, primer and other native deployment sidecars.
+  new ProtectedWorkflowStore(directory);
+  const parent = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const anchor = `/proc/self/fd/${parent}`;
+    if (realpathSync(anchor) !== directory) return deny("builder-phase-descriptor");
+    try { mkdirSync(join(anchor, "builder-phase"), { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    fsyncSync(parent);
+  } finally { closeSync(parent); }
+}
+export function builderPhaseLocks(repo: string, repoRoot: string, worktreeRoot: string): PreparedLockOwners {
+  let owner: PreparedTicketCapacityTransaction | undefined;
+  return { repository: run => withPreparedTicketCapacity({ canonicalRepoKey: repo, canonicalRepoRoot: repoRoot }, tx => {
+    owner = tx; try { return run(); } finally { owner = undefined; }
+  }), worktree: run => withExecutionWorktreeAdmission(repoRoot, worktreeRoot, owner!, run) };
+}
+
 export interface BuilderPhaseDispatchGate {
   readonly deploymentId: string;
   readonly worktreeRoot: string;
   readonly repoRoot: string;
   readonly ticket: string;
   readonly note: string;
+  readonly descriptorName: string;
+  publishWorkerDescriptor(): void;
   beforeSpawn(): void;
   bindStoppedChild(child: ProcessFingerprint, supervisor: ProcessFingerprint): void;
   observeSelectedExit(exitCode: number): void;
@@ -131,7 +162,10 @@ export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, de
     || expected.canonicalRepoRoot !== repoRoot || expected.canonicalRepoKey !== input.repo || expected.ticket !== input.ticket
     || intent.requestId !== input.requestId || intent.worktreeRoot !== input.worktreeRoot || intent.startSha !== input.startSha
     || intent.subjectSha256 !== input.subjectSha256) return deny("builder-phase-dispatch");
-  const note = `foreground-builder-phase/v1:${digest([deploymentId, intent])}`;
+  const note = builderPhaseLaunchNote(deploymentId, intent);
+  const descriptorName = builderPhaseDescriptorName(deploymentId, intent);
+  const descriptor = Object.freeze({ schemaVersion: "foreground-phase-worker/v1", request: input });
+  const store = () => new ProtectedWorkflowStore(builderPhaseEvidenceRoot(directory));
   let launchStartSha256: string | undefined;
   function registry() {
     const starts = queryReadonlyDeploymentEvents(deploymentId).filter(e => e.event === "started"), start = starts[0];
@@ -160,10 +194,25 @@ export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, de
     if (!child && status.pid != null) return deny("builder-phase-registry");
     launchStartSha256 = digest(start);
   }
-  return Object.freeze({ deploymentId, worktreeRoot: input.worktreeRoot, repoRoot, ticket: input.ticket, note,
-    beforeSpawn() { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "dispatching" }, () => verify()); },
+  return Object.freeze({ deploymentId, worktreeRoot: input.worktreeRoot, repoRoot, ticket: input.ticket, note, descriptorName,
+    publishWorkerDescriptor() {
+      withPreparedWorkflowLocks(builderPhaseLocks(input.repo, repoRoot, input.worktreeRoot), scope => {
+        if (digest(observeRetainedRepositoryTicketSlot(repoRoot, input.ticket)) !== digest(expected) || expected.foregroundDispatch) return deny("builder-phase-descriptor");
+        verify();
+        createBuilderPhaseEvidenceRoot(directory);
+        store().publish(scope, descriptorName, descriptor);
+        if (digest(store().read(descriptorName)) !== digest(descriptor)) return deny("builder-phase-descriptor");
+      });
+    },
+    beforeSpawn() { expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "dispatching" }, () => {
+      verify();
+      if (digest(store().read(descriptorName)) !== digest(descriptor)) return deny("builder-phase-descriptor");
+    }); },
     bindStoppedChild(child: ProcessFingerprint, supervisor: ProcessFingerprint) {
-      expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "child-bound", child, supervisor }, () => verify(child));
+      expected = advanceForegroundBuilderPhaseDispatch(expected, { state: "child-bound", child, supervisor }, () => {
+        verify(child);
+        if (digest(store().read(descriptorName)) !== digest(descriptor)) return deny("builder-phase-descriptor");
+      });
     },
     observeSelectedExit(exitCode: number) {
       const dispatch = expected.foregroundDispatch;

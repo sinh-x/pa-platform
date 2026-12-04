@@ -56,6 +56,10 @@ function bindingOf(host: BuilderPhaseCommitHost): BuilderPhaseCommitBinding {
   return Object.freeze({ ...input, paths: Object.freeze(input.paths) });
 }
 const recordId = (binding: BuilderPhaseCommitBinding) => digest(["foreground-builder-commit/v1", binding.deploymentId, binding.attemptSha256]);
+/** Worker file edits stop as soon as staging/commit might have started. */
+export function assertBuilderPhaseCommitNotStarted(host: BuilderPhaseCommitHost, binding: BuilderPhaseCommitBinding): void {
+  if (host.store.records().some(name => name.startsWith(`${recordId(binding)}.`))) fail("phase-commit-original-attempt");
+}
 
 function snapshot(binding: BuilderPhaseCommitBinding) {
   assertRepositoryGitIdentity(binding.worktreeRoot, binding.gitDir, binding.gitCommonDir);
