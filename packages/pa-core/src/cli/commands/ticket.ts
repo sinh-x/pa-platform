@@ -254,7 +254,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
   }
   if (ordinaryPpa && subcommand === "document") {
     if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
-      io.stdout("Usage: ppa ticket document --request <JSON>\nUse pa-ticket-reference/v1 to list ordinary HTML and analysis-package links or resolve a link already on the ticket. Resolve is readback, not a check for new files. Preflight and Add (including the legacy add-if-missing spelling) require the admitted native Pi pa_ticket route; this CLI does not authenticate them. Remove and replace require the inspected ticket version, a stable request ID and the exact link fingerprint from list. Source files and protected links are unchanged.");
+      io.stdout("Usage: ppa ticket document --request <JSON>\nUse pa-ticket-reference/v1 to list ordinary HTML and analysis-package links or resolve a link already on the ticket. Resolve is readback, not a check for new files. To verify a report handback, include the original expectedArtifactSha256; changed bytes stop readback. Preflight and Add (including the legacy add-if-missing spelling) require the admitted native Pi pa_ticket route; this CLI does not authenticate them. Remove and replace require the inspected ticket version, a stable request ID and the exact link fingerprint from list. Source files and protected links are unchanged.");
       return 0;
     }
     if (rest.length !== 2 || rest[0] !== "--request") throw new OrdinaryReferenceError("REFERENCE_INPUT");
