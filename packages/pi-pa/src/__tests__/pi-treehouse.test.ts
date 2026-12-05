@@ -732,6 +732,84 @@ test("deploy selection rereads before native preflight and immediately before sp
   } finally { fixture.dispose(); }
 });
 
+test("ordinary Implement preserves its role instructions, accepts a startup assignment, and hands back the original Git candidate", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pap376-ordinary-implement-"));
+  const env = process.env, cwd = process.cwd();
+  const repo = join(root, "repo"), worktree = join(root, "leased"), config = join(root, "config"), teams = join(root, "teams"), tickets = join(root, "tickets");
+  const ticket = "PAP-1", branch = "feature/PAP-1-work";
+  const calls: string[] = [];
+  try {
+    process.env = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
+    for (const directory of [config, teams, tickets]) mkdirSync(directory);
+    initializeRepo(repo);
+    const base = git(["rev-parse", "HEAD"], repo), index = readFileSync(join(repo, ".git", "index"));
+    git(["worktree", "add", "-b", branch, worktree, base], repo);
+    writeFileSync(join(config, "config.yaml"), `config_dir: ${root}\nrepos:\n  registered:\n    path: ${repo}\n    prefix: PAP\n    develop_branch: develop\n    feature_branch_pattern: feature/<ticket>-<topic>\n`);
+    writeFileSync(join(teams, "builder.yaml"), "name: builder\ndescription: Fixture\nobjective: Build\nagents: []\ndeploy_modes:\n  - id: implement\n    label: Implement\n    require_ticket: true\n    objective: Follow the approved Builder instructions.\n");
+    const ticketPath = join(tickets, `${ticket}.json`);
+    writeFileSync(ticketPath, JSON.stringify({ id: ticket, project: "registered", title: "Disposable qualification", linkedBranches: [
+      { repo: "registered", branch, state: "materialized", baseSha: base, headSha: base, sha: base, linkedAt: "2026-12-03T00:00:00Z", linkedBy: "fixture" },
+    ] }));
+    seedOrdinaryTaskBaseline({ ai: root, repo, repoKey: "registered", ticket, branch, base });
+    Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_TEAMS: teams, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db") });
+    process.chdir(worktree);
+    // Use the ordinary launch and native capacity owners; substitute only the
+    // Treehouse transport and the agent executing an otherwise ordinary task.
+    const treehouse = new TreehouseClient({ run: (args, canonical) => {
+      assert.equal(canonical, repo); calls.push(args.join(" "));
+      assert.deepEqual(args, ["status", "--json"]);
+      return result([{ path: worktree, status: "leased", lease_id: "lease-1", lease_holder: `pa:registered:${ticket}` }]);
+    } });
+    const assignment = "Assignment: update README.md, check the exact commit, hand back its SHA, then stop.";
+    const request: DeployRequest = { team: "builder", mode: "implement", ticket, objective: assignment, timeout: 60 };
+    let spawns = 0, candidate: string | undefined, firstDeployment: string | undefined;
+    const adapter: RuntimeAdapter = {
+      name: "pi", defaultModel: "", sessionFileName: "session-id-pi.txt", installHooks() {},
+      describeTools: () => ({ runtime: "pi", markdown: "Fixture agent tools" }), extractActivity: () => [],
+      async spawn(opts) {
+        assert.equal(++spawns, 1); firstDeployment = opts.deployId;
+        assert.equal(opts.mode, "foreground");
+        assert.equal(opts.executionPlan?.userObjectiveOverride, assignment);
+        assert.equal(opts.executionPlan?.repositoryCwd, worktree);
+        assert.equal(opts.executionPlan?.repoRoot, repo);
+        assert.equal(opts.executionPlan?.treehouse?.authority, "standalone-implement");
+        assert.equal(opts.executionPlan?.treehouse?.headSha, base);
+        const primer = readFileSync(opts.primerPath, "utf8");
+        assert.ok(primer.includes("Follow the approved Builder instructions."));
+        assert.ok(primer.includes(assignment));
+        assert.match(primer, /Immutable Treehouse Ticket Checkout Evidence/);
+        const second = await deployWithPi({ ...request, objective: "A different startup assignment" }, adapter, undefined, { treehouse });
+        assert.equal(second.status, "failed"); assert.match(second.reason ?? "", /already has.*builder slot/i);
+        assert.equal(spawns, 1);
+        writeFileSync(join(worktree, "README.md"), "disposable checked result\n");
+        git(["add", "--", "README.md"], worktree);
+        git(["commit", "-m", "Complete disposable Builder assignment"], worktree);
+        candidate = git(["rev-parse", "HEAD"], worktree);
+        git(["diff", "--check", base, candidate!], worktree);
+        assert.equal(git(["show", `${candidate}:README.md`], worktree), "disposable checked result");
+        return { sessionId: opts.sessionId, exitCode: 0, metadata: { sessionId: opts.sessionId } };
+      },
+      resume() { throw Error("unexpected resume"); },
+    };
+    assert.equal(queryDeploymentStatus("d-no-launch"), null);
+    const deployment = await deployWithPi(request, adapter, undefined, { treehouse });
+    assert.equal(deployment.status, "success", deployment.reason);
+    assert.equal(deployment.deploymentId, firstDeployment);
+    assert.notEqual(candidate, base);
+    assert.equal(queryDeploymentStatus(firstDeployment!)?.branch_head_sha, candidate);
+    assert.equal(new TicketStore().get(ticket)?.linkedBranches[0]?.headSha, candidate);
+    assert.equal(git(["rev-parse", "HEAD^"], worktree), base);
+    assert.equal(git(["diff", "--name-only", base, candidate!], worktree), "README.md");
+    assert.equal(git(["status", "--porcelain"], worktree), "");
+    assert.equal(git(["rev-parse", "HEAD"], repo), base);
+    assert.deepEqual(readFileSync(join(repo, ".git", "index")), index);
+    assert.equal(git(["status", "--porcelain"], repo), "");
+    assert.equal(existsSync(repositoryTicketSlotPath(repo, ticket)), false);
+    assert.equal(existsSync(repositoryMutationLeasePath(worktree, "implement")), false);
+    assert.ok(calls.length > 0 && calls.every(call => call === "status --json"));
+  } finally { process.chdir(cwd); closeDb(); process.env = env; rmSync(root, { recursive: true, force: true }); }
+});
+
 test("ticketed orchestrator acquires an exact free row and materializes the planned branch before spawn", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-treehouse-planned-"));
   const config = join(root, "config");
