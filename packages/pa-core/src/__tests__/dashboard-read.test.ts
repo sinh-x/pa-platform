@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { readDashboardProjects } from "../dashboard-projects.js";
 import { loadReposYaml } from "../repos.js";
 import { getUserConfigPath } from "../paths.js";
-import { DASHBOARD_TICKET_LIMITS, readDashboardTicket, readDashboardTickets } from "../tickets/dashboard-read.js";
+import { DASHBOARD_TICKET_LIMITS, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from "../tickets/dashboard-read.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../tickets/types.js";
 
 function fixture(t: TestContext) {
@@ -60,6 +60,23 @@ test("ticket totals use canonical lanes; exact project scope, safe fields, block
   assert.equal(observation.data.page("Widget-Lab"), null);
   assert.doesNotMatch(JSON.stringify(page), /private|description|comments|movedTo|Raw/);
   assert.deepEqual(readdirSync(dir).sort(), before);
+});
+
+test("exact ticket identity never follows an alias, mismatched ID or foreign record", t => {
+  const { dir, ticket, path } = fixture(t);
+  ticket("DOC-42");
+  const version = readDashboardTicketIdentity("widget-lab", "DOC-42", dir);
+  assert.ok(version);
+  assert.equal(readDashboardTicketIdentity("other-project", "DOC-42", dir), null);
+  assert.equal(readDashboardTicketIdentity("widget-lab", "DOC-41", dir), null);
+  ticket("DOC-42", { title: "Edited ticket" });
+  assert.notEqual(readDashboardTicketIdentity("widget-lab", "DOC-42", dir), version);
+  ticket("DOC-42", { id: "DOC-11" });
+  assert.equal(readDashboardTicketIdentity("widget-lab", "DOC-42", dir), null);
+  ticket("DOC-42", { _alias: true, movedTo: "DOC-11" });
+  assert.equal(readDashboardTicketIdentity("widget-lab", "DOC-42", dir), null);
+  symlinkSync(path("DOC-42"), path("DOC-11"));
+  assert.equal(readDashboardTicketIdentity("widget-lab", "DOC-11", dir), null);
 });
 
 test("continuations are bound to scope and one immutable capture; a new capture sees edits", t => {

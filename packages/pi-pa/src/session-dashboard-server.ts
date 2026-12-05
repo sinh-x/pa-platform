@@ -1,11 +1,12 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
-import { readSessionObjectivePreviews } from "@pa-platform/pa-core";
+import { isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
 import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "./session-dashboard-page.js";
 import { parseSessionsArgs } from "./session-cli.js";
-import { projectDashboardData, PROJECT_DATA_ROUTES, type ProjectDashboardReaders } from "./project-dashboard-data.js";
+import { projectDashboardData, PROJECT_DATA_ROUTES, PROJECT_WORKTREES_ROUTE, type ProjectDashboardReaders } from "./project-dashboard-data.js";
+import { worktreesReader } from "./project-dashboard-worktrees.js";
 import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
 import type { SessionFilters } from "./session-inventory.js";
 
@@ -18,6 +19,7 @@ export interface DashboardServerOptions {
   objectivePreviews?: typeof readSessionObjectivePreviews;
   assets?: DashboardAssets;
   projectReaders?: ProjectDashboardReaders;
+  worktrees?: ReturnType<typeof worktreesReader>;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -49,7 +51,8 @@ const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
-/** Dedicated transport, not the Agent API. The only effect is an explicit local listener.
+/** Dedicated transport, not the Agent API. Worktrees status is the only
+ * collection allowed to reconcile metadata; require POST, not a navigable GET.
  * Trusts local OS processes; browser-origin guards are not user authentication. */
 export async function startSessionDashboard(options: DashboardServerOptions): Promise<Server> {
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) throw new Error("Invalid dashboard port");
@@ -58,9 +61,10 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const capture = options.capture ?? captureSessions;
   const assets = options.assets ?? { html: DASHBOARD_HTML, script: DASHBOARD_SCRIPT, css: DASHBOARD_CSS };
   const projectData = projectDashboardData(options.projectReaders);
+  const worktrees = options.worktrees ?? worktreesReader();
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
-  let active = false;
+  let active = false, worktreesActive = false;
   const server = createServer({ maxHeaderSize: DASHBOARD_LIMITS.headerBytes, headersTimeout: headerMs, requestTimeout: headerMs, keepAliveTimeout: 1 });
   server.maxHeadersCount = 0;
   server.maxRequestsPerSocket = 1;
@@ -96,14 +100,15 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
       || (headers(request, "sec-fetch-site").length && !["same-origin", "none"].some(value => exact("sec-fetch-site", value)))) { reject(403, "origin"); return; }
     if (["authorization", "proxy-authorization", "transfer-encoding", "trailer", "expect", "upgrade", "content-encoding"].some(key => headers(request, key).length)
       || (headers(request, "content-length").length && !exact("content-length", "0"))) { reject(400, "headers"); return; }
-    if (request.method !== "GET") { reject(405, "method"); return; }
     const raw = request.url ?? "";
     if (raw.length > 1024 || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("#")) { reject(400, "route"); return; }
     const split = raw.indexOf("?"), path = split === -1 ? raw : raw.slice(0, split);
+    const worktreesRoute = path === PROJECT_WORKTREES_ROUTE;
+    if (request.method !== (worktreesRoute ? "POST" : "GET")) { reject(405, "method"); return; }
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
     const projectRoute = PROJECT_DATA_ROUTES.has(path);
-    if (!projectRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    if (!worktreesRoute && !projectRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(200, assets.html, "text/html; charset=utf-8");
@@ -118,6 +123,27 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (headers(request, "cookie").length) { reject(400, "headers"); return; }
     if (!exact("x-ppa-sessions", "1")) { reject(403, "request-header"); return; }
     const query = split === -1 ? undefined : raw.slice(split + 1);
+    const current = () => !response.destroyed && !request.socket.destroyed && performance.now() < (expiresAt.get(request.socket) ?? 0);
+    if (worktreesRoute) {
+      // Empty body and a single canonical key; no path, options or indirect selector.
+      if (!exact("origin", origin)) { reject(403, "origin"); return; }
+      const project = query?.startsWith("project=") ? query.slice(8) : undefined;
+      if (!isDashboardProjectKey(project)) { reject(400, "filters"); return; }
+      if (worktreesActive) { reject(503, "busy"); return; }
+      worktreesActive = true;
+      void (async () => {
+        try {
+          const observation = await worktrees(project, current);
+          if (!current()) return;
+          const body = JSON.stringify(observation);
+          if (Buffer.byteLength(body) > 128 * 1024) { reject(503, "response-limit"); return; }
+          const notRegistered = observation.state === "unavailable" && observation.reasons.includes("project-unavailable");
+          send(notRegistered ? 404 : 200, body);
+        } catch { reject(503, "capture-unavailable"); }
+        finally { worktreesActive = false; }
+      })();
+      return;
+    }
     const filters = projectRoute ? null : parseDashboardQuery(query ?? "");
     if (!projectRoute && !filters) { reject(400, "filters"); return; }
     if (active) { reject(503, "busy"); return; }
@@ -125,7 +151,6 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     void (async () => {
       try {
         if (projectRoute) {
-          const current = () => !response.destroyed && !request.socket.destroyed && performance.now() < (expiresAt.get(request.socket) ?? 0);
           const result = await projectData(path, query, current);
           const body = JSON.stringify(result.body);
           if (Buffer.byteLength(body) > DASHBOARD_LIMITS.responseBytes) { reject(503, "response-limit"); return; }

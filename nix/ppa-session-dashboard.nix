@@ -15,7 +15,7 @@ let
 in
 {
   options.services.ppa-session-dashboard = {
-    enable = lib.mkEnableOption "the read-only loopback PPA session dashboard at boot";
+    enable = lib.mkEnableOption "the loopback PPA session dashboard at boot";
 
     package = lib.mkOption {
       type = lib.types.package;

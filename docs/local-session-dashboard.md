@@ -197,12 +197,35 @@ refresh states. Plain output does not rely on color. The existing inventory tabl
 JSON schema, status/stream contract and OPA command surface remain unchanged;
 PPA inventory help only links the new explicit dashboard help.
 
+## Worktrees (PAP-390)
+
+Open **Worktrees** for a registered project, including one without PA sessions.
+The tab samples effective Treehouse setup and managed slots, not every Git
+worktree. A ticket link appears only when the sampled lease and an exact ticket
+in that project can be verified. The link opens the same ticket details popup
+as the Tickets board. Close it or press Escape to return to the same row without
+running another Treehouse status check. A dash means no active lease was
+observed; **Unknown** means the association could not be verified. Samples at least 60
+seconds old are marked previous, and an unsuccessful refresh clears the old rows.
+
+Opening or refreshing this tab sends a guarded loopback POST for the selected
+project. The packaged Treehouse status provider may update existing pool
+metadata to clear a positively dead process owner. It does not create pools,
+acquire or return leases, recover quarantined slots, or write checkout files.
+Other views and v1 routes do not call this provider. No pool metadata, paths or
+lease details are sent to the browser. There is no background refresh.
+
+The provider supports physically attributable Git pools in the pinned Treehouse
+state format. Mixed ownership, unsupported or changed evidence, and provider
+failure are not empty pools. Retry after the reported condition clears; the
+dashboard does not fall back to stock `treehouse status` or repair a pool.
+
 ## Project dashboard read contracts (PAP-386)
 
 The landing page defaults to projects with verified-open sessions. Turn on
 **Show all registered projects** to include projects without sessions, or open
-them directly by their project links. Each project links to Overview, Sessions
-and Tickets.
+them directly by their project links. Each project links to Overview, Sessions,
+Tickets and Worktrees.
 Overview shows exact counts where coverage allows, plus a bounded list of tickets
 with verified blockers. Sessions group by scoped workspace and tab identifiers.
 Tickets stay in their native stages and do not disappear when sessions end.

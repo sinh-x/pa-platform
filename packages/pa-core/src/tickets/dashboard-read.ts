@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDashboardProjectKey, readDashboardConfig, type DashboardObservation } from "../dashboard-projects.js";
@@ -83,6 +83,23 @@ function projectCard(id: string, raw: Record<string, unknown>, patterns: Sensiti
     priority: priority(raw.priority), assignee: assignee(raw.assignee, patterns), createdAt: created(raw.createdAt, asOf),
     blockersComplete: Array.isArray(blockerIds) && exact.length === blockerIds.length,
     blockers: [...new Set(exact)].sort(compareTicketIds).map(id => ({ id, disposition: "unverified" })) };
+}
+
+/** An exact existing record only: no aliases, project scan or store creation.
+ * The opaque revision is for server-side rechecks, never browser exposure. */
+export function readDashboardTicketIdentity(project: string, id: string, dir = getTicketsDir()): string | null {
+  if (!isDashboardProjectKey(project) || !isCanonicalTicketId(id)) return null;
+  try {
+    const root = resolve(dir), path = join(root, `${id}.json`);
+    const store = identity(root), record = identity(path);
+    if (!store.info.isDirectory() || realpathSync(root) !== root || !record.info.isFile() || record.info.nlink !== 1n
+      || record.info.size > DASHBOARD_TICKET_LIMITS.fileBytes) return null;
+    const bytes = readReviewEvidenceFile(path, Number(record.info.size), "dashboard-ticket-identity");
+    const raw = parseReviewEvidenceJson(bytes, "dashboard-ticket-identity") as Record<string, unknown> | null;
+    if (!raw || raw.id !== id || raw.project !== project || Object.hasOwn(raw, "_alias") || !STATUSES.includes(raw.status as TicketStatus)
+      || identity(path).version !== record.version || identity(root).version !== store.version) return null;
+    return `${store.version}:${record.version}:${createHash("sha256").update(bytes).digest("hex")}`;
+  } catch { return null; }
 }
 
 const DETAIL_LIMITS = { entries: 12, totalBytes: 8 * 1024 * 1024, responseBytes: 192 * 1024 } as const;

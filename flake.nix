@@ -56,6 +56,7 @@
           pkgs = pkgsFor system;
           packageJson = builtins.fromJSON (builtins.readFile ./package.json);
           treehouse = pkgs.callPackage ./nix/treehouse.nix {};
+          dashboardTreehouse = pkgs.callPackage ./nix/treehouse-dashboard.nix {};
           selectedPiEnabled = selectedPi != null;
           piNode = if selectedPiEnabled then (selectedPiHostFor system).node else pkgs.nodejs_24;
           selectedPiEnvironmentNames = builtins.fromJSON (builtins.readFile ./packages/pi-pa/runtime/selected-pi-environment.json);
@@ -150,7 +151,7 @@
           };
 
           passthru = {
-            inherit pluginSelection axiSelection selectedAxiTools selectedAxiDependencies treehouse;
+            inherit pluginSelection axiSelection selectedAxiTools selectedAxiDependencies treehouse dashboardTreehouse;
             selectedPiHostEnabled = selectedPiEnabled;
             selectedPiPayload = selectedPi;
           };
@@ -278,6 +279,7 @@
               --set PA_PI_SQLITE_NATIVE_BINDING "$share/native-addons/pi-node-24/better_sqlite3.node" \
               --set PA_REQUIRE_PI_SQLITE_NATIVE_BINDING "1" \
               --set PA_TREEHOUSE_BINARY "${treehouse}/bin/treehouse" \
+              --set PA_DASHBOARD_TREEHOUSE_BINARY "${dashboardTreehouse}/bin/treehouse-dashboard" \
               --set PA_AXI_PATH "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}"}" \
               --prefix PATH : "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}:"}${pkgs.lib.makeBinPath [ (pkgs.lib.getBin pkgs.glibc) ]}:${runtimePath}"
 
