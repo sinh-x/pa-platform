@@ -1,0 +1,2 @@
+# Unified-diff context has a leading space before upstream tab indentation.
+treehouse-dashboard.patch whitespace=-blank-at-eol,-space-before-tab

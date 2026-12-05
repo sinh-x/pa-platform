@@ -33,10 +33,13 @@ function mergeProviderDefaults(base: ProviderDefaults | undefined, override: Pro
   };
 }
 
-export function loadConfig(configPath = getUserConfigPath()): PlatformConfig {
-  const raw = existsSync(configPath)
-    ? (yaml.load(readFileSync(configPath, "utf-8")) as RawConfig | undefined) ?? {}
-    : {};
+export type OptionalConfigReader = (path: string) => string | undefined;
+export const readOptionalConfig: OptionalConfigReader = path => existsSync(path) ? readFileSync(path, "utf-8") : undefined;
+
+export function loadConfig(configPath = getUserConfigPath(), read = readOptionalConfig, observeRepos?: (raw: unknown) => void): PlatformConfig {
+  const input = read(configPath);
+  const raw = input === undefined ? {} : (yaml.load(input) as RawConfig | undefined) ?? {};
+  if (Object.hasOwn(raw, "repos")) observeRepos?.(raw.repos);
 
   if (raw.defaults && Object.hasOwn(raw.defaults, "runtime")) assertSupportedRuntime(raw.defaults.runtime);
 
@@ -51,8 +54,10 @@ export function loadConfig(configPath = getUserConfigPath()): PlatformConfig {
   let externalRepos: Record<string, RepoConfig> | undefined;
   if (raw.config_dir) {
     const externalConfigPath = resolve(homeDir, "config.yaml");
-    if (existsSync(externalConfigPath)) {
-      const externalRaw = yaml.load(readFileSync(externalConfigPath, "utf-8")) as RawConfig | undefined;
+    const externalInput = read(externalConfigPath);
+    if (externalInput !== undefined) {
+      const externalRaw = yaml.load(externalInput) as RawConfig | undefined;
+      if (externalRaw && Object.hasOwn(externalRaw, "repos")) observeRepos?.(externalRaw.repos);
       externalProviderDefaults = externalRaw?.provider_defaults;
       externalRepos = externalRaw?.repos;
     }

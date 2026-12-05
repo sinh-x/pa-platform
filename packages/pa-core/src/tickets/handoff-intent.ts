@@ -143,8 +143,8 @@ export function readHandoffIntent(dir: string, key: string, planOnly = false, de
     return record;
   } catch { return handoffFail("TICKET_HANDOFF_UNCERTAIN"); }
 }
-export function handoffIntents(dir: string): TicketHandoffRecord[] {
-  return readdirSync(dir).filter(name => /^\.ticket-handoff-[a-f0-9]{64}\.json(?![\s\S])/.test(name)).map(name => {
+export function handoffIntents(dir: string, names = readdirSync(dir)): TicketHandoffRecord[] {
+  return names.filter(name => /^\.ticket-handoff-[a-f0-9]{64}\.json(?![\s\S])/.test(name)).map(name => {
     const row = readHandoffIntent(dir, name.slice(16, -5));
     return row ?? handoffFail("TICKET_HANDOFF_UNCERTAIN");
   });

@@ -10,16 +10,33 @@ export type SessionObjectivePreview =
 export const OBJECTIVE_SOURCE_LIMIT = 4096;
 export const OBJECTIVE_TEXT_LIMIT = 1024;
 export const OBJECTIVE_PREVIEW_LIMIT = 180;
-/** Pure projection over the entire bounded source before truncation. No partial
- * masking: one suspicious match withholds the whole value, including its prefix. */
+/** Keep the original, more conservative session objective contract. */
 export function screenSessionObjective(value: unknown, patterns: SensitivePatternSet): SessionObjectivePreview {
+  return screenProse(value, patterns, text => /[/\\]/.test(text));
+}
+
+/** Ticket narrative often uses slashes as punctuation. Disallow recognizable
+ * locators instead, while still applying all whole-value content checks. */
+export function screenDashboardTicketProse(value: unknown, patterns: SensitivePatternSet): SessionObjectivePreview {
+  return screenProse(value, patterns, text =>
+    /\b[a-z][a-z\d+.-]*:\/\/|\bwww\./i.test(text)
+    // Absolute, home, drive, UNC and relative-dot paths. A spaced slash alone
+    // or a single slash between ordinary words is not a path indicator.
+    || /(?:^|[^\p{L}\p{N}_])(?:[a-z]:[/\\]|~[/\\]|\.{1,2}[/\\]|[/\\]{1,2})(?=[\p{L}\p{N}._%$~\\-])/iu.test(text)
+    // Relative file names, nested lowercase directory names, and Windows paths.
+    || /(?:^|[^\p{L}\p{N}_.-])[\p{L}\p{N}_.-]+(?:[/\\][\p{L}\p{N}_.-]+\.[a-z\d]{1,12}\b|\\[\p{L}\p{N}_.-]+)/u.test(text)
+    || /(?:^|[^\p{L}\p{N}_.-])[a-z0-9_.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+\b/u.test(text));
+}
+
+/** Screen the entire bounded source before clipping; no partial masking. */
+function screenProse(value: unknown, patterns: SensitivePatternSet, containsLocator: (text: string) => boolean): SessionObjectivePreview {
   if (value === null || value === undefined || value === "") return { state: "unavailable", reason: "not-recorded" };
   if (typeof value !== "string") return { state: "withheld", reason: "sensitive-or-private" };
   if (value.length > OBJECTIVE_SOURCE_LIMIT || /^[\s]*[\[{]/.test(value)) return { state: "withheld", reason: "oversized-or-structured" };
   const plain = value.replace(/\s+/g, " ").trim();
   if (!plain) return { state: "unavailable", reason: "not-recorded" };
   try {
-    if (/[/\\\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value)
+    if (containsLocator(value) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value)
       || /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/.test(value)
       || /\b[A-Za-z0-9_-]{32,}\b/.test(value)
       || [value, plain].some(text => maskSecrets(text) !== text || findSensitiveMatch("content", text, patterns))) {

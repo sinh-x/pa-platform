@@ -52,8 +52,8 @@ export function readStatusIntent(dir: string, key: string): TicketStatusIntent |
     return row;
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; return statusFail("TICKET_STATUS_UNCERTAIN"); }
 }
-export function statusIntents(dir: string): TicketStatusIntent[] {
-  return readdirSync(dir).filter(file => /^\.ticket-status-[a-f0-9]{64}\.json$/.test(file)).map(file => readStatusIntent(dir, file.slice(15, -5))!);
+export function statusIntents(dir: string, names = readdirSync(dir)): TicketStatusIntent[] {
+  return names.filter(file => /^\.ticket-status-[a-f0-9]{64}\.json$/.test(file)).map(file => readStatusIntent(dir, file.slice(15, -5)) ?? statusFail("TICKET_STATUS_UNCERTAIN"));
 }
 export function publishStatusIntent(dir: string, record: TicketStatusIntent): void {
   if (readStatusIntent(dir, record.key)) return statusFail("TICKET_STATUS_CONFLICT");

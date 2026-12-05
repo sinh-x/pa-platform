@@ -143,6 +143,32 @@ function __ppa_ticket_ids
     }'
 end
 
+# The CLI takes a direct ID or a subticket parent before any other arguments.
+# -opc gives completed process tokens, excluding the token being completed.
+function __ppa_ticket_needs_id
+    set -l words (commandline -opc)
+    test "$words[2]" = ticket; or return 1
+    switch (count $words)
+        case 3
+            contains -- "$words[3]" show update attach comment move delete archive unarchive; or return 1
+        case 4
+            test "$words[3]" = subticket; and contains -- "$words[4]" create update complete list; or return 1
+        case '*'
+            return 1
+    end
+
+    # An empty cursor is an ID slot; otherwise use Fish's unquoted token.
+    set -l prefix (commandline -ct)
+    test -z "$prefix"; and return 0
+    set -l token (commandline -ot)
+    not string match -q -- '-*' "$token"
+end
+
+function __ppa_ticket_update_has_id
+    set -l words (commandline -opc)
+    test "$words[2]" = ticket; and test "$words[3]" = update; and string match -rq '^[A-Z][A-Z0-9]*-[0-9]+$' -- "$words[4]"
+end
+
 function __ppa_bulletin_ids
     ppa bulletin list 2>/dev/null | string match -rg 'B-[0-9]+'
 end
@@ -515,7 +541,7 @@ complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcom
 complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcommand_from sweep' -l fix -d 'Write fallback markers'
 
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive document' -a 'create update list show attach comment move delete check-refs subticket archive unarchive'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from show update attach comment move delete archive unarchive' -a '(__ppa_ticket_ids)'
+complete -c ppa -f -n __ppa_ticket_needs_id -a '(__ppa_ticket_ids)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l project -d 'Project' -r -a '(__ppa_projects)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l title -d 'Title' -r
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create list' -l type -d 'Ticket type' -r -a 'feature bug task review-request work-report fyi idea question'
@@ -534,8 +560,7 @@ complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcomma
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from list' -l archived -d 'Only archived tickets'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from list show' -l json -d 'Output JSON'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update create comment move delete attach' -l actor -d 'Actor' -r
-complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l blocked-by -d 'Blocking ticket IDs' -r
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update; and __ppa_completing_option_value --blocked-by' -a '(__ppa_ticket_ids)'
+complete -c ppa -f -n __ppa_ticket_update_has_id -l blocked-by -d 'Blocking ticket IDs' -r -a '(__ppa_ticket_ids)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l doc-ref -d 'Add doc reference' -r
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l doc-ref-primary -d 'Make doc-ref primary'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l remove-doc-ref -d 'Remove doc reference' -r
@@ -561,10 +586,6 @@ complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcomma
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l assignee -d 'Assignee' -r -a '(__ppa_assignees)'
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l priority -d 'Priority' -r -a 'critical high medium low'
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l estimate -d 'Estimate' -r -a 'XS S M L XL'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create update complete list' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket update' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket complete' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket list' -a '(__ppa_ticket_ids)'
 
 complete -c ppa -n '__fish_seen_subcommand_from bulletin; and not __fish_seen_subcommand_from list create resolve' -a 'list create resolve'
 complete -c ppa -n '__fish_seen_subcommand_from bulletin; and __fish_seen_subcommand_from resolve' -a '(__ppa_bulletin_ids)' -d 'Bulletin ID'

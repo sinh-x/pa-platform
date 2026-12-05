@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, renameSync, statSync, utimesSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +94,86 @@ test("native administration fences unsettled creation and reauthenticates at the
   }), /final fence/);
   assert.equal(checks, 2); assert.deepEqual(store.get(ticket.id), before); assert.deepEqual(store.readAudit(), audit);
 }));
+test("scalar CAS reuses only exact audit bytes from the same owner within one call", () => fixture((_root, store) => {
+  const initial = JSON.stringify({ ticket_id: "OTH-999", action: "updated", actor: "local", changes: {} }) + "\n";
+  const auditPath = join(getTicketsDir(), "audit.jsonl"), ticketPath = join(getTicketsDir(), "OTH-900.json");
+  writeFileSync(ticketPath, JSON.stringify({ id: "OTH-900", project: "other", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }));
+  const update = (hook = () => {}) => store.updateAdministrativeFields("OTH-900", statusVersion(store.get("OTH-900")!), { summary: "Edited" }, "local", hook);
+  const owner = store as unknown as { parseAuditBytes: (bytes: Buffer) => unknown };
+  const parse = owner.parseAuditBytes.bind(store); let passes = 0;
+  owner.parseAuditBytes = bytes => { passes++; return parse(bytes); };
+  writeFileSync(auditPath, initial);
+  update();
+  assert.equal(passes, 1);
+  assert.deepEqual(store.readAudit().map(row => row.actor), ["local", "local"]);
+  update();
+  assert.equal(passes, 2, "a subsequent transaction revalidates from disk");
+
+  writeFileSync(auditPath, initial);
+  let checks = 0;
+  update(() => {
+    if (++checks !== 2) return;
+    writeFileSync(`${auditPath}.replacement`, initial);
+    renameSync(`${auditPath}.replacement`, auditPath);
+  });
+  assert.equal(passes, 4, "an equal-byte replacement is not the same file owner");
+
+  writeFileSync(auditPath, initial);
+  const before = readFileSync(ticketPath), times = statSync(auditPath), malformed = "!" + initial.slice(1);
+  checks = 0;
+  assert.throws(() => update(() => {
+    if (++checks !== 2) return;
+    writeFileSync(auditPath, malformed);
+    utimesSync(auditPath, times.atime, times.mtime);
+  }), /TICKET_CREATE_UNCERTAIN/);
+  assert.deepEqual(readFileSync(ticketPath), before);
+  assert.equal(readFileSync(auditPath, "utf8"), malformed);
+}));
+
+test("scalar CAS independently verifies append and restores exact bytes, including BOM and absence", () => {
+  for (const original of [undefined, Buffer.alloc(0), Buffer.from("\ufeff\n")]) fixture((_root, store) => {
+    const audit = join(getTicketsDir(), "audit.jsonl"), id = "OTH-900";
+    if (original !== undefined) writeFileSync(audit, original);
+    writeFileSync(join(getTicketsDir(), `${id}.json`), JSON.stringify({ id, project: "other", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }));
+    const before = store.get(id)!;
+    const owner = store as unknown as { appendAudits: (intents: unknown[]) => string; restoreAuditSnapshot: (snapshot: unknown) => void };
+    const append = owner.appendAudits.bind(store);
+    owner.appendAudits = intents => {
+      const expected = append(intents);
+      writeFileSync(audit, "Synthetic torn append");
+      return expected;
+    };
+    const update = () => store.updateAdministrativeFields(id, statusVersion(before), { summary: "Not written" }, "local", () => {});
+    assert.throws(update, /restor/i);
+    assert.deepEqual(store.get(id), before);
+    assert.equal(existsSync(audit), original !== undefined);
+    if (original !== undefined) assert.deepEqual(readFileSync(audit), original);
+    owner.restoreAuditSnapshot = () => { throw new Error("Synthetic restore failure"); };
+    assert.throws(update, /could not be verified|uncertain/i);
+    assert.equal(readFileSync(audit, "utf8"), "Synthetic torn append");
+  });
+});
+
+test("a reentrant partial intent is visible at the scalar CAS final fence", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, local: true });
+  const { id } = call({ action: "create", project: "other", requestId: "reentrant-seed", fields: { title: "Reentrant fixture" } });
+  const before = store.get(String(id))!, version = statusVersion(before), audit = store.readAudit();
+  const identity = { scope: "d".repeat(64), requestId: "original-partial" };
+  let checks = 0;
+  assert.throws(() => store.updateAdministrativeFields(before.id, version, { summary: "Must not persist" }, "local", () => {
+    if (++checks !== 2) return;
+    assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, {
+      assertCurrent() {}, afterPersist(stage) { if (stage === "intent") throw new Error("Synthetic interruption"); },
+    }), /Synthetic interruption/);
+  }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.deepEqual(store.get(before.id), before);
+  assert.deepEqual(store.readAudit(), audit);
+  assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", { ...identity, requestId: "other-request" }, { assertCurrent() {} }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.equal(store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, { assertCurrent() {} }).reused, true);
+  assert.equal(store.readAudit().length, audit.length + 1);
+  assert.equal(store.readAudit().at(-1)?.actor, "fixture/original");
+}));
+
 test("incomplete auto-draft appends fence every generic mutation after terminal owner exit, but original recovery remains available", () => {
   for (const stop of ["intent", "ticket"] as const) fixture((root, store, caller) => {
     const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, authenticate: () => caller });

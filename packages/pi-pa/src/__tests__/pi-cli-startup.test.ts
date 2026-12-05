@@ -17,7 +17,11 @@ function layout(t: TestContext) {
   copyFileSync(fileURLToPath(new URL("../../dist/cli.js", import.meta.url)), join(dist, "cli.js"));
   // Routing-only stubs: these never stand in for native qualification. The real
   // built CLI/role/negative matrix remains in readonly-helper-contract.test.ts.
-  writeFileSync(join(core, "package.json"), JSON.stringify({ type: "module", exports: "./index.js" }));
+  writeFileSync(join(core, "package.json"), JSON.stringify({ type: "module", exports: { ".": "./index.js", "./cli/ticket": "./ticket.js" } }));
+  writeFileSync(join(core, "ticket.js"), `export function runTicketCommand(argv, io, ordinaryPpa) {
+    io.stdout(JSON.stringify({ argv, ordinaryPpa }));
+    return 0;
+  }`);
   writeFileSync(join(core, "index.js"), `export async function runCoreCommand(argv, options) {
     const guard = options.hooks?.readOnlyHelperContext;
     console.log(JSON.stringify({argv, binary:options.binaryName, hooks:Object.keys(options.hooks ?? {}), guarded:guard ? guard.authenticate() === 'fixture-only' : false}));
@@ -65,9 +69,23 @@ test("read-only helper routes retain their capability while leaving unrelated ha
   }
 });
 
+test("ticket help and reads dispatch directly without Pi deployment hooks", t => {
+  const run = layout(t);
+  for (const argv of [[], ["--help"], ["list", "--help"], ["list", "--search", "synthetic"], ["show", "EX-1", "--json"]]) {
+    const result = run(["ticket", ...argv]);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { argv, ordinaryPpa: true });
+    assert.equal(result.stderr, "");
+  }
+  const version = run(["ticket", "show", "EX-1", "--version"]);
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout, "ppa 0.0.0-fixture\n");
+});
+
 test("mutation routes cannot enter the read-only helper fast path", t => {
   const run = layout(t);
-  for (const argv of [["branch", "create", "EX-1", "--topic", "fixture"], ["repository", "quarantine"], ["deploy", "builder"]]) {
+  for (const argv of [["branch", "create", "EX-1", "--topic", "fixture"], ["repository", "quarantine"], ["deploy", "builder"], ["ticket", "update", "EX-1"], ["ticket", "document", "--help"]]) {
     const result = run(argv);
     assert.ifError(result.error);
     assert.equal(result.status, 1);

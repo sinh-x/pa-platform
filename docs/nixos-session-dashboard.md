@@ -1,7 +1,6 @@
 # NixOS PPA session dashboard service
 
-PAP-372 provides an **opt-in system service** for the existing read-only PPA
-session dashboard. Installing the package or importing the module alone does not
+PAP-372 provides an **opt-in system service** for the local PPA dashboard. Installing the package or importing the module alone does not
 start it. The [PA Agent API](nixos-pa-server.md) is separate: existing API-only
 configurations, including `nixosModules.default`, do not start a dashboard.
 
@@ -10,6 +9,8 @@ uses `http://127.0.0.1:9848/api/health` by default. The dashboard is not an API
 route. Other local processes can read the dashboard; loopback and the existing
 browser request guards do not authenticate local users. Do not proxy, forward or
 publish this listener or enable it on a shared host whose users are not trusted.
+Opening or refreshing Worktrees can update the selected repository's existing
+Treehouse pool metadata as the service account. Other views are read-only.
 
 ## Consumer configuration
 

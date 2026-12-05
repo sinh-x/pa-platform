@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "nod
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import yaml from "js-yaml";
-import { loadConfig, normalizeRepoConfig } from "./config.js";
+import { loadConfig, normalizeRepoConfig, readOptionalConfig } from "./config.js";
 import { expandHome, getPlatformHomeDir, getUserConfigPath } from "./paths.js";
 import { readReviewEvidenceFile } from "./validation/review-contract.js";
 
@@ -86,22 +86,26 @@ function candidateReposFiles(): string[] {
   ];
 }
 
-export function loadReposYaml(): Record<string, RepoEntry> {
-  const configuredRepos = loadConfig().repos;
+export function loadReposYaml(read = readOptionalConfig, requireDeclaration = false): Record<string, RepoEntry> {
+  let configured = false;
+  const observe = requireDeclaration ? (raw: unknown) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Repository configuration unavailable");
+    configured = true;
+  } : undefined;
+  const configuredRepos = loadConfig(undefined, read, observe).repos;
   if (Object.keys(configuredRepos).length > 0) {
     return Object.fromEntries(Object.entries(configuredRepos).map(([key, entry]) => [key, { ...entry, path: expandHome(entry.path) }]));
   }
 
   for (const filePath of candidateReposFiles()) {
-    if (!existsSync(filePath)) continue;
-    const raw = yaml.load(readFileSync(filePath, "utf-8")) as { repos?: Record<string, RepoEntry> } | undefined;
+    const input = read(filePath);
+    if (input === undefined) continue;
+    const raw = yaml.load(input) as { repos?: Record<string, RepoEntry> } | undefined;
+    if (raw && Object.hasOwn(raw, "repos")) observe?.(raw.repos);
     if (!raw?.repos) continue;
-    const repos: Record<string, RepoEntry> = {};
-    for (const [key, entry] of Object.entries(raw.repos)) {
-      repos[key] = normalizeRepoConfig(entry);
-    }
-    return repos;
+    return Object.fromEntries(Object.entries(raw.repos).map(([key, entry]) => [key, normalizeRepoConfig(entry)]));
   }
+  if (requireDeclaration && !configured) throw new Error("Repository configuration unavailable");
   return {};
 }
 

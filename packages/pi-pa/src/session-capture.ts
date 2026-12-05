@@ -1,6 +1,7 @@
 import { captureSessionProcesses, defaultInventoryHost, recheckSessionProcesses, sessionDisplayText, type InventoryHost, type SessionFilters, type SessionRow } from "./session-inventory.js";
-import { captureHerdrLocations, type ReportedAgentLocation, type SessionLocation, type SessionMapping } from "./session-herdr.js";
+import { captureHerdrLocations, type HerdrActivityObservation, type ReportedAgentLocation, type SessionLocation, type SessionMapping } from "./session-herdr.js";
 import { defaultHerdrSource, type HerdrSource } from "./session-herdr-source.js";
+import { readSessionElapsedClock, sessionElapsedMinutes, type SessionElapsedClock } from "./session-elapsed.js";
 export interface SessionSnapshot {
   schemaVersion: "ppa-sessions/v1";
   capture: { startedAt: string; endedAt: string };
@@ -15,8 +16,8 @@ export async function captureSessions(filters: SessionFilters & { all?: boolean 
   return (await capture(filters, host, herdr, false)).snapshot;
 }
 
-// Additional observations are internal to human views, never serialized into
-// ppa-sessions/v1, consumed by the dashboard, or used as control credentials.
+// Advisory agent-list observations are internal to the human CLI view. They
+// are not ppa-sessions/v1 rows or the dashboard's stricter activity matches.
 export interface SessionViewCapture {
   snapshot: SessionSnapshot;
   agents: ReportedAgentLocation[];
@@ -33,10 +34,35 @@ function publicLocation(raw: SessionLocation): SessionLocation | undefined {
   return location as unknown as SessionLocation;
 }
 
-async function capture(filters: SessionFilters & { all?: boolean }, host: InventoryHost, herdr: HerdrSource, includeAgents: boolean): Promise<SessionViewCapture> {
+interface DashboardDetails {
+  processCoverage: SessionSnapshot["coverage"];
+  topologyComplete: boolean;
+  elapsed: Map<string, number>;
+  activity: Map<string, HerdrActivityObservation>;
+}
+/** Internal capture for the minimized project projection; never returned by
+ * either existing dashboard route or serialized into ppa-sessions/v1. */
+export async function captureDashboardSessionDetails(host: InventoryHost, herdr = defaultHerdrSource(true), timing = readSessionElapsedClock) {
+  const details: DashboardDetails = { processCoverage: { complete: false, reasons: [], candidatesObserved: 0, diagnosticsOmitted: 0 },
+    topologyComplete: false, elapsed: new Map(), activity: new Map() };
+  const { snapshot } = await capture({}, host, herdr, false, { timing, details });
+  return { snapshot, ...details };
+}
+
+async function capture(filters: SessionFilters & { all?: boolean }, host: InventoryHost, herdr: HerdrSource, includeAgents: boolean,
+  dashboard?: { timing: () => SessionElapsedClock | null; details: DashboardDetails }): Promise<SessionViewCapture> {
   const started = host.clock();
   const processes = captureSessionProcesses(filters, host, started + 3000);
-  const topology = await captureHerdrLocations(processes.anchors, herdr, host.process, started + 8000, host.clock, includeAgents);
+  const topology = await captureHerdrLocations(processes.anchors, herdr, host.process, started + 8000, host.clock, includeAgents, dashboard !== undefined);
+  if (dashboard && processes.anchors.size && host.clock() < started + 8500) {
+    let timing: SessionElapsedClock | null = null;
+    try { timing = dashboard.timing(); } catch { /* elapsed is optional evidence */ }
+    if (timing) for (const [id, anchor] of processes.anchors) {
+      if (host.clock() >= started + 9000) break;
+      const minutes = sessionElapsedMinutes(anchor, timing);
+      if (minutes !== null) dashboard.details.elapsed.set(id, minutes);
+    }
+  }
   recheckSessionProcesses(processes, host, started + 10_000);
   const rows: SessionSnapshot["rows"] = [];
   let diagnosticsOmitted = 0;
@@ -50,6 +76,15 @@ async function capture(filters: SessionFilters & { all?: boolean }, host: Invent
       mapping = location ? { ...mapping, location } : { state: "unknown", reason: "location-metadata-withheld" };
     }
     rows.push({ ...row, herdr: mapping });
+    const activity = topology.dashboardActivity?.get(row.deploymentId);
+    if (dashboard && mapping.state === "mapped" && activity) dashboard.details.activity.set(row.deploymentId, activity);
+  }
+  if (dashboard) {
+    for (const id of dashboard.details.elapsed.keys()) if (!processes.anchors.has(id)) dashboard.details.elapsed.delete(id);
+    const reasons = [...processes.reasons];
+    if (processes.rows.some(row => row.process.state === "unverified")) reasons.push("process-liveness-unverified");
+    dashboard.details.processCoverage = { complete: reasons.length === 0, reasons, candidatesObserved: processes.rows.length, diagnosticsOmitted };
+    dashboard.details.topologyComplete = topology.complete;
   }
   const agents = topology.agents.flatMap(({ report, location }) => {
     const exposed = publicLocation(location);

@@ -57,6 +57,8 @@ export * from "./registry/index.js";
 export * from "./registry/session-inventory.js";
 export * from "./registry/launch-lifecycle.js";
 export * from "./registry/session-objectives.js";
+export { readDashboardProjects, readDashboardConfig, loadDashboardRepositoryEntries, isDashboardProjectKey, type DashboardObservation, type DashboardProject } from "./dashboard-projects.js";
+export * from "./tickets/dashboard-read.js";
 export { TicketPlanningIntentError } from "./tickets/planning-intent.js";
 export { AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, type AutoDraftTicketAppend, type AutoDraftTicketAppendHooks } from "./tickets/auto-draft-append.js";
 export * from "./tickets/index.js";
