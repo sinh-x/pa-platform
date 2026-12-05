@@ -105,7 +105,9 @@ Host, origin/fetch-site and custom-header guards remain unchanged.
 All output uses no-store, nosniff,
 no-referrer and a restrictive CSP/frame policy. No objectives, environment, launch
 arguments, private process fingerprints or socket paths are added to the shared
-projection. No dashboard data, browser filters or history is persisted.
+projection. Ticket navigation keeps only the project/ticket URL and board
+coordinates in browser history. No dashboard payloads are stored there or in
+browser storage.
 
 ## Screened objective metadata
 
@@ -272,6 +274,36 @@ Each read records its own observation window and coverage. Unknown source
 coverage must not be presented as a fresh zero. Source and Linux process tests
 are not qualification of a supported isolated PPA/HerdR dashboard host.
 
+## Read a project ticket (PAP-388)
+
+Open the ID or title on any active or closed ticket card. The dashboard opens a
+read-only dialog and sets an exact link such as `#/pa-platform/tickets/PAP-388`.
+Open that link in a new tab to see the same ticket without the board behind it.
+Use **Close**, Escape or browser Back to return to the board with both pages,
+closed expansion, scroll and card focus restored. If another tab replaced the
+listener's board revision, restored pages are historical and paging is disabled
+until **Refresh observations**. If reloading discarded the board from memory,
+Back explains that it is showing current pages rather than restoring your place.
+
+Stage counts describe the whole board observation, not just the current page.
+Active and closed each have their own page and range. Cards show **Age** in
+completed 24-hour days since Created, not calendar days or time in the current
+stage. The detail's **Age since creation** uses the same UTC reference on a
+board-launched view; a direct link uses the exact ticket read time. Missing,
+ambiguous, invalid or future creation times give **Unknown**.
+
+The ticket detail uses the same guarded local GET slot at `/v2/project-ticket`
+with exactly one canonical `project` and `ticket` selector. This reads only that
+record and its bounded direct blocker references, not the board revision. Wrong
+project, moved or missing records show not found; an uncertain read shows
+unavailable with an exact retry. Ordinary slashes in ticket prose (such as
+`before/after`) display as written. The dashboard still screens the whole field
+for apparent paths, URLs and sensitive content before clipping it, with separate
+not-recorded, withheld and unavailable states. Attachment and stored
+development references are metadata only, not file links or live Git state.
+Associated sessions are a separately timed, coverage-labelled observation matched
+on both project and ticket. No ticket fields or session state can be edited here.
+
 ## Scope exclusions and qualification
 
 No start/stop/focus/attach, pane input, browser launch, deployment reconciliation,
@@ -290,11 +322,23 @@ candidate commit, fixture, viewport and pass/fail for each step:
 2. Open a project with a mapped and an unplaced session. Check the workspace
    and tab hierarchy, elapsed text, separate activity badge and unknown state.
 3. Find a blocked ticket without a session, then use the keyboard to expand
-   the closed stages. Scroll the board horizontally without moving the page.
+   the closed stages. On narrow screens, check that stage groups stack without
+   making the page scroll horizontally.
 4. With the fixture operator, fail only session refresh and refresh again.
    Check that ticket data stays current and previously observed session data
    is labelled historical. Recover with a complete session capture; projects
    that are no longer active should leave the sidebar, not All Projects.
+
+### Ticket detail acceptance walkthrough (PAP-388)
+
+Use a fixture with more than 32 active and 32 closed tickets. Page both groups,
+open a closed card with Enter, and Tab in both directions. Dismiss with Escape,
+Close and Back, then use Forward and paste the link into another tab. Verify
+focus and board position, and check the historical and lost-position notices
+when replacing the revision from another tab or reloading. Repeat at a narrow
+width; compare card age with Created and Age since creation in the detail. Check
+that a different project cannot show the ticket and that missing session evidence
+does not hide its facts. Record the candidate, viewport and UTC age reference.
 
 Use synthetic evidence only. A screenshot or automated browser run does not
 record these operator results.

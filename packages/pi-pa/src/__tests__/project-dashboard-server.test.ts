@@ -3,19 +3,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readDashboardProjects, readDashboardTickets } from "@pa-platform/pa-core";
+import { readDashboardProjects, readDashboardTicket, readDashboardTickets } from "@pa-platform/pa-core";
 import { startSessionDashboard } from "../session-dashboard-server.js";
 import { worktreesReader } from "../project-dashboard-worktrees.js";
 
 test("project landing and bounded scoped pages use the local listener; the classic dashboard remains available", async t => {
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
-  let reads = 0;
+  let reads = 0, exactReads = 0;
   for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: "Widget ticket" }));
   for (let i = 1; i < 35; i++) writeFileSync(join(dir, `CLOSED-${i}.json`), JSON.stringify({ id: `CLOSED-${i}`, project: "widget-lab", status: "done", title: "Historical ticket" }));
   writeFileSync(join(dir, "ARC-1.json"), JSON.stringify({ id: "ARC-1", project: "archive-lab", status: "done", title: "Archive ticket" }));
   const server = await startSessionDashboard({ port: 0, projectReaders: {
     projects: () => readDashboardProjects(() => ({ "widget-lab": { path: "/private/widget" }, "archive-lab": { path: "/private/archive" } })),
     tickets: () => { reads++; return readDashboardTickets(dir); },
+    ticket: (project, id) => { exactReads++; return readDashboardTicket(project, id, dir); },
     sessions: async () => ({ state: "unavailable", reasons: ["fixture-unavailable"], capture: { startedAt: "2026-12-03T00:00:00Z", endedAt: "2026-12-03T00:00:00Z" } }),
   } });
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); });
@@ -27,6 +28,27 @@ test("project landing and bounded scoped pages use the local listener; the class
   assert.match(await (await fetch(base + "/sessions-legacy")).text(), /\/dashboard\.js/);
   assert.equal((await fetch(base + "/v2/project-tickets")).status, 403);
   assert.equal((await fetch(base + "/v2/project-tickets", { method: "POST", headers: { "X-PPA-Sessions": "1" } })).status, 405);
+  const exact = '/v2/project-ticket?project=widget-lab&ticket=DEMO-34';
+  assert.equal((await fetch(base + exact)).status, 403);
+  for (const headers of [{ Cookie: 'fixture=yes' }, { Origin: 'http://example.test' }]) {
+    assert.ok([400, 403].includes((await fetch(base + exact, { headers: { ...headers, 'X-PPA-Sessions': '1' } as Record<string, string> })).status));
+  }
+  for (const path of ['/v2/project-ticket', exact + '&ticket=DEMO-1', exact + '&offset=32', exact.replace('DEMO-34', 'demo-34')]) {
+    assert.equal((await read(path)).status, 400);
+  }
+  assert.equal((await read(exact.replace('widget-lab', 'unregistered'))).status, 404);
+  assert.equal(exactReads, 0);
+  const result = await read(exact);
+  assert.equal(result.status, 200); assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await result.json() as { data: { title: unknown } }).data.title, { state: 'available', text: 'Widget ticket', truncated: false });
+  const mismatch = await read(exact.replace('widget-lab', 'archive-lab'));
+  assert.equal(mismatch.status, 404);
+  assert.deepEqual(await mismatch.json(), { error: 'ticket-not-found' });
+  writeFileSync(join(dir, 'DEMO-99.json'), 'unreadable fixture');
+  const corrupt = await read(exact.replace('DEMO-34', 'DEMO-99'));
+  assert.equal(corrupt.status, 503);
+  assert.deepEqual(await corrupt.json(), { error: 'ticket-unavailable' });
+  rmSync(join(dir, 'DEMO-99.json'));
   assert.equal(reads, 0);
   const session = await (await read("/v2/project-sessions")).json() as { state: string };
   assert.equal(session.state, "unavailable");

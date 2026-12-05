@@ -1,16 +1,17 @@
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, isDashboardProjectKey, readDashboardProjects, readDashboardTickets,
-  type DashboardTicketRevision } from "@pa-platform/pa-core";
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, isCanonicalTicketId, isDashboardProjectKey, readDashboardProjects,
+  readDashboardTicket, readDashboardTickets, type DashboardTicketRevision } from "@pa-platform/pa-core";
 import { readProjectDashboardSessions } from "./project-dashboard-sessions.js";
 
 export interface ProjectDashboardReaders {
   projects?: typeof readDashboardProjects;
   tickets?: typeof readDashboardTickets;
+  ticket?: typeof readDashboardTicket;
   sessions?: typeof readProjectDashboardSessions;
 }
 export const PROJECT_WORKTREES_ROUTE = "/v2/project-worktrees";
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export const PROJECT_DATA_ROUTES = new Set(["/v2/projects", "/v2/project-sessions", "/v2/project-tickets"]);
+export const PROJECT_DATA_ROUTES = new Set(["/v2/projects", "/v2/project-sessions", "/v2/project-tickets", "/v2/project-ticket"]);
 
 /** One immutable ticket revision per listener, exact registered scope only.
  * Continuations never scan the store or claim a fresh observation. */
@@ -18,9 +19,23 @@ export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
   let latest: { data: DashboardTicketRevision; projects: Set<string> } | undefined;
   const projects = readers.projects ?? readDashboardProjects;
   const tickets = readers.tickets ?? readDashboardTickets;
+  const ticket = readers.ticket ?? readDashboardTicket;
   const sessions = readers.sessions ?? readProjectDashboardSessions;
   return async (path: string, query: string | undefined, current: () => boolean): Promise<{ status: number; body: unknown }> => {
     const failure = (status: number, error: string) => ({ status, body: { error } });
+    if (path === "/v2/project-ticket") {
+      const params = new URLSearchParams(query), keys = [...params.keys()];
+      const project = params.get("project"), id = params.get("ticket");
+      if (keys.length !== 2 || !isDashboardProjectKey(project) || !isCanonicalTicketId(id)
+        || (query !== `project=${project}&ticket=${id}` && query !== `ticket=${id}&project=${project}`)) return failure(400, "filters");
+      const scope = projects();
+      if (scope.state === "unavailable") return failure(503, "ticket-unavailable");
+      if (!scope.data.some(p => p.key === project)) return scope.state === "complete"
+        ? failure(404, "ticket-not-found") : failure(503, "ticket-unavailable");
+      const detail = ticket(project, id);
+      if (detail.state === "available" && detail.data.project === project && detail.data.id === id) return { status: 200, body: detail };
+      return detail.state === "not-found" ? failure(404, "ticket-not-found") : failure(503, "ticket-unavailable");
+    }
     if (query !== undefined) {
       if (path !== "/v2/project-tickets") return failure(400, "filters");
       const params = new URLSearchParams(query), keys = [...params.keys()];
