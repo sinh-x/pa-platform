@@ -201,9 +201,11 @@ PPA inventory help only links the new explicit dashboard help.
 
 Open **Worktrees** for a registered project, including one without PA sessions.
 The tab samples effective Treehouse setup and managed slots, not every Git
-worktree. A ticket appears only when the sampled lease and an exact ticket in
-that project can be verified again. A dash means no active lease was observed;
-**Unknown** means the association could not be verified. Samples at least 60
+worktree. A ticket link appears only when the sampled lease and an exact ticket
+in that project can be verified. The link opens the same ticket details popup
+as the Tickets board. Close it or press Escape to return to the same row without
+running another Treehouse status check. A dash means no active lease was
+observed; **Unknown** means the association could not be verified. Samples at least 60
 seconds old are marked previous, and an unsuccessful refresh clears the old rows.
 
 Opening or refreshing this tab sends a guarded loopback POST for the selected

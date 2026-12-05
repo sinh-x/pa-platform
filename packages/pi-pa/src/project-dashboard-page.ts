@@ -13,7 +13,7 @@ let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
 let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, showAllProjects=false, closedOpen=false;
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
-let worktreeAttempt=null, worktreeAgeTimer;
+let worktreeAttempt=null, worktreeAgeTimer, worktreeOrigin=null;
 const modal=el('ticket-modal');
 let retained=null, restored=null, boardStatus='', navKey='', generation=0, detailSessions=null, readQueue=Promise.resolve();
 const coverageNotes={
@@ -289,10 +289,23 @@ function worktrees(){
   tr.append(slot,node('td',row.detached?'Detached':row.branch||'Unknown'),node('td',worktreeStatuses[row.status]||'Unknown'),ticket);
   if(row.ticket.state==='no-active-lease'){
    const dash=node('span','—');dash.setAttribute('aria-hidden','true');ticket.append(dash,node('span','No active lease','sr-only'));
-  }else ticket.textContent=row.ticket.state==='verified'?row.ticket.id:'Unknown';
+  }else if(row.ticket.state==='verified'){
+   const anchor=link(row.ticket.id,route(attempt.project,'tickets')+'/'+row.ticket.id);
+   anchor.dataset.worktreeTicket=row.ticket.id;anchor.dataset.worktreeSlot=row.slot;
+   anchor.onclick=event=>{
+    if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    const id=crypto.randomUUID();
+    worktreeOrigin={id,attempt,href:location.hash,project:attempt.project,ticket:row.ticket.id,slot:row.slot,observation:result,
+     x:window.scrollX,y:window.scrollY,tableScroll:wrap.scrollLeft};
+    window.history.pushState({ticketOrigin:id},'',anchor.href);
+    window.history.scrollRestoration='manual';navigate();
+   };
+   ticket.append(anchor);
+  }else ticket.textContent='Unknown';
   body.append(tr);
  }
- pool.append(node('p','Ticket: a verified ID matches the observed lease. — means no active lease; Unknown means the association could not be verified.','muted'));
+ pool.append(node('p','A linked ticket ID matched the observed lease. Open it to read ticket details. — means no active lease; Unknown means the association could not be verified.','muted'));
 }
 function syncWorktrees(force=false){
  const {project,which}=selection();
@@ -424,9 +437,14 @@ function navigate(initial=false){
  const selected=selection(), state=window.history.state;
  const key=JSON.stringify([location.hash,state?.ticketBoard?.id,state?.ticketOrigin]);
  if(navKey===key)return;navKey=key;generation++;dismissing=false;
- worktreeAttempt=null;clearTimeout(worktreeAgeTimer);
+ const worktreePopup=selected.child&&worktreeOrigin?.attempt===worktreeAttempt&&worktreeOrigin
+  &&state?.ticketOrigin===worktreeOrigin.id&&selected.key===worktreeOrigin.project&&selected.ticket===worktreeOrigin.ticket?worktreeOrigin:null;
+ const returnToWorktrees=!selected.child&&worktreeOrigin?.attempt===worktreeAttempt&&worktreeOrigin
+  &&location.hash===worktreeOrigin.href?worktreeOrigin:null;
+ if(!worktreePopup&&!returnToWorktrees){worktreeAttempt=null;worktreeOrigin=null;}
+ clearTimeout(worktreeAgeTimer);
  if(selected.child){
-  const origin=retained&&state?.ticketOrigin===retained.id&&selected.key===retained.project&&selected.ticket===retained.ticket?retained:null;
+  const origin=worktreePopup||(retained&&state?.ticketOrigin===retained.id&&selected.key===retained.project&&selected.ticket===retained.ticket?retained:null);
   if(!origin&&modal.open)modal.close();
   showDetail(selected,origin);return;
  }
@@ -440,7 +458,13 @@ function navigate(initial=false){
   }else boardStatus='lost';
  }
  if(restored&&view.dataset.boardEntry===restored.id)updateBoardStatus();
- else render(!initial&&!restored);
+ else render(!initial&&!restored&&!returnToWorktrees);
+ if(returnToWorktrees){
+  const anchor=[...view.querySelectorAll('[data-worktree-ticket]')].find(link=>link.dataset.worktreeTicket===returnToWorktrees.ticket&&link.dataset.worktreeSlot===returnToWorktrees.slot)||main;
+  anchor.focus({preventScroll:true});
+  const table=view.querySelector('.worktree-table');if(table)table.scrollLeft=returnToWorktrees.tableScroll;
+  window.scrollTo(returnToWorktrees.x,returnToWorktrees.y);
+ }
  if(restored){
   view.dataset.boardEntry=restored.id;
   const anchor=[...view.querySelectorAll('[data-ticket]')].find(link=>link.dataset.ticket===restored.ticket)||main;

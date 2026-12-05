@@ -98,7 +98,7 @@ try {
   const go = async (url, marker) => { await request('Page.navigate', { url });
     await waitFor(() => evaluate(`location.href===${JSON.stringify(url)}&&document.body.innerText.includes(${JSON.stringify(marker)})`)); };
   const keyboard = async key => {
-    const code = key === 'Tab' ? 9 : 13;
+    const code = { Tab: 9, Enter: 13, Escape: 27 }[key];
     await request('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code });
     await request('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code });
   };
@@ -123,8 +123,24 @@ try {
     const candidateRows = await table('main tbody tr');
     assert.deepEqual(candidateRows.map(row => row.slice(1).map(s => s.replace(/\s+/g, ' '))), mockRows.map(row => row.slice(1).map(s => s.replace(/\s+/g, ' '))));
     assert.equal(await evaluate('document.documentElement.clientWidth===document.documentElement.scrollWidth'), true);
-    assert.equal(await evaluate('document.querySelectorAll("tbody a, tbody button, input[type=radio]").length'), 0);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('tbody a')).map(a=>a.getAttribute('href'))`), ['#/docs-lab/tickets/DOC-42']);
+    assert.equal(await evaluate('document.querySelectorAll("tbody button, input[type=radio]").length'), 0);
     assert.match(await body(), /develop \(configured\)[\s\S]*Configured slot limit: 16/);
+    const readCount = () => evaluate(`performance.getEntriesByType('resource').filter(e=>e.name.includes('/v2/project-worktrees?')).length`);
+    const beforePopup = await readCount();
+    await evaluate(`document.querySelector('[data-worktree-ticket="DOC-42"]').focus()`);
+    await keyboard('Enter');
+    await waitFor(() => evaluate(`document.querySelector('dialog[open] #ticket-title')?.textContent==='DOC-42 · Do not serialize this ticket title'`));
+    assert.equal(await evaluate(`document.querySelector('h1').textContent`), 'docs-lab / Worktrees');
+    await keyboard('Escape');
+    await waitFor(() => evaluate(`!document.querySelector('dialog').open&&document.activeElement.dataset.worktreeTicket==='DOC-42'`));
+    assert.equal(await readCount(), beforePopup);
+    const back = await request('Page.getNavigationHistory');
+    await request('Page.navigateToHistoryEntry', { entryId: back.entries[back.currentIndex + 1].id });
+    await waitFor(() => evaluate(`document.querySelector('dialog[open] #ticket-title')?.textContent.startsWith('DOC-42 ·')`));
+    await evaluate(`document.querySelector('dialog[open] button').click()`);
+    await waitFor(() => evaluate(`!document.querySelector('dialog').open&&document.activeElement.dataset.worktreeTicket==='DOC-42'`));
+    assert.equal(await readCount(), beforePopup);
     compare.push({ width, rows: candidateRows.length, columns: mockHead[0] });
   }
   const endpoint = `${base}/v2/project-worktrees?project=docs-lab`;
@@ -201,7 +217,7 @@ try {
     await refresh('DOC-19');
   }
   console.log(JSON.stringify({ host: ppa ? 'packaged' : 'built', mockupSha256: digest(m1), compare,
-    checks: ['keyboard from All Projects', 'reload and Back', 'failed refresh clears rows and IDs', 'partial strips counts', 'stale explicitly previous',
+    checks: ['keyboard from All Projects', 'ticket popup with Escape/Close, Forward and focus restoration without pool refresh', 'reload and Back', 'failed refresh clears rows and IDs', 'partial strips counts', 'stale explicitly previous',
       'new lease sampled anew', 'absent pool', 'A → B → A ignores a late result', 'only owner metadata changed', 'private data withheld'],
     differences: ['Live timestamps and project shell', 'PAP-390 status-write notice and dedicated refresh', 'Safe fixture uses an actual process for In use'],
     readOnlyPool: process.getuid() !== 0 ? 'failed closed without replacing state; recovered after permissions restored' : 'not exercised as root',
