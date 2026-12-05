@@ -7,7 +7,7 @@ import {
   queryReadonlyDeploymentStatus, readProcessFingerprint, readReviewEvidenceFile, resolveRepoExecutionPath, withPreparedWorkflowLocks, workflowDigest,
 } from "@pa-platform/pa-core";
 import { builderPhaseDescriptorName, builderPhaseEvidenceRoot, builderPhaseLaunchNote, builderPhaseLocks, verifyBuilderPhaseAssignment, type BuilderPhaseRequest } from "./builder-phase-attempt.js";
-import { checkCommittedBuilderPhaseOnce, readOriginalBuilderPhaseChecks, type BuilderPhaseChecksHost } from "./builder-phase-checks.js";
+import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks, type BuilderPhaseChecksHost } from "./builder-phase-checks.js";
 import { assertBuilderPhaseCommitNotStarted, commitBuilderPhaseOnce, type BuilderPhaseCommitBinding } from "./builder-phase-commit.js";
 import { readBuilderPhasePackage } from "./builder-phase-intake.js";
 import { captureNativeScope } from "./execution-native.js";
@@ -147,4 +147,7 @@ export function accessBuilderPhaseFile(host: BuilderPhaseWorkerHost, path: strin
   });
 }
 
-export const builderPhaseWorkerEffects = { commit: commitBuilderPhaseOnce, check: checkCommittedBuilderPhaseOnce, readChecks: readOriginalBuilderPhaseChecks };
+export const builderPhaseWorkerEffects = {
+  commit: commitBuilderPhaseOnce, check: checkCommittedBuilderPhaseOnce, readChecks: readOriginalBuilderPhaseChecks,
+  handback: observeBuilderPhaseHandback,
+};

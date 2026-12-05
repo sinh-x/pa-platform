@@ -5,7 +5,7 @@ import {
   assertLocalGitIndexMatchesWorking, assertRepositoryGitIdentity, assertSupportedGitMetadataRead, assertSupportedLocalGitEffects,
   captureRepositoryGitSnapshot, JsonWorkflowError, LOCAL_GIT_CONTROL_FLAGS, localGitIndexFingerprint, localGitTreeFingerprint,
   trustedNativeExecutable, withPreparedWorkflowLocks, workflowDigest,
-  type PreparedLockOwners, type ProtectedWorkflowStore,
+  type PreparedLockOwners, type PreparedLockScope, type ProtectedWorkflowStore,
 } from "@pa-platform/pa-core";
 
 /** Internal scoped-worker contract from the live owner, not a tool/CLI schema.
@@ -124,10 +124,13 @@ export function commitBuilderPhaseOnce(host: BuilderPhaseCommitHost) {
   });
 }
 
+type ObservedCommit = ReturnType<typeof exactCandidate> & { phaseAccepted: false; custodyReleased: false };
+
 /** Original bytes only, under the caller's independent read authentication.
- * Missing results and late drift never become an accepted phase or retry. */
-export function readOriginalBuilderPhaseCommit(host: BuilderPhaseCommitHost, loadedPaths: readonly string[] = []) {
-  return withPreparedWorkflowLocks(host.locks, () => {
+ * The native check owner can bind a receipt while the same locks are held. */
+export function withOriginalBuilderPhaseCommit<T>(host: BuilderPhaseCommitHost, loadedPaths: readonly string[],
+  use: (commit: ObservedCommit, scope: PreparedLockScope) => T): T {
+  return withPreparedWorkflowLocks(host.locks, scope => {
     const binding = bindingOf(host), id = recordId(binding);
     const stage = host.store.read(`${id}.intent.json`) as { schemaVersion?: string; bindingSha256?: string; snapshotSha256?: string; paths?: string[] };
     const intent = host.store.read(`${id}.1.json`) as CommitIntent;
@@ -147,6 +150,10 @@ export function readOriginalBuilderPhaseCommit(host: BuilderPhaseCommitHost, loa
     if (digest(exactCandidate(binding, intent)) !== digest(result)) return fail("phase-commit-candidate-drift");
     const observed = host.store.read(`${id}.2.json`);
     if (digest(observed) !== digest({ schemaVersion: "foreground-builder-commit-result/v1", intentSha256: digest(intent), ...result })) return fail("phase-commit-original-attempt");
-    return { ...result, phaseAccepted: false as const, custodyReleased: false as const };
+    return use({ ...result, phaseAccepted: false, custodyReleased: false }, scope);
   });
+}
+
+export function readOriginalBuilderPhaseCommit(host: BuilderPhaseCommitHost, loadedPaths: readonly string[] = []) {
+  return withOriginalBuilderPhaseCommit(host, loadedPaths, commit => commit);
 }

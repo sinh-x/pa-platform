@@ -186,7 +186,7 @@
     "packages/pa-core/src/project-sensitive-policy.ts": "7f9c7a2cb7cbcaa0903cf2e553408d85da652ac8557a203e5c805bb6a6483101",
     "packages/pa-core/src/operator-origin.ts": "2bc8d230bef3147c73f9ede94a34c45966619d80881159eb99dea1ea35fc5ce5",
     "packages/pa-core/src/operator-terminal.ts": "edae176d3b2cdcc449885656713ff3198d72d6657afde4f78e0912fe93862cb2",
-    "packages/pa-core/src/deploy/prepared-workflow.ts": "4924e8b85e7650d5c86730770705bb7697ea4d6de46c23e888efd5b326c24f69",
+    "packages/pa-core/src/deploy/prepared-workflow.ts": "3aa9d0fd209186e79fd7de318636c01c62baab4a6342bbc1e5f6449959fcce2d",
     "packages/pa-core/src/serve-lifecycle.ts": "a53a1af93568a95301ca2cf37b7314a105bcee916879a8dec06577307acf5bbd",
     "packages/pa-core/src/tickets/create-intent.ts": "a98d8d9896dfab87f5f8f271c19453f83a4545c205a2d76feae7123cb8683e6f",
     "packages/pa-core/src/tickets/store.ts": "1f876fab98655e2d99763e90ee284ffb91472b9d7204ca4f2a29e2f0f76ef9d0",

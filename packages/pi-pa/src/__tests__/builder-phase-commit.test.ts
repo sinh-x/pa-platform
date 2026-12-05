@@ -57,6 +57,10 @@ test("explicit worker rejects all other tools and accepts only literal assigned,
   assert.deepEqual(active, ["pa_builder_phase"]);
   assert.equal(handlers.get("tool_call")!({ toolName: "bash", input: {} }).block, true);
   assert.equal((await call({ action: "read", path: "outside.txt" })).isError, true);
+  assert.equal((await call({ action: "handback", candidateSha: f.binding.startSha })).isError, true);
+  assert.equal((await call({ action: "handback" })).isError, true);
+  assert.equal((await call({ action: "read-handback" })).isError, true);
+  assert.deepEqual(f.store.records(), []);
   assert.equal((await call({ action: "write", path: "phase.txt", expectedSha256: null, content: "after\n" })).isError, true);
   const initial = JSON.parse((await call({ action: "read", path: "phase.txt" })).content[0]!.text);
   valid = false;

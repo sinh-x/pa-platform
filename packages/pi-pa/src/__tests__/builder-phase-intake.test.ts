@@ -15,8 +15,10 @@ import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reser
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { PiAdapter } from "../adapter.js";
 import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
-import { checkCommittedBuilderPhaseOnce, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
+import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
 import { TreehouseClient } from "../treehouse.js";
+import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
+import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
 async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string) {
   const f = ticketOwnerFixture(), env = process.env;
@@ -349,7 +351,7 @@ function checkFixture(f: Awaited<ReturnType<typeof prepare>>) {
 }
 
 const fixtureNode = realpathSync(process.execPath);
-test("committed-input check runs the approved sandboxed program once and retains native output for B", async t => {
+test("one sandboxed check batch and one exact handback survive a lost reply without replay", async t => {
   // This source fixture is separately portable; it cannot substitute an
   // unsandboxed launch where the supported installed namespace is unavailable.
   if (!fixtureNode.startsWith("/nix/store/")) return t.skip("Nix-installed Node is required by the native command sandbox");
@@ -359,6 +361,9 @@ test("committed-input check runs the approved sandboxed program once and retains
     const host = checkFixture(f);
     writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
     const commit = commitBuilderPhaseOnce(host);
+    const afterCommit = host.store.records();
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.deepEqual(host.store.records(), afterCommit);
     const noRoster = { ...host, assignment: () => ({ ...host.assignment(), checks: ["not-approved"] }) };
     await assert.rejects(checkCommittedBuilderPhaseOnce(noRoster), /phase-check-roster/);
     const checked = await checkCommittedBuilderPhaseOnce(host);
@@ -369,13 +374,53 @@ test("committed-input check runs the approved sandboxed program once and retains
     assert.equal(host.evidence.blob(evidence.process.stdout).toString("utf8"), "committed B\n");
     assert.equal(evidence.process.groupSettled, true);
     assert.deepEqual(readOriginalBuilderPhaseChecks(host), checked);
-    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.throws(() => observeBuilderPhaseHandback(host)); // read cannot publish
     assert.deepEqual(host.store.records(), records);
+    let start: (() => void) | undefined, tool: PiToolDefinition | undefined;
+    const runtime = { on(event: string, callback: () => void) { if (event === "session_start") start = callback; },
+      setActiveTools() {}, registerTool(definition: PiToolDefinition) { tool = definition; } } as PiRuntime;
+    registerBuilderPhaseWorker(runtime, () => ({ ...host, description: () => ({ phaseId: "phase-one", paths: host.authenticate().paths, checks: host.assignment().checks }) }));
+    start!();
+    const call = (action: string) => tool!.execute("fixture", { action }, undefined, undefined, {});
+    assert.equal((await call("handback")).isError, undefined); // discard the body
+    const [handbackName, ...extra] = host.store.records().filter(name => !records.includes(name));
+    assert.ok(handbackName);
+    assert.deepEqual(extra, []);
+    const handback = observeBuilderPhaseHandback(host);
+    assert.deepEqual(JSON.parse((await call("read-handback")).content[0]!.text), handback);
+    assert.deepEqual(handback, observeBuilderPhaseHandback(host, true));
+    const { recordSha256, outcome, phaseAccepted, custodyReleased, ...frozen } = handback;
+    assert.equal(outcome, "handback-observed");
+    assert.equal(phaseAccepted, false);
+    assert.equal(custodyReleased, false);
+    assert.equal(frozen.startSha, f.selector.startSha);
+    assert.equal(frozen.subjectSha256, f.selector.subjectSha256);
+    assert.equal(frozen.candidateSha, commit.endSha);
+    assert.equal(frozen.treeSha256, commit.treeSha256);
+    assert.deepEqual(frozen.changedPaths, commit.paths);
+    assert.deepEqual(frozen.checkIds, ["command-01"]);
+    assert.equal(frozen.checkReceiptSha256, workflowDigest(`${JSON.stringify(receipt)}\n`));
+    assert.deepEqual(host.store.read(handbackName, recordSha256), frozen);
+    const { evidence: { root } } = host;
+    const handbackPath = join(root, handbackName), originalBytes = readFileSync(handbackPath);
+    assert.equal(recordSha256, workflowDigest(originalBytes));
+    const conflicting = JSON.stringify(frozen, null, 2); // same JSON, different saved bytes
+    writeFileSync(handbackPath, conflicting); // corrupt the isolated retained result
+    assert.throws(() => observeBuilderPhaseHandback(host));
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.equal(readFileSync(handbackPath, "utf8"), conflicting);
+    writeFileSync(handbackPath, originalBytes);
+    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.deepEqual(host.store.records().filter(name => name !== handbackName), records);
     writeFileSync(join(f.checkout, "tracked.txt"), "late drift\n");
     assert.throws(() => readOriginalBuilderPhaseChecks(host), /phase-commit-candidate/);
+    assert.throws(() => observeBuilderPhaseHandback(host), /phase-commit-candidate/);
     writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
-    rmSync(join(host.evidence.root, evidence.process.stdout.name));
+    rmSync(join(root, evidence.process.stdout.name));
     assert.throws(() => readOriginalBuilderPhaseChecks(host));
+    assert.throws(() => observeBuilderPhaseHandback(host));
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.deepEqual(readFileSync(handbackPath), originalBytes);
     await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
     assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), commit.endSha);
   }, true, true, fixtureNode);

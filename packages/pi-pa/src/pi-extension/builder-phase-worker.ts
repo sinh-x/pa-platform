@@ -28,10 +28,11 @@ export function registerBuilderPhaseWorker(pi: PiRuntime, open = openNativeBuild
   pi.on("tool_call", call => (active && !controller.signal.aborted && (call.toolName ?? call.name) === name) ? undefined : { block: true, reason: unavailable });
   pi.on("session_shutdown", () => { active = false; controller.abort(); });
   pi.registerTool({ name, label: "Builder phase", executionMode: "sequential",
-    description: "Read or replace an assigned text file by its exact SHA-256, commit the assigned changes once, or check the exact commit. Status reads original check evidence. There is no shell or phase advancement.",
+    description: "Read or replace an assigned text file by its exact SHA-256, commit the assigned changes once, or check the exact commit. Status reads original check evidence. Use handback to save a record linking the verified commit and original checks, or read-handback to recover it without rerunning checks. No shell, custody release, or phase advancement.",
     parameters: Type.Union([
       Type.Object({ action: Type.Literal("assignment") }), Type.Object({ action: Type.Literal("commit") }),
       Type.Object({ action: Type.Literal("check") }), Type.Object({ action: Type.Literal("status") }),
+      Type.Object({ action: Type.Literal("handback") }), Type.Object({ action: Type.Literal("read-handback") }),
       Type.Object({ action: Type.Literal("read"), path: Type.String({ maxLength: 240 }) }),
       Type.Object({ action: Type.Literal("write"), path: Type.String({ maxLength: 240 }), expectedSha256: Type.Union([Type.String({ pattern: "^[0-9a-f]{64}$" }), Type.Null()]), content: Type.String({ maxLength: 131072 }) }),
     ]),
@@ -50,6 +51,7 @@ export function registerBuilderPhaseWorker(pi: PiRuntime, open = openNativeBuild
         if (input.action === "assignment") return content(host.description());
         if (input.action === "commit") return content(builderPhaseWorkerEffects.commit(host));
         if (input.action === "status") return content(builderPhaseWorkerEffects.readChecks(host));
+        if (input.action === "handback" || input.action === "read-handback") return content(builderPhaseWorkerEffects.handback(host, input.action === "handback"));
         if (input.action === "check") return content(await builderPhaseWorkerEffects.check(host, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal));
         return refused();
       } catch { return refused(); } finally { busy = false; }
