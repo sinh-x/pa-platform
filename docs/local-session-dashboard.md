@@ -306,6 +306,45 @@ development references are metadata only, not file links or live Git state.
 Associated sessions are a separately timed, coverage-labelled observation matched
 on both project and ticket. No ticket fields or session state can be edited here.
 
+## Compare a branch (PAP-393)
+
+In **Worktrees**, select a named branch to open **Branch Details**. Detached and
+unknown branches are not links. The ticket link is separate: it opens **Ticket
+Summary**, as do board cards and direct ticket URLs. Switch to **Branch Details**
+in the ticket to compare a materialized linked branch from the same project. One
+verified choice opens automatically; choose explicitly when multiple branches
+are shown or link coverage is limited. Planned and foreign links are not choices.
+
+Both views show the observed branch and base tips, ahead/behind counts,
+branch-only commits, and changed files since the unique common ancestor. The
+base is the configured develop branch, configured main (or `main`) if develop
+is explicitly disabled, or the local `origin/HEAD` target (otherwise `develop`)
+if develop is not configured. The reader prefers the exact `origin` tracking
+ref; an absent tracking ref can fall back to the local head of the same name.
+The view labels the fallback. Tracking refs are local evidence, not a remote
+freshness claim. Equal tips mean no committed differences; counts and file
+changes do not determine whether a branch was merged or a ticket is complete.
+
+Open a changed file to read its committed text diff. The view can report binary,
+unsupported, withheld and size-limited previews without losing the summary.
+If the ref or ticket association changes, retry or refresh the same comparison;
+a missing ref, incomplete history or non-unique common ancestor is not zero.
+Uncommitted and staged changes are excluded. Dismissing the Worktrees pane
+returns to its link and does not start a new Treehouse observation. Comparing,
+retrying, switching tabs and expanding diffs do not fetch, switch a checkout,
+edit files or modify worktree or lease state.
+
+The guarded GET at `/v2/project-branch` accepts an exact registered project and
+screened local branch name, plus the exact ticket when opened from Ticket Details.
+File expansion adds the observation token and file index rather than a caller
+path. The listener bounds work to one branch request at a time with a best-effort
+eight-second Git read window. It rechecks repository, tips, screening and ticket
+identity before publishing. It displays up to 20 commits and 40 file rows,
+with an explicit coverage limit when not all rows qualify. Text patches above
+24 KiB are not previewed. Full bounded patches are screened before delivery;
+this conservative, rule-based screening can withhold benign text and cannot
+guarantee detection of every secret. Do not forward or publish the local listener.
+
 ## Scope exclusions and qualification
 
 No start/stop/focus/attach, pane input, browser launch, deployment reconciliation,
@@ -341,6 +380,35 @@ when replacing the revision from another tab or reloading. Repeat at a narrow
 width; compare card age with Created and Age since creation in the detail. Check
 that a different project cannot show the ticket and that missing session evidence
 does not hide its facts. Record the candidate, viewport and UTC age reference.
+
+### Branch comparison acceptance walkthrough (PAP-393)
+
+On the exact installed candidate and an isolated registered Git fixture, use a
+named worktree with a verified same-project ticket. Give the branch two commits
+and two changed files beyond a common ancestor, give the base one independent
+commit, and include an unstaged or staged edit. Repeat at wide and narrow widths.
+
+1. Use the keyboard to open Branch Details from the worktree branch. Confirm the
+   base provenance, **2 ahead · 1 behind**, the two branch-only subjects and the
+   two changed files. No base-only or dirty file should appear. Close the pane
+   with Escape, then repeat with Close; record the returned focus and scroll.
+2. Use the separate worktree ticket link, a board card and the direct ticket URL.
+   In each, check that Ticket Summary opens first with the ticket's original data.
+   Switch tabs and compare the facts to step 1. Verify that a ticket with multiple
+   eligible links waits for selection and a planned link does not open a read.
+3. Expand a safe file and a file expected to be withheld or binary. Confirm that
+   the safe patch is literal text and the other state does not replace the summary.
+   With the fixture operator, remove the local branch ref, retry, and check that
+   the missing-ref result is not a clean comparison. Restore the ref and retry.
+4. Record commit, installed build, fixture, viewport, observer, and an actual
+   disposition for each step. Keep human UAT and independent review separate.
+
+For automated source-build reproduction, run
+`scripts/dev/project-branch-browser-fixture.mjs` with an absolute Chrome binary
+and the exact Analyst HTML report mounted read-only in a disposable browser
+namespace. The runner uses the real built listener and disposable Git/ticket
+state with a synthetic Treehouse provider projection. Its screenshots and network
+counts do not qualify the installed wrapper or provider.
 
 Use synthetic evidence only. A screenshot or automated browser run does not
 record these operator results.
