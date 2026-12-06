@@ -35,7 +35,7 @@ export function assertWorkflowMarkerReferences(refs: unknown, runId: string | nu
   if (!runId && markers.length) throw new WorkflowMarkerError("WORKFLOW_UNCERTAIN", "marker-unpaired");
   if (markers.length > 1 || markers.some(ref => ref.path !== `registry-workflow:${runId}`)) throw new WorkflowMarkerError("WORKFLOW_CONFLICT", "marker-conflict");
 }
-export function assertWorkflowMarkerAvailable(repoKey: string, ticket: string, found: boolean, store = new TicketStore(), runId?: string): void {
+export function assertWorkflowMarkerAvailable(repoKey: string, ticket: string, found: boolean, store: Pick<TicketStore, "get"> = new TicketStore(), runId?: string): void {
   const record = store.get(ticket);
   // Document publication/queue intents are owned by the SAME registry, not a
   // model marker. A second workflow lineage may not bypass even a failed intent.

@@ -34,6 +34,7 @@ const readFailures = {
   "link-absent": ["Resolve found no matching ticket link.", "Resolve checks existing links only; the source file was not checked.", "Use native read-only Preflight on an admitted Pi route for the proposed Add.", "Use Resolve again only after the exact link is present."],
   "link-conflict": ["Ticket link check stopped: existing references conflict.", "The locator matches a protected, ambiguous or incompatible reference. No artifact was verified.", "Inspect the ticket's references without changing them.", "Continue only after the exact link and intended selector are reconciled. Do not overwrite a conflicting link."],
   "linked-artifact-unverified": ["Resolve found the link but could not verify its artifact.", "The linked file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to verify the saved file for the exact link.", "Repeat Resolve only after confirming the linked source is available and matches its selector."],
+  "report-digest-mismatch": ["Resolve could not verify the original report.", "The linked report's current bytes do not match the supplied handback digest. No artifact metadata was returned.", "Ask the report producer to verify the original handback and saved report.", "Use the original digest to verify the original handback. Do not substitute a newer digest for it."],
   "preflight-artifact-unverified": ["Preflight could not verify the artifact.", "The requested file did not pass the safe source checks. No artifact metadata was returned.", "Ask the producer to check the saved file and, for packages, its whole-file digest.", "Repeat Preflight with the confirmed selector before starting any batch writes."],
   "snapshot-changed": ["Ticket link check did not return a result: the ticket changed.", "The check no longer describes one ticket version.", "Inspect the current ticket version and compare the intended selectors.", "Repeat the read for the confirmed version; use only observations from that same version together."],
   "read-unverified": ["Ticket link check did not return a verified result.", "The ticket snapshot or reference state could not be verified. This check made no attachment change.", "Ask the ticket owner to inspect the same project, ticket and locator.", "Repeat the read after the owner verifies the relevant ticket state."],
@@ -49,7 +50,7 @@ export class OrdinaryReferenceError extends Error {
       REFERENCE_CONFLICT: ["Ticket reference edit not started: the links or request conflict.", "The target is protected, duplicated or not the exact expected link, or the request ID is bound to different input.", "Inspect the current links and original request without changing them.", "Continue only after confirming the correct ordinary link or original input. Do not replace a protected or uncertain effect."],
       REFERENCE_UNCERTAIN: ["Ticket reference outcome is unverified.", "The ticket, retained operation or audit could not establish a settled result. A partial effect is possible.", "Ask the ticket owner to inspect the same links and retained request.", "Reconcile only the original effect before continuing. Preserve its ID and version; do not substitute a new request."],
     }[code];
-    const condition = causeKind === "link-absent" || causeKind === "linked-artifact-unverified" ? "Existing-link readback did not return a verified result."
+    const condition = causeKind === "link-absent" || causeKind === "linked-artifact-unverified" || causeKind === "report-digest-mismatch" ? "Existing-link readback did not return a verified result."
       : causeKind === "preflight-artifact-unverified" ? "The read-only check for a new link did not verify the saved file."
       : code === "REFERENCE_DENIED" ? "The current route blocked this request before any new attachment effect."
       : "The reference operation did not return a verified result.";
@@ -68,7 +69,7 @@ type Preflight = Scope & { action: "preflight"; proposedAction: "add"; artifact:
 export type OrdinaryReferenceMutation = OrdinaryReferenceAdd
   | (Versioned & { action: "remove"; target: OrdinaryReferenceTarget })
   | (Versioned & { action: "replace"; target: OrdinaryReferenceTarget; artifact: OrdinaryArtifactSelector });
-type Request = OrdinaryReferenceMutation | Preflight | (Scope & { action: "list"; offset?: number; expectedVersion?: string }) | (Scope & { action: "resolve"; artifact: OrdinaryArtifactSelector });
+type Request = OrdinaryReferenceMutation | Preflight | (Scope & { action: "list"; offset?: number; expectedVersion?: string }) | (Scope & { action: "resolve"; artifact: OrdinaryArtifactSelector; expectedArtifactSha256?: string });
 
 export function isOrdinaryReferenceAdd(request: Request): request is OrdinaryReferenceAdd {
   return request.action === "add" || request.action === "add-if-missing";
@@ -111,13 +112,14 @@ export function parseOrdinaryReferenceRequest(raw: string): Request {
     const scope = ["schemaVersion", "action", "project", "ticket"];
     const mutation = [...scope, "expectedVersion", "requestId"];
     const fields = row.action === "list" ? [...scope, ...(Object.hasOwn(row, "offset") ? ["offset", "expectedVersion"] : [])]
-      : row.action === "resolve" ? [...scope, "artifact"]
+      : row.action === "resolve" ? [...scope, "artifact", ...(Object.hasOwn(row, "expectedArtifactSha256") ? ["expectedArtifactSha256"] : [])]
         : row.action === "preflight" ? [...scope, "proposedAction", "artifact"]
           : row.action === "add" || row.action === "add-if-missing" ? [...mutation, "artifact"]
             : row.action === "remove" ? [...mutation, "target"]
               : row.action === "replace" ? [...mutation, "target", "artifact"] : [];
     if (!fields.length || !exact(row, fields) || row.action === "preflight" && row.proposedAction !== "add"
       || fields.includes("artifact") && !selector(row.artifact, false) || fields.includes("target") && !selector(row.target, true)
+      || fields.includes("expectedArtifactSha256") && (!object(row.artifact) || row.artifact.kind !== "report-html" || !text(row.expectedArtifactSha256, sha))
       || fields.includes("expectedVersion") && (!text(row.expectedVersion, sha) || row.action !== "list" && !text(row.requestId, requestId))
       || fields.includes("offset") && (!Number.isSafeInteger(row.offset) || Number(row.offset) < 0)) return referenceFail("REFERENCE_INPUT");
     return JSON.parse(JSON.stringify(row)) as Request;
@@ -275,6 +277,9 @@ export function ordinaryReferenceService(raw: string, store: TicketStore, owner:
       catch { return referenceFail("REFERENCE_UNRESOLVED", request.action === "resolve" ? "linked-artifact-unverified" : "preflight-artifact-unverified"); }
     })();
     if (read().version !== version) return referenceFail("REFERENCE_STALE", "snapshot-changed");
+    if (request.action === "resolve" && request.expectedArtifactSha256 !== undefined && request.expectedArtifactSha256 !== artifact.sha256) {
+      return referenceFail("REFERENCE_UNRESOLVED", "report-digest-mismatch");
+    }
     scope?.confirm();
     const output = { ...header, version, artifact: { ...request.artifact, ...artifact } };
     if (request.action === "preflight") return { ...output, proposedAction: request.proposedAction, state: ref ? "compatible-existing" : "not-linked", effect: "read-only" };

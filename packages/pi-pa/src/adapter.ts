@@ -17,6 +17,7 @@ import { browserLifecycleEnvironment, cleanupManagedBrowser } from "./axi-browse
 import { normalizePiRuntimeConfig } from "./runtime-normalization.js";
 import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
+import type { BuilderPhaseDispatchGate } from "./builder-phase-attempt.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
 import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, usesBundledPi, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
@@ -200,6 +201,13 @@ export class PiAdapter implements RuntimeAdapter {
   private readonly secretValues: string[];
   private readonly supervision: PiSupervisionOptions;
   private readonly protectedValidationLaunches = new Map<string, PiProtectedValidationLaunch>();
+  private readonly builderPhaseDispatches = new Map<string, BuilderPhaseDispatchGate | "consumed">();
+
+  /** Protected launcher only. A phase never uses fallback or injected Pi. */
+  registerBuilderPhaseDispatch(gate: BuilderPhaseDispatchGate): void {
+    if (this.builderPhaseDispatches.has(gate.deploymentId)) throw new Error("duplicate native phase dispatch boundary");
+    this.builderPhaseDispatches.set(gate.deploymentId, gate);
+  }
   private readonly launchBoundaries = new Map<string, Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>>();
 
   /** Native launcher closure only, never an environment or model parameter. */
@@ -276,6 +284,9 @@ export class PiAdapter implements RuntimeAdapter {
   private async run(opts: SpawnOpts, resumeId?: string, resumedFromDeploymentId?: string): Promise<SpawnResult> {
     const launchBoundary = this.launchBoundaries.get(opts.deployId);
     this.launchBoundaries.delete(opts.deployId);
+    const phaseDispatch = this.builderPhaseDispatches.get(opts.deployId);
+    if (phaseDispatch === "consumed") return failure(selectedPiLaunchError("startup").message);
+    if (phaseDispatch) this.builderPhaseDispatches.set(opts.deployId, "consumed");
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
     let id: string;
@@ -305,6 +316,12 @@ export class PiAdapter implements RuntimeAdapter {
     let selectedHost;
     try {
       selectedHost = resolveSelectedPiLaunch();
+      if (phaseDispatch && (!selectedHost || launchBoundary || resumeId !== undefined || opts.mode !== "foreground"
+        || this.runCommand || this.supervision.spawnPty || !opts.beforeRuntimeStart || !opts.onPid || opts.repositoryBorrower
+        || plan?.team !== "builder" || plan.mode !== "implement" || plan.repoRoot !== phaseDispatch.repoRoot
+        || plan.repositoryCwd !== phaseDispatch.worktreeRoot || plan.worktreeRoot !== phaseDispatch.worktreeRoot || plan.ticket !== phaseDispatch.ticket)) {
+        return failure(selectedPiLaunchError("startup").message);
+      }
       if (resumeId && resumedFromDeploymentId) assertSelectedPiResumeHost(resumedFromDeploymentId, resumeId, dirname(dirname(opts.primerPath)));
       else if (resumeId && selectedHost) return failure(selectedPiResumeDiagnostic());
     } catch (error) { return failure(error instanceof Error ? error.message : "Pi host contract is unavailable."); }
@@ -366,6 +383,15 @@ export class PiAdapter implements RuntimeAdapter {
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
     }
+    if (phaseDispatch) {
+      if (plan?.trustedExtension || env.PA_PI_EXECUTION_MODE !== "foreground" || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement"
+        || env.PA_REPO !== phaseDispatch.worktreeRoot || env.PA_WORKTREE_ROOT !== phaseDispatch.worktreeRoot || env.PA_TICKET_ID !== phaseDispatch.ticket
+        || dirname(opts.primerPath) !== getDeployPaths(opts.deployId).deployDir) return failure(selectedPiLaunchError("startup").message);
+      // Explicit worker only: profile extensions, skills, shell tools and MCP
+      // do not receive the phase permit. Ordinary Implement is unaffected.
+      args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/builder-phase-worker.js"));
+    }
     const piEnv = piRegistryEnvironment(env);
     if (interactive) clearPiTerminalStatus(dirname(opts.primerPath));
     if (protectedValidationLaunch && (interactive || opts.mode !== "background" || this.runCommand)) {
@@ -384,7 +410,7 @@ export class PiAdapter implements RuntimeAdapter {
     const result = this.runCommand
       ? await finishPiPromptLifecycle(Promise.resolve().then(() => { launchBoundary?.attempting(); return this.runCommand!(args, { cwd, env: piEnv }); }), args, dirname(opts.primerPath))
       : interactive
-        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, launchBoundary)
+        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, launchBoundary, phaseDispatch)
         : opts.mode === "background"
           ? await launchPiBackgroundRunner({ cwd, env, opts, id, model: normalized.model, provider: normalized.provider, secrets, supervision: this.supervision, protectedValidationLaunch, startup })
           : await runPiManagedProcess(args, cwd, piEnv, opts, id, secrets, this.supervision, startup);
@@ -1268,7 +1294,7 @@ function boundedRunnerDiagnostic(error: unknown, _secrets: string[]): string { r
 
 function readableIsFlowing(input: NodeJS.ReadStream): boolean { return input.readableFlowing === true; }
 
-async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, launchBoundary?: Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>): Promise<PiCommandResult> {
+async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, launchBoundary?: Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>, phaseDispatch?: BuilderPhaseDispatchGate): Promise<PiCommandResult> {
   const deployDir = dirname(opts.primerPath);
   let terminalAtLaunch: ReturnType<typeof readPiTerminalStatus>;
   let selected: ReturnType<typeof resolveSelectedPiLaunch>;
@@ -1291,7 +1317,10 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     herdrExitCleanup = herdr.relay;
     // Neither an injected PTY nor the fallback gate can produce selected
     // closure. They still cross the original durable attempt fence.
-    journalGate = Boolean(selected && launchBoundary?.bindSelectedGate && !supervision.spawnPty);
+    journalGate = Boolean(selected && (launchBoundary?.bindSelectedGate || phaseDispatch) && !supervision.spawnPty);
+    if (phaseDispatch && !journalGate) throw selectedPiLaunchError("startup");
+    phaseDispatch?.publishWorkerDescriptor();
+    phaseDispatch?.beforeSpawn();
     launchBoundary?.attempting();
     spawnAttempted = true;
     pty = (supervision.spawnPty ?? spawnPty)(selected?.entryFile ?? gate?.file ?? "pi", selected ? [journalGate ? SELECTED_JOURNAL_ARGUMENT : "--pa-managed-child", ...args] : gate?.args ?? args,
@@ -1539,20 +1568,30 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
           // fallback below never confers proof. Recording failure stays unknown.
           try { gateClosure?.settled(); } catch { /* No trusted settlement was recorded. */ }
           finishExit(143); // Keep the pre-admission termination status private to this path.
-        } else finishExit(exitCode, signal);
+        } else {
+          if (phaseDispatch && journalGate && runtimeAdmitted && !settled && !exited && !signal) {
+            // Only the real selected PTY wait can publish this factual result.
+            // Monitor/sidecar fallbacks and pre-dispatch closure confer nothing.
+            try { phaseDispatch.observeSelectedExit(exitCode); } catch { /* Retain uncertain custody for original-attempt inspection. */ }
+          }
+          finishExit(exitCode, signal);
+        }
       });
-      const admit = (pid: number): void => {
+      const admit = (pid: number, bindPhaseChild?: () => void): void => {
         if (settled || cleanupPending) throw new Error("Pi startup was cancelled before native child admission");
         runtimePid = pid;
         recordPiReadonlyRoleProcessIdentity(env, opts.deployId, dirname(opts.primerPath), pid);
         opts.onPid?.(pid);
+        bindPhaseChild?.();
+        // Separate source-containment owner must succeed even after a child is
+        // durably bound. Binding the PID does not permit dispatch by itself.
         if (opts.beforeRuntimeStart && opts.beforeRuntimeStart(pid) !== undefined) throw new Error("native runtime-start admission must be synchronous");
       };
       if (selected) {
         void awaitSelectedPiChild(selected, pty.pid, journalGate).then(nativeGate => {
           if (settled || cleanupPending || exited) return;
-          if (journalGate) gateClosure = launchBoundary!.bindSelectedGate!(nativeGate.supervisor, nativeGate.fingerprint);
-          admit(nativeGate.pid);
+          if (journalGate) gateClosure = launchBoundary?.bindSelectedGate?.(nativeGate.supervisor, nativeGate.fingerprint);
+          admit(nativeGate.pid, phaseDispatch ? () => phaseDispatch.bindStoppedChild(nativeGate.fingerprint, nativeGate.supervisor) : undefined);
           dispatchAttempted = true; // Any release ambiguity is permanently unproven.
           nativeGate.release();
           runtimeAdmitted = true;

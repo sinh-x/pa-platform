@@ -607,6 +607,43 @@ test("native ordinary Preflight, Add, Resolve and reuse preserve a different tar
   assert.equal(store.get(b.id)!.status, b.status); assert.equal(store.get(b.id)!.doc_refs.length, 3);
 }));
 
+test("ordinary Builder handback resolves for a separate receiver only at the exact report digest", async () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore(), tool = createPaTicketTool();
+  const ticket = store.create({ project: "selected", title: "Disposable Builder handback" });
+  const producer = launch(repo, config, 210, "builder", "implement", false, { ticket: ticket.id });
+  assert.equal(authenticatePiOrdinaryReportCaller(producer.context).caller.actor, "builder/implement");
+  const artifact = { kind: "report-html", producer: producer.id, path: "reports/handback.html" };
+  const bytes = "<p>Checked disposable candidate.</p>", folder = join(producer.directory, "artifacts", "reports");
+  const file = join(folder, "handback.html");
+  mkdirSync(folder, { recursive: true }); writeFileSync(file, bytes);
+  const expectedArtifactSha256 = createHash("sha256").update(bytes).digest("hex");
+  const call = (data: object, context: unknown) => tool.execute("ordinary-builder-handback", { action: "document", request: JSON.stringify({
+    schemaVersion: "pa-ticket-reference/v1", project: ticket.project, ticket: ticket.id, artifact, ...data,
+  }) }, undefined, undefined, context);
+  const json = (result: Awaited<ReturnType<typeof call>>) => {
+    assert.notEqual(result.isError, true, result.content[0]?.text); return JSON.parse(result.content[0]!.text);
+  };
+  const preflight = json(await call({ action: "preflight", proposedAction: "add" }, producer.context));
+  // Lose the attachment reply. The receiver can verify it but cannot adopt Add custody.
+  assert.notEqual((await call({ action: "add", expectedVersion: preflight.version, requestId: "builder-handback" }, producer.context)).isError, true);
+  const receiver = launch(repo, config, 211, "coordinator", "coordinate", false, { ticket: ticket.id });
+  const baseline = store.get(ticket.id), audit = store.readAudit();
+  const request = { action: "resolve", expectedArtifactSha256 };
+  const exact = json(await call(request, receiver.context));
+  assert.equal(exact.artifact.sha256, expectedArtifactSha256); assert.equal(exact.attachment.addedBy, "builder/implement");
+  assert.equal(exact.executionAdmitted, false); assert.equal(exact.effect, "read-only");
+  assert.equal((await call({ ...request, action: "preflight", proposedAction: "add" }, receiver.context)).details.code, "REFERENCE_INPUT");
+  assert.equal((await call({ ...request, expectedArtifactSha256: "bad" }, receiver.context)).details.code, "REFERENCE_INPUT");
+  assert.equal((await call({ action: "preflight", proposedAction: "add" }, receiver.context)).details.code, "REFERENCE_DENIED");
+  writeFileSync(file, "<p>Later version.</p>");
+  const stale = await call(request, receiver.context);
+  assert.equal(stale.details.code, "REFERENCE_UNRESOLVED"); assert.equal(stale.details.cause, "report-digest-mismatch");
+  assertOrdinaryDiagnostic(stale.content[0]!.text, /^Resolve could not verify the original report/);
+  assert.doesNotMatch(stale.content[0]!.text, /Later version|Checked disposable candidate/);
+  assert.notEqual(json(await call({ action: "resolve" }, receiver.context)).artifact.sha256, expectedArtifactSha256);
+  assert.deepEqual(store.get(ticket.id), baseline); assert.deepEqual(store.readAudit(), audit);
+}));
+
 test("PPA CLI preserves inspect and linked readback output but does not admit either Add spelling", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 209, "analyst", "analyze", false), tool = createPaTicketTool(), store = new TicketStore();
   const ticket = store.create({ project: "work-andafit-movement", title: "Private ticket fixture" });
@@ -652,6 +689,12 @@ test("PPA CLI preserves inspect and linked readback output but does not admit ei
   const linked = JSON.parse(saved.content[0]!.text);
   const result = await document(resolve); assert.equal(result.stderr, "");
   assert.equal(JSON.parse(result.stdout).referenceSha256, linked.referenceSha256); assert.doesNotMatch(result.stdout, /Reading view fixture/);
+  const expectedArtifactSha256 = JSON.parse(result.stdout).artifact.sha256;
+  assert.equal((await document({ ...resolve, expectedArtifactSha256 })).stdout, result.stdout);
+  await assert.rejects(document({ ...resolve, expectedArtifactSha256: "f".repeat(64) }), (err: { code?: number; stdout?: string; stderr?: string }) => {
+    assert.equal(err.code, 1); assert.equal(err.stdout, "");
+    assertOrdinaryDiagnostic(err.stderr!, /^Resolve could not verify the original report/); return true;
+  });
   rmSync(join(f.directory, "artifacts", artifact.path));
   await assert.rejects(document(resolve), (err: { code?: number; stdout?: string; stderr?: string }) => {
     assert.equal(err.code, 1); assert.equal(err.stdout, ""); assert.match(err.stderr!, /REFERENCE_UNRESOLVED/);
