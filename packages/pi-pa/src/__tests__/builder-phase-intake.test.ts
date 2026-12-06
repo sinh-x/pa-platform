@@ -196,8 +196,10 @@ test("PAP-353 native Organizer rereads approved scopes, waits for a prerequisite
     let launches = 0;
     const fixtureRole = { team: "reviewer", mode: "auto", version: "pap353-fixture-r1", readOnly: true };
     const fixtureSelection = workflowDigest(JSON.stringify(fixtureRole));
+    const pairBytes = Buffer.from(JSON.stringify({ schemaVersion: "pa-organizer-runtime-selection/v1", runtime: "pa-organizer-runtime/v1",
+      worker: "bounded-effects/v1", review: "reviewer/auto", repair: "paired-reservations/v1", reviewerSelectionSha256: fixtureSelection }));
     const reviewer: SelectedOrganizerReviewOwner = {
-      team: "reviewer", mode: "auto", selection: () => fixtureSelection,
+      team: "reviewer", mode: "auto", selection: () => fixtureSelection, pairBytes: () => pairBytes,
       async start(intent, reread) {
         reread(); ++launches;
         const code = `const fs = require('node:fs'), crypto = require('node:crypto');
@@ -222,8 +224,10 @@ test("PAP-353 native Organizer rereads approved scopes, waits for a prerequisite
         const bytes = readFileSync(resultPath);
         return { state: "completed", findings: JSON.parse(bytes.toString("utf8")) as OrganizerReviewFindings, evidenceSha256: workflowDigest(bytes) };
       },
-      verify(intent, observation) { return workflowDigest(readFileSync(resultPath)) === observation.evidenceSha256 && intent.selectionSha256 === fixtureSelection; },
+      verify(intent, observation) { return workflowDigest(readFileSync(resultPath)) === observation.evidenceSha256 && intent.selectionSha256 === workflowDigest(pairBytes); },
     };
+    await assert.rejects(requestNativeOrganizerReview(context, { ...reviewer, selection: () => "9".repeat(64) }, f.treehouse), /ORGANIZER_REVIEW_OWNER_UNAVAILABLE/);
+    assert.equal(launches, 0);
     await assert.rejects(requestNativeOrganizerReview(context, reviewer, f.treehouse), /fixture Review reply lost/);
     const review = await requestNativeOrganizerReview(context, reviewer, f.treehouse);
     assert.equal(review.outcome, "review-observed");

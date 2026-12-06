@@ -1,8 +1,9 @@
-import { realpathSync } from "node:fs";
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import {
   assertNoSensitiveMatch, getDeployPaths, organizerStartSubject, processIsWithinFingerprintLineage, queryReadonlyHelperRegistry,
-  NativeExecutionEvidence, ProtectedWorkflowStore, readOrganizerStart, refreshTicketLinkedBranchHead, resolveRepoExecutionPath, runWithNativeOrganizerMoveCustody, runWithNativeScopedImplementCustody,
-  withNativeOrganizerIntegration, withPreparedTicketCapacity, workflowDigest,
+  NativeExecutionEvidence, OrganizerRunBudget, ProtectedWorkflowStore, readOrganizerStart, refreshTicketLinkedBranchHead, resolveRepoExecutionPath, runWithNativeOrganizerMoveCustody, runWithNativeScopedImplementCustody,
+  withNativeOrganizerIntegration, withPreparedTicketCapacity, withPreparedWorkflowLocks, workflowDigest,
   type AdvisoryRepositoryContext, type NativeOrganizerIntegrationAuthority, type NativeOrganizerPredecessor, type NativeScopedEffectOutcome, type OrganizerPhase, type OrganizerPlan,
   type PreparedLockOwners, type PreparedLockScope, type PreparedTicketCapacityTransaction, type RepositoryMutationLease,
 } from "@pa-platform/pa-core";
@@ -14,6 +15,8 @@ import { applyOrganizerMove, holdImplementScope, ImplementEffectDenied, observeO
 import { boundedImplementRequest, runIsolatedImplementPeers } from "./implement-effect-pilot.js";
 import { readPiProcessIdentity } from "./process-identity.js";
 import { runOrganizerReview, type SelectedOrganizerReviewOwner } from "./organizer-review-run.js";
+import { runOrganizerRepairCycle, type OrganizerRepairRunOwner } from "./organizer-repair-run.js";
+import type { OrganizerRepairProposal } from "@pa-platform/pa-core";
 import { TreehouseClient } from "./treehouse.js";
 
 const hash = (value: unknown) => workflowDigest(JSON.stringify(value));
@@ -130,6 +133,7 @@ export function runNativeOrganizerMove(context: AdvisoryRepositoryContext, moveI
 
 function integrationHost(context: AdvisoryRepositoryContext, treehouse: TreehouseClient): BuilderPhaseChecksHost & {
   readonly package: ReturnType<typeof readOrganizerPhasePackage>;
+  budget(): OrganizerRunBudget;
   publishHead(seal: BuilderPhaseHandback, scope: PreparedLockScope): { readonly candidateSha: string; readonly publicationSha256: string };
 } {
   const { root, directory, selector, pair, authorize, worktree, coordinates } = nativeApproval(context, treehouse);
@@ -164,6 +168,23 @@ function integrationHost(context: AdvisoryRepositoryContext, treehouse: Treehous
   locks.repository(() => locks.worktree(() => createBuilderPhaseEvidenceRoot(directory)));
   const evidenceRoot = builderPhaseEvidenceRoot(directory), store = new ProtectedWorkflowStore(evidenceRoot);
   return { store, locks, package: pair, evidence: new NativeExecutionEvidence(store, evidenceRoot, locks), authenticate,
+    budget() {
+      if (!integration || !capacity) return deny("ORGANIZER_BUDGET_CUSTODY_UNPROVEN");
+      authenticate();
+      // One protected repository-owned root spans process/deployment restarts.
+      // The budget's own retention key is the native workflow run ID.
+      const child = "pa-organizer-budget", parent = openSync(root.gitCommonDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const anchor = `/proc/self/fd/${parent}`;
+        if (realpathSync(anchor) !== root.gitCommonDir) return deny("ORGANIZER_BUDGET_CUSTODY_UNPROVEN");
+        try { mkdirSync(join(anchor, child), { mode: 0o700 }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+        fsyncSync(parent);
+      } finally { closeSync(parent); }
+      return new OrganizerRunBudget(new ProtectedWorkflowStore(join(root.gitCommonDir, child)), { runId: pair.runId, ticket: pair.ticket,
+        subjectSha256: pair.subjectSha256, worktreeSha256: hash(root), repairCap: plan.repairCap,
+        scopes: [...new Set(plan.phases.map(phase => phase.scope))].sort(), criteria: [...pair.scope.requirements, ...pair.scope.acceptanceCriteria] });
+    },
     organizerPlan: () => { authenticate(); return plan; },
     assignment: () => { authenticate(); return { bindingSha256: hash(binding), package: selector, checks: pair.scope.checks }; },
     publishHead(seal, scope) {
@@ -210,6 +231,8 @@ export function publishNativeOrganizerReviewHead(context: AdvisoryRepositoryCont
   return withVerifiedBuilderPhaseHandback(host, false, (seal, scope) => host.publishHead(seal, scope));
 }
 
+const budgetCandidate = (seal: BuilderPhaseHandback) => ({ candidateSha: seal.candidateSha, treeSha256: seal.treeSha256, sealSha256: seal.recordSha256 });
+
 /** Native wiring only. The selected Reviewer owner is not a tool argument;
  * absent a protected compatible owner there is no dispatch path. */
 export function requestNativeOrganizerReview(context: AdvisoryRepositoryContext, reviewer: SelectedOrganizerReviewOwner, treehouse = new TreehouseClient()) {
@@ -217,5 +240,22 @@ export function requestNativeOrganizerReview(context: AdvisoryRepositoryContext,
   return runOrganizerReview({ store: host.store, ticket: pair.ticket, runId: pair.runId,
     criteria: [...pair.scope.requirements, ...pair.scope.acceptanceCriteria],
     verified: use => withVerifiedBuilderPhaseHandback(host, false, (seal, scope) => use(seal, host.publishHead(seal, scope).publicationSha256, scope)),
+    chargeInitialReview(scope, intent, seal) { host.budget().record(scope, { kind: "initial-review", candidate: budgetCandidate(seal), intentSha256: hash(intent) }); },
+    observeInitialReview(scope, intent, seal, findings) {
+      host.budget().record(scope, { kind: "review-observed", review: { ...budgetCandidate(seal), intentSha256: hash(intent), findingsSha256: hash(findings),
+        deviates: findings.observations.filter(row => row.outcome === "deviates").map(row => row.criterion),
+        unverified: findings.observations.filter(row => row.outcome === "unverified").map(row => row.criterion) } });
+    },
   }, reviewer);
+}
+
+/** Native repair dispatch uses the same persistent run budget, not a new
+ * approval or a new counter for a replacement deployment. The selected owner
+ * must still prove the actual repair and new independent checked seal. */
+export function requestNativeOrganizerRepair(context: AdvisoryRepositoryContext, proposal: OrganizerRepairProposal,
+  owner: Omit<OrganizerRepairRunOwner, "locked" | "subjectSha256">, treehouse = new TreehouseClient()) {
+  const host = integrationHost(context, treehouse);
+  return runOrganizerRepairCycle({ ...owner, subjectSha256: host.package.subjectSha256,
+    locked: use => withPreparedWorkflowLocks(host.locks, scope => use(host.budget(), scope)),
+  }, proposal);
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { assertNoSensitiveMatch, workflowDigest, workflowObject, type PreparedLockScope, type ProtectedWorkflowStore } from "@pa-platform/pa-core";
 import type { BuilderPhaseHandback } from "./builder-phase-checks.js";
+import { inspectOrganizerPair } from "./organizer-pair.js";
 
 const digest = (value: unknown) => workflowDigest(JSON.stringify(value));
 const fail = (reason: string): never => { throw new Error(reason); };
@@ -42,6 +43,7 @@ export interface SelectedOrganizerReviewOwner {
   readonly team: "reviewer";
   readonly mode: "auto";
   selection(): string;
+  pairBytes(): Uint8Array;
   start(intent: OrganizerReviewIntent, reread: () => void): Promise<void>;
   observe(intent: OrganizerReviewIntent): Promise<OrganizerReviewObservation>;
   verify(intent: OrganizerReviewIntent, observation: Extract<OrganizerReviewObservation, { state: "completed" }>): boolean;
@@ -55,6 +57,8 @@ export interface OrganizerReviewIntake {
   /** Reread original immutable seal, actual roster/input bytes and authority
    * under capacity/execution locks. No user-supplied seal or passed flag. */
   verified<T>(use: (seal: BuilderPhaseHandback, publicationSha256: string, scope: PreparedLockScope) => T): T;
+  chargeInitialReview(scope: PreparedLockScope, intent: OrganizerReviewIntent, seal: BuilderPhaseHandback): void;
+  observeInitialReview(scope: PreparedLockScope, intent: OrganizerReviewIntent, seal: BuilderPhaseHandback, findings: OrganizerReviewFindings): void;
 }
 
 function verifiedFindings(intent: OrganizerReviewIntent, observation: Extract<OrganizerReviewObservation, { state: "completed" }>): OrganizerReviewFindings {
@@ -77,8 +81,11 @@ function verifiedFindings(intent: OrganizerReviewIntent, observation: Extract<Or
  * reaffirm that exact intent. A missing response never creates another spawn. */
 export async function runOrganizerReview(intake: OrganizerReviewIntake, owner: SelectedOrganizerReviewOwner) {
   if (owner.team !== "reviewer" || owner.mode !== "auto") return fail("ORGANIZER_REVIEW_OWNER_UNAVAILABLE");
-  const selectionSha256 = owner.selection();
-  if (!sha.test(selectionSha256)) return fail("ORGANIZER_REVIEW_OWNER_UNAVAILABLE");
+  const inspect = () => inspectOrganizerPair(owner.pairBytes(), owner.selection());
+  const selected = inspect();
+  if (!selected.compatible) return fail("ORGANIZER_REVIEW_OWNER_UNAVAILABLE");
+  const selectionSha256 = selected.selectionSha256;
+  const sameSelection = () => { const current = inspect(); return current.compatible && current.selectionSha256 === selectionSha256; };
   const { name, fresh, intent } = intake.verified((seal, publication, scope) => {
     if (!seal.organizerTrace || !seal.requirements || !seal.uat || seal.organizerTrace.ticket !== intake.ticket || !sha.test(publication)
       || !intake.criteria.length || new Set(intake.criteria).size !== intake.criteria.length) return fail("ORGANIZER_REVIEW_SEAL_UNPROVEN");
@@ -92,10 +99,11 @@ export async function runOrganizerReview(intake: OrganizerReviewIntake, owner: S
       requirements: seal.requirements, uat: seal.uat, criteria: Object.freeze([...intake.criteria]) });
     if (existing && digest(existing) !== digest(intent)) return fail("ORGANIZER_REVIEW_INTENT_CONFLICT");
     if (fresh && intake.store.publish(scope, `${name}.intent.json`, intent) !== "published") return fail("ORGANIZER_REVIEW_INTENT_CONFLICT");
+    intake.chargeInitialReview(scope, intent, seal);
     return { name, fresh, intent };
   });
   const reread = () => intake.verified((seal, publication) => {
-    if (seal.recordSha256 !== intent.sealSha256 || publication !== intent.headPublicationSha256 || owner.selection() !== selectionSha256
+    if (seal.recordSha256 !== intent.sealSha256 || publication !== intent.headPublicationSha256 || !sameSelection()
       || digest(intake.store.read(`${name}.intent.json`)) !== digest(intent)) return fail("ORGANIZER_REVIEW_INTENT_CONFLICT");
   });
   if (fresh) { reread(); await owner.start(intent, reread); }
@@ -104,9 +112,10 @@ export async function runOrganizerReview(intake: OrganizerReviewIntake, owner: S
   const findings = verifiedFindings(intent, observation);
   if (!owner.verify(intent, observation)) return fail("ORGANIZER_REVIEW_RESULT_UNPROVEN");
   return intake.verified((seal, publication, scope) => {
-    if (seal.recordSha256 !== intent.sealSha256 || publication !== intent.headPublicationSha256 || owner.selection() !== selectionSha256
+    if (seal.recordSha256 !== intent.sealSha256 || publication !== intent.headPublicationSha256 || !sameSelection()
       || digest(intake.store.read(`${name}.intent.json`)) !== digest(intent)) return fail("ORGANIZER_REVIEW_INTENT_CONFLICT");
     intake.store.publish(scope, `${name}.1.json`, { intentSha256: digest(intent), evidenceSha256: observation.evidenceSha256, findings });
+    intake.observeInitialReview(scope, intent, seal, findings);
     return { outcome: "review-observed", replayed: !fresh, intentId: intent.intentId, findings } as const;
   });
 }
