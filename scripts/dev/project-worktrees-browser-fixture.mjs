@@ -123,7 +123,9 @@ try {
     const candidateRows = await table('main tbody tr');
     assert.deepEqual(candidateRows.map(row => row.slice(1).map(s => s.replace(/\s+/g, ' '))), mockRows.map(row => row.slice(1).map(s => s.replace(/\s+/g, ' '))));
     assert.equal(await evaluate('document.documentElement.clientWidth===document.documentElement.scrollWidth'), true);
-    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('tbody a')).map(a=>a.getAttribute('href'))`), ['#/docs-lab/tickets/DOC-42']);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('tbody [data-worktree-ticket]')).map(a=>a.getAttribute('href'))`), ['#/docs-lab/tickets/DOC-42']);
+    assert.ok((await evaluate(`Array.from(document.querySelectorAll('tbody [data-worktree-branch]')).map(a=>a.getAttribute('href'))`))
+      .includes('#/docs-lab/worktrees/branch/feature%2Fdocs-layout'));
     assert.equal(await evaluate('document.querySelectorAll("tbody button, input[type=radio]").length'), 0);
     assert.match(await body(), /develop \(configured\)[\s\S]*Configured slot limit: 16/);
     const readCount = () => evaluate(`performance.getEntriesByType('resource').filter(e=>e.name.includes('/v2/project-worktrees?')).length`);
