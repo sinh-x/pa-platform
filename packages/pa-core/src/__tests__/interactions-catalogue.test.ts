@@ -404,6 +404,9 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
     assert.equal([...row.cliForms, ...row.nativeForms, ...row.aliases].some(form => /repository-isolation|scope-grant|pa_sandbox/.test(form)), false,
       "the interim checker adds no public executor, isolation selector or override form");
   }
+  assert.match(preview.reason, /Unqualified builder\/organizer selection blocks even a source dry-run, before allocation/);
+  assert.match(launch.reason, /Direct Builder retains its existing admission/);
+  assert.match(resume.reason, /Retained organizer\/\* and organizer-review\/\* notes likewise refuse a generic writer resume/);
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   // CLI auto-discovery does not cover imported checks, raw lineage/session
   // readers, runner lifecycle evidence or the two API admission boundaries.
