@@ -1964,6 +1964,50 @@ export function runWithNativeOrganizerMoveCustody(context: AdvisoryRepositoryCon
   });
 }
 
+/** Use the existing mutation mutex for a combined Git/check handback. The
+ * trusted native consumer supplies the last step from the protected plan,
+ * never a caller-supplied success flag. No scope remains writable here. */
+export interface NativeOrganizerIntegrationAuthority {
+  /** Native sealed handback owner only. Replaying the same head repairs the
+   * original registry projection, never creates another integration. */
+  publishSealedHead(candidateSha: string): void;
+}
+export function withNativeOrganizerIntegration<T>(context: AdvisoryRepositoryContext,
+  coordinates: { readonly ticket: string; readonly subjectSha256: string; readonly headSha: string; readonly finalStep: NativeOrganizerPredecessor },
+  authorize: (owner: Readonly<RepositoryMutationLease>) => void, action: (authority: NativeOrganizerIntegrationAuthority) => T): T {
+  return withAuthenticatedAdvisoryOwner(context, true, (owner, gitDir, note) => {
+    const { ticket, subjectSha256, headSha } = coordinates;
+    if (organizerStartSubject(note)?.subjectSha256 !== subjectSha256 || context.repoRoot === context.worktreeRoot || owner.ticket !== ticket
+      || owner.runtime !== "pi" || owner.mode !== "orchestrator" || owner.advisoryOperation || owner.directExecutionCustody === "active"
+      || !owner.repositoryMetadataIdentity || owner.preLaunchGitSnapshot.dirty || owner.preLaunchGitSnapshot.head !== headSha) throw new Error("SCOPED_IMPLEMENT_CALLER_UNPROVEN");
+    if (!coordinates.finalStep || settlementPending(gitDir)) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+    const branch = gitText(defaultGitRunner(["symbolic-ref", "--quiet", "--short", "HEAD"], context.worktreeRoot)).trim();
+    if (branch !== owner.preLaunchGitSnapshot.branch) throw new Error("SCOPED_IMPLEMENT_CANDIDATE_CHANGED");
+    authorize(owner);
+    requireOrganizerPredecessor(gitDir, context.deploymentId, organizerLineage(context, owner, ticket, subjectSha256, headSha, branch), coordinates.finalStep);
+    let active = true;
+    const authority: NativeOrganizerIntegrationAuthority = Object.freeze({ publishSealedHead(candidateSha: string) {
+      if (!active || !scopedSha(candidateSha, 40) || candidateSha === headSha) throw new Error("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+      authorize(owner);
+      const current = captureRepositoryGitSnapshot(context.worktreeRoot), leasePath = join(gitDir, REPOSITORY_MUTATION_LEASE_FILE);
+      if (!isCompleteGitSnapshot(current) || current.head !== candidateSha || current.branch !== branch || current.dirty
+        || gitText(defaultGitRunner(["rev-list", "--parents", "-n", "1", candidateSha], context.worktreeRoot)).trim() !== `${candidateSha} ${headSha}`) {
+        throw new Error("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+      }
+      const retained = readValidLeaseUnlocked(leasePath);
+      if (!retained || !secureStringsEqual(retained.ownershipToken, owner.ownershipToken) || retained.deploymentId !== context.deploymentId) throw new Error("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+      const last = retained.authorityGitSnapshot ?? retained.preLaunchGitSnapshot;
+      if (!repositoryGitSnapshotsEqual(last, current)) {
+        if (!repositoryGitSnapshotsEqual(last, retained.preLaunchGitSnapshot) || retained.authorityChildDeploymentId) throw new Error("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+        replaceLeaseAtomic(leasePath, { ...retained, authorityGitSnapshot: current, authorityUpdatedAt: new Date().toISOString() }, randomUUID);
+      }
+      advanceDirectAuthoritySnapshot({ deploymentId: context.deploymentId, repoRoot: context.repoRoot, worktreeRoot: context.worktreeRoot, ticket,
+        expectedBranchHeadSha: headSha, branchHeadSha: candidateSha });
+    } });
+    try { return action(authority); } finally { active = false; }
+  });
+}
+
 export function beginAdvisoryRepositoryOperation(context: AdvisoryRepositoryContext, operation: { id: string; inputSha256: string; intentRef: string }): void {
   withAdvisoryRepositoryOwner(context, lease => {
     const caller = readProcessFingerprint(process.pid);

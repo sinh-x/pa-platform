@@ -1,13 +1,19 @@
 import { realpathSync } from "node:fs";
 import {
   assertNoSensitiveMatch, getDeployPaths, organizerStartSubject, processIsWithinFingerprintLineage, queryReadonlyHelperRegistry,
-  readOrganizerStart, resolveRepoExecutionPath, runWithNativeOrganizerMoveCustody, runWithNativeScopedImplementCustody, workflowDigest,
-  type AdvisoryRepositoryContext, type NativeOrganizerPredecessor, type NativeScopedEffectOutcome, type OrganizerPhase, type OrganizerPlan, type RepositoryMutationLease,
+  NativeExecutionEvidence, ProtectedWorkflowStore, readOrganizerStart, refreshTicketLinkedBranchHead, resolveRepoExecutionPath, runWithNativeOrganizerMoveCustody, runWithNativeScopedImplementCustody,
+  withNativeOrganizerIntegration, withPreparedTicketCapacity, workflowDigest,
+  type AdvisoryRepositoryContext, type NativeOrganizerIntegrationAuthority, type NativeOrganizerPredecessor, type NativeScopedEffectOutcome, type OrganizerPhase, type OrganizerPlan,
+  type PreparedLockOwners, type PreparedLockScope, type PreparedTicketCapacityTransaction, type RepositoryMutationLease,
 } from "@pa-platform/pa-core";
 import { readOrganizerPhasePackage, type BuilderPhasePackageSelector } from "./builder-phase-intake.js";
+import { builderPhaseEvidenceRoot, createBuilderPhaseEvidenceRoot } from "./builder-phase-attempt.js";
+import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, withVerifiedBuilderPhaseHandback, type BuilderPhaseChecksHost, type BuilderPhaseHandback } from "./builder-phase-checks.js";
+import { commitBuilderPhaseOnce, type BuilderPhaseCommitBinding } from "./builder-phase-commit.js";
 import { applyOrganizerMove, holdImplementScope, ImplementEffectDenied, observeOrganizerMove } from "./implement-effect-executor.js";
 import { boundedImplementRequest, runIsolatedImplementPeers } from "./implement-effect-pilot.js";
 import { readPiProcessIdentity } from "./process-identity.js";
+import { runOrganizerReview, type SelectedOrganizerReviewOwner } from "./organizer-review-run.js";
 import { TreehouseClient } from "./treehouse.js";
 
 const hash = (value: unknown) => workflowDigest(JSON.stringify(value));
@@ -22,9 +28,9 @@ export function organizerWaves(plan: OrganizerPlan): readonly (readonly Organize
     const scopes = new Set<string>(), wave: OrganizerPhase[] = [];
     for (const phase of pending) {
       if (wave.length === 8) break;
-      if (!scopes.has(phase.scope) && phase.dependsOn.every(id => done.has(id))) {
-        scopes.add(phase.scope); wave.push(phase);
-      }
+      if (scopes.has(phase.scope)) continue;
+      scopes.add(phase.scope); // Later phases cannot overtake an earlier writer of this scope.
+      if (phase.dependsOn.every(id => done.has(id))) wave.push(phase);
     }
     if (!wave.length) return deny("SCOPED_IMPLEMENT_PLAN_INVALID");
     result.push(Object.freeze(wave));
@@ -45,6 +51,9 @@ function nativeApproval(context: AdvisoryRepositoryContext, treehouse: Treehouse
     || original.repo_root !== root.repoRoot || original.worktree_root !== worktree) return deny();
   const selector: BuilderPhasePackageSelector = { repo: root.repoKey, ticket: original.ticket_id, ...binding };
   const pair = readOrganizerPhasePackage(selector);
+  // Linked-head publication changes the ticket snapshot, not the approved
+  // requirements, scopes, branch, approval or queue facts this owner rereads.
+  const grantIdentity = ({ ticketSha256: _observation, ...grant }: typeof pair) => hash(grant);
   const anchor = readPiProcessIdentity(context.deploymentId, directory);
   const authorize = (owner: Readonly<RepositoryMutationLease>) => {
     const lease = treehouse.authenticatePrepared(root.repoRoot, root.repoKey, selector.ticket, worktree);
@@ -56,9 +65,9 @@ function nativeApproval(context: AdvisoryRepositoryContext, treehouse: Treehouse
       || original.treehouse_lease_id !== lease.leaseId || original.treehouse_lease_holder !== lease.leaseHolder
       || pair.branch !== owner.preLaunchGitSnapshot.branch || pair.baseSha !== original.branch_base_sha
       || pair.initialSha !== owner.preLaunchGitSnapshot.head || pair.initialSha !== original.branch_head_sha
-      || hash(readOrganizerPhasePackage(selector)) !== hash(pair)) return deny();
+      || grantIdentity(readOrganizerPhasePackage(selector)) !== grantIdentity(pair)) return deny();
   };
-  return { pair, authorize, worktree, coordinates: { ticket: selector.ticket, subjectSha256: selector.subjectSha256, headSha: pair.initialSha } };
+  return { root, directory, selector, pair, authorize, worktree, coordinates: { ticket: selector.ticket, subjectSha256: selector.subjectSha256, headSha: pair.initialSha } };
 }
 
 /** Only the worker-wave ordinal is a selector. Scope, input, dependencies and
@@ -117,4 +126,96 @@ export function runNativeOrganizerMove(context: AdvisoryRepositoryContext, moveI
     },
     observe: () => hash(observeOrganizerMove(from, source, to, destination, true)),
   }));
+}
+
+function integrationHost(context: AdvisoryRepositoryContext, treehouse: TreehouseClient): BuilderPhaseChecksHost & {
+  readonly package: ReturnType<typeof readOrganizerPhasePackage>;
+  publishHead(seal: BuilderPhaseHandback, scope: PreparedLockScope): { readonly candidateSha: string; readonly publicationSha256: string };
+} {
+  const { root, directory, selector, pair, authorize, worktree, coordinates } = nativeApproval(context, treehouse);
+  const plan = pair.organizer, lastMove = plan.moves.at(-1);
+  const finalStep = lastMove ? { kind: "move" as const, id: lastMove.id } : previousBatch(organizerWaves(plan).length - 1);
+  const paths = [...new Set([
+    ...plan.phases.flatMap(({ scope, effect }) => effect.kind === "move-file/v1" ? [`${scope}/${effect.source}`, `${scope}/${effect.destination}`] : [`${scope}/index.ts`]),
+    ...plan.moves.flatMap(move => [`${move.sourceScope}/${move.source}`, `${move.destinationScope}/${move.destination}`]),
+  ])].sort();
+  const contributors = [...plan.phases.map(phase => phase.id), ...plan.moves.map(move => move.id)];
+  const binding: BuilderPhaseCommitBinding = Object.freeze({ deploymentId: context.deploymentId, attemptSha256: hash([selector, finalStep, contributors, paths]),
+    worktreeRoot: worktree, gitDir: root.gitDir, gitCommonDir: root.gitCommonDir, branch: pair.branch, startSha: coordinates.headSha, paths: Object.freeze(paths),
+    organizerTrace: Object.freeze({ ticket: pair.ticket, integrationId: plan.integrationId, contributors: Object.freeze(contributors) }) });
+  let owner: Readonly<RepositoryMutationLease> | undefined;
+  let capacity: PreparedTicketCapacityTransaction | undefined;
+  let integration: NativeOrganizerIntegrationAuthority | undefined;
+  const locks: PreparedLockOwners = {
+    repository: run => withPreparedTicketCapacity({ canonicalRepoKey: root.repoKey, canonicalRepoRoot: root.repoRoot }, current => {
+      capacity = current; try { return run(); } finally { capacity = undefined; }
+    }),
+    worktree: run => withNativeOrganizerIntegration(context, { ...coordinates, finalStep }, current => {
+      authorize(current);
+      owner = current;
+    }, current => { integration = current; try { return run(); } finally { owner = undefined; integration = undefined; } }),
+  };
+  const authenticate = () => {
+    if (integration && owner) { authorize(owner); return binding; }
+    return locks.repository(() => locks.worktree(() => binding));
+  };
+  if (!pair.scope.checks.length || paths.length > 64) return deny("SCOPED_IMPLEMENT_INTEGRATION_CONTRACT");
+  for (const path of paths) assertNoSensitiveMatch("path", path);
+  locks.repository(() => locks.worktree(() => createBuilderPhaseEvidenceRoot(directory)));
+  const evidenceRoot = builderPhaseEvidenceRoot(directory), store = new ProtectedWorkflowStore(evidenceRoot);
+  return { store, locks, package: pair, evidence: new NativeExecutionEvidence(store, evidenceRoot, locks), authenticate,
+    organizerPlan: () => { authenticate(); return plan; },
+    assignment: () => { authenticate(); return { bindingSha256: hash(binding), package: selector, checks: pair.scope.checks }; },
+    publishHead(seal, scope) {
+      if (!capacity || !integration || seal.deploymentId !== binding.deploymentId || seal.attemptSha256 !== binding.attemptSha256
+        || seal.subjectSha256 !== pair.subjectSha256 || !seal.organizerTrace || hash(seal.organizerTrace) !== hash(binding.organizerTrace)) {
+        return deny("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+      }
+      const id = hash(["organizer-sealed-head/v1", binding.deploymentId, binding.attemptSha256]);
+      const intent = { schemaVersion: "pa-organizer-head-intent/v1", subjectSha256: pair.subjectSha256, originalSha: pair.initialSha,
+        candidateSha: seal.candidateSha, sealSha256: seal.recordSha256 };
+      store.publish(scope, `${id}.intent.json`, intent);
+      const linked = refreshTicketLinkedBranchHead({ canonicalRepoKey: pair.repo, canonicalRepoRoot: pair.repoRoot, worktreeRoot: worktree,
+        ticketId: pair.ticket, actor: "ppa/organizer", preparedCapacityOwner: capacity,
+        authenticateHeadRefresh: () => { authenticate(); },
+        settlement: { branch: pair.branch, baseSha: pair.baseSha, expectedHeadSha: pair.initialSha, headSha: seal.candidateSha } });
+      if (linked.headSha !== seal.candidateSha || linked.branch !== pair.branch || linked.baseSha !== pair.baseSha) return deny("ORGANIZER_HEAD_PUBLICATION_UNPROVEN");
+      integration.publishSealedHead(seal.candidateSha);
+      const published = { schemaVersion: "pa-organizer-head-publication/v1", intentSha256: hash(intent), candidateSha: seal.candidateSha };
+      store.publish(scope, `${id}.1.json`, published);
+      const publicationSha256 = workflowDigest(`${JSON.stringify(published)}\n`);
+      store.read(`${id}.1.json`, publicationSha256);
+      return { candidateSha: seal.candidateSha, publicationSha256 };
+    } };
+}
+
+/** Only the Organizer integrator can stage/commit. Ordinary phase workers and
+ * namespace peers do not have access to this host or its mutation authority. */
+export function commitNativeOrganizerCandidate(context: AdvisoryRepositoryContext, treehouse = new TreehouseClient()) {
+  return commitBuilderPhaseOnce(integrationHost(context, treehouse));
+}
+export function checkNativeOrganizerCandidate(context: AdvisoryRepositoryContext, signal?: AbortSignal, treehouse = new TreehouseClient()) {
+  return checkCommittedBuilderPhaseOnce(integrationHost(context, treehouse), signal);
+}
+/** The exact native check receipt is reverified even on readback. This does
+ * not start Review, grant a permission or accept the candidate. */
+export function sealNativeOrganizerCandidate(context: AdvisoryRepositoryContext, publish = false, treehouse = new TreehouseClient()) {
+  return observeBuilderPhaseHandback(integrationHost(context, treehouse), publish);
+}
+
+/** Publish only the exact sealed SHA. The native original intent spans both
+ * owner updates, and readback never grants a Review dispatch by itself. */
+export function publishNativeOrganizerReviewHead(context: AdvisoryRepositoryContext, treehouse = new TreehouseClient()) {
+  const host = integrationHost(context, treehouse);
+  return withVerifiedBuilderPhaseHandback(host, false, (seal, scope) => host.publishHead(seal, scope));
+}
+
+/** Native wiring only. The selected Reviewer owner is not a tool argument;
+ * absent a protected compatible owner there is no dispatch path. */
+export function requestNativeOrganizerReview(context: AdvisoryRepositoryContext, reviewer: SelectedOrganizerReviewOwner, treehouse = new TreehouseClient()) {
+  const host = integrationHost(context, treehouse), pair = host.package;
+  return runOrganizerReview({ store: host.store, ticket: pair.ticket, runId: pair.runId,
+    criteria: [...pair.scope.requirements, ...pair.scope.acceptanceCriteria],
+    verified: use => withVerifiedBuilderPhaseHandback(host, false, (seal, scope) => use(seal, host.publishHead(seal, scope).publicationSha256, scope)),
+  }, reviewer);
 }

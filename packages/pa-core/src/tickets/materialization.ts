@@ -396,6 +396,9 @@ export function refreshTicketLinkedBranchHead(options: MaterializeTicketBranchOp
     if (headSha !== branchHead || (linked.baseSha && !isAncestor(runGit, canonicalRoot, linked.baseSha, headSha)) || !isAncestor(runGit, canonicalRoot, linked.headSha, headSha)) {
       throw diagnostic("ticket branch identity, ancestry, or authenticated head evidence is incompatible", "preserve the branch and reconcile replacement or drift under operator control");
     }
+    // The original exact settlement may already have advanced this link.
+    // Its recheck must not restamp the ticket or write another audit event.
+    if (settlement && linked.headSha === headSha) return Object.freeze({ ...linked });
     const updated = store.refreshLinkedBranchHead(options.ticketId, { repo: options.canonicalRepoKey, branch: linked.branch,
       baseSha: linked.baseSha, expectedHeadSha: linked.headSha, headSha }, options.actor ?? "ppa");
     const refreshed = requireTicketLinkedBranch(updated, options.canonicalRepoKey);
