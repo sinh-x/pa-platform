@@ -1,0 +1,17 @@
+# Organizer runtime contract
+
+PAP-353's Organizer is separate from direct Builder and the existing foreground single-phase worker. Its native contracts are not public deployment arguments or an enablement switch. No caller may select Organizer by imitating a runtime note, supplying an approval digest, naming a checkout, or asking for a generic shell fallback.
+
+## Approved plan and effects
+
+A `builder/organizer` review bundle has a `pa-organizer-plan/v1` member. It binds named phases, topologically earlier dependencies, whole top-level directories already in approved scope, an ordered list of exclusive cross-scope moves, one integration task ID, and a repair ceiling of zero to three (default zero). V1 supports ordinary same-directory file renames and a built-in TypeScript barrel generator. The namespace peers do not receive writable repository mounts, host commands or Git authority. Waves are deterministic; overlapping scopes and dependencies wait. The exclusive cross-scope operation requires all waves and earlier moves to have settled. Requests with an uncertain effect hold custody; a sealed outcome may be read back under the original intent without dispatching it again.
+
+Only the native integrator may stage and commit. It checks the actual changed paths and bytes against approved transformations of the exact original commit and does not consume unrelated staged or unstaged work. The combined commit subject includes `[TICKET/integration-id]`; the protected handback names each contributor. The approved check roster runs with pinned inputs. HEAD equality by itself is insufficient. Exact-head publication can advance the linked-branch head and idle authority snapshot for the sealed candidate only; it is not ticket lifecycle progress, push, merge, release or human acceptance.
+
+## Independent Review and budget
+
+The selected native Review owner is `reviewer/auto`, not `requirements/review-auto`. Its original intent binds the approved requirements and UAT references, requested FR/AC coverage, checked candidate SHA, seal and head publication. A lost reply permits observing the same intent, not a second launch. The Organizer cannot manufacture an independent verdict.
+
+The protected repair budget is keyed by the approved run in the canonical Git metadata domain. An initial Review consumes its own slot. Each distinct qualifying repair reserves its paired Review before dispatch; replay or restart does not refund or add either slot. A repair may not change the approved goal or criteria. Unverified findings, uncertainty, exhausted capacity or a non-progressing change cannot start a new automatic cycle. A changed candidate must be freshly checked and sealed before its paired Review; earlier results remain historical.
+
+`pa-organizer-runtime-selection/v1` binds the exact independent reviewer selection to `pa-organizer-runtime/v1`, `bounded-effects/v1`, `reviewer/auto` and `paired-reservations/v1`. The compatibility reader is observational. It does not admit execution, and a mismatched or unsupported contract does not fall back to another reviewer or writer. The internal source/fixture ports are not a deployed Organizer or Reviewer launcher. Do not expose a selectable route until the exact installed PAP/PAPC and host combination passes the planned positive, denial and interruption matrix, including direct Builder as an unchanged control. PAPC adoption is separate.

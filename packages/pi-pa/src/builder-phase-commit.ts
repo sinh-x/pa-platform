@@ -5,7 +5,7 @@ import {
   assertLocalGitIndexMatchesWorking, assertRepositoryGitIdentity, assertSupportedGitMetadataRead, assertSupportedLocalGitEffects,
   captureRepositoryGitSnapshot, JsonWorkflowError, LOCAL_GIT_CONTROL_FLAGS, localGitIndexFingerprint, localGitTreeFingerprint,
   trustedNativeExecutable, withPreparedWorkflowLocks, workflowDigest,
-  type PreparedLockOwners, type PreparedLockScope, type ProtectedWorkflowStore,
+  type OrganizerPlan, type PreparedLockOwners, type PreparedLockScope, type ProtectedWorkflowStore,
 } from "@pa-platform/pa-core";
 
 /** Internal scoped-worker contract from the live owner, not a tool/CLI schema.
@@ -19,6 +19,7 @@ export interface BuilderPhaseCommitBinding {
   readonly branch: string;
   readonly startSha: string;
   readonly paths: readonly string[];
+  readonly organizerTrace?: { readonly ticket: string; readonly integrationId: string; readonly contributors: readonly string[] };
 }
 export interface BuilderPhaseCommitHost {
   readonly store: ProtectedWorkflowStore;
@@ -26,6 +27,7 @@ export interface BuilderPhaseCommitHost {
   /** Recheck live phase child, assignment, approvals and exclusive source
    * custody under the actual capacity/worktree owners. No report is authority. */
   authenticate(): BuilderPhaseCommitBinding;
+  organizerPlan?(): OrganizerPlan;
 }
 const gitSha = /^[a-f0-9]{40}$/;
 const sha256 = /^[a-f0-9]{64}$/;
@@ -51,11 +53,23 @@ function bindingOf(host: BuilderPhaseCommitHost): BuilderPhaseCommitBinding {
     || !Array.isArray(input.paths) || input.paths.length < 1 || input.paths.length > 64 || new Set(input.paths).size !== input.paths.length
     || input.paths.some(path => typeof path !== "string" || path.length > 240 || path.split("/").some(part =>
       !/^(?:[a-zA-Z0-9_@-]|\.(?!\.?$))[a-zA-Z0-9._@+-]*$/.test(part) || part.toLowerCase() === ".git"))) return fail("phase-commit-binding");
+  if (input.organizerTrace) {
+    const { ticket, integrationId, contributors } = input.organizerTrace;
+    const id = /^[a-z0-9][a-z0-9-]{0,63}$/;
+    if (!/^[A-Z][A-Z0-9]*-[0-9]+$/.test(ticket) || !id.test(integrationId) || !input.branch.startsWith(`feature/${ticket}-`)
+      || !contributors.length || contributors.length > 48 || new Set(contributors).size !== contributors.length
+      || contributors.some(phase => !id.test(phase) || phase === integrationId)) return fail("organizer-commit-trace");
+  }
   assertRepositoryGitIdentity(input.worktreeRoot, input.gitDir, input.gitCommonDir);
   if (input.gitDir === input.gitCommonDir) return fail("phase-commit-linked-worktree");
   return Object.freeze({ ...input, paths: Object.freeze(input.paths) });
 }
 const recordId = (binding: BuilderPhaseCommitBinding) => digest(["foreground-builder-commit/v1", binding.deploymentId, binding.attemptSha256]);
+function commitSubject(binding: BuilderPhaseCommitBinding): string {
+  const trace = binding.organizerTrace;
+  return trace ? `feat(builder): integrate approved worker changes [${trace.ticket}/${trace.integrationId}]`
+    : `Complete Builder phase (${binding.deploymentId})`;
+}
 /** Worker file edits stop as soon as staging/commit might have started. */
 export function assertBuilderPhaseCommitNotStarted(host: BuilderPhaseCommitHost, binding: BuilderPhaseCommitBinding): void {
   if (host.store.records().some(name => name.startsWith(`${recordId(binding)}.`))) fail("phase-commit-original-attempt");
@@ -64,7 +78,9 @@ export function assertBuilderPhaseCommitNotStarted(host: BuilderPhaseCommitHost,
 function snapshot(binding: BuilderPhaseCommitBinding) {
   assertRepositoryGitIdentity(binding.worktreeRoot, binding.gitDir, binding.gitCommonDir);
   assertSupportedGitMetadataRead(binding.worktreeRoot, git);
-  const current = captureRepositoryGitSnapshot(binding.worktreeRoot, git);
+  const statusGit = binding.organizerTrace ? (args: readonly string[], cwd: string) =>
+    git(args[0] === "status" ? ["status", "--no-renames", ...args.slice(1)] : args, cwd) : git;
+  const current = captureRepositoryGitSnapshot(binding.worktreeRoot, statusGit);
   if (current.branch !== binding.branch || current.statusPorcelainV2Base64 === undefined || !current.digestSha256 || !current.statusEntries) return fail("phase-commit-checkout");
   return current;
 }
@@ -78,11 +94,48 @@ function exactCandidate(binding: BuilderPhaseCommitBinding, intent: CommitIntent
   const paths = changedPaths(git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", binding.startSha, endSha, "--"], cwd));
   if (ancestry !== `${endSha} ${binding.startSha}` || digest(paths) !== digest(intent.paths)
     || localGitTreeFingerprint(cwd, git, endSha) !== intent.indexSha256 || localGitIndexFingerprint(cwd, git) !== intent.indexSha256) return fail("phase-commit-candidate");
+  if (binding.organizerTrace && git(["show", "-s", "--format=%s", endSha, "--"], cwd).toString("utf8") !== `${commitSubject(binding)}\n`) return fail("organizer-commit-trace");
   assertLocalGitIndexMatchesWorking(cwd, git, paths);
   if (digest(snapshot(binding)) !== digest(current)) return fail("phase-commit-candidate-drift");
   return { endSha, treeSha256: intent.indexSha256, paths };
 }
 interface CommitIntent { schemaVersion: "foreground-builder-commit-intent/v1"; bindingSha256: string; indexSha256: string; paths: string[] }
+
+type PlannedEntry = { readonly sha256: string; readonly executable: boolean } | null;
+function committedEntry(cwd: string, sha: string, path: string): PlannedEntry {
+  const row = git(["ls-tree", "-z", "--full-tree", sha, "--", path], cwd).toString("utf8");
+  if (!row) return null;
+  const match = /^(100644|100755) blob ([a-f0-9]{40})\t([^\0]+)\0$/.exec(row);
+  if (match?.[3] !== path || match[0] !== row) return fail("organizer-commit-nonregular-input");
+  return { sha256: workflowDigest(git(["cat-file", "blob", match[2]!], cwd)), executable: match[1] === "100755" };
+}
+
+/** Attribute final changes to the finite approved transformations, not just
+ * to names within their scope. An in-scope edit from an unrelated actor is
+ * no more eligible for this commit than an out-of-scope edit. */
+function expectedOrganizerChanges(host: BuilderPhaseCommitHost, binding: BuilderPhaseCommitBinding): Map<string, PlannedEntry> | null {
+  if (!binding.organizerTrace) return null;
+  const plan = host.organizerPlan?.();
+  if (!plan || plan.integrationId !== binding.organizerTrace.integrationId) return fail("organizer-commit-plan");
+  const original = new Map(binding.paths.map(path => [path, committedEntry(binding.worktreeRoot, binding.startSha, path)]));
+  const expected = new Map(original);
+  const move = (source: string, destination: string) => {
+    const entry = expected.get(source);
+    if (!entry || !expected.has(destination)) return fail("organizer-commit-plan-move");
+    expected.set(source, null); expected.set(destination, entry);
+  };
+  for (const { scope, effect } of plan.phases) {
+    if (effect.kind === "move-file/v1") move(`${scope}/${effect.source}`, `${scope}/${effect.destination}`);
+    else {
+      const output = `${scope}/index.ts`;
+      if (!expected.has(output)) return fail("organizer-commit-plan-generator");
+      expected.set(output, { sha256: workflowDigest([...effect.modules].sort().map(module => `export * from './${module}.js';\n`).join("")),
+        executable: expected.get(output)?.executable ?? false });
+    }
+  }
+  for (const entry of plan.moves) move(`${entry.sourceScope}/${entry.source}`, `${entry.destinationScope}/${entry.destination}`);
+  return new Map([...expected].filter(([path, version]) => digest(version) !== digest(original.get(path))));
+}
 
 /** Stage exact assigned changes and create a single local commit. The effect
  * barrier is durable before commit; unknown effects are never retried. This
@@ -94,9 +147,15 @@ export function commitBuilderPhaseOnce(host: BuilderPhaseCommitHost) {
     const cwd = binding.worktreeRoot, before = snapshot(binding);
     const nativeBefore = captureNativeScope(cwd);
     if (digest(nativeBefore.git) !== digest(before)) return fail("phase-commit-checkout");
+    if (binding.organizerTrace && git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--"], cwd).length) return fail("organizer-commit-index-occupied");
     if (before.head !== binding.startSha || !before.statusEntries?.length || before.statusEntries.some(entry => entry.kind === "unmerged"
       || entry.sourcePath !== undefined || !binding.paths.includes(entry.path))) return fail("phase-commit-outside-scope");
     const paths = [...new Set(before.statusEntries.map(entry => entry.path))].sort();
+    const expected = expectedOrganizerChanges(host, binding);
+    if (expected && (digest(paths) !== digest([...expected.keys()].sort()) || nativeBefore.files.some(file => {
+      const actual = file.kind === "missing" ? null : { sha256: file.sha256, executable: Boolean(file.mode & 0o111) };
+      return !expected.has(file.path) || digest(actual) !== digest(expected.get(file.path));
+    }))) return fail("organizer-commit-unattributed-change");
     assertSupportedLocalGitEffects(cwd, git, { action: "stage", paths });
     assertSupportedLocalGitEffects(cwd, git, { action: "commit", paths });
     // The original attempt owns even partial staging. Stage only the observed
@@ -116,7 +175,7 @@ export function commitBuilderPhaseOnce(host: BuilderPhaseCommitHost) {
       || localGitIndexFingerprint(cwd, git) !== intent.indexSha256) return fail("phase-commit-before-effect-drift");
     assertLocalGitIndexMatchesWorking(cwd, git, paths);
     assertSupportedLocalGitEffects(cwd, git, { action: "commit", paths });
-    try { git(["commit", "-m", `Complete Builder phase (${binding.deploymentId})`], cwd); }
+    try { git(["commit", "-m", commitSubject(binding)], cwd); }
     catch { return fail("phase-commit-effect-unconfirmed"); }
     const result = exactCandidate(binding, intent);
     if (host.store.publish(scope, `${id}.2.json`, { schemaVersion: "foreground-builder-commit-result/v1", intentSha256: digest(intent), ...result }) !== "published") return fail("phase-commit-original-attempt");
@@ -139,6 +198,9 @@ export function withOriginalBuilderPhaseCommit<T>(host: BuilderPhaseCommitHost, 
       || !sha256.test(intent.indexSha256) || !Array.isArray(intent.paths) || !intent.paths.length || intent.paths.some(path => !binding.paths.includes(path))
       || digest(stage.paths) !== digest(intent.paths)) return fail("phase-commit-original-attempt");
     const result = exactCandidate(binding, intent);
+    const expected = expectedOrganizerChanges(host, binding);
+    if (expected && (digest(result.paths) !== digest([...expected.keys()].sort()) || [...expected].some(([path, version]) =>
+      digest(committedEntry(binding.worktreeRoot, result.endSha, path)) !== digest(version)))) return fail("organizer-commit-unattributed-change");
     // Explicit check inputs (not merely files that changed) must exist in the
     // index and match the committed bytes and mode. No ignored/untracked input.
     for (const path of new Set(loadedPaths)) {

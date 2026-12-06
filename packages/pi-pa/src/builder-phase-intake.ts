@@ -3,7 +3,7 @@ import {
   adoptedWorkflow, assertRetainedConfigIdentity, assertWorkflowMarkerAvailable, getTicketsDir,
   JsonWorkflowError, loadRepoEntry, packageDecision, parseReviewEvidenceJson, parseReviewMatrixPlan,
   readCanonicalWorkflowArtifact, readReviewEvidenceFile, readWorkflowEvidence, requireDecision,
-  withExistingWorkflowJournal, workflowDigest, type RepositoryTicketSlot, type Ticket,
+  withExistingWorkflowJournal, workflowDigest, type OrganizerPlan, type RepositoryTicketSlot, type Ticket,
 } from "@pa-platform/pa-core";
 import { observeFreeTicketWorktree } from "./ticket-worktree-recovery.js";
 import type { TreehouseClient } from "./treehouse.js";
@@ -30,6 +30,19 @@ const fail = (code: JsonWorkflowError["code"], gate: string, owner: string): nev
  * setup. This consumes document approval only, never the package's source
  * permissions. The producer's retained route is not a phase-worker selector. */
 export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requireSourcePermissions = false) {
+  const { organizer: _organizer, ...pair } = readPhasePackage(input, requireSourcePermissions, "sequential");
+  return Object.freeze(pair);
+}
+
+/** Specialized read-only consumer. It does not activate a runtime or transfer
+ * capacity from the sequential worker. The caller still needs native custody. */
+export function readOrganizerPhasePackage(input: BuilderPhasePackageSelector) {
+  const pair = readPhasePackage(input, true, "organizer");
+  if (!pair.organizer) return fail("WORKFLOW_AUTHORITY", "organizer-phase-plan", "document-owner");
+  return Object.freeze({ ...pair, organizer: pair.organizer });
+}
+
+function readPhasePackage(input: BuilderPhasePackageSelector, requireSourcePermissions: boolean, route: "sequential" | "organizer") {
   if (!/^[A-Z][A-Z0-9]*-[0-9]+$/.test(input.ticket) || input.ticket.length > 64
     || ![input.repo, input.runId, input.decisionId].every(id => /^[a-z][a-z0-9.-]{0,127}$/.test(id))
     || !/^[a-f0-9]{64}$/.test(input.subjectSha256)) return fail("WORKFLOW_CONTRACT", "builder-phase-selection", "builder-phase-owner");
@@ -46,7 +59,9 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requ
     const subject = state && state.subject;
     if (!state || !subject || state.runId !== input.runId || state.subjectSha256 !== input.subjectSha256
       || subject.ticket !== input.ticket || subject.repository.key !== input.repo || subject.repository.root !== repoRoot
-      || subject.route.team !== "builder") return fail("WORKFLOW_AUTHORITY", "builder-phase-package", "document-owner");
+      || subject.route.team !== "builder" || (route === "organizer") !== Boolean(subject.organizer)) {
+      return fail("WORKFLOW_AUTHORITY", "builder-phase-package", "document-owner");
+    }
     assertWorkflowMarkerAvailable(input.repo, input.ticket, true, { get: () => ticket }, state.runId);
     assertRetainedConfigIdentity(state);
     if (packageDecision(state) !== input.decisionId) return fail("WORKFLOW_AUTHORITY", "builder-phase-decision", "document-owner");
@@ -73,6 +88,7 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requ
     if (!Buffer.from(uat!).toString("utf8").trim() || !matrixTicket || !("literal" in matrixTicket) || matrixTicket.literal !== input.ticket) {
       return fail("WORKFLOW_SOURCE", "builder-phase-pair-content", "document-owner");
     }
+    const organizer: OrganizerPlan | undefined = subject.organizer;
     return Object.freeze({ schemaVersion: "pa-builder-phase-package-observation/v1" as const,
       repo: input.repo, repoRoot, ticket: input.ticket, ticketSha256: workflowDigest(raw),
       runId: state.runId, workflowRevision: state.revision, subjectId: subject.subjectId, subjectRevision: subject.revision,
@@ -81,7 +97,7 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requ
         directories: Object.freeze([...subject.scope.directories]), requirements: Object.freeze([...subject.scope.requirements]),
         acceptanceCriteria: Object.freeze([...subject.scope.acceptanceCriteria]), checks: Object.freeze(subject.scope.checks.map(check => check.commandId)) }),
       requirements: Object.freeze({ ...subject.requirements }), uat: Object.freeze({ ...subject.uat }), matrix: Object.freeze({ ...subject.matrix }),
-      branch: subject.handoff.branch, baseSha: subject.handoff.baseSha,
+      organizer, branch: subject.handoff.branch, baseSha: subject.handoff.baseSha,
       initialSha: subject.handoff.type === "fresh" ? subject.handoff.baseSha : subject.handoff.featureSha,
       executionAdmitted: false as const });
   });

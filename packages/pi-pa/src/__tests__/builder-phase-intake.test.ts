@@ -5,12 +5,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
   NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
   withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
-import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
+import { inspectBuilderFirstPhase, readOrganizerPhasePackage } from "../builder-phase-intake.js";
+import { checkNativeOrganizerCandidate, commitNativeOrganizerCandidate, organizerWaves, publishNativeOrganizerReviewHead, requestNativeOrganizerReview, runNativeOrganizerMove, runNativeScopedImplementWorkers, sealNativeOrganizerCandidate } from "../native-scoped-implement-workers.js";
+import type { OrganizerReviewFindings, OrganizerReviewObservation, SelectedOrganizerReviewOwner } from "../organizer-review-run.js";
 import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { PiAdapter } from "../adapter.js";
@@ -20,19 +22,20 @@ import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
-async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string) {
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string, organizer = false) {
   const f = ticketOwnerFixture(), env = process.env;
-  try { await check(await prepare(f, queued, source, executable)); }
+  try { await check(await prepare(f, queued, source, executable, organizer)); }
   finally { closeDb(); process.env = env; f.close(); }
 }
-async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string) {
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string, organizer = false) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
   process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
   for (const path of [canonical, config]) mkdirSync(path);
-  const pin = "project-checks.json", checkScript = 'process.stdout.write(require("node:fs").readFileSync("tracked.txt"));\n';
+  const pin = "project-checks.json", checkInput = organizer ? "beta/final.ts" : "tracked.txt";
+  const checkScript = `process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(checkInput)}));\n`;
   const manifest = JSON.stringify({ schemaVersion: "project-command-contract/v1", effects: ["project-read", "isolated-temp-write"], checks: [{ id: "display-phase", executable,
-    argv: ["check.cjs"], environment: {}, readPaths: ["tracked.txt"], prerequisites: [{ path: "check.cjs", sha256: workflowDigest(checkScript) }], timeoutSeconds: 5, maximumOutputBytes: 1024 }] });
+    argv: ["check.cjs"], environment: {}, readPaths: [checkInput], prerequisites: [{ path: "check.cjs", sha256: workflowDigest(checkScript) }], timeoutSeconds: 5, maximumOutputBytes: 1024 }] });
   writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { example: { path: canonical, prefix: "EX", developBranch: "develop",
     ...(executable ? { projectCommands: { manifest: pin, sha256: workflowDigest(manifest) } } : {}) } } }));
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
@@ -41,6 +44,19 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   git(canonical, "config", "user.email", "fixture@example.invalid");
   writeFileSync(join(canonical, "tracked.txt"), "fixture\n");
   if (executable) { writeFileSync(join(canonical, pin), manifest); writeFileSync(join(canonical, "check.cjs"), checkScript); }
+  if (organizer) {
+    f.bundle.route.mode = "organizer";
+    f.bundle.scope.directories = ["alpha", "beta"];
+    f.bundle.organizer = { schemaVersion: "pa-organizer-plan/v1", integrationId: "integration", repairCap: 0, phases: [
+      { id: "initial-move", scope: "alpha", dependsOn: [], effect: { kind: "move-file/v1", source: "input.ts", destination: "moved.ts" } },
+      { id: "generator", scope: "beta", dependsOn: [], effect: { kind: "typescript-barrel/v1", modules: ["input"] } },
+      { id: "follow-up", scope: "alpha", dependsOn: ["initial-move"], effect: { kind: "move-file/v1", source: "moved.ts", destination: "final.ts" } },
+    ], moves: [{ id: "finish-move", sourceScope: "alpha", source: "final.ts", destinationScope: "beta", destination: "final.ts", dependsOn: ["follow-up"] }] };
+    for (const scope of ["alpha", "beta"]) {
+      mkdirSync(join(canonical, scope)); writeFileSync(join(canonical, scope, "input.ts"), `export const ${scope} = 1;\n`);
+    }
+    git(canonical, "add", "--", "alpha/input.ts", "beta/input.ts");
+  }
   git(canonical, "add", "--", ...(executable ? ["tracked.txt", pin, "check.cjs"] : ["tracked.txt"]));
   git(canonical, "commit", "-m", "fixture");
   const branch = f.bundle.handoff.branch, startSha = git(canonical, "rev-parse", "HEAD");
@@ -105,6 +121,134 @@ test("approved exact pair and free physical ticket checkout produce a read-only 
   assert.equal(f.journal.read(f.selector.runId).length, f.state.revision);
   assert.equal((f.db.prepare("SELECT count(*) AS n FROM deployments").get() as { n: number }).n, 0);
 }));
+
+test("PAP-353 native Organizer rereads approved scopes, waits for a prerequisite and moves only after worker settlement", {
+  skip: process.env.PAP353_RUN_NAMESPACE_PILOT !== "1", timeout: 30_000,
+}, async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256, startSha, leaseId } = f.selector;
+  assert.throws(() => f.inspect(), /builder-phase-package/);
+  const pair = readOrganizerPhasePackage(f.selector);
+  assert.deepEqual(organizerWaves(pair.organizer).map(wave => wave.map(phase => phase.id)), [["initial-move", "generator"], ["follow-up"]]);
+  const deploymentId = "d-353376", deploymentDirectory = getDeployPaths(deploymentId).deployDir;
+  mkdirSync(deploymentDirectory, { recursive: true, mode: 0o700 });
+  const identity = { canonicalRepoKey: repo, canonicalRepoRoot: f.canonical, ticket, deploymentId, deploymentDirectory };
+  const slot = acquireRepositoryTicketSlot(identity);
+  assert.equal(slot.status, "acquired");
+  if (slot.status !== "acquired") throw new Error("fixture capacity missing");
+  const lease = acquireRepositoryMutationLease({ ...identity, worktreeRoot: f.checkout, runtime: "pi", team: "builder", mode: "orchestrator",
+    expectedGitDir: f.git(f.checkout, "rev-parse", "--absolute-git-dir"), expectedGitCommonDir: join(f.canonical, ".git") });
+  assert.equal(lease.status, "acquired");
+  emitStartedEvent({ deploymentId, team: "builder", mode: "orchestrator", runtime: "pi", binary: "ppa",
+    repo: f.checkout, repoRoot: f.canonical, worktreeRoot: f.checkout, ticketId: ticket, builderAuthority: "orchestrator",
+    treehousePath: f.checkout, treehouseLeaseId: leaseId, treehouseLeaseHolder: `pa:${repo}:${ticket}`, branchState: "materialized", branchHeadSha: startSha, branchBaseSha: startSha,
+    ticketSlotId: slot.slot.slotId, repositoryPermit: slot.slot.repositoryPermit, note: `organizer/v1:${runId}:${decisionId}:${subjectSha256}` });
+  emitPidEvent({ deploymentId, team: "builder", pid: process.pid });
+  assert.equal(recordPiProcessIdentity(deploymentId, deploymentDirectory, process.pid), true);
+  const previousCwd = process.cwd(), context = { deploymentId, repoRoot: f.canonical, worktreeRoot: f.checkout };
+  process.chdir(f.checkout);
+  try {
+    await assert.rejects(runNativeScopedImplementWorkers(context, 1, f.treehouse), /PREDECESSOR_UNSETTLED/);
+    assert.throws(() => runNativeScopedImplementWorkers({ ...context, worktreeRoot: f.canonical }, 0, f.treehouse), /CALLER_UNPROVEN/);
+    assert.throws(() => runNativeOrganizerMove(context, "other-move", f.treehouse), /MOVE_NOT_APPROVED/);
+    assert.throws(() => runNativeOrganizerMove(context, "finish-move", f.treehouse), /PREDECESSOR_UNSETTLED/);
+    assert.throws(() => commitNativeOrganizerCandidate(context, f.treehouse), /PREDECESSOR_UNSETTLED/);
+    const wave = runNativeScopedImplementWorkers(context, 0, f.treehouse);
+    await assert.rejects(runNativeScopedImplementWorkers(context, 0, f.treehouse), /UNSETTLED/);
+    assert.deepEqual(await wave, { replayed: false, outcomes: { alpha: "applied", beta: "applied" } });
+    assert.equal(readFileSync(join(f.checkout, "beta", "index.ts"), "utf8"), "export * from './input.js';\n");
+    assert.throws(() => runNativeOrganizerMove(context, "finish-move", f.treehouse), /PREDECESSOR_UNSETTLED/);
+    assert.deepEqual(await runNativeScopedImplementWorkers(context, 1, f.treehouse), { replayed: false, outcomes: { alpha: "applied" } });
+    assert.deepEqual(runNativeOrganizerMove(context, "finish-move", f.treehouse), { replayed: false, outcome: "applied" });
+    assert.deepEqual(runNativeOrganizerMove(context, "finish-move", f.treehouse), { replayed: true, outcome: "applied" });
+    assert.equal(readFileSync(join(f.checkout, "beta", "final.ts"), "utf8"), "export const alpha = 1;\n");
+    assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), startSha);
+    assert.equal(f.git(f.checkout, "diff", "--cached", "--name-only"), "");
+    // Even an assigned path staged by another actor is not this integrator's staging.
+    f.git(f.checkout, "add", "--", "beta/final.ts");
+    assert.throws(() => commitNativeOrganizerCandidate(context, f.treehouse), /organizer-commit-index-occupied/);
+    assert.equal(f.git(f.checkout, "diff", "--cached", "--name-only"), "beta/final.ts");
+    f.git(f.checkout, "restore", "--staged", "--", "beta/final.ts");
+    const generated = readFileSync(join(f.checkout, "beta", "final.ts"));
+    writeFileSync(join(f.checkout, "beta", "final.ts"), "an unrelated edit in an assigned path\n");
+    assert.throws(() => commitNativeOrganizerCandidate(context, f.treehouse), /organizer-commit-unattributed-change/);
+    assert.equal(readFileSync(join(f.checkout, "beta", "final.ts"), "utf8"), "an unrelated edit in an assigned path\n");
+    writeFileSync(join(f.checkout, "beta", "final.ts"), generated);
+    const candidate = commitNativeOrganizerCandidate(context, f.treehouse);
+    assert.equal(f.git(f.checkout, "log", "-1", "--format=%s"), `feat(builder): integrate approved worker changes [${ticket}/integration]`);
+    assert.throws(() => sealNativeOrganizerCandidate(context, true, f.treehouse), /protected persistence/);
+    assert.equal((await checkNativeOrganizerCandidate(context, undefined, f.treehouse)).outcome, "passed");
+    const seal = sealNativeOrganizerCandidate(context, true, f.treehouse);
+    assert.equal(seal.candidateSha, candidate.endSha);
+    assert.deepEqual(seal.organizerTrace?.contributors, ["initial-move", "generator", "follow-up", "finish-move"]);
+    assert.equal(seal.loadedInputs?.length, 1);
+    assert.deepEqual(sealNativeOrganizerCandidate(context, false, f.treehouse), seal);
+    const beforeHeadPublication = f.store.get(ticket)!;
+    const publication = publishNativeOrganizerReviewHead(context, f.treehouse);
+    const updated = f.store.get(ticket)!;
+    assert.equal(publication.candidateSha, candidate.endSha);
+    assert.equal(updated.status, beforeHeadPublication.status);
+    assert.deepEqual(updated.doc_refs, beforeHeadPublication.doc_refs);
+    assert.equal(updated.linkedBranches?.[0]?.headSha, candidate.endSha);
+    assert.equal(updated.linkedBranches?.[0]?.baseSha, startSha);
+    assert.deepEqual(publishNativeOrganizerReviewHead(context, f.treehouse), publication);
+    assert.deepEqual(f.store.get(ticket), updated);
+    const resultPath = join(f.root, "independent-review-result.json");
+    let launches = 0;
+    const fixtureRole = { team: "reviewer", mode: "auto", version: "pap353-fixture-r1", readOnly: true };
+    const fixtureSelection = workflowDigest(JSON.stringify(fixtureRole));
+    const pairBytes = Buffer.from(JSON.stringify({ schemaVersion: "pa-organizer-runtime-selection/v1", runtime: "pa-organizer-runtime/v1",
+      worker: "bounded-effects/v1", review: "reviewer/auto", repair: "paired-reservations/v1", reviewerSelectionSha256: fixtureSelection }));
+    const reviewer: SelectedOrganizerReviewOwner = {
+      team: "reviewer", mode: "auto", selection: () => fixtureSelection, pairBytes: () => pairBytes,
+      async start(intent, reread) {
+        reread(); ++launches;
+        const code = `const fs = require('node:fs'), crypto = require('node:crypto');
+          const intent = JSON.parse(process.argv[1]);
+          const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+          if (hash(fs.readFileSync('/requirements')) !== intent.requirements.sha256 || hash(fs.readFileSync('/uat')) !== intent.uat.sha256) process.exit(2);
+          if (fs.existsSync('/.git')) process.exit(2);
+          const matches = fs.readFileSync('/candidate', 'utf8') === 'export const alpha = 1;\\n';
+          if (!fs.readFileSync('/requirements', 'utf8').includes('Synthetic package')) process.exit(2);
+          process.stdout.write(JSON.stringify({ schemaVersion: 'pa-organizer-review-findings/v1', team: 'reviewer', mode: 'auto', reviewerDeploymentId: 'd-353377',
+            intentSha256: hash(process.argv[1]), candidateSha: intent.candidateSha, subjectSha256: intent.subjectSha256,
+            goalObservation: 'Independent fixture compared the exact requirements and UAT bytes with the moved candidate input.',
+            observations: intent.criteria.map(criterion => ({ criterion, outcome: matches ? 'matches' : 'deviates', finding: 'Fixture read the exact move output.' })) }));`;
+        const result = execFileSync("bwrap", ["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+          "--ro-bind", "/nix/store", "/nix/store", "--ro-bind", f.requirements, "/requirements", "--ro-bind", f.uat, "/uat",
+          "--ro-bind", join(f.checkout, "beta", "final.ts"), "/candidate", "--clearenv", "--", realpathSync(process.execPath), "-e", code, JSON.stringify(intent)],
+        { cwd: f.checkout, stdio: ["ignore", "pipe", "pipe"], timeout: 5_000, maxBuffer: 16_384 });
+        writeFileSync(resultPath, result, { flag: "wx", mode: 0o600 });
+        throw new Error("fixture Review reply lost after independent process exited");
+      },
+      async observe(): Promise<OrganizerReviewObservation> {
+        const bytes = readFileSync(resultPath);
+        return { state: "completed", findings: JSON.parse(bytes.toString("utf8")) as OrganizerReviewFindings, evidenceSha256: workflowDigest(bytes) };
+      },
+      verify(intent, observation) { return workflowDigest(readFileSync(resultPath)) === observation.evidenceSha256 && intent.selectionSha256 === workflowDigest(pairBytes); },
+    };
+    await assert.rejects(requestNativeOrganizerReview(context, { ...reviewer, selection: () => "9".repeat(64) }, f.treehouse), /ORGANIZER_REVIEW_OWNER_UNAVAILABLE/);
+    assert.equal(launches, 0);
+    await assert.rejects(requestNativeOrganizerReview(context, reviewer, f.treehouse), /fixture Review reply lost/);
+    const review = await requestNativeOrganizerReview(context, reviewer, f.treehouse);
+    assert.equal(review.outcome, "review-observed");
+    if (review.outcome === "review-observed") {
+      assert.equal(review.findings.candidateSha, candidate.endSha);
+      assert.equal(review.findings.subjectSha256, subjectSha256);
+      assert.equal(review.findings.reviewerDeploymentId, "d-353377");
+      assert.deepEqual(review.findings.observations.map(row => [row.criterion, row.outcome]), [["FR-01", "matches"], ["AC-01", "matches"]]);
+    }
+    assert.equal(review.replayed, true);
+    assert.equal(launches, 1);
+    // Same HEAD is insufficient when an operand that the actual check loaded changes.
+    writeFileSync(join(f.checkout, "beta", "final.ts"), "different loaded bytes\n");
+    assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), candidate.endSha);
+    assert.throws(() => sealNativeOrganizerCandidate(context, false, f.treehouse), /phase-commit-candidate/);
+    assert.throws(() => publishNativeOrganizerReviewHead(context, f.treehouse), /phase-commit-candidate/);
+    await assert.rejects(requestNativeOrganizerReview(context, reviewer, f.treehouse), /phase-commit-candidate/);
+    assert.equal(launches, 1);
+    assert.deepEqual(f.store.get(ticket), updated);
+  } finally { process.chdir(previousCwd); }
+}, true, true, realpathSync(process.execPath), true));
 
 test("document drift during checkout read cannot be reported as a successful intake", async () => withFixture(f => {
   f.setStatusProbe(() => writeFileSync(f.requirements, "Changed requirements during status"));

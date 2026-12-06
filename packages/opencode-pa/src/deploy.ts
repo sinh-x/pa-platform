@@ -2,7 +2,7 @@ import { ADVISORY_RUNTIME_VERSION } from "@pa-platform/pa-core";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readPriorSession } from "./session-owner.js";
-import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentStatus, withOrdinaryRepositoryStartup, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
+import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentStatus, withOrdinaryRepositoryStartup, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, acquireRepositoryMutationLease, appendActivityEvent, captureRepositoryGitSnapshot, createActivityEvent, emitCompletedEvent, emitCrashedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, formatDirtyBackgroundBuilderDiagnostic, generatePrimer, getAgentTeamsDir, getDailyDir, getDeployPaths, getSinhInputsDir, loadTeamConfig, nowUtc, queryDeploymentStatus, readServePidFile, redactDiagnostic, releaseRepositoryMutationLease, renderMemoryDocsBlock, renderEnvVarsBlock, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, normalizeRogueOneDeployRequest, isRogueOneTeam, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, DEFAULT_SERVE_HOST, DEFAULT_SERVE_PORT, TicketStore, type CoreExecutionHooks, type DeployDiagnostics, type DeployMode, type DeployRequest, type ExecutionPlan, type PaEnvKey, type RuntimeAdapter, type TeamConfig, type SessionCommandBuilder } from "@pa-platform/pa-core";
@@ -143,8 +143,9 @@ export async function deployWithOpencode(request: DeployRequest, adapter: Runtim
   let selectedMode: DeployMode | undefined;
   try {
     selectedMode = resolveDeployMode(teamConfig, request.mode);
-    if (!request.dryRun) {
-      assertRepositoryIsolationAvailable({ team: teamConfig.name, mode: selectedMode?.id, documentProfile: selectedMode?.document_profile });
+    const selection = { team: teamConfig.name, mode: selectedMode?.id, documentProfile: selectedMode?.document_profile };
+    if (!request.dryRun || isReservedOrganizerRoute(selection)) {
+      assertRepositoryIsolationAvailable(selection);
       assertRepositoryIsolationResumeAvailable(request.resume);
     }
     if (selectedMode?.capability_policy !== undefined) return { status: "failed" as const, team: request.team, mode: selectedMode.id, reason: modeCapabilityDiagnostic("CAPABILITY_PROFILE") };

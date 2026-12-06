@@ -14,8 +14,8 @@ import { getDeployPaths } from "./paths.js";
  * Rejecting launch is a safety measure, not a usable isolation implementation. */
 export class RepositoryIsolationUnavailableError extends Error {
   readonly code = "REPOSITORY_ISOLATION_UNAVAILABLE";
-  constructor() {
-    super("Execution not started: repository-isolation scope is unavailable.\nCondition: The requested new or resumed executor cannot start safely.\nSource: Managed repository-isolation admission (REPOSITORY_ISOLATION_UNAVAILABLE).\nReason: A permitted execution scope is not established. Protected Analyst and read-only document execution have no qualified boundary for all-repository protection, transactional shared-file moves and host delegation. Missing or conflicting native launch, session or ancestry evidence cannot establish a safe resume. Prompts and approval are not confinement.\nCorrection: Ask the runtime owner to inspect the original launch/session evidence and executor support. Impact: read-only. Actor: agent or operator. New approval: not required for inspection; implementation and adoption need their existing authority. Prerequisite: preserve the original deployment, ticket and partial results; do not disable hooks or substitute a writer.\nResume Action: Retry the original launch only with matching native provenance and current custody. Protected Analyst execution requires a qualified transactional executor; instruction-only foreground Pi Analyst instead requires an eligible ordinary route and matching native evidence. Existing sessions are not upgraded, terminated or reconciled by this rejection.");
+  constructor(route?: "organizer") {
+    super(route === "organizer" ? "Organizer not started: no qualified runtime/config pair is available.\nCondition: Organizer execution is disabled before checkout, capacity, or worker dispatch.\nSource: Managed repository-isolation admission (REPOSITORY_ISOLATION_UNAVAILABLE).\nReason: A compatible Organizer plan and local checks do not qualify the installed writer, custody, and independent Reviewer routes.\nCorrection: Ask the PAP runtime and configuration owners to inspect the installed pairing and qualification matrix. Impact: read-only. Actor: agent or operator. New approval: not required for inspection; a disposable qualification run needs its own admission. Prerequisite: preserve the original ticket and worktree; do not substitute direct Builder or bypass isolation.\nResume Action: Retry only after exact-pair qualification and native launch admission; selection alone does not grant authority." : "Execution not started: repository-isolation scope is unavailable.\nCondition: The requested new or resumed executor cannot start safely.\nSource: Managed repository-isolation admission (REPOSITORY_ISOLATION_UNAVAILABLE).\nReason: A permitted execution scope is not established. Protected Analyst and read-only document execution have no qualified boundary for all-repository protection, transactional shared-file moves and host delegation. Missing or conflicting native launch, session or ancestry evidence cannot establish a safe resume. Prompts and approval are not confinement.\nCorrection: Ask the runtime owner to inspect the original launch/session evidence and executor support. Impact: read-only. Actor: agent or operator. New approval: not required for inspection; implementation and adoption need their existing authority. Prerequisite: preserve the original deployment, ticket and partial results; do not disable hooks or substitute a writer.\nResume Action: Retry the original launch only with matching native provenance and current custody. Protected Analyst execution requires a qualified transactional executor; instruction-only foreground Pi Analyst instead requires an eligible ordinary route and matching native evidence. Existing sessions are not upgraded, terminated or reconciled by this rejection.");
     this.name = "RepositoryIsolationUnavailableError";
   }
 }
@@ -35,14 +35,17 @@ export function repositoryIsolationSelection(team: TeamConfig, mode: DeployMode 
 
 /** Classification uses existing trusted team/mode/profile selection only. No new
  * PAPC field, workflow engine, per-repository exception or caller scope claim. */
+export const isReservedOrganizerRoute = (selection: RepositoryIsolationSelection) => selection.team?.toLowerCase() === "builder" && selection.mode?.toLowerCase() === "organizer";
+
 export function requiresRepositoryIsolation(selection: RepositoryIsolationSelection): boolean {
-  return selection.team?.toLowerCase() === "analyst"
+  return isReservedOrganizerRoute(selection) || selection.team?.toLowerCase() === "analyst"
     || selection.team === "requirements" && selection.mode === "analyze"
     || selection.documentProfile === "pa-readonly-document/v1";
 }
 
 export function assertRepositoryIsolationAvailable(selection: RepositoryIsolationSelection): void {
   if ([selection.team, selection.mode, selection.documentProfile].some(value => value !== undefined && typeof value !== "string")) throw new RepositoryIsolationUnavailableError();
+  if (isReservedOrganizerRoute(selection)) throw new RepositoryIsolationUnavailableError("organizer");
   if (requiresRepositoryIsolation(selection) && !(selection.instructionOnly === true && selection.team === "analyst"
     && selection.mode === "analyze" && selection.documentProfile === undefined)) throw new RepositoryIsolationUnavailableError();
 }
@@ -65,7 +68,8 @@ export function assertRepositoryIsolationResumeAvailable(deploymentId?: string, 
       // Retained protocol evidence cannot be erased by missing bindings or a
       // writer-labelled projection. These existing document protocols require
       // protected execution; an unrecognized revision is not a safe downgrade.
-      if (prior.note?.startsWith("requirements-document-") || prior.note?.startsWith("readonly-document-policy/")) throw new RepositoryIsolationUnavailableError();
+      if (prior.note?.startsWith("requirements-document-") || prior.note?.startsWith("readonly-document-policy/")
+        || prior.note?.startsWith("organizer/") || prior.note?.startsWith("organizer-review/")) throw new RepositoryIsolationUnavailableError();
       if (prior.binding !== undefined) {
         if (Buffer.byteLength(prior.binding) > MODE_CAPABILITY_MAX_BYTES) throw new RepositoryIsolationUnavailableError();
         assertRepositoryIsolationBindingAvailable(JSON.parse(prior.binding));

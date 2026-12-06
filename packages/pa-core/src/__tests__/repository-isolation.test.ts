@@ -25,6 +25,21 @@ test("PAP-334 interim isolation classifies public Analyst in every mode, legacy 
   }
 });
 
+test("PAP-353 an unqualified Organizer launch cannot fall through to direct Builder or override isolation", () => {
+  const selected = { team: "builder", mode: "organizer" };
+  assert.equal(requiresRepositoryIsolation(selected), true);
+  assert.throws(() => assertRepositoryIsolationAvailable({ ...selected, instructionOnly: true }), error => {
+    assert.ok(error instanceof RepositoryIsolationUnavailableError);
+    assert.match(error.message, /^Organizer not started:/);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(error.message.split(`${label}:`).length - 1, 1);
+    assert.ok(error.message.length <= 2000);
+    return true;
+  });
+  assert.throws(() => assertRepositoryIsolationIngressAvailable([{ PA_TEAM: "builder", PA_MODE: "organizer" }, { PA_MODE: "orchestrator" }]), RepositoryIsolationUnavailableError);
+  assert.doesNotThrow(() => assertRepositoryIsolationAvailable({ team: "builder", mode: "orchestrator" }));
+  assert.doesNotThrow(() => assertRepositoryIsolationAvailable({ team: "reviewer", mode: "auto" }));
+});
+
 test("PAP-334 absent native resume is read-only and cannot create a registry or grant execution", () => {
   const previous = process.env, root = mkdtempSync(join(tmpdir(), "pap334-resume-"));
   process.env = { ...previous, PA_REGISTRY_DB: join(root, "missing/registry.db"), PA_AI_USAGE_HOME: root };
@@ -52,7 +67,7 @@ test("all binding versions, malformed bindings and split environment identities 
   assert.doesNotThrow(() => assertRepositoryIsolationIngressAvailable([{ PA_TEAM: "builder", PA_MODE: "implement" }]));
 });
 
-for (const scenario of ["writer", "review", "rogue-protected-ancestor", "ancestor-binding-v2", "ancestor-binding-v3", "duplicate-start", "missing-ancestor", "cycle", "changed-current", "changed-event", "binding-v1", "binding-v2", "binding-v3", "retained-document-note", "retained-readonly-note", "wrong-runtime"]) {
+for (const scenario of ["writer", "review", "rogue-protected-ancestor", "ancestor-binding-v2", "ancestor-binding-v3", "duplicate-start", "missing-ancestor", "cycle", "changed-current", "changed-event", "binding-v1", "binding-v2", "binding-v3", "retained-document-note", "retained-readonly-note", "retained-organizer-note", "retained-organizer-review-note", "wrong-runtime"]) {
   test(`native isolation lineage snapshot: ${scenario}`, () => {
     const previous = process.env, root = mkdtempSync(join(tmpdir(), "pap334-lineage-")); closeDb();
     process.env = { ...previous, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db") };
@@ -60,7 +75,8 @@ for (const scenario of ["writer", "review", "rogue-protected-ancestor", "ancesto
       const id = "d-334abc", ancestor = "d-334def";
       const start = { deployment_id: id, team: scenario === "review" ? "review" : scenario === "rogue-protected-ancestor" ? "rogue-one" : "builder", mode: "implement", runtime: "pi" as const, event: "started" as const, timestamp: "2026-11-24T00:00:00Z" };
       appendRegistryEvent({ ...start, ...(scenario.includes("ancestor") || scenario === "cycle" ? { resumed_from_deployment_id: ancestor } : {}),
-        ...(scenario === "retained-document-note" ? { note: "requirements-document-confirmation/v3" } : scenario === "retained-readonly-note" ? { note: "readonly-document-policy/v1" } : {}) });
+        ...(scenario === "retained-document-note" ? { note: "requirements-document-confirmation/v3" } : scenario === "retained-readonly-note" ? { note: "readonly-document-policy/v1" }
+          : scenario === "retained-organizer-note" ? { note: "organizer/v1:fixture:decision" } : scenario === "retained-organizer-review-note" ? { note: "organizer-review/v1:fixture" } : {}) });
       const db = getDb();
       if (scenario === "rogue-protected-ancestor" || scenario === "cycle") appendRegistryEvent({ ...start, deployment_id: ancestor, team: scenario === "cycle" ? "builder" : "analyst", ...(scenario === "cycle" ? { resumed_from_deployment_id: id } : {}) });
       if (scenario.startsWith("ancestor-binding-")) appendRegistryEvent({ ...start, deployment_id: ancestor, mode_capability_binding: JSON.stringify(binding(Number(scenario.at(-1)))) });
