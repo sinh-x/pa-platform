@@ -35,7 +35,7 @@ import { assertSupportedRuntime } from "./runtime-config.js";
 import { authenticateNativeExecutionRestart, assertNativeRestartProcessDead, type NativeExecutionRestartSource } from "./execution-restart.js";
 import type { ExecutionPlan, ReviewCheckoutEvidence } from "./plan.js";
 import { validateCanonicalDeploymentId, validateReviewCheckoutCorrelationEvidence } from "./correlation.js";
-import { readAdvisoryStart } from "../operations/runtime.js";
+import { organizerStartSubject, readAdvisoryStart, readOrganizerStart } from "../operations/runtime.js";
 import { withPreparedRepositoryTicketOwner, withRepositoryRefExclusionOwner, observeReadonlyRepositoryTicketSlot, type RepositoryRefExclusion, type PreparedTicketCapacityTransaction } from "./ticket-concurrency.js";
 
 export const REPOSITORY_REVIEW_RESERVATION_FILE = "pa-repository-review.reservation.json";
@@ -61,10 +61,12 @@ export const REPOSITORY_MUTATION_LEASE_FILE = "pa-repository-mutation.lease.json
 export const REPOSITORY_MUTATION_BORROWER_FILE = "pa-repository-mutation.borrower.json";
 export const REPOSITORY_IMPLEMENT_LEASE_FILE = "pa-repository-mutation.implement.lease.json";
 export const REPOSITORY_CHILD_SETTLEMENT_FILE = "pa-repository-child-settlement.json";
+const REPOSITORY_SCOPED_IMPLEMENT_FILE = "pa-repository-scoped-implement.json";
 export const MAX_REPOSITORY_CHILD_SETTLEMENT_BYTES = 1_048_576;
 
 function settlementPending(gitDir: string): boolean {
-  return reviewReservationPresent(join(gitDir, REPOSITORY_CHILD_SETTLEMENT_FILE));
+  return reviewReservationPresent(join(gitDir, REPOSITORY_CHILD_SETTLEMENT_FILE))
+    || reviewReservationPresent(join(gitDir, REPOSITORY_SCOPED_IMPLEMENT_FILE));
 }
 
 function settlementDiagnostic(reason: string): string {
@@ -523,7 +525,7 @@ export function assertRepositoryGitIdentity(worktreeRoot: string, expectedGitDir
 
 function assertOrdinaryCheckoutVacant(worktreeRoot: string): void {
   const gitDir = repositoryPhysicalGitDir(worktreeRoot);
-  if ([REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE,
+  if ([REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE,
     REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE].some(file => reviewReservationPresent(join(gitDir, file)))) {
     throw new Error("Session not started: the checkout has retained execution custody.\n\n" + formatBoundedFiveFieldDiagnostic({
       condition: "Ordinary startup is blocked on this checkout.", source: "Checkout custody evidence.",
@@ -581,7 +583,7 @@ export function withVacantPreparationWorktree<T>(canonicalRepoRoot: string, work
     return withMutationMutex(location.mutexPath, () => {
       const assertVacant = (): void => {
         assertExpectedGitIdentity(location.worktree, location.gitDir, common);
-        for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
+        for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
           try { lstatSync(join(location.gitDir, name)); }
           catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
           throw new Error("preparation worktree has retained execution or review custody; preserve it for its owner");
@@ -633,7 +635,7 @@ export function withVacantRepositorySetup<T>(canonicalRepoRoot: string, capacity
       const metadata = initial.map(item => repositoryMetadataIdentity(root, item.root, item.gitDir, primary));
       const vacant = () => {
         if (JSON.stringify(locations()) !== JSON.stringify(initial) || initial.some((item, i) => repositoryMetadataIdentity(root, item.root, item.gitDir, primary) !== metadata[i])) throw new Error("setup worktree inventory changed");
-        for (const item of initial) for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
+        for (const item of initial) for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
           try { lstatSync(join(item.gitDir, name)); }
           catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
           throw new Error("repo setup overlaps retained repository custody");
@@ -696,7 +698,7 @@ export function withRepositoryRefAdmission<T>(canonicalRepoRoot: string, exclusi
       const unchanged = () => {
         exclusion.assertNoActiveWriters();
         if (JSON.stringify(locations()) !== JSON.stringify(initial) || initial.some((item, index) => repositoryMetadataIdentity(root, item.root, item.gitDir, primary) !== metadata[index])) throw new RepositoryRefError("inventory-changed");
-        for (const item of initial) for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
+        for (const item of initial) for (const name of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE]) {
           try { lstatSync(join(item.gitDir, name)); }
           catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
           throw new RepositoryRefError("retained-custody");
@@ -889,7 +891,7 @@ function assertIdleReviewCustody(checkout: ReviewCheckoutEvidence, dependencies:
   const root = checkout.repoRoot;
   const gitDir = checkout.repositoryGitDir;
   // Even stale/malformed implement evidence is blocking; review never repairs builder state.
-  for (const file of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE]) {
+  for (const file of [REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE, REPOSITORY_MUTATION_BORROWER_FILE]) {
     if (reviewReservationPresent(join(gitDir, file))) throw reviewReservationError("active or unresolved implement ownership/borrower evidence blocks review");
   }
   const leasePath = join(gitDir, REPOSITORY_MUTATION_LEASE_FILE);
@@ -1691,7 +1693,11 @@ export interface AdvisoryRepositoryContext {
  * observation, not authority: native immutable start, physical roots, actual
  * runtime/launcher ancestry and (for Pi ticket writers) capacity are reread. */
 export function withAdvisoryRepositoryOwner<T>(context: AdvisoryRepositoryContext, action: (lease: RepositoryMutationLease) => T): T {
-  const start = readAdvisoryStart(context.deploymentId);
+  return withAuthenticatedAdvisoryOwner(context, false, action);
+}
+
+function withAuthenticatedAdvisoryOwner<T>(context: AdvisoryRepositoryContext, scoped: boolean, action: (lease: RepositoryMutationLease, gitDir: string, startNote: string | undefined) => T): T {
+  const start = scoped ? readOrganizerStart(context.deploymentId) : readAdvisoryStart(context.deploymentId);
   if (!start || start.team !== "builder" || start.repo_root !== context.repoRoot || start.worktree_root !== context.worktreeRoot) throw new Error("ADVISORY_CALLER_UNPROVEN");
   const slot = classifyRepositoryMutationSlot(start.mode ?? "");
   const location = repositoryLeaseLocation(context.repoRoot, context.worktreeRoot, slot);
@@ -1700,10 +1706,10 @@ export function withAdvisoryRepositoryOwner<T>(context: AdvisoryRepositoryContex
     const runtimeProcess = status?.pid ? readProcessFingerprint(status.pid) : undefined;
     if (!status || status.status !== "running" || !runtimeProcess || !processIsWithinFingerprintLineage(process.pid, runtimeProcess)
       || status.repo_root !== context.repoRoot || status.worktree_root !== context.worktreeRoot || status.team !== start.team || status.runtime !== start.runtime) throw new Error("ADVISORY_CALLER_UNPROVEN");
+    if (scoped ? reviewReservationPresent(join(location.gitDir, REPOSITORY_CHILD_SETTLEMENT_FILE)) : settlementPending(location.gitDir)) throw new Error("ADVISORY_WRITER_CONFLICT");
     const inspection = inspectLeaseUnlocked(location.root, location.leasePath, readProcessFingerprint), lease = inspection.lease;
     if (inspection.state !== "live" || !lease || lease.deploymentId !== context.deploymentId || lease.runtime !== start.runtime || lease.team !== "builder" || lease.mode !== start.mode
-      || (lease.worktreeRoot ?? lease.canonicalRepoRoot) !== context.worktreeRoot || !processIsWithinFingerprintLineage(process.pid, lease.processFingerprint)
-      || settlementPending(location.gitDir)) throw new Error("ADVISORY_WRITER_CONFLICT");
+      || (lease.worktreeRoot ?? lease.canonicalRepoRoot) !== context.worktreeRoot || !processIsWithinFingerprintLineage(process.pid, lease.processFingerprint)) throw new Error("ADVISORY_WRITER_CONFLICT");
     assertExpectedGitIdentity(context.worktreeRoot, lease.repositoryGitDir, lease.repositoryGitCommonDir);
     if (lease.repositoryMetadataIdentity && lease.repositoryMetadataIdentity !== repositoryMetadataIdentity(location.root, location.worktree, location.gitDir, repositoryPhysicalGitCommonDir(location.worktree))) throw new Error("ADVISORY_IDENTITY_CHANGED");
     const other = slot === "orchestrator" ? REPOSITORY_IMPLEMENT_LEASE_FILE : REPOSITORY_MUTATION_LEASE_FILE;
@@ -1713,11 +1719,251 @@ export function withAdvisoryRepositoryOwner<T>(context: AdvisoryRepositoryContex
       if (capacity.deploymentId !== start.deployment_id || capacity.slotId !== start.ticket_slot_id || capacity.repositoryPermit !== start.repository_permit
         || !processIsWithinFingerprintLineage(process.pid, capacity.processFingerprint)) throw new Error("ADVISORY_CAPACITY_UNPROVEN");
     }
-    const result = action(lease);
+    const result = action(lease, location.gitDir, start.note);
     if (result && typeof result === "object" && "then" in result) throw new Error("ADVISORY_ASYNC_LOCK_CALLBACK");
     return result;
   });
 }
+export interface NativeScopedImplementIntent {
+  readonly ticket: string;
+  readonly subjectSha256: string;
+  readonly attemptId: string;
+  readonly headSha: string;
+  readonly predecessor?: NativeOrganizerPredecessor;
+  readonly workers: readonly { readonly scope: string; readonly inputSha256: string }[];
+}
+export interface NativeOrganizerPredecessor {
+  readonly kind: "batch" | "move";
+  readonly id: string;
+}
+export type NativeScopedEffectOutcome = "applied" | "denied";
+export interface NativeScopedImplementBatch {
+  /** Called only by the authenticated supervisor over an already-bound peer channel. */
+  effect(scope: string, inputSha256: string, run: () => NativeScopedEffectOutcome): void;
+  /** Only after the supervisor closes and reaps every private worker channel. */
+  confirmFenced(): void;
+}
+
+const scopedSha = (value: string, length: number) => typeof value === "string" && value.length === length && /^[a-f0-9]+$/.test(value);
+const scopedLabel = (value: string) => typeof value === "string" && value.trim() === value && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
+const organizerLineage = (ctx: AdvisoryRepositoryContext, owner: RepositoryMutationLease, ticket: string, subject: string, head: string, branch: string) =>
+  settlementHash([ctx.deploymentId, ctx.repoRoot, ctx.worktreeRoot, ticket, subject, head, branch, owner.repositoryMetadataIdentity, settlementHash(owner.ownershipToken)]);
+const scopedBatchPath = (gitDir: string, deploymentId: string, id: string) =>
+  join(gitDir, `pa-repository-scoped-implement.${settlementHash(["pa-scoped-implement/v1", deploymentId, id])}.json`);
+const organizerMovePath = (gitDir: string, deploymentId: string, id: string) =>
+  join(gitDir, `pa-repository-organizer-move.${settlementHash([deploymentId, id])}.json`);
+function requireOrganizerPredecessor(gitDir: string, deploymentId: string, lineage: string, previous: NativeOrganizerPredecessor | undefined): void {
+  if (previous === undefined) return;
+  if (!scopedLabel(previous.id) || !["batch", "move"].includes(previous.kind)) throw new Error("SCOPED_IMPLEMENT_INTENT_INVALID");
+  const path = previous.kind === "batch" ? scopedBatchPath(gitDir, deploymentId, previous.id) : organizerMovePath(gitDir, deploymentId, previous.id);
+  const wait = () => { throw new Error("SCOPED_IMPLEMENT_PREDECESSOR_UNSETTLED"); };
+  if (!reviewReservationPresent(path)) return wait();
+  const retained = readSettlementPrivate(path, 8192) as Record<string, unknown>;
+  if (retained?.lineage !== lineage) return wait();
+  if (previous.kind === "move") {
+    if (retained.schemaVersion !== "pa-organizer-move/v1" || retained.outcome !== "applied") return wait();
+  } else if (retained.schemaVersion !== "pa-scoped-implement/v1" || !Array.isArray(retained.states) || !retained.states.length
+    || retained.fenced !== true || retained.states.some(state => state?.outcome !== "applied")) return wait();
+}
+
+/** Internal P1 custody owner. The caller supplies an already authorized subject
+ * and a trusted, isolated supervisor. This is not a tool input, approval reader
+ * or launch registration. A successful supervisor return is only permitted
+ * after positively settling its worker channels and process namespaces. */
+export async function runWithNativeScopedImplementCustody<T>(context: AdvisoryRepositoryContext, coordinates: NativeScopedImplementIntent,
+  authorize: (owner: Readonly<RepositoryMutationLease>) => void,
+  supervise: (batch: NativeScopedImplementBatch) => Promise<T>): Promise<{ readonly replayed: boolean; readonly outcomes: Readonly<Record<string, NativeScopedEffectOutcome>> }> {
+  const ctx = Object.freeze({ ...context });
+  const { ticket, subjectSha256, attemptId, headSha } = coordinates;
+  const predecessor = coordinates.predecessor && Object.freeze({ ...coordinates.predecessor });
+  if (!scopedLabel(attemptId) || !scopedSha(subjectSha256, 64) || !scopedSha(headSha, 40) || !Array.isArray(coordinates.workers)
+    || coordinates.workers.length < 1 || coordinates.workers.length > 8) throw new Error("SCOPED_IMPLEMENT_INTENT_INVALID");
+  const workers = coordinates.workers.map(({ scope, inputSha256 }) => {
+    if (!scopedLabel(scope) || !scopedSha(inputSha256, 64)) throw new Error("SCOPED_IMPLEMENT_INTENT_INVALID");
+    return Object.freeze({ scope, inputSha256 });
+  });
+  if (new Set(workers.map(worker => worker.scope)).size !== workers.length) throw new Error("SCOPED_IMPLEMENT_SCOPE_CONFLICT");
+  type State = { readonly scope: string; readonly outcome: "ready" | "running" | NativeScopedEffectOutcome };
+  const caller = readProcessFingerprint(process.pid);
+  if (!caller) throw new Error("SCOPED_IMPLEMENT_CALLER_UNPROVEN");
+  const scopeIdentity = (scope: string) => {
+    const path = join(ctx.worktreeRoot, scope), stat = lstatSync(path, { bigint: true });
+    if (!stat.isDirectory() || realpathSync(path) !== path) throw new Error("SCOPED_IMPLEMENT_SCOPE_CONFLICT");
+    return `${stat.dev}:${stat.ino}`;
+  };
+  const lock = <R>(run: (gitDir: string, binding: Record<string, unknown>) => R): R => withAuthenticatedAdvisoryOwner(ctx, true, (owner, gitDir, note) => {
+    if (organizerStartSubject(note)?.subjectSha256 !== subjectSha256 || ctx.repoRoot === ctx.worktreeRoot || owner.runtime !== "pi" || owner.mode !== "orchestrator" || !ticket || owner.ticket !== ticket
+      || owner.directExecutionCustody === "active" || owner.advisoryOperation || !owner.repositoryMetadataIdentity
+      || !fingerprintsEqual(caller, readProcessFingerprint(process.pid))) throw new Error("SCOPED_IMPLEMENT_CALLER_UNPROVEN");
+    const authority = owner.authorityGitSnapshot ?? owner.preLaunchGitSnapshot;
+    const gitHead = gitText(defaultGitRunner(["rev-parse", "--verify", "HEAD"], ctx.worktreeRoot)).trim();
+    const gitBranch = gitText(defaultGitRunner(["symbolic-ref", "--quiet", "--short", "HEAD"], ctx.worktreeRoot)).trim();
+    if (headSha !== authority.head || gitHead !== headSha || gitBranch !== authority.branch) throw new Error("SCOPED_IMPLEMENT_CANDIDATE_CHANGED");
+    const scopes = workers.map(worker => ({ ...worker, directory: scopeIdentity(worker.scope) }));
+    if (new Set(scopes.map(scope => scope.directory)).size !== scopes.length) throw new Error("SCOPED_IMPLEMENT_SCOPE_CONFLICT");
+    const lineage = organizerLineage(ctx, owner, ticket, subjectSha256, headSha, gitBranch);
+    authorize(owner);
+    requireOrganizerPredecessor(gitDir, ctx.deploymentId, lineage, predecessor);
+    return run(gitDir, { lineage, attemptId, scopes, predecessor });
+  });
+  let states: State[] = workers.map(({ scope }) => ({ scope, outcome: "ready" }));
+  let bindingSha256 = "", lineage = "", fenced = false;
+  const project = (value: readonly State[]): Readonly<Record<string, NativeScopedEffectOutcome>> => {
+    if (!Array.isArray(value) || value.length !== workers.length || value.some((state, index) => state?.scope !== workers[index]!.scope
+      || (state.outcome !== "applied" && state.outcome !== "denied"))) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+    return Object.freeze(Object.fromEntries(value.map(state => [state.scope, state.outcome as NativeScopedEffectOutcome])));
+  };
+  const frame = () => ({ schemaVersion: "pa-scoped-implement/v1", bindingSha256, lineage, caller, states, fenced });
+  const complete = (gitDir: string, record: ReturnType<typeof frame>) => {
+    if (record.fenced !== true) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+    const outcomes = project(record.states);
+    writeSettlementPrivate(retainedPath(gitDir), record, true);
+    unlinkSync(join(gitDir, REPOSITORY_SCOPED_IMPLEMENT_FILE));
+    fsyncReviewDirectory(gitDir);
+    return outcomes;
+  };
+  const retainedPath = (gitDir: string) => scopedBatchPath(gitDir, ctx.deploymentId, attemptId);
+  const resumed = lock((gitDir, binding) => {
+    bindingSha256 = settlementHash(binding);
+    lineage = binding.lineage as string;
+    const marker = join(gitDir, REPOSITORY_SCOPED_IMPLEMENT_FILE), retained = retainedPath(gitDir);
+    if (reviewReservationPresent(retained)) {
+      const old = readSettlementPrivate(retained, 8192) as ReturnType<typeof frame>;
+      if (old?.schemaVersion !== "pa-scoped-implement/v1" || old.bindingSha256 !== bindingSha256 || old.lineage !== lineage || old.fenced !== true || !isProcessFingerprint(old.caller)) throw new Error("SCOPED_IMPLEMENT_REPLAY_CONFLICT");
+      const outcomes = project(old.states);
+      fsyncReviewDirectory(gitDir);
+      if (reviewReservationPresent(marker) && settlementHash(readSettlementPrivate(marker, 8192)) === settlementHash(old)) {
+        // Resume only the final cleanup of the exact completed attempt. Merely
+        // seeing all effects recorded in the active marker is not settlement.
+        unlinkSync(marker);
+        fsyncReviewDirectory(gitDir);
+      }
+      return outcomes;
+    }
+    if (reviewReservationPresent(marker)) {
+      const old = readSettlementPrivate(marker, 8192) as ReturnType<typeof frame>;
+      if (old?.schemaVersion !== "pa-scoped-implement/v1" || old.bindingSha256 !== bindingSha256 || old.lineage !== lineage
+        || old.fenced !== true || !isProcessFingerprint(old.caller)) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+      return complete(gitDir, old);
+    }
+    writeSettlementPrivate(marker, frame(), true);
+    return null;
+  });
+  if (resumed) return { replayed: true, outcomes: resumed };
+  const active = (gitDir: string, binding: Record<string, unknown>) => {
+    const marker = join(gitDir, REPOSITORY_SCOPED_IMPLEMENT_FILE);
+    if (settlementHash(binding) !== bindingSha256 || settlementHash(readSettlementPrivate(marker, 8192)) !== settlementHash(frame())) throw new Error("SCOPED_IMPLEMENT_CUSTODY_CHANGED");
+    return marker;
+  };
+  let supervisorOpen = true;
+  const batch = Object.freeze({ effect(scope: string, inputSha256: string, run: () => NativeScopedEffectOutcome) {
+    if (!supervisorOpen || fenced || typeof run !== "function" || run.constructor.name === "AsyncFunction") throw new Error("SCOPED_IMPLEMENT_EFFECT_INVALID");
+    lock((gitDir, binding) => {
+      const marker = active(gitDir, binding), index = workers.findIndex(worker => worker.scope === scope && worker.inputSha256 === inputSha256);
+      if (index < 0 || states[index]?.outcome !== "ready") throw new Error("SCOPED_IMPLEMENT_EFFECT_NOT_ADMITTED");
+      states[index] = { scope, outcome: "running" };
+      writeSettlementPrivate(marker, frame());
+      const outcome = run();
+      if (outcome !== "applied" && outcome !== "denied") throw new Error("SCOPED_IMPLEMENT_EFFECT_INVALID");
+      states[index] = { scope, outcome };
+      writeSettlementPrivate(marker, frame());
+    });
+  }, confirmFenced() {
+    if (!supervisorOpen) throw new Error("SCOPED_IMPLEMENT_EFFECT_INVALID");
+    lock((gitDir, binding) => {
+      const marker = active(gitDir, binding);
+      if (fenced) throw new Error("SCOPED_IMPLEMENT_EFFECT_INVALID");
+      project(states); // Never assert an outcome that was not durably observed.
+      fenced = true;
+      writeSettlementPrivate(marker, frame());
+    });
+  } });
+  try { await supervise(batch); } finally { supervisorOpen = false; }
+  return lock((gitDir, binding) => {
+    active(gitDir, binding);
+    return { replayed: false, outcomes: complete(gitDir, frame()) };
+  });
+}
+
+export interface NativeOrganizerMoveIntent {
+  readonly ticket: string;
+  readonly subjectSha256: string;
+  readonly headSha: string;
+  readonly moveId: string;
+  readonly inputSha256: string;
+  readonly predecessor?: NativeOrganizerPredecessor;
+}
+export interface NativeOrganizerMoveEffect {
+  /** Trusted package owner rereads the operative approval under worktree exclusion. */
+  readonly authorize: (owner: Readonly<RepositoryMutationLease>) => void;
+  /** No mutation until the custody owner has persisted both digests. */
+  readonly prepare: () => { readonly before: string; readonly after: string; readonly apply: () => void };
+  /** Measure both protected endpoints; make an observed result durable. */
+  readonly observe: () => string;
+}
+
+/** Exclusive cross-scope operation, using the same active fence as worker
+ * batches. This internal owner accepts no process, ticket grant, or callback
+ * from tool input. The only supported operation is one atomic namespace rename.
+ * Reconciliation observes the original intent; it never redispatches it. */
+export function runWithNativeOrganizerMoveCustody(context: AdvisoryRepositoryContext, coordinates: NativeOrganizerMoveIntent,
+  effect: NativeOrganizerMoveEffect): { readonly replayed: boolean; readonly outcome: "applied" | "not-applied" } {
+  const { ticket, subjectSha256, headSha, moveId, inputSha256 } = coordinates;
+  if (!ticket || !scopedLabel(moveId) || !scopedSha(subjectSha256, 64) || !scopedSha(inputSha256, 64) || !scopedSha(headSha, 40)) throw new Error("SCOPED_IMPLEMENT_INTENT_INVALID");
+  return withAuthenticatedAdvisoryOwner(context, true, (owner, gitDir, note) => {
+    if (organizerStartSubject(note)?.subjectSha256 !== subjectSha256 || context.repoRoot === context.worktreeRoot || owner.runtime !== "pi" || owner.mode !== "orchestrator" || owner.ticket !== ticket
+      || owner.directExecutionCustody === "active" || owner.advisoryOperation || !owner.repositoryMetadataIdentity) throw new Error("SCOPED_IMPLEMENT_CALLER_UNPROVEN");
+    const authority = owner.authorityGitSnapshot ?? owner.preLaunchGitSnapshot;
+    const gitHead = gitText(defaultGitRunner(["rev-parse", "--verify", "HEAD"], context.worktreeRoot)).trim();
+    const branch = gitText(defaultGitRunner(["symbolic-ref", "--quiet", "--short", "HEAD"], context.worktreeRoot)).trim();
+    if (headSha !== authority.head || gitHead !== headSha || branch !== authority.branch) throw new Error("SCOPED_IMPLEMENT_CANDIDATE_CHANGED");
+    const lineage = organizerLineage(context, owner, ticket, subjectSha256, headSha, branch);
+    effect.authorize(owner);
+    requireOrganizerPredecessor(gitDir, context.deploymentId, lineage, coordinates.predecessor);
+    const binding = settlementHash([lineage, moveId, inputSha256, coordinates.predecessor]);
+    const marker = join(gitDir, REPOSITORY_SCOPED_IMPLEMENT_FILE);
+    const retained = organizerMovePath(gitDir, context.deploymentId, moveId);
+    const schemaVersion = "pa-organizer-move/v1";
+    const readFrame = (path: string) => {
+      const frame = readSettlementPrivate(path, 8192) as Record<string, unknown>;
+      if (!frame || frame.schemaVersion !== schemaVersion || frame.binding !== binding || frame.lineage !== lineage
+        || !scopedSha(frame.before as string, 64) || !scopedSha(frame.after as string, 64) || frame.before === frame.after) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+      return frame;
+    };
+    const clear = () => { unlinkSync(marker); fsyncReviewDirectory(gitDir); };
+    if (reviewReservationPresent(retained)) {
+      const receipt = readFrame(retained);
+      if (receipt.outcome !== "applied" && receipt.outcome !== "not-applied") throw new Error("SCOPED_IMPLEMENT_REPLAY_CONFLICT");
+      if (reviewReservationPresent(marker)) {
+        const active = readFrame(marker);
+        if (Object.keys(active).length !== 5 || active.before !== receipt.before || active.after !== receipt.after
+          || effect.observe() !== (receipt.outcome === "applied" ? receipt.after : receipt.before)) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+        fsyncReviewDirectory(gitDir);
+        clear();
+      }
+      return { replayed: true, outcome: receipt.outcome };
+    }
+    const settle = (before: string, after: string, replayed: boolean) => {
+      const current = effect.observe();
+      const outcome = current === after ? "applied" : replayed && current === before ? "not-applied" : undefined;
+      if (!outcome) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+      writeSettlementPrivate(retained, { schemaVersion, binding, lineage, before, after, outcome }, true);
+      clear();
+      return { replayed, outcome } as const;
+    };
+    if (reviewReservationPresent(marker)) {
+      const active = readFrame(marker); // other moves and all worker custody fail closed
+      if (Object.keys(active).length !== 5) throw new Error("SCOPED_IMPLEMENT_UNSETTLED");
+      return settle(active.before as string, active.after as string, true);
+    }
+    const before = effect.prepare();
+    if (!scopedSha(before.before, 64) || !scopedSha(before.after, 64) || before.before === before.after) throw new Error("SCOPED_IMPLEMENT_EFFECT_INVALID");
+    writeSettlementPrivate(marker, { schemaVersion, binding, lineage, before: before.before, after: before.after }, true);
+    before.apply();
+    return settle(before.before, before.after, false);
+  });
+}
+
 export function beginAdvisoryRepositoryOperation(context: AdvisoryRepositoryContext, operation: { id: string; inputSha256: string; intentRef: string }): void {
   withAdvisoryRepositoryOwner(context, lease => {
     const caller = readProcessFingerprint(process.pid);

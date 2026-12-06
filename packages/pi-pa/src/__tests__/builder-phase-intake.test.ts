@@ -5,12 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, ensureDeployDir, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
   NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
   withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
-import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
+import { inspectBuilderFirstPhase, readOrganizerPhasePackage } from "../builder-phase-intake.js";
+import { organizerWaves, runNativeOrganizerMove, runNativeScopedImplementWorkers } from "../native-scoped-implement-workers.js";
 import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { PiAdapter } from "../adapter.js";
@@ -20,12 +21,12 @@ import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
-async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string) {
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string, organizer = false) {
   const f = ticketOwnerFixture(), env = process.env;
-  try { await check(await prepare(f, queued, source, executable)); }
+  try { await check(await prepare(f, queued, source, executable, organizer)); }
   finally { closeDb(); process.env = env; f.close(); }
 }
-async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string) {
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string, organizer = false) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
   process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
@@ -41,6 +42,19 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   git(canonical, "config", "user.email", "fixture@example.invalid");
   writeFileSync(join(canonical, "tracked.txt"), "fixture\n");
   if (executable) { writeFileSync(join(canonical, pin), manifest); writeFileSync(join(canonical, "check.cjs"), checkScript); }
+  if (organizer) {
+    f.bundle.route.mode = "organizer";
+    f.bundle.scope.directories = ["alpha", "beta"];
+    f.bundle.organizer = { schemaVersion: "pa-organizer-plan/v1", integrationId: "integration", repairCap: 0, phases: [
+      { id: "initial-move", scope: "alpha", dependsOn: [], effect: { kind: "move-file/v1", source: "input.ts", destination: "moved.ts" } },
+      { id: "generator", scope: "beta", dependsOn: [], effect: { kind: "typescript-barrel/v1", modules: ["input"] } },
+      { id: "follow-up", scope: "alpha", dependsOn: ["initial-move"], effect: { kind: "move-file/v1", source: "moved.ts", destination: "final.ts" } },
+    ], moves: [{ id: "finish-move", sourceScope: "alpha", source: "final.ts", destinationScope: "beta", destination: "final.ts", dependsOn: ["follow-up"] }] };
+    for (const scope of ["alpha", "beta"]) {
+      mkdirSync(join(canonical, scope)); writeFileSync(join(canonical, scope, "input.ts"), `export const ${scope} = 1;\n`);
+    }
+    git(canonical, "add", "--", "alpha/input.ts", "beta/input.ts");
+  }
   git(canonical, "add", "--", ...(executable ? ["tracked.txt", pin, "check.cjs"] : ["tracked.txt"]));
   git(canonical, "commit", "-m", "fixture");
   const branch = f.bundle.handoff.branch, startSha = git(canonical, "rev-parse", "HEAD");
@@ -105,6 +119,48 @@ test("approved exact pair and free physical ticket checkout produce a read-only 
   assert.equal(f.journal.read(f.selector.runId).length, f.state.revision);
   assert.equal((f.db.prepare("SELECT count(*) AS n FROM deployments").get() as { n: number }).n, 0);
 }));
+
+test("PAP-353 native Organizer rereads approved scopes, waits for a prerequisite and moves only after worker settlement", {
+  skip: process.env.PAP353_RUN_NAMESPACE_PILOT !== "1", timeout: 30_000,
+}, async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256, startSha, leaseId } = f.selector;
+  assert.throws(() => f.inspect(), /builder-phase-package/);
+  const pair = readOrganizerPhasePackage(f.selector);
+  assert.deepEqual(organizerWaves(pair.organizer).map(wave => wave.map(phase => phase.id)), [["initial-move", "generator"], ["follow-up"]]);
+  const deploymentId = "d-353376", deploymentDirectory = ensureDeployDir(deploymentId);
+  const identity = { canonicalRepoKey: repo, canonicalRepoRoot: f.canonical, ticket, deploymentId, deploymentDirectory };
+  const slot = acquireRepositoryTicketSlot(identity);
+  assert.equal(slot.status, "acquired");
+  if (slot.status !== "acquired") throw new Error("fixture capacity missing");
+  const lease = acquireRepositoryMutationLease({ ...identity, worktreeRoot: f.checkout, runtime: "pi", team: "builder", mode: "orchestrator",
+    expectedGitDir: f.git(f.checkout, "rev-parse", "--absolute-git-dir"), expectedGitCommonDir: join(f.canonical, ".git") });
+  assert.equal(lease.status, "acquired");
+  emitStartedEvent({ deploymentId, team: "builder", mode: "orchestrator", runtime: "pi", binary: "ppa",
+    repo: f.checkout, repoRoot: f.canonical, worktreeRoot: f.checkout, ticketId: ticket, builderAuthority: "orchestrator",
+    treehousePath: f.checkout, treehouseLeaseId: leaseId, treehouseLeaseHolder: `pa:${repo}:${ticket}`, branchState: "materialized", branchHeadSha: startSha, branchBaseSha: startSha,
+    ticketSlotId: slot.slot.slotId, repositoryPermit: slot.slot.repositoryPermit, note: `organizer/v1:${runId}:${decisionId}:${subjectSha256}` });
+  emitPidEvent({ deploymentId, team: "builder", pid: process.pid });
+  assert.equal(recordPiProcessIdentity(deploymentId, deploymentDirectory, process.pid), true);
+  const previousCwd = process.cwd(), context = { deploymentId, repoRoot: f.canonical, worktreeRoot: f.checkout };
+  process.chdir(f.checkout);
+  try {
+    await assert.rejects(runNativeScopedImplementWorkers(context, 1, f.treehouse), /PREDECESSOR_UNSETTLED/);
+    assert.throws(() => runNativeScopedImplementWorkers({ ...context, worktreeRoot: f.canonical }, 0, f.treehouse), /CALLER_UNPROVEN/);
+    assert.throws(() => runNativeOrganizerMove(context, "other-move", f.treehouse), /MOVE_NOT_APPROVED/);
+    assert.throws(() => runNativeOrganizerMove(context, "finish-move", f.treehouse), /PREDECESSOR_UNSETTLED/);
+    const wave = runNativeScopedImplementWorkers(context, 0, f.treehouse);
+    await assert.rejects(runNativeScopedImplementWorkers(context, 0, f.treehouse), /UNSETTLED/);
+    assert.deepEqual(await wave, { replayed: false, outcomes: { alpha: "applied", beta: "applied" } });
+    assert.equal(readFileSync(join(f.checkout, "beta", "index.ts"), "utf8"), "export * from './input.js';\n");
+    assert.throws(() => runNativeOrganizerMove(context, "finish-move", f.treehouse), /PREDECESSOR_UNSETTLED/);
+    assert.deepEqual(await runNativeScopedImplementWorkers(context, 1, f.treehouse), { replayed: false, outcomes: { alpha: "applied" } });
+    assert.deepEqual(runNativeOrganizerMove(context, "finish-move", f.treehouse), { replayed: false, outcome: "applied" });
+    assert.deepEqual(runNativeOrganizerMove(context, "finish-move", f.treehouse), { replayed: true, outcome: "applied" });
+    assert.equal(readFileSync(join(f.checkout, "beta", "final.ts"), "utf8"), "export const alpha = 1;\n");
+    assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), startSha);
+    assert.equal(f.git(f.checkout, "diff", "--cached", "--name-only"), "");
+  } finally { process.chdir(previousCwd); }
+}, true, true, undefined, true));
 
 test("document drift during checkout read cannot be reported as a successful intake", async () => withFixture(f => {
   f.setStatusProbe(() => writeFileSync(f.requirements, "Changed requirements during status"));

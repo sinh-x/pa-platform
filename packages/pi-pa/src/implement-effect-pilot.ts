@@ -201,7 +201,8 @@ export function boundedImplementRequest(request: unknown): string {
 
 /** Internal fixture supervisor. Callers must provide exclusive host-side
  * custody and a private, physical checkout; do not expose as a tool. */
-export async function runIsolatedImplementPeers(worktree: string, attempts: readonly PilotAttempt[], withEffect: PilotEffectBoundary): Promise<readonly PilotObservation[]> {
+export async function runIsolatedImplementPeers(worktree: string, attempts: readonly PilotAttempt[], withEffect: PilotEffectBoundary,
+  onFenced?: () => void): Promise<readonly PilotObservation[]> {
   if (process.platform !== "linux" || /[\s\\]/.test(worktree) || realpathSync(worktree) !== worktree) throw new Error("P0 pilot requires a physical Linux worktree");
   if (attempts.length < 1 || attempts.length > 8) throw new Error("P0 pilot requires 1–8 scoped attempts");
   const scopes: (ReturnType<typeof holdImplementScope> & { request: string })[] = [];
@@ -210,13 +211,14 @@ export async function runIsolatedImplementPeers(worktree: string, attempts: read
       const request = boundedImplementRequest(attempt.request);
       scopes.push({ ...holdImplementScope(worktree, attempt.scope), request });
     }
-    return await runHeldPilot(worktree, scopes, withEffect);
+    return await runHeldPilot(worktree, scopes, withEffect, onFenced);
   } finally {
     for (const scope of scopes) scope.close();
   }
 }
 
-async function runHeldPilot(worktree: string, scopes: readonly { scope: HeldImplementScope; request: string }[], withEffect: PilotEffectBoundary): Promise<readonly PilotObservation[]> {
+async function runHeldPilot(worktree: string, scopes: readonly { scope: HeldImplementScope; request: string }[], withEffect: PilotEffectBoundary,
+  onFenced?: () => void): Promise<readonly PilotObservation[]> {
   const inode = (d: { device: bigint; inode: bigint }) => `${d.device}:${d.inode}`;
   if (new Set(scopes.map(({ scope }) => inode(scope.directory))).size !== scopes.length) throw new Error("P0 pilot has conflicting write scopes");
   const key = inode(scopes[0]!.scope.worktree);
@@ -226,7 +228,7 @@ async function runHeldPilot(worktree: string, scopes: readonly { scope: HeldImpl
   const peers: ReturnType<typeof launchPeer>[] = [];
   const timer = new AbortController();
   activePilots.add(key);
-  let settled = false;
+  let settled = false, closing = false;
   try {
     for (const { scope, request } of scopes) peers.push(launchPeer(scope, request, bwrap, node));
     const attempt = async () => {
@@ -251,7 +253,7 @@ async function runHeldPilot(worktree: string, scopes: readonly { scope: HeldImpl
         let denial: ImplementEffectDenied | undefined;
         try {
           withEffect(() => {
-            if (!effectOpen || invoked) throw new Error("P0 effect callback is not live or was already used");
+            if (closing || !effectOpen || invoked) throw new Error("P0 effect callback is not live or was already used");
             invoked = true;
             try {
               if (!submission.dispatched) throw submission.denial;
@@ -284,12 +286,16 @@ async function runHeldPilot(worktree: string, scopes: readonly { scope: HeldImpl
     settled = true;
     return observations;
   } finally {
+    closing = true;
     timer.abort();
     if (!settled) {
       for (const peer of peers) peer.cancel();
       await Promise.all(peers.map(peer => peer.closed));
-      // Do not reuse this in-process scope on uncertain outcome. A P0 pilot
-      // has no durable replay or recovery authority.
-    } else activePilots.delete(key);
+    }
+    // After the pipes close, no peer has any host write route and the broker
+    // will not execute stale callbacks. Only the native owner may record
+    // fenced effects; it may still refuse if any outcome was not observed.
+    if (onFenced) onFenced();
+    if (settled || onFenced) activePilots.delete(key);
   }
 }

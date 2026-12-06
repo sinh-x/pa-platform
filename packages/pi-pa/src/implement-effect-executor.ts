@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, normalize } from "node:path";
 
@@ -214,5 +214,77 @@ export function executeImplementEffect(scope: HeldImplementScope, request: unkno
     } finally {
       if (!published) unlinkSync(temporary);
     }
+  });
+}
+
+interface EntryVersion {
+  readonly identity: string;
+  readonly bytes: string;
+  readonly mode: number;
+}
+export interface OrganizerMoveEndpoints {
+  readonly source: EntryVersion | null;
+  readonly destination: EntryVersion | null;
+}
+
+function observeEntry(path: string, device: bigint): EntryVersion | null {
+  let stat;
+  try { stat = lstatSync(path, { bigint: true }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  if (!stat.isFile() || stat.dev !== device || stat.nlink !== 1n || stat.size > 8_388_608n || stat.uid !== BigInt(process.getuid?.() ?? -1)) deny("entry");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (candidate: typeof stat) => candidate.dev === stat.dev && candidate.ino === stat.ino && candidate.mode === stat.mode
+      && candidate.size === stat.size && candidate.ctimeNs === stat.ctimeNs && candidate.nlink === 1n && candidate.uid === stat.uid;
+    if (!same(fstatSync(fd, { bigint: true })) || mountId(fd) !== mountIdForParent(path)) deny("entry");
+    const bytes = readFileSync(fd);
+    if (BigInt(bytes.length) !== stat.size || !same(fstatSync(fd, { bigint: true })) || !same(lstatSync(path, { bigint: true }))) deny("entry");
+    return Object.freeze({ identity: `${stat.dev}:${stat.ino}`, bytes: createHash("sha256").update(bytes).digest("hex"), mode: Number(stat.mode) });
+  } finally { closeSync(fd); }
+}
+
+function mountIdForParent(path: string): string {
+  // This helper is called only with a direct entry of an already held scope.
+  const parent = /^\/proc\/self\/fd\/([0-9]+)\/[^/]+$/.exec(path);
+  return parent ? mountId(Number(parent[1])) : deny("scope");
+}
+
+function withOrganizerEndpoints<T>(source: HeldImplementScope, sourceName: string, destination: HeldImplementScope, destinationName: string,
+  use: (observe: (durable?: boolean) => OrganizerMoveEndpoints, rename: () => void) => T): T {
+  if (process.platform !== "linux") deny("platform");
+  const from = entryName(sourceName, "operation"), to = entryName(destinationName, "operation");
+  if (source.worktree.path !== destination.worktree.path || source.worktree.device !== destination.worktree.device
+    || source.worktree.inode !== destination.worktree.inode || source.directory.name === destination.directory.name) deny("scope");
+  const root = openWorktree(source.worktree);
+  try {
+    const a = openScope(root, source);
+    try {
+      const b = openScope(root, destination);
+      try {
+        if (source.directory.device !== destination.directory.device || source.directory.inode === destination.directory.inode) deny("scope");
+        const sourcePath = `${fdPath(a)}/${from}`, destinationPath = `${fdPath(b)}/${to}`;
+        return use((durable) => {
+          const current = Object.freeze({ source: observeEntry(sourcePath, source.directory.device), destination: observeEntry(destinationPath, destination.directory.device) });
+          if (durable) { fsyncSync(a); fsyncSync(b); }
+          return current;
+        }, () => { renameSync(sourcePath, destinationPath); fsyncSync(a); fsyncSync(b); });
+      } finally { closeSync(b); }
+    } finally { closeSync(a); }
+  } finally { closeSync(root); }
+}
+
+/** Read-only exact endpoint proof. The caller must already fence all other
+ * writers and topology changes; these descriptors do not grant custody. */
+export function observeOrganizerMove(source: HeldImplementScope, from: string, destination: HeldImplementScope, to: string, durable = false): OrganizerMoveEndpoints {
+  return withOrganizerEndpoints(source, from, destination, to, observe => observe(durable));
+}
+
+/** Private broker primitive for an approved cross-scope rename. No copying,
+ * fallback or undo. The expected preimage is checked again before the effect. */
+export function applyOrganizerMove(source: HeldImplementScope, from: string, destination: HeldImplementScope, to: string, before: OrganizerMoveEndpoints): void {
+  withOrganizerEndpoints(source, from, destination, to, (observe, rename) => {
+    if (!before.source || JSON.stringify(observe()) !== JSON.stringify(before)) deny("entry");
+    rename();
+    if (JSON.stringify(observe()) !== JSON.stringify({ source: null, destination: before.source })) throw new Error("ORGANIZER_MOVE_READBACK_UNPROVEN");
   });
 }

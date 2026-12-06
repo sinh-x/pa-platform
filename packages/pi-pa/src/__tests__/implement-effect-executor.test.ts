@@ -3,7 +3,7 @@ import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { executeImplementEffect, ImplementEffectDenied, type HeldImplementScope } from "../implement-effect-executor.js";
+import { applyOrganizerMove, executeImplementEffect, holdImplementScope, ImplementEffectDenied, observeOrganizerMove, type HeldImplementScope } from "../implement-effect-executor.js";
 
 const linux = { skip: process.platform !== "linux" };
 const move = (source: string, destination: string) => ({ kind: "move-file/v1", source, destination });
@@ -133,4 +133,23 @@ test("PAP-353 worktree and directory identities must match without following ali
   symlinkSync(b, a);
   assertDenied(() => executeImplementEffect(scope, barrel("keep")), "scope");
   assert.deepEqual([snapshot(join(worktree, "previous")), snapshot(b)], before);
+});
+
+test("PAP-353 exclusive move primitive verifies both pinned endpoint versions", linux, t => {
+  const { a, b, worktree } = fixture(t);
+  const source = holdImplementScope(worktree, "alpha"), destination = holdImplementScope(worktree, "beta");
+  t.after(() => { source.close(); destination.close(); });
+  const observe = () => observeOrganizerMove(source.scope, "keep.ts", destination.scope, "keep.ts");
+  const before = observe();
+  const foreign = [...snapshot(b)];
+  assertDenied(() => applyOrganizerMove(source.scope, "keep.ts", destination.scope, "../alpha/keep.ts", before), "operation");
+  assert.deepEqual(snapshot(b), foreign);
+  writeFileSync(join(b, "keep.ts"), "changed by fixture\n");
+  assertDenied(() => applyOrganizerMove(source.scope, "keep.ts", destination.scope, "keep.ts", before), "entry");
+  assert.equal(readFileSync(join(a, "keep.ts"), "utf8"), "export const first = 1;\n");
+  const current = observe();
+  applyOrganizerMove(source.scope, "keep.ts", destination.scope, "keep.ts", current);
+  assert.deepEqual(observe(), { source: null, destination: current.source });
+  assert.deepEqual(readdirSync(a), ["second.ts"]);
+  assert.equal(readFileSync(join(worktree, ".git"), "utf8"), "untouched fixture metadata\n");
 });
