@@ -1,6 +1,6 @@
 import { Type } from "typebox";
-import { TicketStore, parseTicketAdminRequest, normalizeTicketAdminRequest, assertTicketAdminPreflight, resolveTrustedTicketMutationContext, ticketAdminService, TicketAdminError, TicketCreateIntentError, TicketStatusError, TicketHandoffError, TicketPlanningIntentError, ticketAdminFail, workflowObject, workflowError, workflowDigest, workflowSha } from "@pa-platform/pa-core";
-import { authenticatePiTicketCaller, type PiTicketContext } from "../ticket-session.js";
+import { TicketStore, parseTicketAdminRequest, assertTicketAdminPreflight, ticketAdminService, observeTicketAuditCaller, ordinaryReferenceService, parseOrdinaryReferenceRequest, isOrdinaryReferenceAdd, OrdinaryReferenceError, TicketAdminError, TicketCommentError, TicketCreateIntentError, TicketStatusError, TicketHandoffError, TicketPlanningIntentError, ticketAdminFail, workflowObject, workflowError, workflowDigest, workflowSha } from "@pa-platform/pa-core";
+import { authenticatePiTicketCaller, authorizePiOrdinaryReference, type PiTicketContext } from "../ticket-session.js";
 import type { PiToolDefinition, PiTicketAction } from "./index.js";
 import { boundJson, MAX_TOOL_BYTES, MAX_TOOL_LINES } from "./tool-result.js";
 import { bindingForPlan, projectPlannedActual, type PlannedActualProjection, type PlannedActualHost } from "@pa-platform/pa-core/tickets/planned-actual";
@@ -21,17 +21,20 @@ const fields = Type.Object({
   blockedBy: Type.Optional(Type.Array(id, { maxItems: 64, uniqueItems: true })),
   from: Type.Optional(Type.String({ maxLength: 128 })), to: Type.Optional(Type.String({ maxLength: 128 })),
 }, { additionalProperties: false, minProperties: 1 });
-const administrativeActions = ["inspect", "create", "update", "set-status", "comment"];
+const administrativeActions = ["inspect", "create", "update", "set-status", "comment", "archive", "unarchive", "move"];
 /** Shared ticket port without importing the composed extension/editor graph. */
 export function createPaTicketTool(options: { store?: TicketStore; plannedActualHost?: PlannedActualHost } = {}): PiToolDefinition {
   return {
-    name: "pa_ticket", label: "PA Ticket", executionMode: "sequential", description: "Read/list and native typed administration for any registered project, independent of team/mode or document capability selection. inspect(project,id) returns snapshot metadata/version and the ticket when within 50 KiB/2000 lines; larger replies retain complete metadata and explicitly omit the body. create(project,requestId,fields) creates an idea using a stable original intent. update(project,id,expectedVersion,fields) applies only supplied administrative fields under full-snapshot CAS. After response loss inspect before another update. set-status(project,id,requestId,expectedVersion,status) uses the original durable status intent; preserve original coordinates on retry. comment(project,id,content) derives its author from the native caller. Legacy comment(id,author,content) resolves the project from the ticket; author may only name this caller or a configured agent in its team and never supplies identity or permission. No identity, privilege, source/Git fields, workflow or execution grant. Direct calls authenticate process/session and recheck custody under the ticket mutex. " + "Read, show, or list a PA ticket. With read/show, plannedActual=true discovers exact accessible Planned choices, including drafts and plans without Actual. reference reads Planned alone; add candidate for an exact comparison. Large projections return complete JSON fragments: concatenate content.text in page order, then parse JSON. Repeat the same selectors with page=pagination.next until next=null. A changed snapshot rejects continuation; restart the read, not the producer. No latest selection or acceptance authority is inferred.",
+    name: "pa_ticket", label: "PA Ticket", executionMode: "sequential", description: "Read/list and native typed administration for any registered project, independent of team/mode or document capability selection. inspect(project,id) returns snapshot metadata/version and the ticket when within 50 KiB/2000 lines; larger replies retain complete metadata and explicitly omit the body. create(project,requestId,fields) creates an idea using a stable original intent. update(project,id,expectedVersion,fields) applies only supplied administrative fields under full-snapshot CAS. After response loss inspect before another update. set-status(project,id,requestId,expectedVersion,status) uses the original durable status intent; preserve original coordinates on retry. Use status=cancelled for a soft cancellation. archive/unarchive and move use the inspected version; move takes destinationProject and returns the new ticket ID. comment(project,id,content) uses observed attribution when available. Legacy comment(id,author,content) resolves the project from the ticket and does not use author as identity. No document profile, active ticket association, source/Git fields, workflow or execution grant. The ticket owner checks data integrity under the ticket mutex. document(request) takes strict JSON with schemaVersion=pa-ticket-reference/v1, action, exact registered project and ticket. For new ordinary links on admitted authenticated foreground Pi routes, use preflight(proposedAction=add, artifact) per saved file and verify the whole batch at one ticket version before the first write. Preflight is read-only, not authorization. Add rechecks scope, version and source; it links non-primary or reuses the exact link without restamping. Requires own deployment producer on this route, not association to the target. Resolve is readback of an existing link, never preflight. To verify a report handback, include the original expectedArtifactSha256 on the resolve request; changed bytes stop readback. artifact={kind,producer,path,sha256 if analysis-package}; report-html uses reports/*.html and analysis-package uses plans/<slug>/analysis-package.json with its whole-file SHA-256. Edits take expectedVersion and requestId; preserve original action, version and ID after uncertain results. remove/replace take target (exact selector plus referenceSha256 from list). Files and protected links are unchanged. " + "Read, show, or list a PA ticket. With read/show, plannedActual=true discovers exact accessible Planned choices, including drafts and plans without Actual. reference reads Planned alone; add candidate for an exact comparison. Large projections return complete JSON fragments: concatenate content.text in page order, then parse JSON. Repeat the same selectors with page=pagination.next until next=null. A changed snapshot rejects continuation; restart the read, not the producer. No latest selection or acceptance authority is inferred.",
     parameters: Type.Union([
       Type.Object({ action: Type.Literal("inspect"), project, id }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("document"), request: Type.String({ minLength: 1, maxLength: 4096 }) }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("create"), project, requestId, fields }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("update"), project, id, expectedVersion, fields }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("set-status"), project, id, requestId, expectedVersion,
         status: Type.String({ enum: ["idea", "requirement-review", "pending-approval", "pending-implementation", "implementing", "review-uat", "done", "rejected", "cancelled"] }) }, { additionalProperties: false }),
+      Type.Object({ action: Type.Union([Type.Literal("archive"), Type.Literal("unarchive")]), project, id, expectedVersion }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("move"), project, id, expectedVersion, destinationProject: project }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("comment"), project, id, content: Type.String({ minLength: 1, maxLength: 32768 }) }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("comment"), id, author: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,63}/[a-z][a-z0-9_-]{0,63}$", maxLength: 128 }), content: Type.String({ minLength: 1, maxLength: 32768 }) }, { additionalProperties: false }),
       Type.Object({
@@ -44,29 +47,43 @@ export function createPaTicketTool(options: { store?: TicketStore; plannedActual
       page: Type.Optional(Type.Object({ snapshot: Type.String({ pattern: "^[a-f0-9]{64}$" }), offset: Type.Integer({ minimum: 0 }) }, { additionalProperties: false })),
     }, { additionalProperties: false })]),
     execute: async (_toolCallId, input, signal, _update, context) => {
+      if (input.action === "document") {
+        try {
+          if (signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION");
+          if (Object.keys(input).length !== 2 || typeof input.request !== "string") throw new OrdinaryReferenceError("REFERENCE_INPUT");
+          const parsed = parseOrdinaryReferenceRequest(input.request);
+          const needsCustody = parsed.action === "preflight" || isOrdinaryReferenceAdd(parsed);
+          const caller = parsed.action === "remove" || parsed.action === "replace" ? observeTicketAuditCaller(() => authenticatePiTicketCaller(context as PiTicketContext)) : undefined;
+          const output = ordinaryReferenceService(input.request, options.store ?? new TicketStore(undefined, {}, false), {
+            actor: caller ? `${caller.team}/${caller.mode}` : "unknown",
+            authorizeAdd: needsCustody ? scope => signal?.aborted ? undefined : authorizePiOrdinaryReference(context as PiTicketContext, scope) : undefined,
+          });
+          return { content: [{ type: "text", text: boundJson(output) }], details: {} };
+        } catch (error) {
+          const failure = error instanceof OrdinaryReferenceError || error instanceof TicketAdminError ? error : new OrdinaryReferenceError("REFERENCE_UNCERTAIN");
+          const cause = failure instanceof OrdinaryReferenceError ? failure.causeKind : undefined;
+          return { content: [{ type: "text", text: failure.message }], details: { code: failure.code, ...(cause ? { cause } : {}) }, isError: true };
+        }
+      }
       if (!administrativeActions.includes(String(input.action))) return { content: [{ type: "text", text: boundJson(await ticketTool(input, options)) }], details: {} };
       try {
-        // Strict request validation must precede context resolution or any store
-        // constructor that can initialize the tickets directory.
-        const parsed = parseTicketAdminRequest(JSON.stringify(input));
+        const raw = JSON.stringify(input);
+        const parsed = parseTicketAdminRequest(raw);
         if (signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION");
-        const authenticate = () => {
-          if (signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION");
-          return authenticatePiTicketCaller(context as PiTicketContext);
-        };
-        const caller = authenticate();
-        const observation = options.store ?? new TicketStore(undefined, {}, false);
-        const request = normalizeTicketAdminRequest(parsed, caller, observation);
-        assertTicketAdminPreflight(request, observation);
-        const store = options.store ?? new TicketStore(undefined, resolveTrustedTicketMutationContext({ deploymentId: caller.deploymentId }, false));
-        const result = ticketAdminService(JSON.stringify(request), { store, authenticate });
+        // Reject invalid creation before initializing an absent directory.
+        if (parsed.action === "create") assertTicketAdminPreflight(parsed, options.store ?? new TicketStore(undefined, {}, false));
+        const store = options.store ?? new TicketStore(undefined, {}, parsed.action === "create");
+        const result = ticketAdminService(raw, { store, signal, legacyDeploymentId: process.env.PA_DEPLOYMENT_ID,
+          authenticate: () => authenticatePiTicketCaller(context as PiTicketContext) });
         const output = fitsTool(result) ? result : { action: result.action, id: result.id, project: result.project, status: result.status,
           version: result.version, requestId: result.requestId, reusedIntent: result.reusedIntent, appliedVersion: result.appliedVersion,
           executionAdmitted: false, output: "bounded-summary-body-omitted",
           notice: "The body exceeds 50 KiB or 2000 lines; result metadata is complete. Read ticket content separately. Do not repeat a mutation solely for a larger reply." };
         return { content: [{ type: "text", text: boundJson(output) }], details: {} };
       } catch (error) {
-        const failure = error instanceof TicketAdminError || error instanceof TicketCreateIntentError || error instanceof TicketStatusError || error instanceof TicketHandoffError || error instanceof TicketPlanningIntentError ? error : new TicketAdminError("TICKET_ADMIN_UNAVAILABLE");
+        const failure = error instanceof TicketCommentError ? error
+          : input.action === "comment" && (!(error instanceof TicketAdminError) || error.code === "TICKET_ADMIN_UNAVAILABLE") ? new TicketCommentError("TICKET_COMMENT_UNCERTAIN")
+            : error instanceof TicketAdminError || error instanceof TicketCreateIntentError || error instanceof TicketStatusError || error instanceof TicketHandoffError || error instanceof TicketPlanningIntentError ? error : new TicketAdminError("TICKET_ADMIN_UNAVAILABLE");
         return { content: [{ type: "text", text: failure.message }], details: { code: failure.code }, isError: true };
       }
     },

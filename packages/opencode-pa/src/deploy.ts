@@ -5,7 +5,7 @@ import { readPriorSession } from "./session-owner.js";
 import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentStatus, withOrdinaryRepositoryStartup, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
-import { assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, acquireRepositoryMutationLease, appendActivityEvent, captureRepositoryGitSnapshot, createActivityEvent, emitCompletedEvent, emitCrashedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, formatDirtyBackgroundBuilderDiagnostic, generatePrimer, getAgentTeamsDir, getDailyDir, getDeployPaths, getSinhInputsDir, loadTeamConfig, nowUtc, queryDeploymentStatus, readServePidFile, redactDiagnostic, releaseRepositoryMutationLease, renderMemoryDocsBlock, renderEnvVarsBlock, repositoryGitSnapshotsEqual, resolveDeployTimeoutSeconds, resolveExecutionPlan, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, normalizeRogueOneDeployRequest, isRogueOneTeam, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, DEFAULT_SERVE_HOST, DEFAULT_SERVE_PORT, TicketStore, type CoreExecutionHooks, type DeployDiagnostics, type DeployMode, type DeployRequest, type ExecutionPlan, type PaEnvKey, type RuntimeAdapter, type TeamConfig, type SessionCommandBuilder } from "@pa-platform/pa-core";
+import { assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, acquireRepositoryMutationLease, appendActivityEvent, captureRepositoryGitSnapshot, createActivityEvent, emitCompletedEvent, emitCrashedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, formatDirtyBackgroundBuilderDiagnostic, generatePrimer, getAgentTeamsDir, getDailyDir, getDeployPaths, getSinhInputsDir, loadTeamConfig, nowUtc, queryDeploymentStatus, readServePidFile, redactDiagnostic, releaseRepositoryMutationLease, renderMemoryDocsBlock, renderEnvVarsBlock, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, normalizeRogueOneDeployRequest, isRogueOneTeam, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, DEFAULT_SERVE_HOST, DEFAULT_SERVE_PORT, TicketStore, type CoreExecutionHooks, type DeployDiagnostics, type DeployMode, type DeployRequest, type ExecutionPlan, type PaEnvKey, type RuntimeAdapter, type TeamConfig, type SessionCommandBuilder } from "@pa-platform/pa-core";
 import { OpencodeAdapter, opencodeJsonToActivityEvent, resolveOpencodeRuntimeConfig } from "./adapter.js";
 
 function buildPaEnvVars(args: {
@@ -136,9 +136,6 @@ export async function deployWithOpencode(request: DeployRequest, adapter: Runtim
     return { status: "failed" as const, team: request.team, mode: request.mode ?? null, reason: boundedDiagnostic(error) };
   }
   if (isRogueOneTeam(request.team)) return { status: "failed" as const, team: request.team, mode: request.mode ?? null, reason: new RogueOneConfigError("route").message };
-  const resolvedTimeout = resolveDeployTimeoutSeconds({ timeout: request.timeout });
-  if ("error" in resolvedTimeout) return { status: "failed" as const, team: request.team, mode: request.mode ?? null, reason: resolvedTimeout.error };
-  const effectiveTimeoutSeconds = resolvedTimeout.timeout;
   const rogueModeDiagnostic = rogueOneModeWarning(request.team, request.mode);
   request = normalizeRogueOneDeployRequest(request);
   const teamConfig = loadTeamConfig(request.team);
@@ -157,6 +154,8 @@ export async function deployWithOpencode(request: DeployRequest, adapter: Runtim
     if (error instanceof DeployModeSelectionError || error instanceof RepositoryIsolationUnavailableError) return { status: "failed" as const, team: request.team, mode: null, reason: error.message };
     throw error;
   }
+  const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode: selectedMode, team: teamConfig });
+  if ("invalid" in budget) return { status: "failed" as const, team: request.team, mode: selectedMode?.id ?? null, reason: deployPlanningBudgetDiagnostic(budget.invalid), invalidPlanningBudget: true as const };
   // Preserve strict mode precedence while rejecting unsupported resume history
   // before any deployment allocation or runtime effects.
   try {
@@ -203,7 +202,7 @@ export async function deployWithOpencode(request: DeployRequest, adapter: Runtim
       deploymentDir: deployDir,
       activityLogPath: paths.activityLogPath,
       environment: requestedEnvironment,
-      timeoutSeconds: effectiveTimeoutSeconds,
+      timeoutSeconds: budget.seconds,
     });
   } catch (error) {
     return { status: "failed" as const, team: request.team, mode: request.mode ?? null, deploymentId, reason: boundedDiagnostic(error) };
@@ -461,6 +460,8 @@ team_workspace: ${teamWorkspace}
 cwd: ${plan.repositoryCwd}
 repo_root: ${plan.repoRoot}
 ticket_id: ${plan.ticket ?? "none"}
+timeout_seconds: ${plan.timeoutSeconds}
+deployment_runtime_limit: none
 ${plan.rogue_one ? "" : `agents:\n${teamConfig.agents.map((a) => `  - ${a.name}`).join("\n")}\n`}mode: ${plan.mode}
 ${envVarLines}</deployment-context>`;
 }

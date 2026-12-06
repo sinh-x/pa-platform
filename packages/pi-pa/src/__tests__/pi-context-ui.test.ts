@@ -13,11 +13,12 @@ import {
   withDeadline,
   type PaContextSnapshot,
 } from "../pi-extension/context-state.js";
-import { contextOverlayOptions } from "../pi-extension/context-overlay-layout.js";
+import { readerContextOverlayOptions } from "../pi-extension/context-overlay-layout.js";
 import {
   ContextSidebarComponent,
   formatCompactContext,
   formatContextLines,
+  formatTicketLines,
   registerContextUiModuleWithOptions,
 } from "../pi-extension/context-ui.js";
 import type { TodoDetails } from "../pi-extension/todo.js";
@@ -93,6 +94,8 @@ test("primary-root managed context renders exact adjacent repository key and exe
     ticket: "PAP-145",
     launchTicket: "PAP-145",
     status: "running",
+    objective: undefined,
+    project: undefined,
     projectionAvailable: true,
     stale: false,
   });
@@ -145,7 +148,7 @@ test("managed Alt+I separates canonical repository identity from worktree Path a
       gitLookupCwd = cwd;
       return { available: true, branch: "feature/PAP-221-worktree", dirty: true };
     },
-    deploymentLookup: async () => "running",
+    deploymentLookup: async () => ({ status: "running" }),
   });
 
   assert.equal(snapshot.repository.key, "pa-platform");
@@ -189,7 +192,7 @@ test("managed compact key and CWD collapse each maximal C0/C1 run to one questio
     },
   );
   const compact = formatCompactContext(snapshot);
-  assert.equal(compact, "PA:d-control • repo:pa?-platform? • cwd:/tree?house/path?end • git:unavailable • todo:0/0");
+  assert.equal(compact, "PA:d-control/ticket:unavailable • repo:pa?-platform? • cwd:/tree?house/path?end • git:unavailable • todo:0/0");
   assert.doesNotMatch(compact, /[\u0000-\u001f\u007f-\u009f]/u);
   assert.equal(compact.split("\n").length, 1);
 });
@@ -206,12 +209,59 @@ test("500 ms lookup deadline abandons late values and retains stale prior data",
   assert.equal(snapshot.git.branch, prior.git.branch);
   assert.equal(snapshot.git.stale, true);
   assert.equal(snapshot.deployment.status, "running");
-  assert.equal(snapshot.deployment.ticket, "PAP-145");
+  assert.equal(snapshot.deployment.ticket, undefined);
+  assert.equal(snapshot.deployment.lastVerifiedTicket, "PAP-145");
   assert.equal(snapshot.deployment.launchTicket, "PAP-145");
-  assert.equal(snapshot.deployment.projectionAvailable, true);
+  assert.equal(snapshot.deployment.projectionAvailable, false);
   assert.equal(snapshot.deployment.stale, true);
   assert.equal(snapshot.stale, true);
   assert.match(formatContextLines(snapshot).join("\n"), /stale/);
+});
+
+test("both tabs explain verification failures without treating launch or stale identity as current", () => {
+  const base = managedSnapshot();
+  const ticket = { id: "PAP-145", project: "example", title: "PRIOR BODY", description: "", status: "idea", priority: "medium", assignee: "", summary: "" };
+  const state = { status: "ready", ticket, readAt: 1 } as const;
+  for (const [failure, explanation] of [
+    [{ reason: "deadline", stage: "registry" }, /ran out of time.*Last observed step: reading the deployment registry/],
+    [{ reason: "registry" }, /could not read the deployment registry/],
+    [{ reason: "identity" }, /could not match this deployment and checkout/],
+    [{ reason: "worker" }, /reader did not complete successfully/],
+    [{ reason: "worker-output" }, /reader returned an unusable result/],
+    [{ reason: "busy" }, /previous read is still closing/],
+    [{ reason: "cancelled" }, /check was cancelled/],
+  ] as const) {
+    const lost: PaContextSnapshot = { ...base, deployment: { ...base.deployment, stale: true, projectionAvailable: false, ticket: undefined,
+      lastVerifiedTicket: base.deployment.ticket, lastVerificationFailure: { ...failure, ok: false, elapsedMs: 501, observedAt: base.updatedAt } } };
+    for (const lines of [formatContextLines(lost), formatTicketLines(lost, state)]) {
+      const text = lines.join("\n");
+      assert.match(text, /Current ticket: unavailable/);
+      assert.match(text, /Verification failed: .* \(2026-08-26T00:00:00\.000Z, 501 ms\)/);
+      assert.match(text, explanation);
+      assert.match(text, /Pi checks again automatically/);
+      assert.doesNotMatch(text, /Current ticket: (PAP-145|none)|PRIOR BODY/);
+    }
+    assert.match(formatContextLines(lost).join("\n"), /last verified: PAP-145; stale/);
+    assert.equal(formatCompactContext(lost).split(" • ")[0], "PA:d-test/builder/worker/ticket:unavailable");
+  }
+});
+
+test("a recovered verified-none observation retains one historical failure and never borrows it across checkouts", async () => {
+  const env = { PA_DEPLOYMENT_ID: "d-test", PA_TICKET_ID: "PAP-LAUNCH" };
+  const input = { cwd: "/repo/pa-platform" };
+  const dependencies = { env, gitLookup: async () => ({ available: false }) };
+  const failed = await collectContext(managedSnapshot(), input, {
+    ...dependencies, now: () => 42, deploymentLookup: async () => { throw new Error("PRIVATE EXCEPTION"); },
+  });
+  const none = await collectContext(failed, input, { ...dependencies, now: () => 100, deploymentLookup: async () => ({}) });
+  assert.equal(none.deployment.lastVerificationFailure?.observedAt, 42);
+  assert.match(formatCompactContext(none), /ticket:none/);
+  const text = formatTicketLines(none, { status: "none" }).join("\n");
+  assert.match(text, /Current ticket: none/);
+  assert.match(text, /Last failed verification/);
+  assert.doesNotMatch(text, /PRIVATE EXCEPTION|Pi checks again|Details withheld/);
+  const elsewhere = await collectContext(none, { cwd: "/other" }, { ...dependencies, deploymentLookup: async () => ({}) });
+  assert.equal(elsewhere.deployment.lastVerificationFailure, undefined);
 });
 
 test("withDeadline distinguishes timeout and successful completion", async () => {
@@ -502,6 +552,31 @@ test("ticket command attaches and explicitly confirms replacement using the exac
   assert.match(notifications.at(-1)?.[0] ?? "", /PA current ticket: PAP-002 .*association written/);
 });
 
+test("ticket command reports the verification blocker without prompting or writing", async () => {
+  let command: ((args: string, context: unknown) => unknown) | undefined;
+  const notifications: Array<[string, string]> = [];
+  registerContextUiModuleWithOptions({ registerCommand: (_name, options) => { command = options.handler; } }, {
+    collector: { env: { PA_DEPLOYMENT_ID: "d-ticket", PA_TICKET_ID: "PAP-LAUNCH" }, deadlineMs: 1,
+      gitLookup: async () => ({ available: false }), deploymentLookup: async () => new Promise(() => {}) },
+    associateTicket: () => { assert.fail("unverified ticket must not write"); },
+  });
+  await command?.("ticket PAP-NEW", { mode: "tui", hasUI: true, cwd: "/repo", ui: {
+    setStatus() {}, input: () => assert.fail("unverified ticket must not prompt"),
+    notify: (text: string, level: string) => notifications.push([text, level]),
+  } });
+  const [text, level] = notifications[0]!;
+  assert.equal(level, "warning");
+  assert.match(text, /^Ticket association not started/);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) {
+    assert.equal(text.split("\n").filter(line => line.startsWith(`${label}:`)).length, 1);
+  }
+  assert.match(text, /Reason: The check ran out of time/);
+  assert.match(text, /Impact: read-only\. Actor: operator\. New approval: not required\. Prerequisite: Pi TUI/);
+  assert.match(text, /checks verification again/);
+  assert.doesNotMatch(text, /PAP-LAUNCH|PAP-NEW/);
+  assert.ok(text.length <= 2000);
+});
+
 test("ticket command cancellation, prompt close, and non-TUI use perform no association", async () => {
   let command: ((args: string, context: unknown) => unknown) | undefined;
   let associationCalls = 0;
@@ -597,14 +672,14 @@ test("command and Alt+I toggle the same initially hidden responsive right overla
 
   command?.("", context);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(overlayOptions, contextOverlayOptions());
+  assert.equal(overlayOptions?.width, readerContextOverlayOptions().width);
   assert.equal(overlayOptions?.anchor, "top-right");
   assert.equal(overlayOptions?.width, "68%");
   assert.equal(overlayOptions?.minWidth, 42);
   assert.equal(overlayOptions?.maxHeight, "90%");
   assert.deepEqual(overlayOptions?.margin, { right: 1 });
-  for (const width of [40, 80, 119]) assert.equal(overlayOptions?.visible?.(width, 40), false);
-  for (const width of [120, 160]) assert.equal(overlayOptions?.visible?.(width, 40), true);
+  for (const width of [40, 80, 99]) assert.equal(overlayOptions?.visible?.(width, 40), false);
+  for (const width of [100, 119, 120, 160]) assert.equal(overlayOptions?.visible?.(width, 40), true);
   assert.ok(statuses.at(-1)?.includes("PA:unavailable"), "narrow terminals retain the compact status fallback");
   assert.equal(focused, 1);
 
@@ -617,5 +692,41 @@ test("command and Alt+I toggle the same initially hidden responsive right overla
 
   events.get("session_shutdown")?.({}, context);
   assert.equal(statuses.at(-1), undefined);
-  assert.equal(hiddenPermanently, 1);
+  assert.equal(hiddenPermanently, 0, "custom overlays are completed through done, not raw handle.hide");
+});
+
+test("local native readback publishes before notice and an older idle observation cannot rewind it", async () => {
+  const events = new Map<string, (event: unknown, context: unknown) => unknown>();
+  let command: ((args: string, context: unknown) => unknown) | undefined;
+  let idle: (() => void) | undefined;
+  let reason: ((value: string) => void) | undefined;
+  let release: ((value: { ticket: string; project: string }) => void) | undefined;
+  let delay = false;
+  const trace: string[] = [];
+  registerContextUiModuleWithOptions({
+    on: ((name: string, handler: (event: unknown, context: unknown) => unknown) => events.set(name, handler)) as never,
+    registerCommand: (_name, options) => { command = options.handler; },
+  }, {
+    limiter: new ContextRefreshLimiter(0),
+    setInterval: ((callback: () => void) => { idle = callback; return { unref() {} }; }) as never,
+    clearInterval: (() => {}) as never,
+    collector: { env: { PA_DEPLOYMENT_ID: "d-race" }, gitLookup: async () => ({ available: false }),
+      deploymentLookup: async () => delay ? await new Promise(resolve => { release = resolve; }) : { ticket: "EX-001", project: "example" } },
+    associateTicket: input => ({ deploymentId: input.deploymentId, previousTicketId: "EX-001", requestedTicketId: input.ticketId, currentTicketId: input.ticketId, actor: input.actor, reason: input.reason, writeOccurred: true }),
+  });
+  const context = { mode: "tui", hasUI: true, cwd: "/repo", sessionManager: { getBranch: () => [] }, ui: {
+    setStatus: (_: string, value?: string) => trace.push(`status:${value}`), notify: (value: string) => trace.push(`notice:${value}`),
+    input: async () => await new Promise<string>(resolve => { reason = resolve; }), confirm: async () => true,
+  } };
+  events.get("session_start")?.({}, context); await new Promise(resolve => setImmediate(resolve));
+  const association = command?.("ticket EX-002", context); await new Promise(resolve => setImmediate(resolve));
+  delay = true; idle?.(); await new Promise(resolve => setImmediate(resolve));
+  reason?.("synthetic race"); await association;
+  const statusIndex = trace.findIndex(line => line.startsWith("status:") && line.includes("EX-002"));
+  const noticeIndex = trace.findIndex(line => line.startsWith("notice:") && line.includes("EX-002"));
+  assert.ok(statusIndex >= 0 && noticeIndex > statusIndex);
+  release?.({ ticket: "EX-001", project: "example" }); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(trace.filter(line => line.startsWith("status:")).at(-1)?.includes("EX-002"), true);
+  await events.get("session_shutdown")?.({}, context);
+  assert.equal(trace.at(-1), "status:undefined");
 });

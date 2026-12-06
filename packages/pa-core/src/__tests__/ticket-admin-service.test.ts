@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, renameSync, statSync, utimesSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ function fixture(run: (root: string, store: TicketStore, caller: TicketAdminCall
   try {
     for (const key of Object.keys(process.env)) if (/^PA_/.test(key)) delete process.env[key];
     const config = join(root, "config"); mkdirSync(config);
-    writeFileSync(join(config, "config.yaml"), `repos:\n selected:\n  path: ${root}\n  prefix: SEL\n other:\n  path: ${config}\n  prefix: OTH\n pa-platform:\n  path: ${root}\n  prefix: PAP\n`);
+    writeFileSync(join(config, "config.yaml"), `repos:\n selected:\n  path: ${root}\n  prefix: SEL\n other:\n  path: ${config}\n  prefix: OTH\n pa-platform:\n  path: ${root}\n  prefix: PAP\n work-andafit-movement:\n  path: ${config}\n  prefix: MVM\n`);
     Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), NO_COLOR: "1" });
     emitStartedEvent({ deploymentId: "d-334100", team: "builder", mode: "implement", runtime: "pi" });
     const caller = { deploymentId: "d-334100", team: "builder", mode: "implement", repoKey: "selected", identitySha256: "a".repeat(64) };
@@ -59,6 +59,26 @@ test("generic owner: cross-project create/replay, field CAS, status replay and n
   assert.ok(store.readAudit().filter(row => row.actor !== "requirements/analyze").every(row => row.actor === "builder/implement"));
   assert.equal(call({ action: "inspect", project: "other", id: created.id }).version, statusVersion(store.get("OTH-001")!));
 }));
+test("inspect asks for the registered project without leaking or guessing it", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store });
+  const project = "work-andafit-movement";
+  const { id } = call({ action: "create", project, requestId: "movement-fixture", fields: { title: "Private fixture title" } });
+  const before = store.readAudit();
+  assert.equal(call({ action: "inspect", project, id }).project, project);
+  let wrongKey = "";
+  for (const key of ["andafit-movement", "other"]) {
+    assert.throws(() => call({ action: "inspect", project: key, id }), (error: unknown) => {
+      if (!(error instanceof TicketAdminError)) return false;
+      assert.equal(error.code, "TICKET_ADMIN_INPUT");
+      assert.match(error.message, /Confirm the registered project key.*authorized ticket lookup/);
+      assert.doesNotMatch(error.message, /work-andafit-movement|Private fixture title/);
+      if (wrongKey) assert.equal(error.message, wrongKey); else wrongKey = error.message;
+      return true;
+    });
+  }
+  assert.deepEqual(store.readAudit(), before);
+}));
+
 test("native administration fences unsettled creation and reauthenticates at the actual field write boundary", () => fixture((_root, store, caller) => {
   const input = { project: "other", title: "Original creation", summary: "", description: "", status: "idea" as const, priority: "medium" as const,
     type: "task" as const, estimate: "M" as const, assignee: "sinh", from: "", to: "", tags: [], blockedBy: [], comments: [], doc_refs: [] };
@@ -74,6 +94,86 @@ test("native administration fences unsettled creation and reauthenticates at the
   }), /final fence/);
   assert.equal(checks, 2); assert.deepEqual(store.get(ticket.id), before); assert.deepEqual(store.readAudit(), audit);
 }));
+test("scalar CAS reuses only exact audit bytes from the same owner within one call", () => fixture((_root, store) => {
+  const initial = JSON.stringify({ ticket_id: "OTH-999", action: "updated", actor: "local", changes: {} }) + "\n";
+  const auditPath = join(getTicketsDir(), "audit.jsonl"), ticketPath = join(getTicketsDir(), "OTH-900.json");
+  writeFileSync(ticketPath, JSON.stringify({ id: "OTH-900", project: "other", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }));
+  const update = (hook = () => {}) => store.updateAdministrativeFields("OTH-900", statusVersion(store.get("OTH-900")!), { summary: "Edited" }, "local", hook);
+  const owner = store as unknown as { parseAuditBytes: (bytes: Buffer) => unknown };
+  const parse = owner.parseAuditBytes.bind(store); let passes = 0;
+  owner.parseAuditBytes = bytes => { passes++; return parse(bytes); };
+  writeFileSync(auditPath, initial);
+  update();
+  assert.equal(passes, 1);
+  assert.deepEqual(store.readAudit().map(row => row.actor), ["local", "local"]);
+  update();
+  assert.equal(passes, 2, "a subsequent transaction revalidates from disk");
+
+  writeFileSync(auditPath, initial);
+  let checks = 0;
+  update(() => {
+    if (++checks !== 2) return;
+    writeFileSync(`${auditPath}.replacement`, initial);
+    renameSync(`${auditPath}.replacement`, auditPath);
+  });
+  assert.equal(passes, 4, "an equal-byte replacement is not the same file owner");
+
+  writeFileSync(auditPath, initial);
+  const before = readFileSync(ticketPath), times = statSync(auditPath), malformed = "!" + initial.slice(1);
+  checks = 0;
+  assert.throws(() => update(() => {
+    if (++checks !== 2) return;
+    writeFileSync(auditPath, malformed);
+    utimesSync(auditPath, times.atime, times.mtime);
+  }), /TICKET_CREATE_UNCERTAIN/);
+  assert.deepEqual(readFileSync(ticketPath), before);
+  assert.equal(readFileSync(auditPath, "utf8"), malformed);
+}));
+
+test("scalar CAS independently verifies append and restores exact bytes, including BOM and absence", () => {
+  for (const original of [undefined, Buffer.alloc(0), Buffer.from("\ufeff\n")]) fixture((_root, store) => {
+    const audit = join(getTicketsDir(), "audit.jsonl"), id = "OTH-900";
+    if (original !== undefined) writeFileSync(audit, original);
+    writeFileSync(join(getTicketsDir(), `${id}.json`), JSON.stringify({ id, project: "other", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z" }));
+    const before = store.get(id)!;
+    const owner = store as unknown as { appendAudits: (intents: unknown[]) => string; restoreAuditSnapshot: (snapshot: unknown) => void };
+    const append = owner.appendAudits.bind(store);
+    owner.appendAudits = intents => {
+      const expected = append(intents);
+      writeFileSync(audit, "Synthetic torn append");
+      return expected;
+    };
+    const update = () => store.updateAdministrativeFields(id, statusVersion(before), { summary: "Not written" }, "local", () => {});
+    assert.throws(update, /restor/i);
+    assert.deepEqual(store.get(id), before);
+    assert.equal(existsSync(audit), original !== undefined);
+    if (original !== undefined) assert.deepEqual(readFileSync(audit), original);
+    owner.restoreAuditSnapshot = () => { throw new Error("Synthetic restore failure"); };
+    assert.throws(update, /could not be verified|uncertain/i);
+    assert.equal(readFileSync(audit, "utf8"), "Synthetic torn append");
+  });
+});
+
+test("a reentrant partial intent is visible at the scalar CAS final fence", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, local: true });
+  const { id } = call({ action: "create", project: "other", requestId: "reentrant-seed", fields: { title: "Reentrant fixture" } });
+  const before = store.get(String(id))!, version = statusVersion(before), audit = store.readAudit();
+  const identity = { scope: "d".repeat(64), requestId: "original-partial" };
+  let checks = 0;
+  assert.throws(() => store.updateAdministrativeFields(before.id, version, { summary: "Must not persist" }, "local", () => {
+    if (++checks !== 2) return;
+    assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, {
+      assertCurrent() {}, afterPersist(stage) { if (stage === "intent") throw new Error("Synthetic interruption"); },
+    }), /Synthetic interruption/);
+  }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.deepEqual(store.get(before.id), before);
+  assert.deepEqual(store.readAudit(), audit);
+  assert.throws(() => store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", { ...identity, requestId: "other-request" }, { assertCurrent() {} }), /TICKET_HANDOFF_UNCERTAIN/);
+  assert.equal(store.setOrdinaryStatusWithIntent(before.id, version, "implementing", "fixture/original", identity, { assertCurrent() {} }).reused, true);
+  assert.equal(store.readAudit().length, audit.length + 1);
+  assert.equal(store.readAudit().at(-1)?.actor, "fixture/original");
+}));
+
 test("incomplete auto-draft appends fence every generic mutation after terminal owner exit, but original recovery remains available", () => {
   for (const stop of ["intent", "ticket"] as const) fixture((root, store, caller) => {
     const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, authenticate: () => caller });
@@ -107,7 +207,7 @@ test("incomplete auto-draft appends fence every generic mutation after terminal 
       { action: "update", project: "pa-platform", id, expectedVersion: statusVersion(current), fields: { summary: "Must not write" } },
       { action: "set-status", project: "pa-platform", id, expectedVersion: statusVersion(current), requestId: "blocked-status", status: "implementing" },
     ]) {
-      assert.throws(() => call(request), /TICKET_HANDOFF_UNCERTAIN/);
+      assert.throws(() => call(request), request.action === "comment" ? /TICKET_COMMENT_PENDING/ : /TICKET_HANDOFF_UNCERTAIN/);
       assert.deepEqual(store.get(id), current); assert.deepEqual(store.readAudit(), audit);
       assert.deepEqual(readdirSync(getTicketsDir()).sort(), files);
     }
@@ -122,23 +222,19 @@ test("incomplete auto-draft appends fence every generic mutation after terminal 
     assert.deepEqual(store.appendAutoDraftWithIntent(raw, hooks).ticket, store.get(id), "audit completeness, not equality to an old snapshot, settles the append");
   });
 });
-test("comments validate final current auth/policy before any write, not between ticket and audit", () => fixture((root, store, caller) => {
+test("comments validate final policy before any write, not between ticket and audit", () => fixture((root, store, caller) => {
   let current = caller;
   const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, authenticate: () => current });
   const created = call({ action: "create", project: "other", requestId: "comment-target", fields: { title: "Retained comment candidate" } });
   const id = String(created.id), before = store.get(id), audit = store.readAudit(), policy = join(root, "config/sensitive-patterns.yaml");
   const comment = store.comment.bind(store);
-  for (const revocation of ["auth", "policy"] as const) {
-    store.comment = (ticket, author, content, check) => comment(ticket, author, content, candidate => {
-      if (revocation === "auth") current = { ...caller, identitySha256: "b".repeat(64) };
-      else writeFileSync(policy, "contents:\n - 'Retained comment candidate'\n");
-      check?.(candidate);
-    });
-    assert.throws(() => call({ action: "comment", project: "other", id, content: "Safe new content" }),
-      revocation === "auth" ? /TICKET_ADMIN_SESSION/ : /TICKET_ADMIN_INPUT/);
-    assert.deepEqual(store.get(id), before); assert.deepEqual(store.readAudit(), audit);
-    current = caller; writeFileSync(policy, "contents: []\n");
-  }
+  store.comment = (ticket, author, content, check) => comment(ticket, author, content, candidate => {
+    writeFileSync(policy, "contents:\n - 'Retained comment candidate'\n");
+    check?.(candidate);
+  });
+  assert.throws(() => call({ action: "comment", project: "other", id, content: "Safe new content" }), /TICKET_ADMIN_INPUT/);
+  assert.deepEqual(store.get(id), before); assert.deepEqual(store.readAudit(), audit);
+  writeFileSync(policy, "contents: []\n");
   store.comment = comment;
   const get = store.get.bind(store);
   let postwrite = false;
@@ -224,8 +320,8 @@ test("sensitive checks cover post-sanitization, validated defaults and exact can
   }), /TICKET_ADMIN_INPUT/);
   assert.deepEqual(store.get(String(created.id)), before); assert.deepEqual(store.readAudit(), audit);
   writeFileSync(policy, "contents: []\n");
-  const status = store.setStatusWithIntent.bind(store);
-  store.setStatusWithIntent = (id, version, value, actor, identity, hooks) => status(id, version, value, actor, identity, { ...hooks, afterPersist(stage) {
+  const status = store.setOrdinaryStatusWithIntent.bind(store);
+  store.setOrdinaryStatusWithIntent = (id, version, value, actor, identity, hooks) => status(id, version, value, actor, identity, { ...hooks, afterPersist(stage) {
     if (stage === "intent") writeFileSync(policy, "contents:\n - 'Retained candidate text'\n");
   } });
   assert.throws(() => call({ action: "set-status", project: "other", id: created.id, expectedVersion: statusVersion(before!), status: "review-uat", requestId: "policy-status" }), /TICKET_ADMIN_INPUT/);
@@ -240,7 +336,7 @@ test("sensitive checks cover post-sanitization, validated defaults and exact can
   assert.deepEqual(store.readAudit(), audit);
   assert.throws(() => call({ action: "create", project: "other", requestId: "policy-change", fields: { title: "New candidate" } }), /TICKET_ADMIN_INPUT/);
 }));
-test("retained workflow preparation and decision history do not block generic writes; its unresolved intent does", async () => {
+test("retained workflow history and compatible pending publication allow comment append", async () => {
   const previous = process.env, f = workflowRuntimeFixture();
   try {
     process.env = { ...previous, PA_AI_USAGE_HOME: f.root, PA_PLATFORM_CONFIG: join(f.root, "config"), PA_REGISTRY_DB: join(f.root, "registry.db") };
@@ -260,19 +356,50 @@ test("retained workflow preparation and decision history do not block generic wr
     owners.set("publication.pair", { admit() {}, observe: async () => ({ state: "absent" }), execute: async () => { throw Error("Synthetic unresolved publication"); }, verify: () => false });
     f.host.owners = owners;
     await assert.rejects(f.service.requestStep(run.runId, f.service.status(run.runId).revision, "publish", decision.decisionId), /unresolved publication/);
-    assert.throws(() => call("Cannot cross the unresolved owner"), /TICKET_STATUS_OWNER/);
+    assert.equal(call("Comment preserves the unresolved publication owner").id, "EX-1");
   } finally { process.env = previous; f.close(); }
 });
-test("authentication drift and competing native custody leave ticket and audit unchanged", () => fixture((_root, store, caller) => {
+test("optional attribution drift and a competing deployment do not deny ticket edits", () => fixture((_root, store, caller) => {
   const call = (r: unknown) => ticketAdminService(JSON.stringify(r), { store, authenticate: () => caller });
   const created = call({ action: "create", project: "other", requestId: "original", fields: { title: "Safe" } });
   const update = { action: "update", project: "other", id: created.id, expectedVersion: created.version, fields: { summary: "Not written" } };
   const before = store.get("OTH-001"), audits = store.readAudit(); let count = 0;
-  assert.throws(() => ticketAdminService(JSON.stringify(update), { store, authenticate: () => ({ ...caller, identitySha256: (++count > 1 ? "b" : "a").repeat(64) }) }), /TICKET_ADMIN_SESSION/);
-  assert.throws(() => ticketAdminService(JSON.stringify(update), { store, authenticate: () => { throw new Error("Synthetic unauthenticated"); } }), /unauthenticated/);
+  // Check below that drift does not trigger a second identity read or veto.
+  const observe = () => ({ ...caller, identitySha256: (++count > 1 ? "b" : "a").repeat(64) });
   assert.throws(() => call({ ...update, project: "missing" }), /TICKET_ADMIN_INPUT/);
   assert.throws(() => call({ ...update, project: "selected" }), /TICKET_ADMIN_INPUT/);
   emitStartedEvent({ deploymentId: "d-334101", team: "review", mode: "verify", ticketId: "OTH-001", runtime: "pi" });
-  assert.throws(() => call(update), /TICKET_STATUS_OWNER/);
-  assert.deepEqual(store.get("OTH-001"), before); assert.deepEqual(store.readAudit(), audits);
+  const registry = readFileSync(join(process.env.PA_REGISTRY_DB!));
+  const changed = ticketAdminService(JSON.stringify(update), { store, authenticate: observe });
+  assert.equal(count, 1);
+  assert.notEqual(changed.version, statusVersion(before!));
+  assert.equal(store.readAudit().length, audits.length + 1);
+  assert.deepEqual(readFileSync(join(process.env.PA_REGISTRY_DB!)), registry);
+  closeDb(); process.env.PA_REGISTRY_DB = join(process.env.PA_AI_USAGE_HOME!, "not-a-registry");
+  mkdirSync(process.env.PA_REGISTRY_DB);
+  const status = { action: "set-status", project: "other", id: "OTH-001", expectedVersion: changed.version, requestId: "offline-status", status: "cancelled" };
+  const noAudit = (request: unknown) => ticketAdminService(JSON.stringify(request), { store, authenticate: () => { throw Error("Observation unavailable"); } });
+  assert.equal(noAudit(status).status, "cancelled");
+  assert.equal(store.readAudit().at(-1)!.actor, "unknown");
+  assert.equal(call(status).reusedIntent, true, "audit attribution does not change retry identity");
+  assert.equal(store.readAudit().length, audits.length + 2);
+}));
+
+test("archive/unarchive and cross-project move use canonical tickets and inspected versions", () => fixture((_root, store) => {
+  const call = (request: unknown) => ticketAdminService(JSON.stringify(request), { store });
+  const created = call({ action: "create", project: "other", requestId: "lifecycle", fields: { title: "Lifecycle fixture", tags: ["keep"] } });
+  const target = { project: "other", id: created.id };
+  assert.throws(() => call({ ...target, action: "archive", expectedVersion: created.version }), /TICKET_ADMIN_INPUT/);
+  const cancelled = call({ ...target, action: "set-status", status: "cancelled", expectedVersion: created.version, requestId: "cancel" });
+  const archived = call({ ...target, action: "archive", expectedVersion: cancelled.version });
+  assert.deepEqual(store.get(String(created.id))!.tags, ["keep", "archived"]);
+  assert.throws(() => call({ ...target, action: "unarchive", expectedVersion: cancelled.version }), /TICKET_ADMIN_STALE/);
+  const restored = call({ ...target, action: "unarchive", expectedVersion: archived.version });
+  const moved = call({ ...target, action: "move", destinationProject: "selected", expectedVersion: restored.version });
+  assert.equal(moved.project, "selected");
+  assert.equal(moved.previousId, created.id);
+  const persisted = store.get(String(moved.id))!;
+  assert.equal(persisted.status, "cancelled"); assert.deepEqual(persisted.tags, ["keep"]);
+  assert.deepEqual(store.get(String(created.id)), persisted);
+  assert.throws(() => call({ ...target, action: "inspect" }), /TICKET_ADMIN_INPUT/);
 }));

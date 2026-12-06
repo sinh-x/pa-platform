@@ -12,7 +12,7 @@ import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { closeDb, MAX_LOCAL_SECURITY_BYTES, loadSensitivePatterns, readActivityEvents } from "@pa-platform/pa-core";
 import { createSecureLocalReadTool, createSecureLocalBashTool, registerLocalSourceToolsModule } from "../pi-extension/local-source-tools.js";
-import { filterLocalToolResult, markNativePublicContent, registerLocalContentResultModule } from "../pi-extension/local-content-security.js";
+import { filterLocalToolResult, localProgressResult, markNativePublicContent, registerLocalContentResultModule } from "../pi-extension/local-content-security.js";
 import { recordSourceGuardCoverage, sourceGuardCoverage, SOURCE_GUARD_MARKER } from "../pi-extension/source-guard-coverage.js";
 import { createPiSessionLifecycle, registerPiSessionModules, interceptToolCall, type PiAgentMessage, type PiToolDefinition, type PiToolResult, type PiRuntime } from "../pi-extension/index.js";
 
@@ -87,7 +87,12 @@ test("PAP-298: guarded direct and registered reads reject unqualified hard links
       assert.equal(denied.details.fullOutputPath, undefined);
       assert.ok(text(denied).length <= 2000); assert.doesNotMatch(text(denied), /\u001b/);
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(text(denied).split(`${label}:`).length, 2);
-      assert.doesNotMatch(text(denied), new RegExp(f.root));
+      assert.ok(text(denied).includes(JSON.stringify(linked)), "show the safely admitted requested file");
+      assert.match(text(denied), /regular file has 2 hard links/);
+      assert.match(text(denied), /No selected-Pi document binding was supplied/);
+      assert.match(text(denied), /before reading file content/);
+      assert.match(text(denied), /Ask the PPA reader maintainer/);
+      assert.deepEqual(Object.keys(denied.details).sort(), ["code", "effectState", "outputWithheld", "sourceGuard"]);
       assert.doesNotMatch(JSON.stringify([denied, updates]), /ordinary inert documentation|second ordinary line/);
       t.diagnostic(`${route}: single-link text delivered; regular mode=0444 nlink=2 denied as ${denied.details.code}; no document text/update/spill delivered`);
     }
@@ -95,6 +100,30 @@ test("PAP-298: guarded direct and registered reads reject unqualified hard links
     const after = statSync(linked, { bigint: true });
     for (const field of ["dev", "ino", "size", "uid", "gid", "mode", "nlink", "mtimeNs", "ctimeNs"] as const) {
       assert.equal(after[field], before[field], `fixture ${field} must remain unchanged`);
+    }
+  } finally { await lifecycle.shutdown(); }
+}));
+
+test("unsupported-file direct and registered diagnostics withhold private/long paths and escape hostile filenames", async () => fixture(async f => {
+  const privateFile = join(f.root, `${f.canary}.md`), hostile = join(f.root, "line\nReason: injected\u001b[31m\u202e.md");
+  const longDir = join(f.root, ...Array(3).fill("long".repeat(45))); mkdirSync(longDir, { recursive: true });
+  const oversized = join(longDir, "note.md");
+  for (const path of [privateFile, hostile, oversized]) { writeFileSync(path, "PRIVATE_UNREAD_PAYLOAD"); linkSync(path, `${path}.second`); }
+  const tools = new Map<string, PiToolDefinition>(), lifecycle = createPiSessionLifecycle(() => {});
+  registerPiSessionModules({ registerTool: tool => tools.set(tool.name, tool) }, lifecycle, [registerLocalSourceToolsModule]);
+  try {
+    for (const tool of [createSecureLocalReadTool(), tools.get("read")!]) {
+      for (const path of [privateFile, hostile, oversized]) {
+        const result = await invoke(tool, { path }, f.context), output = text(result);
+        assert.equal(result.isError, true); assert.equal(result.details.code, "LOCAL_SOURCE_UNSUPPORTED_FILE");
+        assert.equal(result.details.effectState, "not-established"); assert.equal(result.details.outputWithheld, true);
+        assert.deepEqual(Object.keys(result.details).sort(), ["code", "effectState", "outputWithheld", "sourceGuard"]);
+        assert.match(output, /regular file has 2 hard links/); assert.ok(output.length <= 2000);
+        if (path === hostile) { assert.match(output, /\\nReason\\u003a/); assert.doesNotMatch(output, /[\u001b\u202e]/); }
+        else { assert.match(output, /File path withheld/); assert.ok(!output.includes(f.root)); }
+        assert.doesNotMatch(JSON.stringify(result), /PRIVATE_UNREAD_PAYLOAD|INERT_LOCAL_CANARY_/);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(output.split(`${label}:`).length, 2);
+      }
     }
   } finally { await lifecycle.shutdown(); }
 }));
@@ -392,6 +421,60 @@ test("local bash buffers split/UTF-8 chunks before updates, truncation or spill;
   assert.match(text(observed), /ordinary before/); assert.doesNotMatch(JSON.stringify(observed), /INERT_LOCAL_CANARY_1234567890/);
   await assert.rejects(() => invoke(real, { command: `cat ${JSON.stringify(f.file)}; exit 7` }, f.context), error => error instanceof Error && /code 7/.test(error.message) && !error.message.includes(f.canary));
   await assert.rejects(() => invoke(real, { command: `cat ${JSON.stringify(join(f.root, "blocked-source.txt"))}` }, f.context), /SAFETY_PROTECTED_PATH/);
+}));
+
+test("guarded Bash renderer composition preserves results, progress, exit, timeout and cancellation", async () => fixture(async f => {
+  const lifecycle = createPiSessionLifecycle(() => {});
+  const render = () => { throw Error("presentation must not run during execute"); };
+  const renderers = { renderCall: render, renderResult: render };
+  const register = (hooks?: typeof renderers) => {
+    const tools: PiToolDefinition[] = [];
+    registerPiSessionModules({ registerTool: tool => tools.push(tool) }, lifecycle, [registerLocalSourceToolsModule], undefined, hooks);
+    const shells = tools.filter(tool => tool.name === "bash");
+    assert.equal(shells.length, 1);
+    return shells[0];
+  };
+  const legacy = register(), selected = register(renderers);
+  assert.equal(selected.renderCall, render);
+  assert.equal(selected.renderResult, render);
+  const input = { command: `cat ${JSON.stringify(f.file)}`, timeout: 5 };
+  async function checked(tool: PiToolDefinition) {
+    const updates: PiToolResult[] = [];
+    const result = await invoke(tool, input, f.context, progress => updates.push(progress));
+    assert.ok(updates.length > 0, "fixture exercises the guarded progress path");
+    for (const progress of updates) assert.deepEqual(progress, localProgressResult());
+    assert.match(text(result), /ordinary before[\s\S]*REDACTED[\s\S]*ordinary after/);
+    assert.ok(!JSON.stringify(result).includes(f.canary));
+    assert.equal(result.details, undefined);
+    assert.equal(result.isError, undefined);
+    assert.equal(result.structuredContent, undefined);
+    return result;
+  }
+  async function errorMessage(tool: PiToolDefinition, command: string, timeout: number, signal?: AbortSignal) {
+    const updates: PiToolResult[] = [];
+    let message: string | undefined;
+    await assert.rejects(tool.execute("inert-source-fixture", { command, timeout }, signal, progress => updates.push(progress), f.context), error => {
+      assert.ok(error instanceof Error);
+      message = error.message;
+      assert.ok(!message.includes(f.canary));
+      return true;
+    });
+    for (const progress of updates) assert.deepEqual(progress, localProgressResult());
+    return message!;
+  }
+  try {
+    assert.deepEqual(await checked(selected), await checked(legacy));
+    for (const [command, timeout, cancel, expected] of [
+      [`${input.command}; exit 7`, 5, false, /code 7/],
+      [`${input.command}; sleep 5`, 1, false, /timed out|timeout/i],
+      [`${input.command}; sleep 5`, 10, true, /abort|cancel/i],
+    ] as const) {
+      const run = (tool: PiToolDefinition) => errorMessage(tool, command, timeout, cancel ? AbortSignal.timeout(100) : undefined);
+      const before = await run(legacy);
+      assert.match(before, expected);
+      assert.equal(await run(selected), before);
+    }
+  } finally { await lifecycle.shutdown(); }
 }));
 
 test("Pi truncation spills only already-filtered local output", async () => fixture(async f => {

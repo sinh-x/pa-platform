@@ -12,7 +12,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 export interface DeploymentCorrelationEvidence {
   reviewCheckout?: ReviewCheckoutCorrelationEvidence;
   parentDeploymentId?: string;
-  builderAuthority?: "orchestrator" | "parented-implement" | "standalone-implement";
+  builderAuthority?: "orchestrator" | "parented-implement" | "standalone-implement" | "foreground-phase";
   treehousePath?: string;
   treehouseLeaseId?: string;
   treehouseLeaseHolder?: string;
@@ -93,6 +93,8 @@ export interface DeploymentCorrelationValidationContext {
   ticketId?: unknown;
   worktreeRoot?: unknown;
   requireWorktreeMatch?: boolean;
+  /** Native registry only; public correlation intake cannot name this role. */
+  allowForegroundPhase?: boolean;
 }
 
 export class DeploymentCorrelationValidationError extends Error {}
@@ -108,7 +110,8 @@ export function validateDeploymentCorrelationEvidence(
   const reviewCheckout = input["reviewCheckout"] === undefined ? undefined
     : validateReviewCheckoutCorrelationEvidence(input["reviewCheckout"] as Record<string, unknown>);
   const parentDeploymentId = optionalDeploymentId(input["parentDeploymentId"], "parentDeploymentId");
-  const builderAuthority = optionalEnum(input["builderAuthority"], ["orchestrator", "parented-implement", "standalone-implement"] as const, "builderAuthority");
+  const builderAuthority = optionalEnum(input["builderAuthority"], ["orchestrator", "parented-implement", "standalone-implement", "foreground-phase"] as const, "builderAuthority");
+  if (builderAuthority === "foreground-phase" && context.allowForegroundPhase !== true) fail("foreground phase correlation requires the native launcher");
   const treehousePath = optionalCanonicalPath(input["treehousePath"], "treehousePath");
   const treehouseLeaseId = optionalCanonicalId(input["treehouseLeaseId"], "treehouseLeaseId");
   const treehouseLeaseHolder = optionalHolder(input["treehouseLeaseHolder"], "treehouseLeaseHolder");

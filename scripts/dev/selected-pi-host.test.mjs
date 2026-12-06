@@ -80,7 +80,7 @@ test("selected PPA native host binds its stopped child before Node and preserves
       assert.equal(nodeObserved, true, "same admitted PID executes the exact pinned Node");
     });
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "1.4.0");
+    assert.equal(result.stdout.trim(), "1.6.0");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -106,6 +106,90 @@ test("native owner termination cannot strand or execute an unreleased selected r
       }
       assert.equal(stopped, true, "original native child is absent or dead, never left stopped awaiting admission");
     }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("journal gate proves only reaped pre-dispatch closure on the real PTY path", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-pi-journal-gate-"));
+  const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH, PI_OFFLINE: "1", NO_COLOR: "1" });
+  const ptyModule = createRequire(pathToFileURL(join(prefix, "packages", "pi-pa", "package.json")))("node-pty");
+  try {
+    for (const scenario of ["abort", "interrupt", "dispatch"]) {
+      const pty = ptyModule.spawn(selected.entryFile, [selectedModule.SELECTED_JOURNAL_ARGUMENT, "--version"],
+        { name: "xterm-256color", cols: 80, rows: 24, cwd: directory, env });
+      let output = "", exited = false;
+      pty.onData(bytes => { output += bytes; });
+      const wait = new Promise(resolve => pty.onExit(event => { exited = true; resolve(event); }));
+      const deadline = setTimeout(() => { if (!exited) pty.kill("SIGKILL"); }, 10000);
+      try {
+        const gate = await selectedModule.awaitSelectedPiChild(selected, pty.pid, true);
+        assert.equal(gate.supervisor.pid, pty.pid);
+        assert.notEqual(gate.fingerprint.pid, pty.pid);
+        if (scenario === "dispatch") gate.release();
+        else pty.kill(scenario === "abort" ? "SIGTERM" : "SIGKILL");
+        const result = await wait;
+        if (scenario === "abort") {
+          assert.equal(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.ok(!result.signal);
+          assert.equal(output, "");
+          for (const pid of [pty.pid, gate.pid]) assert.throws(() => statSync(`/proc/${pid}`), { code: "ENOENT" });
+        } else if (scenario === "interrupt") {
+          assert.equal(result.signal, 9);
+          assert.notEqual(result.exitCode, selectedModule.SELECTED_GATE_CLOSED);
+          assert.equal(output, "");
+        } else {
+          assert.equal(result.exitCode, 0, output);
+          assert.equal(output.trim(), selected.piVersion);
+        }
+      } finally {
+        clearTimeout(deadline);
+        if (!exited) { pty.kill("SIGKILL"); await wait; }
+      }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("selected foreground adapter journals a reaped gate when PID publication fails", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-pi-journal-adapter-"));
+  try {
+    const core = pathToFileURL(join(prefix, "packages", "pa-core", "dist", "index.js")).href;
+    const adapter = pathToFileURL(join(prefix, "packages", "pi-pa", "dist", "adapter.js")).href;
+    const worker = `
+      import assert from 'node:assert/strict';
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { PassThrough } from 'node:stream';
+      import { appendRegistryEvent, beginPiLaunchLifecycle, inspectTerminalSettlement, inspectTerminalDeployment, queryDeploymentStatus } from ${JSON.stringify(core)};
+      import { PiAdapter } from ${JSON.stringify(adapter)};
+      const root = process.cwd(), scope = { deploymentId: 'd-359001', ticket: 'EX-1', repoRoot: root };
+      const deployment = join(root, scope.deploymentId), primerPath = join(deployment, 'primer.md');
+      mkdirSync(deployment); writeFileSync(primerPath, 'Inert startup fixture.');
+      appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', mode: 'rogue-one', runtime: 'pi', binary: 'ppa', rogue_one: true,
+        invocation_channel: 'cli', event: 'started', timestamp: new Date().toISOString(), ticket_id: scope.ticket, repo: root, repo_root: root, worktree_root: root });
+      const owner = beginPiLaunchLifecycle(scope);
+      const adapter = new PiAdapter({ cwd: root, env: process.env, versionProbe: () => ${JSON.stringify(selected.piVersion)}, nativeRegistryProbe: () => undefined,
+        supervision: { input: new PassThrough() } });
+      adapter.registerLaunchBoundary(scope.deploymentId, owner);
+      let publications = 0;
+      const result = await adapter.spawn({ primerPath, deployId: scope.deploymentId, mode: 'foreground', onPid: () => {
+        publications++; throw Error('Inert pre-publication failure.');
+      } });
+      assert.equal(publications, 1, result.errorMessage);
+      assert.notEqual(result.exitCode, 0);
+      assert.equal(inspectTerminalSettlement(scope).outcome, 'blocked', 'running projection cannot settle');
+      appendRegistryEvent({ deployment_id: scope.deploymentId, team: 'rogue-one', event: 'completed', status: 'failed', timestamp: new Date().toISOString() });
+      owner.noStart();
+      const prior = queryDeploymentStatus(scope.deploymentId);
+      assert.ok(prior);
+      assert.equal(prior.pid, undefined, 'no PID was published to the registry');
+      assert.equal(inspectTerminalDeployment(scope).outcome, 'blocked');
+      assert.equal(inspectTerminalSettlement(scope).cause, 'settled-after-spawn');
+    `;
+    const result = await execute(selected.nodeFile, ["--input-type=module", "--eval", worker], {
+      HOME: directory, TMPDIR: directory, PATH: process.env.PATH, NO_COLOR: "1", PI_OFFLINE: "1",
+      PA_AI_USAGE_HOME: directory, PA_REGISTRY_DB: join(directory, "registry.db"), PA_SQLITE_NATIVE_BINDING: selected.addonFile,
+    });
+    assert.equal(result.code, 0, result.stderr);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -140,10 +224,50 @@ test("selected build preserves the native addon and all managed PPA tool probes 
     const result = await execute(join(root, "bin", "ppa"), ["pi", "smoke-tools"], env);
     assert.equal(result.code, 0, result.stderr);
     const evidence = JSON.parse(result.stdout);
-    assert.equal(evidence.nodePath, selected.nodeFile); assert.equal(evidence.node, "v24.21.0");
+    assert.equal(evidence.nodePath, selected.nodeFile); assert.equal(evidence.node, "v24.22.2");
     assert.deepEqual(evidence.tools.map(tool => [tool.name, tool.status]), ["read", "bash", "question", "todo", "pa_ticket", "pa_bulletin", "pa_registry", "pa_status"].map(name => [name, "passed"]));
     assert.deepEqual(evidence.extension.guards, { destructiveCommand: "passed", sensitivePath: "passed" });
     assert.equal(evidence.extension.todo.activeBranchRestore, "passed");
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("default PPA probes and setup ignore absent and conflicting PATH Pi; startup denial leaves settings unchanged", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "bundled-pi-setup-"));
+  const config = join(directory, "config"), empty = join(directory, "empty"), conflicting = join(directory, "conflicting");
+  for (const path of [config, empty, conflicting]) mkdirSync(path);
+  const sentinel = join(directory, "external-pi-used"), settings = join(directory, ".pi", "settings.json");
+  writeFileSync(join(conflicting, "pi"), `#!/bin/sh\n: > '${sentinel}'\nexit 23\n`, { mode: 0o700 });
+  const env = { HOME: directory, TMPDIR: directory, PI_OFFLINE: "1", NO_COLOR: "1", PA_PLATFORM_CONFIG: config, PA_PLATFORM_CONFIG_DIR: config,
+    PA_AI_USAGE_HOME: directory, PA_REGISTRY_DB: join(directory, "registry.db") };
+  const run = (args, extra, input) => spawnSync(join(root, "bin", "ppa"), args, {
+    cwd: directory, env: { ...env, ...extra }, input, encoding: "utf8", timeout: 20_000,
+  });
+  try {
+    for (const extra of [{ PATH: empty }, { PATH: conflicting },
+      { PATH: conflicting, LD_LIBRARY_PATH: empty }]) {
+      const probe = run(["pi", "preflight"], extra);
+      assert.equal(probe.status, 0, probe.stderr);
+      const evidence = JSON.parse(probe.stdout);
+      assert.equal(evidence.nodePath, selected.nodeFile);
+      assert.equal(evidence.addonPath, selected.addonFile);
+    }
+    const startup = { PATH: conflicting, LD_LIBRARY_PATH: empty, PI_PACKAGE_DIR: "INERT_STARTUP_CONFLICT" };
+    for (const args of [["--help"], ["pi", "status", "--local"]]) assert.equal(run(args, startup).status, 0);
+    for (const args of [["pi", "preflight"], ["pi", "smoke-tools"], ["pi", "setup", "--local"]]) {
+      const result = run(args, startup, "y\n");
+      assert.equal(result.status, 1); assert.equal(result.stdout, "");
+      assert.match(result.stderr, /startup environment conflicts/);
+      assert.doesNotMatch(result.stderr, /INERT_STARTUP_CONFLICT|install Pi|Register pi-pa/i);
+      assert.ok(result.stderr.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(result.stderr.split(`${label}:`).length, 2);
+    }
+    const declined = run(["pi", "setup", "--local"], { PATH: conflicting }, "n\n");
+    assert.equal(declined.status, 0, declined.stderr);
+    assert.throws(() => statSync(settings), { code: "ENOENT" });
+    const accepted = run(["pi", "setup", "--local"], { PATH: empty }, "y\n");
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).packages, [join(prefix, "packages/pi-pa"), config]);
+    assert.throws(() => statSync(sentinel), { code: "ENOENT" });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -271,15 +395,16 @@ test("production bootstrap and full PPA reader deliver qualified hard links thro
     }
     writeFileSync(join(config, "config.yaml"), `config_dir: ${JSON.stringify(config)}\nrepos:\n  fixture:\n    path: ${JSON.stringify(repo)}\n    mainBranch: fixture\n    developBranch: fixture\n`);
     mkdirSync(join(config, "teams"));
-    writeFileSync(join(config, "teams", "rogue-one.yaml"), "name: rogue-one\ndescription: Inert production-reader fixture\nagents:\n  - name: fixture\n    role: inert\n    instruction: unused.txt\n");
-    writeFileSync(join(config, "unused.txt"), "Inert configured instruction; rogue-one must ignore this.\n");
+    writeFileSync(join(config, "teams", "rogue-one.yaml"), "name: rogue-one\ndescription: Inert production-reader fixture\nagents: []\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    label: Direct\n    mode_type: interactive\n    objective: unused.txt\n    agents: []\n    skills: []\n");
+    writeFileSync(join(config, "teams", "fixture.yaml"), "name: fixture\ndescription: Inert ordinary background fixture\nagents: []\n");
+    writeFileSync(join(config, "unused.txt"), "Run only the inert production-reader fixture.\n");
     const deployRoot = join(directory, "deployments");
     let original;
     discoverUserResources = true;
     for (const [phaseIndex, phase] of ["foreground", "resume", "background"].entries()) {
       const prior = phase === "resume" ? readdirSync(deployRoot).filter(name => /^d-[a-f0-9]{6}$/.test(name))[0] : undefined;
       requests.length = 0; credentialChecks.length = 0; completionText = `INERT_FIXTURE_DONE_${phase.toUpperCase()}`;
-      const args = ["deploy", "rogue-one", "--repo", "fixture", "--provider", "openai", "--model", "openai/pap298-fixture",
+      const args = ["deploy", phase === "background" ? "fixture" : "rogue-one", "--repo", "fixture", "--provider", "openai", "--model", "openai/pap298-fixture",
         "--objective", "Run the inert fixture reads.", ...(prior ? ["--resume", prior] : [])];
       let cli;
       const phaseEnv = { ...env };
@@ -287,6 +412,11 @@ test("production bootstrap and full PPA reader deliver qualified hard links thro
       if (phase !== "background") cli = await executeTerminal(fixturePrefix, join(fixture, "bin", "ppa"), args, phaseEnv, repo, completionText);
       else {
         const old = new Set(readdirSync(deployRoot));
+        const unsupported = await execute(join(fixture, "bin", "ppa"), [args[0], "rogue-one", ...args.slice(2), "--background"], env);
+        assert.equal(unsupported.code, 1);
+        assert.match(unsupported.stdout + unsupported.stderr, /Only foreground PPA CLI is supported/);
+        assert.equal(requests.length, 0, "configured Rogue-One background denial precedes provider access");
+        assert.deepEqual(readdirSync(deployRoot).sort(), [...old].sort());
         providerBarrier = new Promise(resolve => { releaseProvider = resolve; });
         preserve = true;
         cli = await execute(join(fixture, "bin", "ppa"), [...args, "--background"], env);
@@ -380,7 +510,7 @@ test("production bootstrap and full PPA reader deliver qualified hard links thro
     requests.length = 0;
     const upgrade = await execute(join(fixture, "bin", "ppa"), [...resumeArgs.slice(0, -1), legacy], env);
     assert.equal(upgrade.code, 1); assert.equal(requests.length, 0);
-    assert.match(upgrade.stdout + upgrade.stderr, /verified host contract/);
+    assert.match(upgrade.stdout + upgrade.stderr, /REPOSITORY_ISOLATION_UNAVAILABLE/);
     assert.deepEqual(readdirSync(deployRoot).sort(), withLegacy);
     assert.deepEqual(readdirSync(legacyDir), ["session-id-pi.txt"]);
     completed = true;

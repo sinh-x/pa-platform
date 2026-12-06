@@ -154,7 +154,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     `## Skills`,
     renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
     renderCapturedReferences(options, mode, budget !== undefined),
-    ...(options.rogueOne && isRogueOneTeam(options.teamConfig.name) ? ["## Rogue-One Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli")] : []),
+    ...(options.rogueOne && isRogueOneTeam(options.teamConfig.name) ? [renderRogueOneEvidenceRoutes(), "## Rogue-One Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli")] : []),
   ].filter((part) => part !== "").join("\n");
   if (countAuthoritativeAdditionalInstructionsHeadings(body) !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
@@ -206,10 +206,21 @@ function generateRogueOnePrimer(options: GeneratePrimerOptions): string {
     "",
     sharedGuides,
     "",
+    renderRogueOneEvidenceRoutes(),
+    "",
     "## Rogue-One Audit Notice",
     rogueOneAuditNotice(channel),
   ].join("\n");
   return `${body}\n${renderSizeSignal(body, "rogue-one")}`;
+}
+
+function renderRogueOneEvidenceRoutes(): string {
+  return [
+    "## Evidence Routes",
+    "If a managed check or phase report is unavailable, that route did not run the check or publish the report. This says nothing about a separate file save or product evidence producer.",
+    "For ordinary authorized files, use the offered file tools at the admitted destination and verify the saved bytes. No managed check, phase report or additional writer approval is a prerequisite; preserve existing files and stop on a real denial or an unverified save.",
+    "For sealed product evidence, use only the product owner's admitted producer, destination and exact output capture. Verify the complete bytes and their binding to the producer and input. If that route fails or is unavailable, name the first blocked operation; do not change writers or destinations to work around it. An ordinary save is not proof of a sealed result.",
+  ].join("\n");
 }
 
 function renderAdministrativeArtifactRouting(options: GeneratePrimerOptions): string {
@@ -974,7 +985,7 @@ export const PA_ENV_KEYS = [
   "PA_AGENT_MODEL",
 ] as const;
 
-export type PaEnvKey = (typeof PA_ENV_KEYS)[number] | "PA_ROGUE_ONE";
+export type PaEnvKey = (typeof PA_ENV_KEYS)[number] | "PA_ROGUE_ONE" | "PA_MAX_RUNTIME";
 
 /**
  * Renders the `pa_env_vars:` subsection for the `<deployment-context>` block.
@@ -988,6 +999,7 @@ export function renderEnvVarsBlock(envVars: Partial<Record<PaEnvKey, string>> | 
   return [
     "pa_env_vars:",
     ...PA_ENV_KEYS.map((key) => `  ${key}: ${envVars[key] ?? ""}`),
+    ...(envVars.PA_MAX_RUNTIME !== undefined ? [`  PA_MAX_RUNTIME: ${envVars.PA_MAX_RUNTIME}`] : []),
     ...(envVars.PA_ROGUE_ONE ? [`  PA_ROGUE_ONE: ${envVars.PA_ROGUE_ONE}`] : []),
   ].join("\n");
 }

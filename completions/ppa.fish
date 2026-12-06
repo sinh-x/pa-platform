@@ -143,6 +143,32 @@ function __ppa_ticket_ids
     }'
 end
 
+# The CLI takes a direct ID or a subticket parent before any other arguments.
+# -opc gives completed process tokens, excluding the token being completed.
+function __ppa_ticket_needs_id
+    set -l words (commandline -opc)
+    test "$words[2]" = ticket; or return 1
+    switch (count $words)
+        case 3
+            contains -- "$words[3]" show update attach comment move delete archive unarchive; or return 1
+        case 4
+            test "$words[3]" = subticket; and contains -- "$words[4]" create update complete list; or return 1
+        case '*'
+            return 1
+    end
+
+    # An empty cursor is an ID slot; otherwise use Fish's unquoted token.
+    set -l prefix (commandline -ct)
+    test -z "$prefix"; and return 0
+    set -l token (commandline -ot)
+    not string match -q -- '-*' "$token"
+end
+
+function __ppa_ticket_update_has_id
+    set -l words (commandline -opc)
+    test "$words[2]" = ticket; and test "$words[3]" = update; and string match -rq '^[A-Z][A-Z0-9]*-[0-9]+$' -- "$words[4]"
+end
+
 function __ppa_bulletin_ids
     ppa bulletin list 2>/dev/null | string match -rg 'B-[0-9]+'
 end
@@ -514,8 +540,8 @@ complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcom
 complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcommand_from sweep' -l dry-run -d 'Preview only'
 complete -c ppa -n '__fish_seen_subcommand_from registry; and __fish_seen_subcommand_from sweep' -l fix -d 'Write fallback markers'
 
-complete -c ppa -n '__fish_seen_subcommand_from ticket; and not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive' -a 'create update list show attach comment move delete check-refs subticket archive unarchive'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from show update attach comment move delete archive unarchive' -a '(__ppa_ticket_ids)'
+complete -c ppa -n '__fish_seen_subcommand_from ticket; and not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive document' -a 'create update list show attach comment move delete check-refs subticket archive unarchive'
+complete -c ppa -f -n __ppa_ticket_needs_id -a '(__ppa_ticket_ids)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l project -d 'Project' -r -a '(__ppa_projects)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create' -l title -d 'Title' -r
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from create list' -l type -d 'Ticket type' -r -a 'feature bug task review-request work-report fyi idea question'
@@ -534,8 +560,7 @@ complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcomma
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from list' -l archived -d 'Only archived tickets'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from list show' -l json -d 'Output JSON'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update create comment move delete attach' -l actor -d 'Actor' -r
-complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l blocked-by -d 'Blocking ticket IDs' -r
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update; and __ppa_completing_option_value --blocked-by' -a '(__ppa_ticket_ids)'
+complete -c ppa -f -n __ppa_ticket_update_has_id -l blocked-by -d 'Blocking ticket IDs' -r -a '(__ppa_ticket_ids)'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l doc-ref -d 'Add doc reference' -r
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l doc-ref-primary -d 'Make doc-ref primary'
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from update' -l remove-doc-ref -d 'Remove doc reference' -r
@@ -561,10 +586,6 @@ complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcomma
 complete -c ppa -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l assignee -d 'Assignee' -r -a '(__ppa_assignees)'
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l priority -d 'Priority' -r -a 'critical high medium low'
 complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create' -l estimate -d 'Estimate' -r -a 'XS S M L XL'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket create update complete list' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket update' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket complete' -a '(__ppa_ticket_ids)'
-complete -c ppa -f -n '__fish_seen_subcommand_from ticket; and __fish_seen_subcommand_from subticket list' -a '(__ppa_ticket_ids)'
 
 complete -c ppa -n '__fish_seen_subcommand_from bulletin; and not __fish_seen_subcommand_from list create resolve' -a 'list create resolve'
 complete -c ppa -n '__fish_seen_subcommand_from bulletin; and __fish_seen_subcommand_from resolve' -a '(__ppa_bulletin_ids)' -d 'Bulletin ID'
@@ -601,6 +622,11 @@ complete -c ppa -n '__fish_seen_subcommand_from signal; and __fish_seen_subcomma
 complete -c ppa -n '__fish_seen_subcommand_from signal; and __fish_seen_subcommand_from collect' -l reprocess -d 'Re-route existing raw notes'
 complete -c ppa -n '__fish_seen_subcommand_from signal; and __fish_seen_subcommand_from collect' -l conversation-id -d 'Override conversation ID' -r
 
+# Pi-only redacted named evidence workspace check
+complete -c ppa -n __fish_use_subcommand -a evidence-workspace -d 'Verify a named evidence workspace assignment'
+complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and not __fish_seen_subcommand_from check' -f -a check
+complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and __fish_seen_subcommand_from check' -f -l ticket -r -d 'Exact ticket for the current linked checkout'
+
 # Pi-only observational protected-review contract preflight
 complete -c ppa -n __fish_use_subcommand -a review -d 'Protected review preflight'
 complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subcommand_from artifact document; and not __fish_seen_subcommand_from preflight' -a preflight -d 'Static checks only; grants no authority'
@@ -608,8 +634,16 @@ complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subc
 complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subcommand_from artifact document; and __fish_seen_subcommand_from preflight' -l objective-file -r -d 'Versioned JSON objective file'
 complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subcommand_from artifact document; and __fish_seen_subcommand_from preflight' -l json -d 'JSON report'
 
+# Pi-only terminal no-start and selected startup gate reconciliation; no shell apply
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-terminal -d 'Inspect exact native no-start evidence'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-terminal-settlement -d 'Inspect exact native pre-dispatch closure evidence'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l repo -r -d 'Exact registered repository key'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l ticket -r -d 'Exact ticket ID'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l deployment-id -r -d 'Exact terminal deployment ID'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l apply -d 'Native operator confirmation only; no shell apply'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l json -d 'Versioned non-secret result'
 # Pi-only terminal child reconciliation; apply uses native in-session dispatch
-complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a reconcile-child -d 'Inspect retained terminal child facts'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-child -d 'Inspect retained terminal child facts'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l parent-id -r -d 'Exact parent deployment ID'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l child-id -r -d 'Exact direct child deployment ID'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l ticket -r -d 'Exact ticket ID'
@@ -617,14 +651,14 @@ complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_f
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l json -d 'Versioned redacted result'
 
 # Pi-only read-only retained ticket recovery diagnosis; no apply route
-complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a inspect-recovery -d 'Diagnose exact retained ticket claims; no recovery effects'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a inspect-recovery -d 'Diagnose exact retained ticket claims; no recovery effects'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l repo -r -d 'Exact registered repository key'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l ticket -r -d 'Exact ticket ID'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l deployment-id -r -d 'Exact terminal deployment ID'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l json -d 'Versioned non-secret diagnosis'
 
 # Pi-only existing ticket-worktree recovery workflow
-complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a ticket-worktree -d 'Inspect HEAD and retained execution claims'
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a ticket-worktree -d 'Inspect HEAD and retained execution claims'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree; and not __fish_seen_subcommand_from inspect refresh-head' -a 'inspect refresh-head'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree' -l repo -r -d 'Exact registered repository key'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree' -l ticket -r -d 'Exact ticket ID'
@@ -674,6 +708,9 @@ complete -c ppa -n '__ppa_document_path document review' -a serve -d 'Explicitly
 complete -c ppa -n '__ppa_document_path document review' -l help -d 'Show local review grammar and trust limits'
 complete -c ppa -n '__ppa_document_path document review serve' -l port -r -d 'Required loopback port (1–65535)'
 complete -c ppa -n '__ppa_document_path document review serve' -l help -d 'Show local review server help'
+complete -c ppa -n '__ppa_document_path ticket' -a document -d 'Inspect or edit ordinary ticket links'
+complete -c ppa -f -n '__ppa_document_path ticket document' -l request -r -d 'One pa-ticket-reference/v1 JSON request'
+complete -c ppa -n '__ppa_document_path ticket document' -l help -d 'Show ordinary ticket link grammar'
 
 # Shared advisory operation contract; domain failures are data
 complete -c ppa -n __fish_use_subcommand -a operation -d 'Factual capabilities and bounded checks'

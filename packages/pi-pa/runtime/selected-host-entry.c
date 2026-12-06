@@ -106,6 +106,29 @@ static int initial_code_is_immutable(void) {
   }
   return !failed;
 }
+#ifdef SELECTED_PRODUCTION
+/* Private child-to-supervisor receipt. Only the fixed native child holds the
+ * write end, and it is closed before anything is dispatched. EOF alone says
+ * nothing: exec, SIGKILL and interrupted capture all remain unproven. */
+#define SELECTED_GATE_CLOSED 193
+static int await_managed_gate(const sigset_t *signals, pid_t launch_owner, int receipt) {
+  if (raise(SIGSTOP) != 0) return -1;
+  for (;;) {
+    siginfo_t info;
+    int signal = sigwaitinfo(signals, &info);
+    if (signal < 0 && errno == EINTR) continue;
+    if (signal == SIGCONT) {
+      if (info.si_code == SI_USER && info.si_pid == launch_owner) return 0;
+      continue; /* e.g. the supervisor continued a child solely for cleanup */
+    }
+    if (signal == SIGTERM || signal == SIGHUP || signal == SIGINT) {
+      const char closed = 'C';
+      if (write(receipt, &closed, 1) == 1) return SELECTED_GATE_CLOSED;
+    }
+    return -1;
+  }
+}
+#endif
 static volatile sig_atomic_t child_pid = -1;
 static void forward_signal(int number) {
   if (child_pid > 0) {
@@ -145,7 +168,8 @@ int main(int argc, char **argv) {
   if (strcmp(executable, SELECTED_ENTRY) != 0 || strcmp(argv[0], SELECTED_ENTRY) != 0) return denied();
   for (char **entry = environ; *entry; ++entry) if (conflict(*entry)) return denied();
 #ifdef SELECTED_PRODUCTION
-  int managed = argc > 1 && strcmp(argv[1], "--pa-managed-child") == 0;
+  int journal_gate = argc > 1 && strcmp(argv[1], "--pa-managed-child-journal") == 0;
+  int managed = journal_gate || (argc > 1 && strcmp(argv[1], "--pa-managed-child") == 0);
   int first = managed ? 2 : 1;
   const char *addon = getenv("PA_SQLITE_NATIVE_BINDING"), *pi_addon = getenv("PA_PI_SQLITE_NATIVE_BINDING");
   if ((addon && strcmp(addon, SELECTED_NATIVE_ADDON) != 0)
@@ -175,6 +199,7 @@ int main(int argc, char **argv) {
   pid_t launch_owner = getppid();
   sigset_t blocked, empty;
   sigemptyset(&blocked); sigaddset(&blocked, SIGTERM); sigaddset(&blocked, SIGINT); sigaddset(&blocked, SIGHUP);
+  if (journal_gate) sigaddset(&blocked, SIGCONT);
   sigemptyset(&empty);
   if (sigprocmask(SIG_BLOCK, &blocked, NULL) != 0) return denied();
   struct sigaction production_action = {0}, default_action = {0};
@@ -183,6 +208,9 @@ int main(int argc, char **argv) {
   if (sigaction(SIGTERM, &production_action, NULL) != 0 || sigaction(SIGINT, &production_action, NULL) != 0
       || sigaction(SIGHUP, &production_action, NULL) != 0 || sigaction(SIGCHLD, &default_action, NULL) != 0
       || prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 || getppid() != launch_owner) return denied();
+  int receipt[2];
+  if (journal_gate && (pipe(receipt) != 0 || fcntl(receipt[0], F_SETFD, FD_CLOEXEC) != 0
+      || fcntl(receipt[1], F_SETFD, FD_CLOEXEC) != 0)) return denied();
 #endif
   pid_t parent = getpid();
   pid_t child = fork();
@@ -191,10 +219,16 @@ int main(int argc, char **argv) {
 #ifdef SELECTED_PRODUCTION
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent
         || sigaction(SIGTERM, &default_action, NULL) != 0 || sigaction(SIGINT, &default_action, NULL) != 0
-        || sigaction(SIGHUP, &default_action, NULL) != 0 || sigprocmask(SIG_SETMASK, &empty, NULL) != 0) return denied();
+        || sigaction(SIGHUP, &default_action, NULL) != 0) return denied();
     /* PPA authenticates and admits this child's exact incarnation while it is
      * still native code. execve keeps that PID/birth for registry/role owners. */
-    if (managed && raise(SIGSTOP) != 0) return denied();
+    if (journal_gate) {
+      if (close(receipt[0]) != 0 || sigaction(SIGCONT, &default_action, NULL) != 0) return denied();
+      int gate = await_managed_gate(&blocked, launch_owner, receipt[1]);
+      if (close(receipt[1]) != 0) return denied();
+      if (gate == SELECTED_GATE_CLOSED) return SELECTED_GATE_CLOSED;
+      if (gate != 0 || sigprocmask(SIG_SETMASK, &empty, NULL) != 0) return denied();
+    } else if (sigprocmask(SIG_SETMASK, &empty, NULL) != 0 || (managed && raise(SIGSTOP) != 0)) return denied();
 #else
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 || getppid() != parent) return denied();
 #endif
@@ -203,7 +237,9 @@ int main(int argc, char **argv) {
   }
   child_pid = child;
 #ifdef SELECTED_PRODUCTION
-  if (sigprocmask(SIG_SETMASK, &empty, NULL) != 0) { kill(child, SIGKILL); return supervision_unknown(); }
+  if ((journal_gate && close(receipt[1]) != 0) || sigprocmask(SIG_SETMASK, &empty, NULL) != 0) {
+    kill(child, SIGKILL); return supervision_unknown();
+  }
 #else
   struct sigaction action = {0};
   action.sa_handler = forward_signal;
@@ -212,6 +248,20 @@ int main(int argc, char **argv) {
 #endif
   int status;
   while (waitpid(child, &status, 0) < 0) { if (errno != EINTR) return supervision_unknown(); }
+  child_pid = -1;
+#ifdef SELECTED_PRODUCTION
+  if (journal_gate) {
+    char closed = 0;
+    /* After waitpid neither the supervisor nor an undispatched child holds a
+     * write end. A dispatched Pi has never inherited one. No scan of process
+     * groups or absence of a PID is used to infer complete closure. */
+    ssize_t bytes = read(receipt[0], &closed, 1);
+    if (close(receipt[0]) != 0 || bytes < 0) return supervision_unknown();
+    if (bytes != 0 && (closed != 'C' || !WIFEXITED(status) || WEXITSTATUS(status) != SELECTED_GATE_CLOSED)) return supervision_unknown();
+    /* A normally dispatched runtime may itself exit with this numeric code.
+     * The launcher uses it as a receipt only before any dispatch attempt. */
+  }
+#endif
   return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
 #else
   execve(SELECTED_NODE, args, environ);

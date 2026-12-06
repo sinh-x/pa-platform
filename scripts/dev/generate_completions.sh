@@ -40,6 +40,7 @@ perl \
     s/# PPA_ONLY_DEPLOY_OPTION ticket-worktree/complete -c ppa -n __ppa_deploy_completing -l ticket-worktree -d '\''Select existing ticket worktree (non-builder; --ticket required)'\''/;
     s/__pa_core_/__ppa_/g;
     s/\bpa-core\b/ppa/g;
+    s/(not __fish_seen_subcommand_from create update list show attach comment move delete check-refs subticket archive unarchive)/$1 document/;
     s/Link branch repo\|branch\|sha/Plan or authenticate branch repo|branch/;
     s/case --mode --objective --evaluate-deployment --repo --ticket --timeout/case --mode --objective --objective-file --evaluate-deployment --provider --model --team-model --repo --ticket --timeout --resume/;
     s/--mode --objective --evaluate-deployment --background --dry-run --repo --ticket --timeout/--mode --objective --objective-file --evaluate-deployment --list-modes --validate --provider --model --team-model --background --dry-run --repo --ticket --timeout --resume/;
@@ -57,6 +58,11 @@ perl \
 
 printf '%s\n' \
   '' \
+  '# Pi-only redacted named evidence workspace check' \
+  "complete -c ppa -n __fish_use_subcommand -a evidence-workspace -d 'Verify a named evidence workspace assignment'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and not __fish_seen_subcommand_from check' -f -a check" \
+  "complete -c ppa -n '__fish_seen_subcommand_from evidence-workspace; and __fish_seen_subcommand_from check' -f -l ticket -r -d 'Exact ticket for the current linked checkout'" \
+  '' \
   '# Pi-only observational protected-review contract preflight' \
   "complete -c ppa -n __fish_use_subcommand -a review -d 'Protected review preflight'" \
   "complete -c ppa -n '__fish_seen_subcommand_from review; and not __fish_seen_subcommand_from artifact document; and not __fish_seen_subcommand_from preflight' -a preflight -d 'Static checks only; grants no authority'" \
@@ -66,8 +72,16 @@ printf '%s\n' \
   >> "$PPA"
 printf '%s\n' \
   '' \
+  '# Pi-only terminal no-start and selected startup gate reconciliation; no shell apply' \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-terminal -d 'Inspect exact native no-start evidence'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-terminal-settlement -d 'Inspect exact native pre-dispatch closure evidence'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l repo -r -d 'Exact registered repository key'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l ticket -r -d 'Exact ticket ID'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l deployment-id -r -d 'Exact terminal deployment ID'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l apply -d 'Native operator confirmation only; no shell apply'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-terminal reconcile-terminal-settlement' -l json -d 'Versioned non-secret result'" \
   '# Pi-only terminal child reconciliation; apply uses native in-session dispatch' \
-  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a reconcile-child -d 'Inspect retained terminal child facts'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a reconcile-child -d 'Inspect retained terminal child facts'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l parent-id -r -d 'Exact parent deployment ID'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l child-id -r -d 'Exact direct child deployment ID'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from reconcile-child' -l ticket -r -d 'Exact ticket ID'" \
@@ -77,7 +91,7 @@ printf '%s\n' \
 printf '%s\n' \
   '' \
   '# Pi-only read-only retained ticket recovery diagnosis; no apply route' \
-  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a inspect-recovery -d 'Diagnose exact retained ticket claims; no recovery effects'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a inspect-recovery -d 'Diagnose exact retained ticket claims; no recovery effects'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l repo -r -d 'Exact registered repository key'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l ticket -r -d 'Exact ticket ID'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from inspect-recovery' -l deployment-id -r -d 'Exact terminal deployment ID'" \
@@ -86,7 +100,7 @@ printf '%s\n' \
 printf '%s\n' \
   '' \
   '# Pi-only existing ticket-worktree recovery workflow' \
-  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child inspect-recovery ticket-worktree' -a ticket-worktree -d 'Inspect HEAD and retained execution claims'" \
+  "complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree' -a ticket-worktree -d 'Inspect HEAD and retained execution claims'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree; and not __fish_seen_subcommand_from inspect refresh-head' -a 'inspect refresh-head'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree' -l repo -r -d 'Exact registered repository key'" \
   "complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree' -l ticket -r -d 'Exact ticket ID'" \
@@ -146,6 +160,9 @@ complete -c ppa -n '__ppa_document_path document review' -a serve -d 'Explicitly
 complete -c ppa -n '__ppa_document_path document review' -l help -d 'Show local review grammar and trust limits'
 complete -c ppa -n '__ppa_document_path document review serve' -l port -r -d 'Required loopback port (1–65535)'
 complete -c ppa -n '__ppa_document_path document review serve' -l help -d 'Show local review server help'
+complete -c ppa -n '__ppa_document_path ticket' -a document -d 'Inspect or edit ordinary ticket links'
+complete -c ppa -f -n '__ppa_document_path ticket document' -l request -r -d 'One pa-ticket-reference/v1 JSON request'
+complete -c ppa -n '__ppa_document_path ticket document' -l help -d 'Show ordinary ticket link grammar'
 FISH
 for binary in ppa opa; do
   printf '%s\n' \

@@ -309,7 +309,7 @@ gates; unrelated PAPC tickets are not substitutes.
 
 **Removed flags:** `--interactive` and `--direct` were removed; foreground TUI is the default. Passing either returns an error directing the user to `--background` or `--dry-run`.
 
-**Deployment lifetime:** No wall-clock termination is enforced for Pi/OpenCode foreground, background, resume or evaluator deployments. `--timeout`, `PA_MAX_RUNTIME` and `effective_timeout_seconds` remain legacy planning/finite-authority metadata: default1800, validated in60–7200 for compatibility. They do not terminate the runtime. Tool/command, reviewed-authority, startup/readiness and explicit-shutdown cleanup budgets remain separate and finite; removing a deployment timer does not widen those grants or budgets.
+**Planning budget:** For ordinary launches, pass `--timeout <seconds>` to override the selected PAPC mode, PAPC team, inherited `PA_MAX_RUNTIME`, or the 3,600-second default (in that order). Use positive whole seconds up to 9,007,199,254,740,991. The chosen value is exported to the deployment as `PA_MAX_RUNTIME` and recorded as `effective_timeout_seconds`. It does not stop Pi/OpenCode foreground, background, resume or evaluator deployments. Protected routes still enforce their own finite bounds.
 
 **Examples:**
 ```bash

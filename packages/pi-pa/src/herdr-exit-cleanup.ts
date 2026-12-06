@@ -4,6 +4,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { HERDR_REQUEST_LIMIT_BYTES, HERDR_SOURCE, resolveHerdrBinding } from "./pi-extension/herdr-lifecycle.js";
+import { SELECTED_HERDR_ENVIRONMENT_NAMES } from "./selected-pi-launch.js";
 
 export const HERDR_EXIT_BUDGET_MS = 500;
 /** PPA is self-reported: the actual Pi child lives behind a different PTY. */
@@ -64,7 +65,19 @@ const resumeArgv = (session: Session | undefined): string[] | undefined => sessi
  * Foreground ownership provides the normal same-shell ordering. A submitted
  * release with no acknowledgement remains uncertain, never verified disappearance.
  */
-export async function createHerdrExitCleanup(env: NodeJS.ProcessEnv): Promise<HerdrExitCleanup | undefined> {
+export async function prepareForegroundHerdrRelay(launcherEnv: NodeJS.ProcessEnv, childEnv: NodeJS.ProcessEnv, bundled: boolean):
+Promise<{ environment: NodeJS.ProcessEnv; relay: HerdrExitCleanup | undefined }> {
+  const relay = await createHerdrExitCleanup(bundled ? launcherEnv : childEnv, bundled);
+  if (!relay) return { environment: childEnv, relay };
+  if (!bundled) return { environment: relay.environment, relay };
+  // Never forward the caller's raw socket or the complete pre-filter launch
+  // environment. Only the validated pane and the launch-owned relay cross.
+  const environment = { ...childEnv };
+  for (const name of SELECTED_HERDR_ENVIRONMENT_NAMES) environment[name] = relay.environment[name];
+  return { environment, relay };
+}
+
+export async function createHerdrExitCleanup(env: NodeJS.ProcessEnv, bundled = false): Promise<HerdrExitCleanup | undefined> {
   if (env.PA_HERDR_LIFECYCLE === "0") return undefined;
   const binding = resolveHerdrBinding({ ...env, PA_HERDR_LIFECYCLE: "1" });
   if (!binding) return undefined;
@@ -139,7 +152,9 @@ export async function createHerdrExitCleanup(env: NodeJS.ProcessEnv): Promise<He
     const params: Json = { ...object(next.body.params)!, source, agent: HERDR_MANAGED_AGENT };
     delete params.resume_argv;
     delete params.agent_session_id; delete params.agent_session_path; // native custom sources ignore these
-    const resume = newer && stateReport ? resumeArgv(ownedSession) : undefined;
+    // The bundled session must continue through the exact PPA resume owner,
+    // never through Herdr's historical `pi --session` external command.
+    const resume = !bundled && newer && stateReport ? resumeArgv(ownedSession) : undefined;
     if (resume) params.resume_argv = resume;
     let frame = `${JSON.stringify({ ...next.body, params })}\n`;
     if (Buffer.byteLength(frame) > HERDR_REQUEST_LIMIT_BYTES && resume) {
@@ -263,7 +278,7 @@ export async function createHerdrExitCleanup(env: NodeJS.ProcessEnv): Promise<He
     finally { clearTimeout(timer); dispose(); }
   };
   return {
-    environment: { ...env, HERDR_SOCKET_PATH: endpoint },
+    environment: { ...env, HERDR_SOCKET_PATH: endpoint, ...(bundled ? { HERDR_ENV: "1", HERDR_PANE_ID: binding.paneId, PA_HERDR_LIFECYCLE: "1" } : {}) },
     afterVerifiedExit(evidence) {
       if (!completion) {
         const started = performance.now();

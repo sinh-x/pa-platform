@@ -65,6 +65,21 @@ test("hidden effect variants and deprecated/unsupported forms remain explicit", 
   assert.ok(operation("codectx.query.function").aliases.includes("codectx query fn"));
 });
 
+test("PAP-335 policy foundation exposes no file effect or native approval binding", () => {
+  for (const id of ["sensitive-policy.help", "sensitive-policy.status"]) assert.equal(operation(id).effectClass, "read");
+  const replace = operation("sensitive-policy.replace");
+  assert.equal(replace.effectClass, "sensitive"); assert.equal(replace.targetDisposition, "operator-only");
+  assert.match(replace.reason, /inactive foundation reports effectsEnabled=false/);
+  for (const id of ["sensitive-policy.help", "sensitive-policy.status", "sensitive-policy.replace"]) {
+    assert.deepEqual(operation(id).nativeForms, []); assert.deepEqual(operation(id).channels, ["cli"]);
+    assert.equal(operation(id).nativeBinding, null); assert.equal(operation(id).delegationBinding, null);
+    assert.equal(operation(id).requestSchemaRef, null); assert.equal(operation(id).resultSchemaRef, null);
+  }
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "sensitive-policy.replace" ? { ...row, effectClass: "read" } : row)).includes("effect-regression"));
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "sensitive-policy.replace" ? { ...row, targetDisposition: "native-supported" } : row)).includes("operator-boundary"));
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(row => row.operationId !== "sensitive-policy.replace")).includes("missing-effect-variant"));
+});
+
 test("PPA auto refresh writes only coordination data and never becomes a native approval/launch binding", () => {
   for (const id of ["auto.help", "auto.list", "auto.status"]) assert.equal(operation(id).effectClass, "read");
   const scan = operation("auto.scan");
@@ -95,8 +110,8 @@ test("status owner routes are inventoried without promoting source discovery to 
   }
 });
 
-test("PAP-334 native ticket administration has exact finite forms, authentication owners and no extra effects", () => {
-  const effects = { inspect: "read", create: "write", update: "write", "set-status": "write", comment: "write" } as const;
+test("Ordinary native ticket administration has exact finite forms and no extra effects", () => {
+  const effects = { inspect: "read", create: "write", update: "write", "set-status": "write", comment: "write", archive: "write", unarchive: "write", move: "write" } as const;
   assert.deepEqual(interactionCatalogue.filter(row => row.operationId.startsWith("ticket.native.")).map(row => row.operationId).sort(),
     Object.keys(effects).map(action => `ticket.native.${action}`).sort());
   for (const [action, effect] of Object.entries(effects)) {
@@ -105,11 +120,11 @@ test("PAP-334 native ticket administration has exact finite forms, authenticatio
     assert.deepEqual(row.cliForms, []); assert.deepEqual(row.channels, ["native"]);
     assert.deepEqual(row.aliases, action === "comment" ? ["pa_ticket:comment(id,author,content)"] : []);
     assert.equal(row.sourceHandler, "packages/pi-pa/src/pi-extension/ticket-tool.ts");
-    assert.match(row.owner, /ticketAdminService \/ TicketStore; authenticatePiTicketCaller/);
+    assert.match(row.owner, /ticketAdminService \/ TicketStore; observation via authenticatePiTicketCaller/);
     assert.equal(row.effectClass, effect);
     assert.match(row.reason, /any exact registered target project independently of team\/mode/);
-    assert.match(row.reason, /environment labels alone are not authentication/);
-    assert.match(row.reason, /anchor recorder covers all managed teams\/modes/);
+    assert.match(row.reason, /Environment labels alone are not authentication for audit attribution/);
+    assert.match(row.reason, /Missing attribution is not an edit denial/);
     assert.match(row.reason, /no overlapping source operation or pending restart/);
     assert.match(row.reason, /never a phase-check pass or failure reset/);
     assert.match(row.reason, /No source\/Git, workflow, approval, publication, queue, resource or launch authority/);
@@ -125,21 +140,33 @@ test("PAP-334 native ticket administration has exact finite forms, authenticatio
   assert.match(operation("ticket.native.update").reason, /Arrays replace.*no status, refs, primary, Git/);
   assert.match(operation("ticket.native.update").reason, /inspect-only, not idempotent replay authority/);
   assert.match(operation("ticket.native.set-status").reason, /existing durable status-intent owner/);
-  assert.match(operation("ticket.native.comment").reason, /configured same-team agent, never identity or permission/);
+  assert.match(operation("ticket.native.comment").reason, /label is not an audit identity or permission/);
+});
+
+test("exact ordinary reference forms describe data effects without a live binding", () => {
+  for (const action of ["list", "resolve", "preflight", "add", "add-if-missing", "remove", "replace"]) {
+    const row = operation(`ticket.reference.${action}`), nativeOnly = ["preflight", "add", "add-if-missing"].includes(action);
+    assert.deepEqual(row.channels, nativeOnly ? ["native"] : ["cli", "native"]);
+    assert.deepEqual(row.nativeForms, [`pa_ticket:document(${action})`]);
+    assert.deepEqual(row.cliForms, nativeOnly ? [] : [`ticket document --request {action:${action}}`]);
+    assert.equal(row.effectClass, ["list", "resolve", "preflight"].includes(action) ? "read" : "write");
+    assert.equal(row.nativeBinding, null);
+    assert.match(row.reason, /No file write, protected publication, approval, execution or acceptance effect/);
+  }
 });
 
 test("PAP-334 generic and selected status owners stay distinct from unchanged finite intake", () => {
   const generic = operation("ticket.lifecycle");
   assert.deepEqual(generic.cliForms, ["ticket update --status", "ticket update --assignee", "ticket update --force"]);
   assert.equal(generic.effectClass, "write"); assert.deepEqual(generic.nativeForms, []);
-  assert.match(generic.reason, /authenticated REST PATCH \/api\/tickets\/:id/);
+  assert.match(generic.reason, /Authenticated REST PATCH \/api\/tickets\/:id/);
   assert.match(generic.reason, /independent of team\/mode or document profile/);
   assert.match(generic.reason, /Completed history is not a blanket stage restriction/);
-  assert.match(generic.reason, /Deletion restrictions remain separate/);
+  assert.match(generic.reason, /Hard deletion restrictions remain separate/);
   for (const action of ["inspect", "set"]) {
     const row = operation(`ticket.status.${action}`);
     assert.match(row.reason, /selected finite effective-identity admission/);
-    assert.match(row.reason, /Any exact registered target project/);
+    assert.match(row.reason, /any exact registered target project/);
     assert.match(row.reason, /checks remain stricter than generic administration/);
     assert.deepEqual(row.nativeForms, [`pa_ticket_status:${action}`]);
   }
@@ -446,7 +473,7 @@ test("PAP-298 selected host changes existing launch/resume mechanics, not public
   }
   const manifest = JSON.parse(readFileSync(resolve(root, "packages/pa-core/src/interactions/source-inventory.json"), "utf8"));
   for (const path of ["nix/selected-pi-production-payload.nix", "nix/selected-pi-production-fixture.nix",
-    "packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
+    "packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-code-pin.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
     "packages/pi-pa/src/adapter.ts", "packages/pi-pa/src/native-host.ts", "packages/pi-pa/src/selected-pi-launch.ts", "packages/pi-pa/src/selected-pi-resume.ts",
     "packages/pi-pa/src/pi-extension/read-publication.ts", "packages/pa-core/src/runtime-api/types.ts", "scripts/dev/patch-selected-pi.py"])
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked selected-host authority/contract source: ${path}`);
@@ -502,6 +529,87 @@ test("Rogue-One configured retention preserves the launch form, native exception
   assert.match(row.reason, /operator API authentication still precedes rejection/);
   assert.match(row.reason, /adds no commands, aliases, native bindings, runtime permissions or approval authority/);
   assert.match(row.reason, /cannot reclassify a protected retained resume/);
+});
+
+test("PAP-359 exact no-start inspection and native reconciliation retain separate effects and no tool grant", () => {
+  const inspect = operation("pi.reconcile-terminal.inspect"), apply = operation("pi.reconcile-terminal.apply");
+  assert.equal(inspect.effectClass, "read"); assert.equal(apply.effectClass, "write");
+  assert.deepEqual(inspect.cliForms, ["pi reconcile-terminal"]);
+  assert.deepEqual(apply.cliForms, ["pi reconcile-terminal --apply"]);
+  assert.deepEqual(apply.nativeForms, []); assert.equal(apply.nativeBinding, null);
+  assert.match(apply.reason, /Shell\/model apply refuses/);
+  assert.match(apply.reason, /durable original no-start proof and registry CAS/);
+  assert.match(apply.reason, /Spawned\/uncertain histories remain blocked/);
+});
+
+test("PAP-362 discloses only native report and branch observation forms", () => {
+  for (const [family, tool, action, effect] of [
+    ["report", "pa_ticket_report", "capabilities", "read"], ["report", "pa_ticket_report", "list", "read"],
+    ["report", "pa_ticket_report", "resolve", "read"], ["report", "pa_ticket_report", "add-if-missing", "write"],
+    ["branch", "pa_ticket_branch", "capabilities", "read"], ["branch", "pa_ticket_branch", "inspect", "read"],
+  ] as const) {
+    const row = operation(`ticket.${family}.${action}`);
+    assert.equal(row.effectClass, effect);
+    assert.deepEqual(row.channels, ["native"]);
+    assert.deepEqual(row.nativeForms, [`${tool}:${action}`]);
+    assert.deepEqual(row.cliForms, []);
+    assert.deepEqual(row.aliases, []);
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.delegationBinding, null);
+  }
+  assert.deepEqual(interactionCatalogue.filter(row => row.nativeForms.some(form => form.startsWith("pa_ticket_branch:"))).map(row => row.operationId).sort(),
+    ["ticket.branch.capabilities", "ticket.branch.inspect"]);
+  assert.equal(operation("handoff.complete-branch").effectClass, "write");
+});
+
+test("PAP-369 describes ordinary report access without widening document permission or adding CLI forms", () => {
+  for (const action of ["capabilities", "list", "resolve"]) {
+    const row = operation(`ticket.report.${action}`);
+    assert.match(row.reason, /authenticated ordinary foreground Pi session/);
+    assert.match(row.reason, /document session that selects ticket\.report-read/);
+    assert.match(row.reason, /background and Rogue-One/);
+    assert.match(row.reason, /Discovery does not prove availability/);
+  }
+  const add = operation("ticket.report.add-if-missing");
+  assert.equal(add.effectClass, "write");
+  assert.deepEqual(add.cliForms, []);
+  assert.equal(add.nativeBinding, null);
+  assert.match(add.reason, /its own non-primary report reference to its current same-project ticket/);
+  assert.match(add.reason, /require ticket\.report-add and ticket\.report-read; the restricted document profile cannot add/);
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  assert.ok(Object.hasOwn(manifest.sources, "packages/pi-pa/src/pi-extension/ordinary-report-tool.ts"));
+});
+
+test("PAP-365 classifies private release creation and verification as separate native-only effects", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const source of ["packages/pa-core/src/artifacts/private-release-json.ts", "packages/pi-pa/src/pi-extension/private-release-tool.ts",
+    "packages/pi-pa/src/pi-extension/index.ts", "packages/pi-pa/src/ticket-session.ts"]) assert.ok(Object.hasOwn(manifest.sources, source));
+  const rows = interactionCatalogue.filter(row => row.family === "private-release");
+  assert.deepEqual(rows.map(row => row.operationId), ["private-release.create", "private-release.verify"]);
+  for (const [action, effect] of [["create", "write"], ["verify", "read"]] as const) {
+    const row = operation(`private-release.${action}`);
+    assert.deepEqual(row.channels, ["native"]);
+    assert.deepEqual(row.nativeForms, [`pa_private_release_json:${action}`]);
+    assert.deepEqual(row.cliForms, []);
+    assert.deepEqual(row.aliases, []);
+    assert.equal(row.effectClass, effect);
+    assert.deepEqual([row.nativeBinding, row.delegationBinding, row.requestSchemaRef, row.resultSchemaRef], [null, null, null, null]);
+  }
+});
+
+test("PAP-384 only inventories the redacted PPA workspace check and help", () => {
+  const rows = interactionCatalogue.filter(row => row.family === "evidence-workspace");
+  assert.deepEqual(rows.map(row => row.operationId), ["evidence-workspace.help", "evidence-workspace.check"]);
+  assert.deepEqual(operation("evidence-workspace.help").cliForms, ["evidence-workspace --help", "evidence-workspace check --help"]);
+  assert.deepEqual(operation("evidence-workspace.check").cliForms, ["evidence-workspace check", "evidence-workspace check --ticket <ID>"]);
+  for (const row of rows) {
+    assert.equal(row.effectClass, "read");
+    assert.match(row.reason, /^PPA-only/);
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.deepEqual(row.aliases, []);
+    assert.deepEqual(row.nativeForms, []);
+    assert.deepEqual([row.nativeBinding, row.delegationBinding, row.requestSchemaRef, row.resultSchemaRef], [null, null, null, null]);
+  }
 });
 
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
@@ -587,6 +695,48 @@ test("PAP-303 inventory tracks private observation/lifecycle dependencies withou
     assert.equal([...operation.cliForms, ...operation.nativeForms].some(form => /herdr|pa_peer|peer.request/.test(form)), false,
       "source reconciliation must not invent an available peer request operation");
   }
+});
+
+test("PAP-386 read foundations introduce no CLI form or installed binding", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const path of ["packages/pa-core/src/dashboard-projects.ts", "packages/pa-core/src/tickets/dashboard-read.ts",
+    "packages/pi-pa/src/project-dashboard-sessions.ts", "packages/pi-pa/src/session-elapsed.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, path), `untracked dashboard read owner: ${path}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.equal(dashboard.nativeBinding, null);
+});
+
+test("PAP-388 ticket details stay inside the existing local dashboard operation", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const name of ["project-dashboard-page", "project-dashboard-data", "project-dashboard-ticket-detail", "session-dashboard-server"])
+    assert.ok(Object.hasOwn(manifest.sources, `packages/pi-pa/src/${name}.ts`), `untracked local dashboard source: ${name}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.deepEqual(dashboard.nativeForms, []);
+  assert.equal(dashboard.nativeBinding, null);
+  assert.equal(dashboard.delegationBinding, null);
+});
+
+test("PAP-372 boot module tracks the dashboard listener without adding interaction forms", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  assert.ok(Object.hasOwn(manifest.sources, "nix/ppa-session-dashboard.nix"));
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.deepEqual(dashboard.nativeForms, []);
+  assert.equal(dashboard.nativeBinding, null);
+  assert.equal(dashboard.delegationBinding, null);
+  assert.equal(operation("sessions.dashboard-help").effectClass, "read");
+  assert.equal(operation("sessions.list").effectClass, "read");
 });
 
 test("PAP-336 boot module preserves operator-only serve effects and adds no CLI or native forms", () => {

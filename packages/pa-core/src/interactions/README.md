@@ -80,6 +80,16 @@ the source-only catalogue is currently null. Consumers must not convert a target
 tool. `SOURCE_ONLY_AVAILABILITY` keeps configured, installed, session registration,
 availability and admission separate and explicitly unproven/not checked.
 
+## PAP-384 named workspace check
+
+The source catalogue records only the redacted PPA CLI check and its help, both
+read-only. The optional ticket identifies the current linked checkout; it does
+not grant file access or choose another checkout. The resolver observes existing
+configuration, Git, ticket, lease and directory facts. It neither opens nor
+prints a path and has no native agent, generic forwarding, or OPA route. The new
+CLI/resolver owners are tracked with the affected config, repository and export
+sources. This is source reconciliation, not live permission or packaged pairing.
+
 ## Remaining P1 work
 
 This is not an exhaustive operation qualification. Finish semantic reconciliation
@@ -100,6 +110,23 @@ reconcile IDs/forms/effect boundaries and add negative tests **before** updating
 its source digest. Never refresh hashes solely to silence a failing test. The
 independent high-risk invariants are additional regression checks, not a complete
 permission engine or exhaustive command parser.
+
+PAP-380 renews only the `flake.nix` digest. The packaged `bin/ppa` wrapper
+removes inherited `NODE_PATH` before the fixed Node exec. It does not change
+argv, CWD, command forms, aliases, operation effects or their owners; the PPA
+and native Pi admission checks still run. The package regression verifies that
+empty `NODE_OPTIONS` still refuses and the raw bundled host still rejects
+`NODE_PATH`. No catalogue binding or availability claim changes.
+
+PAP-365 inventories `pa_private_release_json:create` as a write and `verify`
+as a read. Both belong only to the native foreground Linux Pi/Rogue-One route;
+registration and each file operation retain their own authenticated deployment
+and session checks. Create is confined to named private JSON in the current
+deployment's release-preparation directory; verify reopens an existing artifact
+and returns digest metadata only. There is no CLI alias, native/delegation
+binding from discovery, shell exception, release approval, or AWS effect. The
+inventory tracks the Pi handler and core artifact owner in addition to the
+reconciled exports, module registration, and session proof.
 
 ## Ticket-owner creation primitive
 
@@ -337,9 +364,13 @@ This is semantic reconciliation by the implementer, not independent review or
 full PAP-290 operation parity. See docs/PAP-292-implementation.md for remaining
 catalogue, installed qualification and UAT gaps.
 
-## PAP-334 semantic supersession — current source-only ticket administration
+## PAP-374 — current local PPA ticket administration
 
-This note supersedes the historical PAP-292 blanket restriction on generic
+See [the ordinary ticket contract and Analyst handoff](../../../../docs/ordinary-ticket-administration.md). Local scalar PPA edits and the ordinary `pa_ticket` data owner no longer require a deployment claim or document profile. The retained selected tool, REST admission, OPA, source/branch owners and protected publication remain separate. `pa_ticket` `document` and `ppa ticket document --request` share a new exact ordinary-reference contract; legacy own-report requests retain their original scope and intent format. The catalogue describes source behavior, not a live tool binding or installed qualification.
+
+## PAP-334 historical source-only ticket administration
+
+This historical note superseded the historical PAP-292 blanket restriction on generic
 `ticket update --status` for selected policy callers, and the earlier read/comment-only
 characterization of `pa_ticket`. It does not upgrade retained document, intake,
 approval or execution contracts. The catalogue still has **null native/delegation
@@ -404,6 +435,32 @@ need explicit inventory entries. Tracked hashes detect subsequent byte changes,
 not semantic completeness, live registration or installed provenance. Launch
 plan/control/deploy/adapter hashes are not renewed by this reconciliation; later
 changes must trigger their own semantic review.
+
+## PAP-345 — append-only compatibility, not status custody
+
+The `ticket.native.comment` forms and write effect category are unchanged.
+Both forms still authenticate the native process/session, target project and
+current caller under the shared ticket mutex, validate content/privacy and use
+the caller as comment/audit actor. Only this append route stops using competing
+deployment liveness as a refusal. It consults existing workflow/document replayers
+and the store's exact-snapshot intent/audit checks; incompatible incomplete
+creation, status, planning, handoff and auto-draft writes still defer. Known v1
+workflow owners and document publish/queue recovery use predicates unchanged by
+an append, so their pending records alone do not block comments or get settled.
+Unknown relevant evidence fails closed with a comment-specific diagnostic.
+
+Ticket and audit readback precede append success. Whole-ticket version/CAS still
+changes; status/update never silently rebase after an intervening comment. There
+is no retry identity, exactly-once claim or text deduplication for comments.
+Privileged effects retain their ownership guards. No new CLI forms, capability,
+native binding or execution/publication/custody grant is advertised.
+
+This reconciliation renews five changed tracked hashes (status-service, store,
+admin-service, ticket exports and Pi ticket tool) and explicitly inventories the
+comment diagnostic and workflow compatibility helper. See
+[the recovery-owner matrix](../../../../docs/ticket-comment-admission.md).
+Source and disposable native tests do not qualify an installed PPA/Pi pair,
+independent review or human acceptance.
 
 ## PAP-334 P2b — interim launch/resume rejection, not confinement
 

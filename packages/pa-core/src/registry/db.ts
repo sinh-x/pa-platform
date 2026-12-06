@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { getRegistryDbPath } from "../paths.js";
 
 let singleton: Database.Database | null = null;
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 23;
 export const REGISTRY_NATIVE_BINDING_ENV = "PA_SQLITE_NATIVE_BINDING";
 
 export interface RegistryNativeAddonEvidence {
@@ -208,6 +208,16 @@ function migrate(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_deployments_status ON deployments(status);
     CREATE INDEX IF NOT EXISTS idx_deployments_started_at ON deployments(started_at);
     CREATE INDEX IF NOT EXISTS idx_deployments_ticket_id ON deployments(ticket_id);
+    CREATE TABLE IF NOT EXISTS deployment_launch_lifecycle (
+      deployment_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      PRIMARY KEY (deployment_id, sequence)
+    );
+    CREATE TABLE IF NOT EXISTS deployment_process_releases (
+      deployment_id TEXT PRIMARY KEY,
+      body TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS review_authorization_claims (
       authorization_id TEXT PRIMARY KEY,
       deployment_id TEXT NOT NULL UNIQUE,
@@ -402,6 +412,7 @@ function migrate(db: Database.Database): void {
     addColumn(db, "registry_events", "runtime", "TEXT");
     addColumn(db, "registry_events", "binary", "TEXT");
     addColumn(db, "registry_events", "effective_timeout_seconds", "INTEGER");
+    addColumn(db, "registry_events", "authority_timeout_seconds", "INTEGER");
     addColumn(db, "registry_events", "mode", "TEXT");
     addColumn(db, "registry_events", "repo_root", "TEXT");
     addColumn(db, "registry_events", "worktree_root", "TEXT");

@@ -11,7 +11,7 @@ import { authenticatePiDocumentCaller } from "../document-session.js";
 import { createTicketStatusTool } from "../pi-extension/ticket-status-tool.js";
 import { runTicketStatusCommand } from "../ticket-status.js";
 
-test("native-first and actual CLI subprocess-first share status owner, CAS, replay and genuine process identity", async () => {
+test("local PPA uses CAS without a deployment owner; retained native and OPA keep their existing preconditions", async () => {
   const env = { ...process.env }, cwd = process.cwd(), root = mkdtempSync(join(tmpdir(), "status-native-")); closeDb();
   const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
   try {
@@ -39,11 +39,10 @@ test("native-first and actual CLI subprocess-first share status owner, CAS, repl
       const ticket = create(), inspect = { schemaVersion: "pa-ticket-status/v1", action: "inspect", project: "example", ticket: ticket.id };
       const read = await call(inspect); assert.notEqual(read.isError, true, read.content[0].text);
       const inspected = JSON.parse(read.content[0].text);
-      for (const args of [["ticket", "delete", ticket.id]]) {
-        const legacy = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, ...args], { cwd: repo, env: process.env, encoding: "utf8" });
-        assert.equal(legacy.status, 1); assert.match(legacy.stderr, /TICKET_STATUS_ROUTE/);
-        assert.ok(legacy.stderr.length <= 2000); assert.equal(store.get(ticket.id)!.status, "idea");
-      }
+      const cancel = create();
+      const legacy = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "delete", cancel.id], { cwd: repo, env: process.env, encoding: "utf8" });
+      assert.equal(legacy.status, 0, legacy.stderr); assert.equal(legacy.stderr, "");
+      assert.match(legacy.stdout, /Deleted \(soft\):/); assert.equal(store.get(cancel.id)!.status, "cancelled");
       const administrative = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "update", ticket.id, "--status", "idea", "--summary", "Administrative update"], { cwd: repo, env: process.env, encoding: "utf8" });
       assert.equal(administrative.status, 0, administrative.stderr);
       assert.equal(store.get(ticket.id)!.summary, "Administrative update");
@@ -57,7 +56,7 @@ test("native-first and actual CLI subprocess-first share status owner, CAS, repl
       const audit = store.readAudit(), replay = cliCall(request); assert.equal(replay.status, 0, replay.stderr);
       assert.equal(JSON.parse(replay.stdout).reusedIntent, true); assert.deepEqual(store.readAudit(), audit);
       const stale = await call({ ...request, requestId: `${first}-stale` }); assert.equal(stale.details.code, "TICKET_STATUS_STALE");
-      const changed = await call({ ...request, status: "done" }); assert.equal(changed.details.code, "TICKET_STATUS_CONFLICT");
+      const changed = cliCall({ ...request, status: "done" }); assert.equal(changed.status, 1); assert.match(changed.stderr, /TICKET_STATUS_CONFLICT/);
       const foreign = await call({ ...inspect, project: "other" }); assert.equal(foreign.details.code, "TICKET_STATUS_INPUT");
       const fake = await call({ ...request, actor: "sinh" }); assert.equal(fake.details.code, "TICKET_STATUS_INPUT");
       // Terminal registry label with a still-live PID is NOT owner release.
@@ -65,11 +64,27 @@ test("native-first and actual CLI subprocess-first share status owner, CAS, repl
       emitStartedEvent({ deploymentId: otherId, team: "builder", mode: "implement", ticketId: ticket.id, runtime: "pi", repo, repoRoot: repo, worktreeRoot: repo });
       emitPidEvent({ deploymentId: otherId, team: "builder", pid: process.pid });
       emitCompletedEvent({ deploymentId: otherId, team: "builder", status: "success" });
-      assert.equal((await call({ ...request, requestId: `${first}-owner-conflict`, expectedVersion: JSON.parse((await call(inspect)).content[0].text).version })).details.code, "TICKET_STATUS_OWNER");
-      const blockedLegacy = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "update", ticket.id, "--status", "done"], { cwd: repo, env: process.env, encoding: "utf8" });
-      assert.equal(blockedLegacy.status, 1); assert.match(blockedLegacy.stderr, /TICKET_STATUS_OWNER/);
+      const blockedNative = await call({ ...request, requestId: `${first}-owner-conflict`, expectedVersion: JSON.parse((await call(inspect)).content[0].text).version });
+      assert.equal(blockedNative.details.code, "TICKET_STATUS_OWNER");
+      assert.equal(blockedNative.isError, true);
+      const diagnostic = blockedNative.content[0].text;
+      assert.match(diagnostic, /process entry still exists/);
+      assert.match(diagnostic, /reused ID; identity and release are unproven/);
+      assert.ok(diagnostic.includes(`Registry deployment: ${otherId}`));
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(diagnostic.split(`${label}:`).length, 2);
+      const beforeDeployment = store.readAudit();
+      // OPA was not included in the local PPA change.
+      const opaCli = fileURLToPath(new URL("../../../opencode-pa/src/cli.ts", import.meta.url));
+      const blockedOpa = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, opaCli, "ticket", "update", ticket.id, "--status", "done"], { cwd: repo, env: process.env, encoding: "utf8" });
+      assert.equal(blockedOpa.status, 1); assert.equal(blockedOpa.stdout, "");
+      assert.equal(blockedOpa.stderr.trim(), diagnostic);
       assert.equal(store.get(ticket.id)!.status, "requirement-review");
-      // Keep each iteration's foreign owner on its own target.
+      assert.deepEqual(store.readAudit(), beforeDeployment);
+      const allowedLocal = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "update", ticket.id, "--status", "done"], { cwd: repo, env: process.env, encoding: "utf8" });
+      assert.equal(allowedLocal.status, 0, allowedLocal.stderr); assert.equal(allowedLocal.stderr, "");
+      assert.equal(allowedLocal.stdout.trim(), `Updated ${ticket.id}: done`);
+      assert.equal(store.get(ticket.id)!.status, "done");
+      assert.equal(store.get(ticket.id)!.summary, "Administrative update", "unversioned status uses the latest snapshot without overwriting other fields");
     }
     const raceTicket = create();
     const inspectedRace = JSON.parse((await call({ schemaVersion: "pa-ticket-status/v1", action: "inspect", project: "example", ticket: raceTicket.id })).content[0].text);
@@ -81,9 +96,11 @@ test("native-first and actual CLI subprocess-first share status owner, CAS, repl
     const contenders = await Promise.all([race("requirement-review"), race("cancelled")]);
     assert.equal(contenders.filter(r => r.code === 0).length, 1, JSON.stringify(contenders));
     assert.match(contenders.find(r => r.code !== 0)!.err, /TICKET_STATUS_STALE/);
-    process.env.PA_TEAM = "rogue-one";
+    delete process.env.PA_DEPLOYMENT_ID;
+    process.env.PA_TEAM = "analyst"; process.env.PA_MODE = "analyze";
+    process.env.NO_COLOR = "1";
     const output: string[] = [];
-    assert.equal(runTicketStatusCommand(["--request", JSON.stringify({ schemaVersion: "pa-ticket-status/v1", action: "inspect", project: "example", ticket: "EX-001" })], { stdout: s => output.push(s), stderr: s => output.push(s) }), 1);
-    assert.match(output.join(""), /TICKET_STATUS_SESSION/);
+    assert.equal(runTicketStatusCommand(["--request", JSON.stringify({ schemaVersion: "pa-ticket-status/v1", action: "inspect", project: "example", ticket: "EX-001" })], { stdout: s => output.push(s), stderr: () => assert.fail("inspect should be read-only JSON") }), 0);
+    assert.equal(JSON.parse(output.join("")).effect, "read-only");
   } finally { closeDb(); process.chdir(cwd); process.env = env; rmSync(root, { recursive: true, force: true }); }
 });

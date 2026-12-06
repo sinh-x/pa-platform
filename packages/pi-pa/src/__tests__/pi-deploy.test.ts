@@ -1042,7 +1042,10 @@ function writeRogueOneTeamConfig(root: string): void {
 
 function assertTimeoutMetadata(opts: SpawnOpts, timeoutSeconds: number): void {
   assert.equal(opts.executionPlan?.timeoutSeconds, timeoutSeconds);
-  assert.equal(readFileSync(opts.primerPath, "utf8").match(new RegExp(`timeout_seconds: ${timeoutSeconds}`, "g"))?.length, 1);
+  assert.equal(opts.env?.PA_MAX_RUNTIME, String(timeoutSeconds));
+  const primer = readFileSync(opts.primerPath, "utf8");
+  assert.equal(primer.match(new RegExp(`^timeout_seconds: ${timeoutSeconds}$`, "gm"))?.length, 1);
+  assert.match(primer, new RegExp(`^  PA_MAX_RUNTIME: ${timeoutSeconds}$`, "m"));
   assert.equal(getDeploymentEvents(opts.deployId)[0]?.effective_timeout_seconds, timeoutSeconds);
 }
 
@@ -1139,6 +1142,8 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
     assert.match(readFileSync(spawned!.primerPath, "utf8"), /ROGUE-ONE ACTIVE/);
     const primer = readFileSync(spawned!.primerPath, "utf8");
     assert.match(primer, /configured objective fixture/); assert.match(primer, /Rogue selected agent fixture/); assert.match(primer, /Rogue selected skill fixture/);
+    assert.match(primer, /## Evidence Routes\nIf a managed check or phase report is unavailable/);
+    assert.match(primer, /separate file save or product evidence producer/);
     assert.doesNotMatch(primer, /unselected role|missing-unselected/);
     assert.equal(primer.split("Rogue shared guide fixture").length - 1, 1);
     assert.equal(spawned?.env.PA_PROVIDER, "openai-codex"); assert.equal(spawned?.env.PA_MODEL, "gpt-6.2-sol");
@@ -1524,6 +1529,8 @@ test("authenticated inherited background implement admission advances parent aut
     const repo = join(root, "repo");
     git(["checkout", "-b", "feature/PAP-191-inherited-test"], repo);
     for (const parentLaunchMode of ["foreground", "background"] as const) {
+      const inheritedBudget = parentLaunchMode === "foreground" ? "86400" : "9007199254740991";
+      process.env.PA_MAX_RUNTIME = inheritedBudget;
       const parentDeploymentId = `d-parent-${parentLaunchMode}`;
       const parentDir = join(root, "deployments", parentDeploymentId);
       mkdirSync(parentDir, { recursive: true });
@@ -1556,6 +1563,7 @@ test("authenticated inherited background implement admission advances parent aut
             const borrower = inspectRepositoryMutationBorrower(repo);
             assert.equal(borrower.state, "live");
             assert.equal(borrower.borrower?.parentDeploymentId, parentDeploymentId);
+            assert.equal(borrower.borrower?.timeoutSeconds, 1800);
             assert.equal(statSync(repositoryMutationBorrowerPath(repo)).mode & 0o777, 0o600);
             assert.ok(statSync(repositoryMutationBorrowerPath(repo)).size <= 64 * 1024);
             assert.deepEqual(readFileSync(leasePath), parentBytes);
@@ -1564,6 +1572,8 @@ test("authenticated inherited background implement admission advances parent aut
         assert.equal(result.status, "success", result.reason);
         assert.equal(spawns, 1);
         assert.ok(captured?.repositoryBorrower?.borrowerToken);
+        assertTimeoutMetadata(captured!, Number(inheritedBudget));
+        assert.equal(process.env.PA_MAX_RUNTIME, inheritedBudget);
         assert.equal(captured?.repositoryBorrower?.parentDeploymentId, parentDeploymentId);
         assert.equal(captured?.repositoryLease, undefined);
         assert.equal(captured?.env?.[PI_PARENT_LEASE_CAPABILITY_ENV], undefined);
@@ -4542,11 +4552,11 @@ test("new foreground Pi deployments omit the adapter deadline but retain timeout
     assert.equal(captured.mode, "foreground");
     assert.equal(Object.hasOwn(captured, "timeoutMs"), false);
     assert.equal(captured.timeoutMs, undefined);
-    assertTimeoutMetadata(captured, 1800);
+    assertTimeoutMetadata(captured, 3600);
   });
 });
 
-test("new background Pi deployments omit adapter deadlines while retaining legacy planning metadata", async () => {
+test("new background Pi deployments omit adapter deadlines while retaining planning metadata", async () => {
   await withPiEnv(async () => {
     let captured: SpawnOpts | undefined;
     const result = await deployWithPi({ team: "builder", mode: "implement", background: true, timeout: 2400 }, stubAdapter({ onSpawn: (opts) => { captured = opts; } }));
@@ -4555,6 +4565,21 @@ test("new background Pi deployments omit adapter deadlines while retaining legac
     assert.equal(captured.mode, "background");
     assert.equal(Object.hasOwn(captured, "timeoutMs"), false);
     assertTimeoutMetadata(captured, 2400);
+  });
+});
+
+test("Pi mode planning wins over the parent environment and does not affect a sibling override", async () => {
+  await withPiEnv(async (root) => {
+    writeFileSync(join(root, "teams", "budget.yaml"), "name: budget\ntimeout: 10800\ndefault_mode: plan\ndeploy_modes:\n  - { id: plan, timeout: 86400 }\n  - { id: team }\n");
+    process.env.PA_MAX_RUNTIME = "7200";
+    const seen: SpawnOpts[] = [];
+    const adapter = stubAdapter({ onSpawn: opts => { seen.push(opts); } });
+    for (const options of [{}, { timeout: 1 }, { mode: "team" }] as const) {
+      const result = await deployWithPi({ team: "budget", ...options }, adapter);
+      assert.equal(result.status, "success", result.reason);
+    }
+    [86400, 1, 10800].forEach((seconds, index) => assertTimeoutMetadata(seen[index]!, seconds));
+    assert.equal(process.env.PA_MAX_RUNTIME, "7200");
   });
 });
 

@@ -102,8 +102,8 @@ export function readPlanningIntent(dir: string, key: string): TicketPlanningInte
     return record;
   } catch { return fail("TICKET_PLAN_UNCERTAIN"); }
 }
-export function planningIntents(dir: string): TicketPlanningIntentRecord[] {
-  return readdirSync(dir).filter(file => /^\.ticket-plan-[a-f0-9]{64}\.json(?![\s\S])/.test(file)).map(file => {
+export function planningIntents(dir: string, names = readdirSync(dir)): TicketPlanningIntentRecord[] {
+  return names.filter(file => /^\.ticket-plan-[a-f0-9]{64}\.json(?![\s\S])/.test(file)).map(file => {
     const record = readPlanningIntent(dir, file.slice(13, -5));
     if (!record) return fail("TICKET_PLAN_UNCERTAIN");
     return record;

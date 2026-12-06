@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { closeDb, emitPidEvent, emitStartedEvent, ensureDeployDir, TicketStore } from "@pa-platform/pa-core";
+import { closeDb, emitPidEvent, emitStartedEvent, ensureDeployDir, executeOperation, operationExitCode, TicketStore } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { Check } from "typebox/value";
 import registerPiPaExtension, {
@@ -22,6 +22,8 @@ import { registerRepoSetupModule } from "../pi-extension/repo-setup.js";
 import { registerLocalSourceToolsModule } from "../pi-extension/local-source-tools.js";
 import { registerLocalContentResultModule } from "../pi-extension/local-content-security.js";
 import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
+import { registerPrivateReleaseModule } from "../pi-extension/private-release-tool.js";
 import { registerHerdrLifecycleModule } from "../pi-extension/herdr-lifecycle.js";
 import { removePi, setupPi, statusPi } from "../setup.js";
 
@@ -87,7 +89,9 @@ test("trusted entrypoint registers only selected editors while preserving attrib
     "examples/extensions/status-line.ts",
     "examples/extensions/overlay-qa-tests.ts",
   ]);
-  assert.equal(PI_PA_MODULES.length, 13);
+  assert.equal(PI_PA_MODULES.length, 16);
+  assert.ok(PI_PA_MODULES.includes(registerOrdinaryReportModule), "ordinary report registration is composed without exposing the tool in this unbound fixture");
+  assert.ok(PI_PA_MODULES.includes(registerPrivateReleaseModule), "private release registration is composed but not exposed without the selected route");
   assert.ok(PI_PA_MODULES.includes(registerHerdrLifecycleModule), "default-off lifecycle is composed without adding a peer tool");
   assert.ok(PI_PA_MODULES.includes(registerLocalSourceToolsModule), "secured built-in overrides retain shared admission");
   assert.ok(PI_PA_MODULES.includes(registerLocalContentResultModule), "local result protection is a separate module, not a role grant");
@@ -103,7 +107,7 @@ test("trusted entrypoint registers only selected editors while preserving attrib
   assert.deepEqual(shortcuts, ["alt+i", "alt+g"]);
 });
 
-test("Pi extension exposes additive bounded native ticket schemas, read aliases and authenticated compatibility comments", async t => {
+test("Pi extension exposes additive bounded native ticket schemas, read aliases and truthful comment attribution", async t => {
   const env = process.env, cwd = process.cwd(), root = mkdtempSync(join(tmpdir(), "ppa-native-tool-schema-"));
   closeDb();
   t.after(() => { closeDb(); process.chdir(cwd); process.env = env; rmSync(root, { recursive: true, force: true }); });
@@ -147,8 +151,12 @@ test("Pi extension exposes additive bounded native ticket schemas, read aliases 
     { action: "set-status", project: "example", id: primary.id, requestId: "original-status", expectedVersion: "a".repeat(64), status: "review-uat" },
     { action: "comment", project: "example", id: primary.id, content: "Native comment" },
     { action: "comment", id: primary.id, author: "coordinator/coordinate", content: "Compatibility comment" },
+    { action: "archive", project: "example", id: primary.id, expectedVersion: "a".repeat(64) },
+    { action: "unarchive", project: "example", id: primary.id, expectedVersion: "a".repeat(64) },
+    { action: "move", project: "example", id: primary.id, expectedVersion: "a".repeat(64), destinationProject: "other" },
+    { action: "document", request: JSON.stringify({ schemaVersion: "pa-ticket-reference/v1", action: "list", project: "example", ticket: primary.id }) },
   ]) assert.equal(Check(ticket.parameters, input), true, input.action);
-  for (const action of ["inspect", "create", "update", "set-status", "comment", "delete", "other"]) assert.equal(Check(ticket.parameters, { action }), false, action);
+  for (const action of ["inspect", "create", "update", "set-status", "comment", "archive", "unarchive", "move", "document", "delete", "other"]) assert.equal(Check(ticket.parameters, { action }), false, action);
   const read = await ticket.execute("tool-call-read", { action: "read", id: primary.id }, undefined, undefined, undefined);
   const show = await ticket.execute("tool-call-show", { action: "show", id: primary.id }, undefined, undefined, undefined);
   assert.equal(read.content[0]?.text, show.content[0]?.text);
@@ -157,23 +165,29 @@ test("Pi extension exposes additive bounded native ticket schemas, read aliases 
   assert.notEqual(compatible.isError, true, compatible.content[0]!.text);
   assert.equal(store.get(primary.id)!.comments.at(-1)!.author, "coordinator/coordinate");
   assert.equal(store.readAudit().at(-1)!.actor, "coordinator/coordinate");
+  const foreignLabel = await ticket.execute("foreign-label", { action: "comment", id: primary.id, author: "foreign/agent", content: "Label is not identity" }, undefined, undefined, context);
+  assert.notEqual(foreignLabel.isError, true, foreignLabel.content[0]!.text);
+  assert.equal(store.get(primary.id)!.comments.at(-1)!.author, "coordinator/coordinate");
+  assert.equal(store.readAudit().at(-1)!.actor, "coordinator/coordinate");
   const before = store.get(primary.id), audit = store.readAudit(), tickets = store.list();
   for (const [input, schemaValid] of [
     [{ action: "update" }, false], // Former unknown-action assertion: now a typed action with invalid fields.
     [{ action: "create", project: "example", requestId: "invalid-create", fields: { title: "No status grant", status: "done" } }, false],
-    [{ action: "comment", id: primary.id, author: "foreign/agent", content: "No spoof" }, true], // Shape is valid; authentication must reject spoofed attribution.
     [{ action: "comment", project: "example", id: primary.id, author: "coordinator/coordinate", content: "No mixed grammar" }, false],
   ] as const) {
     assert.equal(Check(ticket.parameters, input), schemaValid);
     const failure = await ticket.execute("invalid-native-request", input, undefined, undefined, context);
     assert.equal(failure.isError, true); assert.equal(failure.details.code, "TICKET_ADMIN_INPUT");
     assert.ok(Buffer.byteLength(failure.content[0]!.text) <= 2000);
-    assert.doesNotMatch(failure.content[0]!.text, /No status grant|No spoof|foreign\/agent/);
+    assert.doesNotMatch(failure.content[0]!.text, /No status grant|No mixed grammar/);
     assert.deepEqual(store.get(primary.id), before); assert.deepEqual(store.readAudit(), audit); assert.deepEqual(store.list(), tickets);
   }
   const unauthenticated = await ticket.execute("unbound-compatibility", { action: "comment", id: primary.id, author: "coordinator/coordinate", content: "No caller" }, undefined, undefined, undefined);
-  assert.equal(unauthenticated.isError, true); assert.equal(unauthenticated.details.code, "TICKET_ADMIN_SESSION");
-  assert.deepEqual(store.get(primary.id), before); assert.deepEqual(store.readAudit(), audit);
+  assert.notEqual(unauthenticated.isError, true, unauthenticated.content[0]!.text);
+  assert.equal(store.get(primary.id)!.comments.length, before!.comments.length + 1);
+  assert.equal(store.get(primary.id)!.comments.at(-1)!.author, "unknown");
+  assert.equal(store.readAudit().length, audit.length + 1);
+  assert.equal(store.readAudit().at(-1)!.actor, "unknown");
   await assert.rejects(tools.get("pa_bulletin")!.execute("tool-call-error", { action: "other" }, undefined, undefined, undefined), /Only bulletin list is available/);
   assert.match(boundJson({ output: "x".repeat(60_000) }), /truncated/);
 });
@@ -276,6 +290,27 @@ test("Pi safety interception uses declared path and bounded shell contexts", (t)
   assert.match(deletion.reason ?? "", /--reason '[^']+'/);
   assert.match(deletion.reason ?? "", /--yes/);
   assert.equal(interceptToolCall({ name: "read", input: { path: "README.md" } }).allowed, true);
+});
+
+test("PAP-364 unavailable native operation is independent of ordinary write admission", async () => {
+  const root = mkdtempSync(join(tmpdir(), "rogue-evidence-"));
+  try {
+    const operation = await executeOperation('{"action":"run","command":"printf fixture"}', "pi", null);
+    assert.equal(operationExitCode(operation), 2);
+    assert.equal(operation.findings[0]?.code, "OPERATION_SESSION_UNAVAILABLE");
+    assert.equal(operation.process, null);
+    assert.deepEqual(operation.evidence, []);
+
+    const path = join(root, "ordinary.json"), denied = join(root, ".env");
+    const decision = (path: string) => interceptToolCall({ name: "write", input: { path } });
+    assert.equal(decision(path).allowed, true);
+    const original = Buffer.from('{"probe":"ordinary"}\n');
+    writeFileSync(path, original, { flag: "wx" });
+    assert.throws(() => writeFileSync(path, "conflict", { flag: "wx" }), { code: "EEXIST" });
+    assert.deepEqual(readFileSync(path), original);
+    assert.equal(decision(denied).allowed, false);
+    assert.equal(existsSync(denied), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("PA JSON output is valid and bounded for ASCII, lines, and multibyte UTF-8", () => {

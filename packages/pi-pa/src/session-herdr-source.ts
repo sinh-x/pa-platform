@@ -2,12 +2,40 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { connect } from "node:net";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
+import { findSensitiveMatch, maskSecrets } from "@pa-platform/pa-core";
 import { sessionDisplayText } from "./session-inventory.js";
 
 export interface HerdrEndpoint { name: string; socketPath: string; identity: string }
+export interface HerdrReportedAgent {
+  label: "ppa-pi";
+  activity: "idle" | "working" | "blocked" | "done" | "unknown";
+  focused: boolean | null;
+  reportedFolder: string | null;
+}
 export interface HerdrPane {
   workspaceId: string; workspaceLabel: string | null; tabId: string; tabLabel: string | null; paneId: string; terminalId: string;
+  reportedAgent?: HerdrReportedAgent;
+}
+
+function reportedAgent(row: Record<string, unknown>): HerdrReportedAgent | undefined {
+  // This is an exact HerdR label, not PPA launch evidence. No titles, raw paths,
+  // arbitrary labels or exception text enter the human projection.
+  if (row.agent !== "ppa-pi") return;
+  const state = row.agent_status;
+  const cwd = row.foreground_cwd ?? row.cwd;
+  let reportedFolder: string | null = null;
+  if (typeof cwd === "string" && cwd.length <= 4096 && isAbsolute(cwd) && !/[\p{C}]/u.test(cwd)) {
+    const leaf = basename(cwd);
+    try {
+      if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(leaf) && maskSecrets(cwd) === cwd && !findSensitiveMatch("content", cwd)) {
+        const safeLeaf = sessionDisplayText(leaf);
+        if (safeLeaf !== "[withheld]") reportedFolder = safeLeaf;
+      }
+    } catch { /* advisory hint stays unknown */ }
+  }
+  return { label: "ppa-pi", activity: state === "idle" || state === "working" || state === "blocked" || state === "done" ? state : "unknown",
+    focused: typeof row.focused === "boolean" ? row.focused : null, reportedFolder };
 }
 export interface HerdrRoster { endpoints: HerdrEndpoint[]; complete: boolean; reasons: string[] }
 export interface HerdrSource {
@@ -59,7 +87,7 @@ export function readHerdrSocket(endpoint: HerdrEndpoint, method: "session.snapsh
     } catch { finish(undefined, true); }
   });
 }
-export function parseHerdrSnapshot(value: unknown): HerdrPane[] {
+export function parseHerdrSnapshot(value: unknown, includeAgents = false): HerdrPane[] {
   const snapshot = object(object(value).snapshot);
   if (snapshot.protocol !== 22) throw new Error("herdr-protocol-unsupported");
   const workspaces = new Map<string, string | null>(), tabs = new Map<string, { workspace: string; label: string | null }>();
@@ -76,7 +104,9 @@ export function parseHerdrSnapshot(value: unknown): HerdrPane[] {
   return array(snapshot.panes, 1024).map(raw => {
     const row = object(raw), paneId = id(row.pane_id), workspaceId = id(row.workspace_id), tabId = id(row.tab_id), tab = tabs.get(tabId);
     if (seen.has(paneId) || !tab || tab.workspace !== workspaceId) throw new Error("herdr-malformed"); seen.add(paneId);
-    return { workspaceId, workspaceLabel: workspaces.get(workspaceId)!, tabId, tabLabel: tab.label, paneId, terminalId: id(row.terminal_id) };
+    const agent = includeAgents ? reportedAgent(row) : undefined;
+    return { workspaceId, workspaceLabel: workspaces.get(workspaceId)!, tabId, tabLabel: tab.label, paneId, terminalId: id(row.terminal_id),
+      ...(agent && { reportedAgent: agent }) };
   });
 }
 export function parseHerdrForeground(value: unknown, paneId: string): number[] {
@@ -90,7 +120,7 @@ export function parseHerdrForeground(value: unknown, paneId: string): number[] {
 export function herdrStoppedEntryUncertain(row: Record<string, unknown>): boolean {
   return row.running === false && row.connection_error !== undefined && row.connection_error !== null;
 }
-export function defaultHerdrSource(): HerdrSource {
+export function defaultHerdrSource(includeAgents = false): HerdrSource {
   return {
     roster: deadline => new Promise(resolve => {
       if (Date.now() >= deadline) { resolve({ endpoints: [], complete: false, reasons: ["herdr-budget-exhausted"] }); return; }
@@ -116,7 +146,7 @@ export function defaultHerdrSource(): HerdrSource {
         } catch { resolve({ endpoints: [], complete: false, reasons: ["herdr-roster-malformed-or-over-limit"] }); }
       });
     }),
-    snapshot: async (endpoint, deadline) => parseHerdrSnapshot(await readHerdrSocket(endpoint, "session.snapshot", {}, deadline)),
+    snapshot: async (endpoint, deadline) => parseHerdrSnapshot(await readHerdrSocket(endpoint, "session.snapshot", {}, deadline), includeAgents),
     foreground: async (endpoint, paneId, deadline) => parseHerdrForeground(await readHerdrSocket(endpoint, "pane.process_info", { pane_id: paneId }, deadline), paneId),
   };
 }

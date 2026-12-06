@@ -1,0 +1,102 @@
+diff --git a/cmd/root.go b/cmd/root.go
+--- a/cmd/root.go
++++ b/cmd/root.go
+@@ -38,7 +38,7 @@ so that multiple AI coding agents can work on the same repo in parallel.`,
+ 		if version == "dev" || os.Getenv("TREEHOUSE_NO_UPDATE_CHECK") == "1" {
+ 			return
+ 		}
+-		if cmd.Name() == "update" {
++		if cmd.Name() == "update" || (cmd == statusCmd && dashboardStatus) {
+ 			return
+ 		}
+ 
+diff --git a/cmd/status.go b/cmd/status.go
+--- a/cmd/status.go
++++ b/cmd/status.go
+@@ -17,6 +17,7 @@ import (
+ )
+ 
+ var statusJSON bool
++var dashboardStatus bool
+ 
+ type statusJSONProcess struct {
+ 	PID  int32  `json:"pid"`
+@@ -58,6 +59,10 @@ var statusCmd = &cobra.Command{
+ 			return err
+ 		}
+ 
++		if dashboardStatus {
++			return writeDashboardStatus(repoRoot, poolDir, cfg)
++		}
++
+ 		worktrees, err := pool.List(poolDir)
+ 		if err != nil {
+ 			return err
+@@ -151,9 +156,36 @@ var statusCmd = &cobra.Command{
+ 
+ func init() {
+ 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Print pool status as JSON")
++	statusCmd.Flags().BoolVar(&dashboardStatus, "ppa-dashboard-v1", false, "Report a scoped pool to the PPA dashboard")
++	_ = statusCmd.Flags().MarkHidden("ppa-dashboard-v1")
+ 	rootCmd.AddCommand(statusCmd)
+ }
+ 
++func writeDashboardStatus(repoRoot, poolDir string, cfg config.Config) error {
++	cwd, err := os.Getwd()
++	if err != nil || cwd != repoRoot || vcs.BackendNameFor(repoRoot) != "git" {
++		return fmt.Errorf("dashboard requires the physical main Git checkout")
++	}
++	base, origin := cfg.BaseBranch, "configured"
++	if base == "" {
++		base, _ = vcs.GetDefaultBranch(repoRoot)
++		origin = "repository-default"
++	} else if vcs.VerifyBaseBranch(repoRoot, base) != nil {
++		base = ""
++	}
++	observation, err := pool.DashboardStatus(repoRoot, poolDir)
++	if err != nil {
++		return err
++	}
++	return json.NewEncoder(os.Stdout).Encode(struct {
++		pool.DashboardPool
++		Schema     string `json:"schema"`
++		Base       string `json:"base,omitempty"`
++		BaseOrigin string `json:"baseOrigin,omitempty"`
++		MaxTrees   int    `json:"maxTrees"`
++	}{observation, "ppa-treehouse-dashboard/v1", base, origin, cfg.MaxTrees})
++}
++
+ // baseBranchLine reports the branch worktrees are cut from. It never fails the
+ // command: an unresolvable base is a finding to report, not a status error.
+ // Human output only; status --json is a top-level array and stays one.
+diff --git a/internal/pool/state.go b/internal/pool/state.go
+--- a/internal/pool/state.go
++++ b/internal/pool/state.go
+@@ -531,8 +531,16 @@ func WithStateLock(poolDir string, fn func() error) error {
+ 		return err
+ 	}
+ 
+-	lockPath := lockFilePath(poolDir)
+-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
++	return withPoolLock(poolDir, os.O_CREATE|os.O_RDWR, func() error {
++		if err := recoverQuarantinedEntries(poolDir); err != nil {
++			return err
++		}
++		return fn()
++	})
++}
++
++func withPoolLock(poolDir string, flags int, fn func() error) error {
++	f, err := os.OpenFile(lockFilePath(poolDir), flags, 0644)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -543,8 +551,5 @@ func WithStateLock(poolDir string, fn func() error) error {
+ 	}
+ 	defer unlockFile(f)
+ 
+-	if err := recoverQuarantinedEntries(poolDir); err != nil {
+-		return err
+-	}
+ 	return fn()
+ }

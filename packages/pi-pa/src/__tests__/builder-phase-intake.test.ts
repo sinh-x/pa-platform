@@ -1,0 +1,427 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { test } from "node:test";
+import { acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+  NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
+  withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
+import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
+import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
+import { inspectBuilderFirstPhase } from "../builder-phase-intake.js";
+import { prepareBuilderPhaseDispatchGate, readOriginalBuilderPhaseAttempt, reserveOperatorBuilderFirstPhase } from "../builder-phase-attempt.js";
+import { recordPiProcessIdentity } from "../process-identity.js";
+import { PiAdapter } from "../adapter.js";
+import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
+import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
+import { TreehouseClient } from "../treehouse.js";
+import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
+import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
+
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string) {
+  const f = ticketOwnerFixture(), env = process.env;
+  try { await check(await prepare(f, queued, source, executable)); }
+  finally { closeDb(); process.env = env; f.close(); }
+}
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string) {
+  const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
+  process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
+  Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+  for (const path of [canonical, config]) mkdirSync(path);
+  const pin = "project-checks.json", checkScript = 'process.stdout.write(require("node:fs").readFileSync("tracked.txt"));\n';
+  const manifest = JSON.stringify({ schemaVersion: "project-command-contract/v1", effects: ["project-read", "isolated-temp-write"], checks: [{ id: "display-phase", executable,
+    argv: ["check.cjs"], environment: {}, readPaths: ["tracked.txt"], prerequisites: [{ path: "check.cjs", sha256: workflowDigest(checkScript) }], timeoutSeconds: 5, maximumOutputBytes: 1024 }] });
+  writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { example: { path: canonical, prefix: "EX", developBranch: "develop",
+    ...(executable ? { projectCommands: { manifest: pin, sha256: workflowDigest(manifest) } } : {}) } } }));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
+  git(canonical, "init", "-b", "develop");
+  git(canonical, "config", "user.name", "Fixture");
+  git(canonical, "config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(canonical, "tracked.txt"), "fixture\n");
+  if (executable) { writeFileSync(join(canonical, pin), manifest); writeFileSync(join(canonical, "check.cjs"), checkScript); }
+  git(canonical, "add", "--", ...(executable ? ["tracked.txt", pin, "check.cjs"] : ["tracked.txt"]));
+  git(canonical, "commit", "-m", "fixture");
+  const branch = f.bundle.handoff.branch, startSha = git(canonical, "rev-parse", "HEAD");
+  git(canonical, "worktree", "add", "-b", branch, checkout, startSha);
+  f.bundle.repository.root = canonical;
+  f.bundle.handoff.baseSha = startSha;
+  if (!source) f.bundle.requestedPermissions = ["artifact.publish-pair", "ticket.queue.advance"];
+  if (executable) f.bundle.scope.files = ["tracked.txt"];
+  for (const [key, bytes] of fixtureEvidence(f.bundle, executable ? `${basename(executable)} 'check.cjs'` : undefined)) f.evidence.set(key, bytes);
+  f.bundle.scope.checks = [{ matrixSource: f.bundle.matrix.ref, matrixSha256: f.bundle.matrix.sha256, commandId: "command-01" }];
+  f.selection = { ...f.selection, configRoot: config, definitions: f.selection.definitions.map(d => ({ ...d, configRoot: config })) };
+  const requirements = join(f.root, f.bundle.requirements.ref.slice("requirements:".length)), uat = join(f.root, f.bundle.uat.ref.slice("uat:".length));
+  mkdirSync(dirname(requirements), { recursive: true });
+  for (const [id, owner] of createTicketWorkflowOwners(f.journal, f.store, f.root, () => f.host.authenticate())) {
+    (f.host.owners as Map<string, WorkflowEffectOwner>).set(id, owner);
+  }
+  const ticket = f.bundle.ticket, ticketPath = join(f.root, "tickets", `${ticket}.json`);
+  const run = f.service.admit(f.selection, Buffer.from(JSON.stringify(f.bundle)));
+  const decision = await f.service.decide(run.runId, 1, "approve");
+  const published = await f.service.requestStep(run.runId, 2, "publish", decision.decisionId);
+  const state = queued ? await f.service.requestStep(run.runId, published.revision, "queue", decision.decisionId) : published;
+  // Fixture setup only: attest a Git branch linked to this synthetic ticket.
+  // If queue is skipped, lifecycle fields alone must not stand in for the owner result.
+  writeFileSync(ticketPath, JSON.stringify({ ...f.store.get(ticket), status: "pending-implementation", assignee: "builder/team-manager",
+    linkedBranches: [{ repo: "example", branch, state: "materialized", baseSha: startSha, headSha: startSha, sha: startSha }] }));
+  const leaseId = "fixture-lease", holder = `pa:example:${ticket}`;
+  const calls: string[] = [];
+  let onStatus: (() => void) | undefined;
+  const treehouse = new TreehouseClient({ run(args, cwd) {
+    assert.equal(cwd, canonical);
+    const command = args.join(" "); calls.push(command);
+    if (command !== "--version") { assert.equal(command, "status --json"); onStatus?.(); }
+    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.3\n" : JSON.stringify([
+      { path: checkout, status: "leased", leased: true, lease_id: leaseId, lease_holder: holder },
+    ])) };
+  } });
+  const selector = { repo: "example", ticket, runId: run.runId, decisionId: decision.decisionId, subjectSha256: run.subjectSha256,
+    worktreeRoot: checkout, startSha, leaseId };
+  return { ...f, canonical, checkout, git, ticketPath, selector, calls, requirements, uat, state, treehouse,
+    setStatusProbe: (probe: () => void) => { onStatus = probe; }, inspect: (override: Partial<typeof selector> = {}) => inspectBuilderFirstPhase({ ...selector, ...override }, treehouse) };
+}
+
+test("approved exact pair and free physical ticket checkout produce a read-only observation", async () => withFixture(f => {
+  const canonicalIndex = readFileSync(join(f.canonical, ".git", "index")), ticket = readFileSync(f.ticketPath);
+  const gitHead = f.git(f.canonical, "symbolic-ref", "HEAD");
+  const result = f.inspect();
+  assert.equal(result.executionAdmitted, false);
+  assert.equal(result.pair.executionAdmitted, false);
+  assert.equal(result.pair.repoRoot, f.canonical);
+  assert.equal(result.worktreeRoot, f.checkout);
+  assert.equal(result.startSha, f.selector.startSha);
+  assert.equal(result.pair.requirements.sha256, f.bundle.requirements.sha256);
+  assert.equal(result.pair.uat.sha256, f.bundle.uat.sha256);
+  assert.equal(result.leaseId, f.selector.leaseId);
+  assert.equal(result.pair.workflowRevision, f.state.revision);
+  assert.match(result.checkoutSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(f.calls, ["--version", "status --json"]);
+  assert.equal(f.git(f.canonical, "symbolic-ref", "HEAD"), gitHead);
+  assert.equal(f.git(f.canonical, "status", "--porcelain"), "");
+  assert.deepEqual(readFileSync(join(f.canonical, ".git", "index")), canonicalIndex);
+  assert.deepEqual(readFileSync(f.ticketPath), ticket);
+  assert.equal(f.journal.read(f.selector.runId).length, f.state.revision);
+  assert.equal((f.db.prepare("SELECT count(*) AS n FROM deployments").get() as { n: number }).n, 0);
+}));
+
+test("document drift during checkout read cannot be reported as a successful intake", async () => withFixture(f => {
+  f.setStatusProbe(() => writeFileSync(f.requirements, "Changed requirements during status"));
+  assert.throws(() => f.inspect(), /WORKFLOW_SOURCE/);
+  assert.deepEqual(f.calls, ["--version", "status --json"]);
+}));
+
+test("missing, changed, stale or revoked document evidence is rejected before even observing Treehouse", async () => withFixture(async f => {
+  assert.throws(() => f.inspect({ subjectSha256: "c".repeat(64) }), /builder-phase-package/);
+  assert.throws(() => f.inspect({ decisionId: "other-decision" }), /builder-phase-decision/);
+  assert.throws(() => f.inspect({ startSha: "c".repeat(40) }), /builder-phase-start/);
+  const uat = readFileSync(f.uat), ticket = readFileSync(f.ticketPath);
+  const row = JSON.parse(ticket.toString());
+  writeFileSync(f.ticketPath, JSON.stringify({ ...row, doc_refs: row.doc_refs.filter((ref: { type: string }) => ref.type !== "uat") }));
+  assert.throws(() => f.inspect(), /builder-phase-pair-links/);
+  writeFileSync(f.ticketPath, ticket);
+  rmSync(f.uat);
+  assert.throws(() => f.inspect(), /WORKFLOW_SOURCE/);
+  writeFileSync(f.uat, "Changed UAT");
+  assert.throws(() => f.inspect(), /WORKFLOW_SOURCE/);
+  writeFileSync(f.uat, uat);
+  await f.service.revoke(f.selector.runId, f.state.revision, f.selector.decisionId);
+  assert.throws(() => f.inspect(), /WORKFLOW_AUTHORITY/);
+  assert.deepEqual(f.calls, []);
+}));
+
+test("publication and lifecycle fields without the native queue result cannot reach checkout", async () => withFixture(f => {
+  assert.throws(() => f.inspect(), /builder-phase-publication-queue/);
+  assert.deepEqual(f.calls, []);
+}, false));
+
+test("crossed roots, changed lease, occupied or dirty checkout cannot qualify", async () => withFixture(f => {
+  assert.throws(() => f.inspect({ worktreeRoot: f.canonical }), /builder-phase-checkout/);
+  assert.throws(() => f.inspect({ leaseId: "another-lease" }), /builder-phase-checkout/);
+  const reservation = preparedRepositoryTicketReservationPath(f.canonical, f.selector.ticket);
+  writeFileSync(reservation, "{}", { mode: 0o600 });
+  assert.throws(() => f.inspect(), /builder-phase-checkout/);
+  assert.equal(readFileSync(reservation, "utf8"), "{}");
+  rmSync(reservation);
+  writeFileSync(join(f.checkout, "tracked.txt"), "dirty\n");
+  assert.throws(() => f.inspect(), /builder-phase-checkout/);
+  assert.equal(readFileSync(join(f.checkout, "tracked.txt"), "utf8"), "dirty\n");
+  assert.equal(f.git(f.canonical, "status", "--porcelain"), "");
+}));
+
+const assignment = Object.freeze({ phaseId: "phase-one", paths: ["src/a.ts"], criteria: ["AC-01"], checks: ["command-01"] });
+const approvingTerminal = { assertAvailable() {}, confirm: async () => true };
+
+test("different request IDs arriving at the same capacity owner cannot reserve two phase writers", async () => withFixture(async f => {
+  let arrivals = 0;
+  let unblock!: () => void;
+  const waiting = new Promise<void>(resolve => { unblock = resolve; });
+  const terminal = { assertAvailable() {}, async confirm() { if (++arrivals === 2) unblock(); await waiting; return true; } };
+  const request = { ...f.selector, assignment, requestId: "original" };
+  const effects = await Promise.all([
+    reserveOperatorBuilderFirstPhase(request, "d-000001", { terminal, treehouse: f.treehouse }),
+    reserveOperatorBuilderFirstPhase({ ...request, requestId: "contending" }, "d-000002", { terminal, treehouse: f.treehouse }),
+  ]);
+  assert.equal(arrivals, 2);
+  assert.deepEqual(effects.map(e => e.outcome).sort(), ["blocked", "reserved"]);
+  assert.ok(effects.every(e => e.executionAdmitted === false));
+  const winner = effects.find(e => e.outcome === "reserved")!;
+  const slot = observeRetainedRepositoryTicketSlot(f.canonical, f.selector.ticket);
+  assert.equal(slot.deploymentId, winner.deploymentId);
+  assert.equal(slot.foregroundPhase?.requestId, winner.requestId);
+  // Simulate response loss: a fresh read does not reenter confirmation, reserve
+  // capacity or admit another process, and cannot reinterpret the loser's ID.
+  const lookup = { repo: f.selector.repo, ticket: f.selector.ticket, requestId: winner.requestId, deploymentId: winner.deploymentId };
+  const beforeRead = readOriginalBuilderPhaseAttempt(lookup);
+  assert.equal(beforeRead.outcome, "reservation-observed");
+  assert.deepEqual(readOriginalBuilderPhaseAttempt(lookup), beforeRead);
+  assert.equal(readOriginalBuilderPhaseAttempt({ ...lookup, requestId: "unrelated" }).outcome, "unknown");
+  assert.equal(acquireRepositoryTicketSlot({ ...slot, deploymentId: "d-000003", deploymentDirectory: getDeployPaths("d-000003").deployDir }).status, "rejected");
+  assert.equal(releaseRepositoryTicketSlot(slot).status, "invalid-evidence");
+  assert.equal(transferRepositoryTicketSlot({ ...slot, nextProcessFingerprint: readProcessFingerprint(process.pid)! }).status, "invalid-evidence");
+  assert.equal((f.db.prepare("SELECT count(*) AS n FROM deployments").get() as { n: number }).n, 0);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
+}));
+
+test("only a fresh exact operator selection within the approved package can reserve capacity", async () => withFixture(async f => {
+  const request = { ...f.selector, assignment, requestId: "operator" };
+  const ports = { terminal: approvingTerminal, treehouse: f.treehouse };
+  const reserve = (patch: Partial<typeof assignment>) => reserveOperatorBuilderFirstPhase({ ...request, assignment: { ...assignment, ...patch } }, "d-000001", ports);
+  await assert.rejects(reserve({ paths: ["../outside"] }), /builder-phase-assignment/);
+  await assert.rejects(reserve({ paths: ["src/not-approved.ts"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserve({ checks: ["arbitrary-command"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserve({ criteria: ["AC-99"] }), /builder-phase-approved-scope/);
+  await assert.rejects(reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports,
+    terminal: { ...approvingTerminal, assertAvailable() { throw Error("fixture: unmanaged operator unavailable"); } } }), /fixture: unmanaged operator unavailable/);
+  const canceled = await reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports, terminal: { ...approvingTerminal, confirm: async () => false } });
+  assert.equal(canceled.outcome, "cancelled");
+  const read = () => readOriginalBuilderPhaseAttempt({ ...request, deploymentId: "d-000001" });
+  assert.equal(read().outcome, "unknown");
+  let changed = false;
+  await assert.rejects(reserveOperatorBuilderFirstPhase(request, "d-000001", { ...ports, terminal: { ...approvingTerminal, async confirm() {
+    changed = true;
+    writeFileSync(f.uat, "changed during confirmation");
+    return true;
+  } } }), /WORKFLOW_SOURCE/);
+  assert.equal(changed, true);
+  assert.equal(read().outcome, "unknown");
+}));
+
+test("publication and queue permission alone cannot reserve phase writer capacity", async () => withFixture(async f => {
+  assert.equal(f.inspect().executionAdmitted, false);
+  f.calls.length = 0;
+  await assert.rejects(reserveOperatorBuilderFirstPhase({ ...f.selector, assignment, requestId: "operator" }, "d-000001",
+    { terminal: approvingTerminal, treehouse: f.treehouse }), /WORKFLOW_AUTHORITY/);
+  assert.deepEqual(f.calls, []);
+}, true, false));
+
+async function reserveForDispatch(f: Awaited<ReturnType<typeof prepare>>) {
+  const request = { ...f.selector, assignment: { ...assignment, paths: f.bundle.scope.files }, requestId: "operator" }, deploymentId = "d-000001";
+  assert.equal((await reserveOperatorBuilderFirstPhase(request, deploymentId, { terminal: approvingTerminal, treehouse: f.treehouse })).outcome, "reserved");
+  const gate = prepareBuilderPhaseDispatchGate(request, deploymentId, f.treehouse);
+  const { slotId, repositoryPermit, deploymentDirectory } = observeRetainedRepositoryTicketSlot(f.canonical, f.selector.ticket);
+  mkdirSync(deploymentDirectory, { recursive: true, mode: 0o700 });
+  const binding = { deployment_id: deploymentId, team: "builder", mode: "implement", runtime: "pi" as const, binary: "ppa", builder_authority: "foreground-phase" as const,
+    ticket_id: request.ticket, repo_root: f.canonical, repo: f.checkout, worktree_root: f.checkout,
+    treehouse_path: f.checkout, treehouse_lease_id: request.leaseId, treehouse_lease_holder: `pa:${request.repo}:${request.ticket}`,
+    branch_state: "materialized" as const, branch_base_sha: request.startSha, branch_head_sha: request.startSha,
+    ticket_slot_id: slotId, repository_permit: repositoryPermit };
+  const read = () => readOriginalBuilderPhaseAttempt({ ...request, deploymentId });
+  return { request, gate, read, binding, deploymentDirectory,
+    start: (note = gate.note) => appendRegistryEvent({ ...binding, event: "started", timestamp: new Date().toISOString(), note }) };
+}
+
+test("selected gate binds the real stopped worker process and retains exit without inferring release", async () => withFixture(async f => {
+  const { gate, read, start, binding, deploymentDirectory, request } = await reserveForDispatch(f);
+  assert.equal(read().dispatch, "not-requested");
+  assert.throws(() => gate.beforeSpawn());
+  start();
+  assert.throws(() => gate.beforeSpawn());
+  gate.publishWorkerDescriptor();
+  assert.equal(gate.beforeSpawn(), undefined);
+  assert.equal(read().dispatch, "dispatching");
+  assert.equal(read().runtimeRelease, "unproven");
+  assert.throws(() => gate.beforeSpawn(), /dispatch transition/);
+  assert.throws(() => prepareBuilderPhaseDispatchGate(request, gate.deploymentId, f.treehouse), /builder-phase-dispatch/);
+  const fixtureTreehouse = join(f.root, "treehouse");
+  const treehouseStatus = JSON.stringify([{ path: f.checkout, status: "leased", leased: true,
+    lease_id: binding.treehouse_lease_id, lease_holder: binding.treehouse_lease_holder }]);
+  writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.3\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
+  const workerModule = new URL("../builder-phase-worker.ts", import.meta.url).href;
+  const loader = import.meta.resolve("tsx");
+  const childScript = `
+    process.kill(process.pid, 'SIGSTOP');
+    try {
+      const worker = await import(${JSON.stringify(workerModule)});
+      const host = worker.openNativeBuilderPhaseWorker({ cwd: process.cwd() });
+      const scope = host.description();
+      const existing = worker.accessBuilderPhaseFile(host, scope.paths[0]);
+      worker.accessBuilderPhaseFile(host, scope.paths[0], { expectedSha256: existing.sha256, content: 'written by the bound process\\n' });
+      const commit = worker.builderPhaseWorkerEffects.commit(host);
+      process.send({ phase: scope.phaseId, endSha: commit.endSha });
+    } catch (error) { process.send({ error: error.gateId ?? error.stack }); }
+    setInterval(()=>{},1000);
+  `;
+  const supervisor = spawn(process.execPath, ["-e", `
+    const child = require('node:child_process').spawn(process.execPath, ['--import', ${JSON.stringify(loader)}, '--input-type=module', '-e', ${JSON.stringify(childScript)}],
+      { cwd: ${JSON.stringify(f.checkout)}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    child.once('spawn', () => process.send(child.pid));
+    child.on('message', value => process.send(value));
+    child.once('close', () => process.disconnect());
+    process.once('disconnect', () => child.kill('SIGKILL'));
+  `], { env: { ...process.env, PA_DEPLOYMENT_ID: binding.deployment_id, PA_DEPLOYMENT_DIR: deploymentDirectory,
+    PA_TEAM: "builder", PA_MODE: "implement", PA_TICKET_ID: binding.ticket_id, PA_PI_EXECUTION_MODE: "foreground", PA_REPO: f.checkout,
+    PA_WORKTREE_ROOT: f.checkout, PA_TREEHOUSE_BINARY: fixtureTreehouse }, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const closed = once(supervisor, "close");
+  let pid: number | undefined;
+  try {
+    [pid] = await once(supervisor, "message");
+    const fp = readProcessFingerprint(pid!)!, parent = readProcessFingerprint(supervisor.pid!)!;
+    for (let i = 0; i < 200 && !/^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); i++) await sleep(5);
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /builder-phase-child/);
+    assert.equal(recordPiProcessIdentity(gate.deploymentId, deploymentDirectory, fp.pid), true);
+    appendRegistryEvent({ ...binding, event: "pid", timestamp: new Date().toISOString(), pid: fp.pid });
+    writeFileSync(join(f.checkout, "tracked.txt"), "changed while child is stopped\n");
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /builder-phase-checkout/);
+    assert.equal(read().dispatch, "dispatching");
+    writeFileSync(join(f.checkout, "tracked.txt"), "fixture\n");
+    assert.equal(gate.bindStoppedChild(fp, parent), undefined);
+    assert.equal(read().dispatch, "child-bound");
+    assert.equal(read().runtimeRelease, "unproven");
+    assert.throws(() => gate.bindStoppedChild(fp, parent), /dispatch transition/);
+    assert.throws(() => gate.observeSelectedExit(0)); // a live child is not closure
+    assert.equal(read().dispatch, "child-bound");
+    const reply = once(supervisor, "message", { signal: AbortSignal.timeout(10_000) });
+    process.kill(pid!, "SIGCONT");
+    const result = (await reply)[0];
+    assert.deepEqual(result, { phase: "phase-one", endSha: f.git(f.checkout, "rev-parse", "HEAD") });
+  } finally {
+    if (pid) process.kill(pid, "SIGKILL");
+    else if (supervisor.connected) supervisor.disconnect();
+    await closed;
+  }
+  const [exitCode, signal] = await closed;
+  assert.equal(signal, null);
+  assert.equal(gate.observeSelectedExit(exitCode), undefined);
+  assert.equal(read().dispatch, "exit-observed");
+  assert.equal(read().observedSupervisorExitCode, exitCode);
+  assert.equal(read().runtimeRelease, "unproven");
+  assert.throws(() => gate.observeSelectedExit(exitCode), /builder-phase-exit/);
+  assert.equal(read().executionAdmitted, false);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD^"), f.selector.startSha);
+  assert.equal(f.git(f.checkout, "show", "HEAD:tracked.txt"), "written by the bound process");
+  assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), f.selector.startSha);
+}, true, true, realpathSync(process.execPath)));
+
+test("wrong launch identity, changed inputs and fallback Pi cannot cross the phase dispatch gate", async () => withFixture(async f => {
+  const { gate, read, start } = await reserveForDispatch(f);
+  assert.throws(() => validateDeploymentCorrelationEvidence({ builderAuthority: "foreground-phase" }), /native launcher/);
+  assert.throws(() => start("ordinary-native-launch"), /foreground phase start/);
+  start(`foreground-builder-phase/v1:${"a".repeat(64)}`);
+  assert.throws(() => gate.beforeSpawn(), /builder-phase-registry/);
+  assert.equal(read().dispatch, "not-requested");
+  writeFileSync(f.uat, "changed after reservation\n");
+  assert.throws(() => gate.beforeSpawn(), /WORKFLOW_SOURCE/);
+  assert.equal(read().dispatch, "not-requested");
+  let runner = 0;
+  const adapter = new PiAdapter({ runCommand: async () => { runner++; throw Error("unexpected fixture spawn"); } });
+  adapter.registerBuilderPhaseDispatch(gate);
+  const result = await adapter.spawn({ deployId: gate.deploymentId, mode: "foreground", primerPath: join(f.root, "absent-primer.md") });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.errorMessage ?? "", /bundled runtime could not be verified/);
+  assert.equal(runner, 0);
+  assert.equal(read().dispatch, "not-requested");
+}));
+
+function checkFixture(f: Awaited<ReturnType<typeof prepare>>) {
+  const path = join(f.root, "phase-evidence"); mkdirSync(path, { mode: 0o700 });
+  const store = new ProtectedWorkflowStore(path);
+  const [gitDir, gitCommonDir] = f.git(f.checkout, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split("\n") as [string, string];
+  const binding = { deploymentId: "d-000001", attemptSha256: "b".repeat(64), worktreeRoot: f.checkout, gitDir, gitCommonDir,
+    branch: f.bundle.handoff.branch, startSha: f.selector.startSha, paths: ["tracked.txt"] };
+  let capacity: PreparedTicketCapacityTransaction | undefined;
+  const locks = { repository: <T>(fn: () => T) => withPreparedTicketCapacity({ canonicalRepoKey: "example", canonicalRepoRoot: f.canonical }, tx => {
+    capacity = tx; try { return fn(); } finally { capacity = undefined; }
+  }), worktree: <T>(fn: () => T) => withExecutionWorktreeAdmission(f.canonical, f.checkout, capacity!, fn) };
+  const evidence = new NativeExecutionEvidence(store, path, locks);
+  const host = { store, locks, evidence, authenticate: () => binding,
+    assignment: () => ({ bindingSha256: workflowDigest(JSON.stringify(binding)), package: f.selector, checks: ["command-01"] }) };
+  return host;
+}
+
+const fixtureNode = realpathSync(process.execPath);
+test("one sandboxed check batch and one exact handback survive a lost reply without replay", async t => {
+  // This source fixture is separately portable; it cannot substitute an
+  // unsandboxed launch where the supported installed namespace is unavailable.
+  if (!fixtureNode.startsWith("/nix/store/")) return t.skip("Nix-installed Node is required by the native command sandbox");
+  try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }
+  catch { return t.skip("bubblewrap namespace unavailable"); }
+  await withFixture(async f => {
+    const host = checkFixture(f);
+    writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
+    const commit = commitBuilderPhaseOnce(host);
+    const afterCommit = host.store.records();
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.deepEqual(host.store.records(), afterCommit);
+    const noRoster = { ...host, assignment: () => ({ ...host.assignment(), checks: ["not-approved"] }) };
+    await assert.rejects(checkCommittedBuilderPhaseOnce(noRoster), /phase-check-roster/);
+    const checked = await checkCommittedBuilderPhaseOnce(host);
+    assert.deepEqual(checked, { outcome: "passed", candidateSha: commit.endSha, phaseAccepted: false, custodyReleased: false });
+    const records = host.store.records();
+    const receipt = records.map(name => host.store.read(name)).find(record => (record as { schemaVersion?: string }).schemaVersion === "foreground-builder-check-results/v1") as { results: SourceVersion[] };
+    const evidence = host.evidence.read(receipt.results[0]!, "foreground-phase-check-result") as { process: NativeProcessResult };
+    assert.equal(host.evidence.blob(evidence.process.stdout).toString("utf8"), "committed B\n");
+    assert.equal(evidence.process.groupSettled, true);
+    assert.deepEqual(readOriginalBuilderPhaseChecks(host), checked);
+    assert.throws(() => observeBuilderPhaseHandback(host)); // read cannot publish
+    assert.deepEqual(host.store.records(), records);
+    let start: (() => void) | undefined, tool: PiToolDefinition | undefined;
+    const runtime = { on(event: string, callback: () => void) { if (event === "session_start") start = callback; },
+      setActiveTools() {}, registerTool(definition: PiToolDefinition) { tool = definition; } } as PiRuntime;
+    registerBuilderPhaseWorker(runtime, () => ({ ...host, description: () => ({ phaseId: "phase-one", paths: host.authenticate().paths, checks: host.assignment().checks }) }));
+    start!();
+    const call = (action: string) => tool!.execute("fixture", { action }, undefined, undefined, {});
+    assert.equal((await call("handback")).isError, undefined); // discard the body
+    const [handbackName, ...extra] = host.store.records().filter(name => !records.includes(name));
+    assert.ok(handbackName);
+    assert.deepEqual(extra, []);
+    const handback = observeBuilderPhaseHandback(host);
+    assert.deepEqual(JSON.parse((await call("read-handback")).content[0]!.text), handback);
+    assert.deepEqual(handback, observeBuilderPhaseHandback(host, true));
+    const { recordSha256, outcome, phaseAccepted, custodyReleased, ...frozen } = handback;
+    assert.equal(outcome, "handback-observed");
+    assert.equal(phaseAccepted, false);
+    assert.equal(custodyReleased, false);
+    assert.equal(frozen.startSha, f.selector.startSha);
+    assert.equal(frozen.subjectSha256, f.selector.subjectSha256);
+    assert.equal(frozen.candidateSha, commit.endSha);
+    assert.equal(frozen.treeSha256, commit.treeSha256);
+    assert.deepEqual(frozen.changedPaths, commit.paths);
+    assert.deepEqual(frozen.checkIds, ["command-01"]);
+    assert.equal(frozen.checkReceiptSha256, workflowDigest(`${JSON.stringify(receipt)}\n`));
+    assert.deepEqual(host.store.read(handbackName, recordSha256), frozen);
+    const { evidence: { root } } = host;
+    const handbackPath = join(root, handbackName), originalBytes = readFileSync(handbackPath);
+    assert.equal(recordSha256, workflowDigest(originalBytes));
+    const conflicting = JSON.stringify(frozen, null, 2); // same JSON, different saved bytes
+    writeFileSync(handbackPath, conflicting); // corrupt the isolated retained result
+    assert.throws(() => observeBuilderPhaseHandback(host));
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.equal(readFileSync(handbackPath, "utf8"), conflicting);
+    writeFileSync(handbackPath, originalBytes);
+    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.deepEqual(host.store.records().filter(name => name !== handbackName), records);
+    writeFileSync(join(f.checkout, "tracked.txt"), "late drift\n");
+    assert.throws(() => readOriginalBuilderPhaseChecks(host), /phase-commit-candidate/);
+    assert.throws(() => observeBuilderPhaseHandback(host), /phase-commit-candidate/);
+    writeFileSync(join(f.checkout, "tracked.txt"), "committed B\n");
+    rmSync(join(root, evidence.process.stdout.name));
+    assert.throws(() => readOriginalBuilderPhaseChecks(host));
+    assert.throws(() => observeBuilderPhaseHandback(host));
+    assert.throws(() => observeBuilderPhaseHandback(host, true));
+    assert.deepEqual(readFileSync(handbackPath), originalBytes);
+    await assert.rejects(checkCommittedBuilderPhaseOnce(host), /phase-check-original-attempt/);
+    assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), commit.endSha);
+  }, true, true, fixtureNode);
+});

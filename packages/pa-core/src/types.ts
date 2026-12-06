@@ -149,7 +149,7 @@ export interface RegistryEvent {
   worktree_root?: string;
   repository_slot?: "orchestrator" | "implement";
   parent_deployment_id?: string;
-  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement";
+  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement" | "foreground-phase";
   treehouse_path?: string;
   treehouse_lease_id?: string;
   treehouse_lease_holder?: string;
@@ -164,6 +164,8 @@ export interface RegistryEvent {
   runtime?: HistoricalRuntimeName;
   binary?: string;
   effective_timeout_seconds?: number;
+  /** Native finite-launch evidence on started events only; not a planning input. */
+  authority_timeout_seconds?: number;
   rogue_one?: boolean;
   invocation_channel?: DeploymentInvocationChannel;
 }
@@ -245,7 +247,7 @@ export interface DeploymentStatus {
   worktree_root?: string;
   repository_slot?: "orchestrator" | "implement";
   parent_deployment_id?: string;
-  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement";
+  builder_authority?: "orchestrator" | "parented-implement" | "standalone-implement" | "foreground-phase";
   treehouse_path?: string;
   treehouse_lease_id?: string;
   treehouse_lease_holder?: string;

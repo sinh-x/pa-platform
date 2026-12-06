@@ -9,9 +9,10 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
-import { queryDeploymentStatus } from "@pa-platform/pa-core";
+import { ContextNativeReader, type ContextReadResult } from "./context-reader.js";
 import type { TodoDetails, TodoTask } from "./todo.js";
 
+const defaultNativeReader = new ContextNativeReader();
 const execFileAsync = promisify(execFile);
 export const CONTEXT_REFRESH_INTERVAL_MS = 2_000;
 export const CONTEXT_LOOKUP_DEADLINE_MS = 500;
@@ -30,10 +31,15 @@ export interface DeploymentContext {
   id?: string;
   team?: string;
   mode?: string;
-  /** Current ticket, preferring the mutable registry projection when available. */
+  /** Verified current ticket only; never a launch fallback. */
   ticket?: string;
   /** Immutable process-start ticket evidence. */
   launchTicket?: string;
+  objective?: string;
+  project?: string;
+  lastVerifiedTicket?: string;
+  /** Most recent failed observation, even after recovery; never current-ticket evidence. */
+  lastVerificationFailure?: Extract<ContextReadResult<never>, { ok: false }> & { observedAt: number };
   status?: string;
   projectionAvailable: boolean;
   stale: boolean;
@@ -42,6 +48,8 @@ export interface DeploymentContext {
 export interface DeploymentProjection {
   status?: string;
   ticket?: string;
+  project?: string;
+  objective?: string;
 }
 
 export interface ModelContext {
@@ -88,6 +96,7 @@ export interface ContextCollectorDependencies {
   now?: () => number;
   gitLookup?: (cwd: string) => Promise<Omit<GitContext, "stale">>;
   deploymentLookup?: (id: string) => Promise<DeploymentProjection | undefined>;
+  nativeReader?: ContextNativeReader;
   deadlineMs?: number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -124,13 +133,7 @@ export async function collectContext(
       deadlineMs,
       timers,
     ),
-    deployment.id
-      ? withDeadline(
-          () => (dependencies.deploymentLookup ?? lookupDeployment)(deployment.id!),
-          deadlineMs,
-          timers,
-        )
-      : Promise.resolve(undefined),
+    deployment.id ? readDeployment(deployment.id) : undefined,
   ]);
   const git: GitContext = gitResult.ok
     ? { ...gitResult.value, stale: false }
@@ -138,16 +141,24 @@ export async function collectContext(
       ? { ...previous.git, stale: true }
       : { available: false, stale: gitResult.timedOut };
 
-  if (deploymentResult?.ok && deploymentResult.value) {
+  const sameDeployment = previous.deployment.id === deployment.id && previous.repository.cwd === input.cwd;
+  const updatedAt = now();
+  if (deploymentResult?.ok) {
+    if (sameDeployment && previous.deployment.lastVerificationFailure) {
+      deployment.lastVerificationFailure = previous.deployment.lastVerificationFailure;
+    }
     deployment.status = deploymentResult.value.status;
     deployment.ticket = deploymentResult.value.ticket;
+    deployment.project = deploymentResult.value.project;
+    deployment.objective = deploymentResult.value.objective;
     deployment.projectionAvailable = true;
-  } else if (deploymentResult?.timedOut) {
-    if (previous.deployment.id === deployment.id) {
+  } else if (deploymentResult) {
+    deployment.lastVerificationFailure = { ...deploymentResult, observedAt: updatedAt };
+    if (sameDeployment) {
       deployment.status = previous.deployment.status;
-      deployment.ticket = previous.deployment.ticket;
+      deployment.lastVerifiedTicket = previous.deployment.ticket ?? previous.deployment.lastVerifiedTicket;
       deployment.launchTicket = previous.deployment.launchTicket;
-      deployment.projectionAvailable = previous.deployment.projectionAvailable;
+      deployment.objective = previous.deployment.objective;
     }
     deployment.stale = true;
   }
@@ -158,9 +169,23 @@ export async function collectContext(
     repository: repositoryContext(input.cwd, env),
     git,
     todo: input.todo ? todoContext(input.todo) : previous.todo,
-    updatedAt: now(),
+    updatedAt,
     stale: git.stale || deployment.stale,
   };
+
+  async function readDeployment(deploymentId: string): Promise<ContextReadResult<DeploymentProjection>> {
+    const lookup = dependencies.deploymentLookup;
+    if (!lookup) {
+      // The native owner supplies the deadline and the stage it actually observed.
+      // A second equal-duration timer here could mask that observation.
+      return (dependencies.nativeReader ?? defaultNativeReader).readResult({ kind: "deployment", deploymentId, cwd: input.cwd });
+    }
+    const start = performance.now();
+    const result = await withDeadline(() => lookup(deploymentId), deadlineMs, timers);
+    const elapsedMs = Math.round(performance.now() - start);
+    if (result.ok && result.value) return { ok: true, value: result.value, elapsedMs };
+    return { ok: false, reason: result.timedOut ? "deadline" : "worker", elapsedMs };
+  }
 }
 
 export type DeadlineResult<T> =
@@ -288,15 +313,6 @@ async function lookupGit(cwd: string): Promise<Omit<GitContext, "stale">> {
   }
 }
 
-async function lookupDeployment(id: string): Promise<DeploymentProjection | undefined> {
-  const value = queryDeploymentStatus(id);
-  if (!value) return undefined;
-  return {
-    status: value.status,
-    ticket: nonEmpty(value.ticket_id),
-  };
-}
-
 function deploymentFromEnvironment(env: NodeJS.ProcessEnv): DeploymentContext {
   const id = nonEmpty(env["PA_DEPLOYMENT_ID"]);
   if (!id) return { available: false, projectionAvailable: false, stale: false };
@@ -306,7 +322,6 @@ function deploymentFromEnvironment(env: NodeJS.ProcessEnv): DeploymentContext {
     id,
     team: nonEmpty(env["PA_TEAM"]),
     mode: nonEmpty(env["PA_MODE"]),
-    ticket: launchTicket,
     launchTicket,
     projectionAvailable: false,
     stale: false,

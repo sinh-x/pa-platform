@@ -15,6 +15,8 @@ import { registerOperationModule } from "./operation-tool.js";
 import { registerTemplateModule } from "./template-tool.js";
 import { registerJsonWorkflowModule } from "./workflow.js";
 import { registerDocumentModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./document-tool.js";
+import { registerOrdinaryReportModule } from "./ordinary-report-tool.js";
+import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import { recordSourceGuardCoverage } from "./source-guard-coverage.js";
@@ -24,9 +26,11 @@ export { boundJson, MAX_TOOL_BYTES, MAX_TOOL_LINES } from "./tool-result.js";
 import { registerQuestionModule } from "./question.js";import { registerTodoModule } from "./todo.js";
 import { registerContextUiModule } from "./context-ui.js";
 import { registerGitContextUiModule } from "./git-context-ui.js";
+import { registerAgentContextUiModule } from "./agent-context-ui.js";
 import { registerHerdrLifecycleModule } from "./herdr-lifecycle.js";
 import { registerDirtyBorrowApprovalModule } from "./dirty-borrow-approval.js";
 import { registerChildReconciliationModule } from "../child-reconciliation.js";
+import { registerTerminalReconciliationModule } from "../terminal-reconciliation.js";
 import { registerExecutionCustodyModule, registerPhaseReportModule, registerPreparedWorkflowModule, registerWorkflowPolicyModule } from "./prepared-workflow.js";
 import {
   registerBundledEditorsModule,
@@ -146,10 +150,16 @@ export function registerPiSessionModules(
   lifecycle: PiSessionLifecycle,
   modules: readonly PiExtensionModule[] = PI_PA_MODULES,
   nativeReadTool?: PiToolDefinition,
+  nativeBashRenderers?: Pick<PiToolDefinition, "renderCall" | "renderResult">,
 ): void {
-  // Trusted native composition only; a tool definition is not source provenance
-  // and cannot be supplied via model JSON, environment or capability selection.
+  // Trusted native composition only; these inputs confer neither source provenance
+  // nor capability and are not accepted from model JSON or environment.
   if (nativeReadTool && nativeReadTool.name !== "read") throw new Error("Native reader definition must replace read.");
+  const { renderCall, renderResult } = nativeBashRenderers ?? {};
+  // The hooks share per-card state. Do not mix renderers or take any other
+  // fields (in particular execute) from the host's Bash definition.
+  const bashRenderers = typeof renderCall === "function" && typeof renderResult === "function"
+    ? { renderCall, renderResult } : undefined;
   const deploymentId = documentToolDeployment(), policyDeploymentId = policyDocumentDeployment();
   // Native per-registration lifetime, never an identity/grant supplied by a
   // tool argument, env or another session. Install revocation before module
@@ -168,7 +178,7 @@ export function registerPiSessionModules(
       if (property === "registerTool") return (definition: PiToolDefinition) => {
         const base = definition.name === "read" && nativeReadTool ? nativeReadTool : definition;
         let tool = base, originalReadCaller: PiDocumentCaller | undefined;
-        const registered: PiToolDefinition = { ...tool, execute: (...args) => {
+        const registered: PiToolDefinition = { ...tool, ...(tool.name === "bash" ? bashRenderers : undefined), execute: (...args) => {
         const access = lifecycle.trackRegistryAccess(async () => {
         // Reject late calls before native authentication can reopen the registry.
         // Policy custom tools retain the existing common guard. Retained custom
@@ -297,6 +307,7 @@ export const registerPaToolsModule: PiExtensionModule = (pi, lifecycle) => {
   for (const tool of createPaTools(lifecycle)) pi.registerTool?.(tool);
   registerDirtyBorrowApprovalModule(pi, lifecycle);
   registerChildReconciliationModule(pi, lifecycle);
+  registerTerminalReconciliationModule(pi, lifecycle);
   registerPreparedWorkflowModule(pi, lifecycle);
   registerWorkflowPolicyModule(pi, lifecycle);
   registerPhaseReportModule(pi, lifecycle);
@@ -322,12 +333,15 @@ export const PI_PA_NON_EDITOR_MODULES: readonly PiExtensionModule[] = [
   registerPaToolsModule,
   registerTemplateModule,
   registerJsonWorkflowModule,
+  registerOrdinaryReportModule,
+  registerPrivateReleaseModule,
   registerDocumentModule,
   registerRepoSetupModule,
   registerQuestionModule,
   registerTodoModule,
   registerContextUiModule,
   registerGitContextUiModule,
+  registerAgentContextUiModule,
   registerHerdrLifecycleModule,
 ];
 

@@ -1,6 +1,7 @@
-import { DEFAULT_DEPLOY_TIMEOUT_SECONDS, assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, isRogueOneTeam, MAX_DEPLOY_TIMEOUT_SECONDS, MIN_DEPLOY_TIMEOUT_SECONDS, resolveDeployMode, validateDeployRequestFields, withResolvedDeployTimeout } from "../../deploy/index.js";
+import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
+import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
 import { basename, resolve } from "node:path";
@@ -52,7 +53,7 @@ export function parseDeployArgs(argv: string[], binaryName = "pa-core"): { field
         return { error: error instanceof Error ? error.message : String(error) };
       }
     }
-    else fields[key] = key === "timeout" ? Number(value) : value;
+    else fields[key] = key === "timeout" ? parseDeployPlanningSeconds(value) : value;
     i += 1;
   }
   return { fields };
@@ -154,11 +155,14 @@ export function printDeployHelp(io: Required<CliIo>, binaryName = "opa"): void {
   if (binaryName === "ppa") {
     io.stdout("  --ticket-worktree   Select the ticket's existing authenticated worktree (non-builder; requires --ticket)");
     io.stdout("                     PPA CLI only, from canonical CWD; status-only selection, no new authority or return rights.");
+    io.stdout("                     After normal interactive Pi exit, keep by default or confirm a guarded return of the exact lease.");
     io.stdout("                     Dry-run authenticates without spawning; resume requires the same ticket and physical checkout.");
     io.stdout("                     Excluded from builder, other binaries and Agent API; eligible mode rollout requires paired config validation (PAPC-038).");
   }
   io.stdout("  --force             Recover stale or malformed builder ownership evidence; never overrides a live owner or other guards");
-  io.stdout("  --timeout <seconds>    Legacy planning budget; does not stop the deployment");
+  io.stdout("  --timeout <seconds>    Planning budget in positive whole seconds; does not stop the deployment");
+  io.stdout("                         If omitted: PAPC mode, PAPC team, PA_MAX_RUNTIME, then 3600 seconds");
+  io.stdout("                         Protected routes still apply their own finite bounds");
   io.stdout("  --resume <id>          Resume a prior deployment");
   io.stdout("  --autonomy <low|medium|high>  Override autonomy level (default: medium)");
   io.stdout("");
@@ -205,7 +209,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // Detect raw intent before parsing: earlier invalid fields/options must not
   // escape the selection diagnostic boundary, regardless of flag order.
   const selectionIntent = argv.some((arg) => arg === "--ticket-worktree" || arg.startsWith("--ticket-worktree="));
-  const reject = (reason: string): void => io.stderr(selectionIntent ? ticketWorktreeDiagnostic({
+  const reject = (reason: string): void => io.stderr(selectionIntent && !isRogueOneCaptureDiagnostic(reason) && !isDeployPlanningBudgetDiagnostic(reason) ? ticketWorktreeDiagnostic({
     source: "CLI deploy argument parsing and validation",
     reason: reason.startsWith("Unsupported deploy option:") ? "unsupported deploy option" : reason,
     correction: "provide valid supported CLI fields without sensitive input; preserve existing checkout and authority evidence",
@@ -254,14 +258,9 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       reject(error instanceof Error ? error.message : String(error)); return 1;
     }
   }
-  const resolved = withResolvedDeployTimeout(validated.request);
-  if ("error" in resolved) {
-    reject(resolved.error);
-    return 1;
-  }
-  // Retained Rogue-One timeout selection belongs to its original snapshot.
-  // Do not turn an omitted CLI override into a conflicting synthesized value.
-  if (isRogueOneTeam(resolved.request.team) && validated.request.timeout === undefined) delete resolved.request.timeout;
+  // The adapter selects the authoritative configuration (including retained
+  // snapshots). Keep an omitted planning override absent until that selection.
+  const request = validated.request;
   if (!hooks.deploy) {
     reject("Deployment execution requires an adapter hook");
     return 1;
@@ -271,22 +270,22 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // Keep the request (and binaryName) intact: a missing selection is not a default rewrite.
   let plainInteractive: boolean;
   try {
-    if (isRogueOneTeam(resolved.request.team)) {
+    if (isRogueOneTeam(request.team)) {
       // The adapter preflight owns original snapshot selection on resume.
       // Loading live PAPC here would prevent full-retention continuation.
       plainInteractive = false;
-      if (!resolved.request.dryRun) assertRepositoryIsolationResumeAvailable(resolved.request.resume);
+      if (!request.dryRun) assertRepositoryIsolationResumeAvailable(request.resume);
     } else {
-      const team = loadTeamConfig(resolved.request.team);
+      const team = loadTeamConfig(request.team);
       if (isRogueOneTeam(team.name)) throw new DeployModeSelectionError("execution plan");
-      const mode = resolveDeployMode(team, resolved.request.mode);
-      plainInteractive = !resolved.request.ticketWorktree && isPlainInteractiveMode(mode);
-      if (!resolved.request.dryRun) {
-        const selection = repositoryIsolationSelection(team, mode, resolved.request, binaryName === "ppa" ? "pi" : "opencode");
+      const mode = resolveDeployMode(team, request.mode);
+      plainInteractive = !request.ticketWorktree && isPlainInteractiveMode(mode);
+      if (!request.dryRun) {
+        const selection = repositoryIsolationSelection(team, mode, request, binaryName === "ppa" ? "pi" : "opencode");
         assertRepositoryIsolationAvailable(selection);
-        assertRepositoryIsolationResumeAvailable(resolved.request.resume, undefined, selection);
+        assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);
       }
-      assertDeployResumeMode(team, resolved.request.resume, plainInteractive ? mode : undefined);
+      assertDeployResumeMode(team, request.resume, plainInteractive ? mode : undefined);
     }
   }
   catch (error) {
@@ -297,11 +296,11 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
 
   // Static Pi review admission must precede Git resolution and TicketStore's
   // effectful constructor. Keep the adapter gate too for non-CLI callers/rereads.
-  const preflight = await hooks.deployPreflight?.(resolved.request);
+  const preflight = await hooks.deployPreflight?.(request);
   if (preflight) { io.stderr(preflight.reason); return 1; }
 
   const originalCwd = process.cwd();
-  const parentedSelector = !plainInteractive && isParentedPpaImplementSelector(binaryName, resolved.request);
+  const parentedSelector = !plainInteractive && isParentedPpaImplementSelector(binaryName, request);
   let repository: ReturnType<typeof resolveRepoExecutionPath>;
   let canonicalRepoRoot: string;
   try {
@@ -333,7 +332,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       }
       let selector: ReturnType<typeof resolveRepoExecutionPath>;
       try {
-        selector = resolveRepoExecutionPath(resolved.request.repo, originalCwd);
+        selector = resolveRepoExecutionPath(request.repo, originalCwd);
       } catch {
         throw new Error(parentedSelectorDiagnostic({
           source: "explicit --repo canonical selector",
@@ -359,14 +358,14 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       repository = invocation;
       canonicalRepoRoot = selector.repoRoot;
     } else {
-      repository = resolveRepoExecutionPath(resolved.request.repo, originalCwd, {
-        allowLinkedWorktreeCwd: binaryName === "ppa" && resolved.request.repo === undefined && !resolved.request.ticketWorktree,
+      repository = resolveRepoExecutionPath(request.repo, originalCwd, {
+        allowLinkedWorktreeCwd: binaryName === "ppa" && request.repo === undefined && !request.ticketWorktree,
       });
       canonicalRepoRoot = repository.repoRoot;
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    io.stderr(resolved.request.ticketWorktree ? ticketWorktreeDiagnostic({
+    io.stderr(request.ticketWorktree ? ticketWorktreeDiagnostic({
       source: "registered canonical repository resolver",
       reason,
       correction: "invoke from the exact registered canonical root or pass only its registered key or exact canonical root; never pass a linked-worktree path",
@@ -375,8 +374,8 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
     return 1;
   }
 
-  if (resolved.request.ticketWorktree) {
-    const ticketId = resolved.request.ticket!;
+  if (request.ticketWorktree) {
+    const ticketId = request.ticket!;
     let ticket: ReturnType<TicketStore["get"]>;
     try {
       ticket = new TicketStore().get(ticketId);
@@ -412,9 +411,9 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   let result: Awaited<ReturnType<NonNullable<CoreExecutionHooks["deploy"]>>>;
   try {
     process.chdir(repository.repositoryCwd);
-    const adapterRequest = binaryName === "ppa" && resolved.request.repo === undefined && !resolved.request.ticketWorktree
-      ? resolved.request
-      : { ...resolved.request, repo: canonicalRepoRoot };
+    const adapterRequest = binaryName === "ppa" && request.repo === undefined && !request.ticketWorktree
+      ? request
+      : { ...request, repo: canonicalRepoRoot };
     result = await hooks.deploy(adapterRequest, { stderr: io.stderr });
   } catch (error) {
     if (!selectionIntent) throw error;

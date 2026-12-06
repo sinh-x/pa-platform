@@ -54,11 +54,13 @@ Fresh launches capture bounded selected working-tree configuration and literal c
 
 Configured Rogue-One through OPA, background deployment, Agent API deployment and WebSocket session execution is unavailable until those consumers support full retention. These routes reject before runtime spawn; operator API authentication still applies. Source tests do not establish installed qualification or human acceptance.
 
+For local release preparation, see [private release JSON in Pi](docs/artifacts/private-release-json.md) for the bounded artifact writer and non-production verification procedure.
+
 ### Pi Adapter
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.
 
-Pi 0.84.4 or later must be installed as `pi` on `PATH`; credentials and Pi-local configuration remain operator-owned. `ppa` does not install or authenticate Pi and does not change the platform default, which remains OpenCode through `opa` and the Agent API when `runtime` is omitted.
+The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned. The platform runtime default is unchanged: OpenCode through `opa` and the Agent API when `runtime` is omitted.
 
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
@@ -68,7 +70,7 @@ ppa deploy builder --mode implement --background
 ppa deploy builder --mode implement --dry-run
 ```
 
-Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. Resume it with `ppa deploy <team> --resume <deployment-id>`; cross-runtime and unsupported historical resumes are rejected before allocation or spawn without converting sessions.
+Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. An external-Pi deployment or a different bundled build is not silently migrated; preserve the original session and deployment records and consult the [rollback guidance](docs/pi-pa.md#bundled-pi-recovery-and-rollback).
 
 The Agent API server is core-owned:
 
@@ -78,14 +80,22 @@ pa-core serve
 
 Without a deployment adapter hook, `pa-core deploy` returns an explicit error instead of invoking a runtime directly. `pa-core serve` starts the core Agent API server and routes API deployment requests through the configured default adapter when one is provided.
 
-### Opt-in NixOS server service
+### Opt-in NixOS boot services
 
 Import `pa-platform.nixosModules.pa-server` and set `services.pa-server.enable = true`
 with an explicit existing unprivileged `user` to start the packaged server at boot.
 `services.pa-server.port` defaults to `9848` and can be changed declaratively.
 The service stays on `127.0.0.1`; importing it alone does not enable anything or
 open firewall ports. See [configuration, prerequisites and recovery](docs/nixos-pa-server.md).
-Host activation and remote exposure are separate operator decisions.
+
+For the separate read-only session dashboard, import
+`pa-platform.nixosModules.ppa-session-dashboard` and set
+`services.ppa-session-dashboard.enable = true` with the existing account that
+owns the PA evidence. It defaults to `http://127.0.0.1:8787/`; use
+`services.ppa-session-dashboard.port` to override it. Installing the package or
+enabling only the API does not start the dashboard. Follow the [dashboard service
+setup and recovery guide](docs/nixos-session-dashboard.md); do not proxy, forward
+or publish the dashboard listener. Host activation requires operator authority.
 
 ## Canonical templates (Pi/PPA only, PAP-270)
 

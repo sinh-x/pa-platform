@@ -44,6 +44,9 @@ if (process.argv[2] === "sessions") {
   const { runWorkflowCommand } = await import("@pa-platform/pa-core");
   const { piWorkflowReadHost } = await import("./workflow-host.js");
   process.exitCode = runWorkflowCommand(process.argv[2], process.argv.slice(3), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) }, piWorkflowReadHost());
+} else if (process.argv[2] === "evidence-workspace") {
+  const { runEvidenceWorkspaceCommand } = await import("./evidence-workspace-cli.js");
+  process.exitCode = runEvidenceWorkspaceCommand(process.argv.slice(3), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) });
 } else if (process.argv[2] === "ticket-status") {
   const { runTicketStatusCommand } = await import("./ticket-status.js");
   process.exitCode = runTicketStatusCommand(process.argv.slice(3), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) });
@@ -65,6 +68,9 @@ if (process.argv[2] === "sessions") {
 } else if (process.argv[2] === "pi" && process.argv[3] === "inspect-recovery") {
   const { runTicketRecoveryInspectionCommand } = await import("./ticket-recovery.js");
   process.exitCode = runTicketRecoveryInspectionCommand(process.argv.slice(4));
+} else if (process.argv[2] === "pi" && ["reconcile-terminal", "reconcile-terminal-settlement"].includes(process.argv[3] ?? "")) {
+  const { runTerminalReconciliationCommand } = await import("./terminal-reconciliation.js");
+  process.exitCode = runTerminalReconciliationCommand(process.argv.slice(4), undefined, process.argv[3] === "reconcile-terminal-settlement");
 } else if (process.argv[2] === "pi" && process.argv[3] === "reconcile-child") {
   const { runChildReconciliationCommand } = await import("./child-reconciliation.js");
   process.exitCode = runChildReconciliationCommand(process.argv.slice(4));
@@ -72,6 +78,18 @@ if (process.argv[2] === "sessions") {
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string };
   process.stdout.write(`ppa ${pkg.version}\n`);
   process.exit(0);
+} else if (process.argv[2] === "ticket" && [undefined, "--help", "-h", "help", "list", "show"].includes(process.argv[3])) {
+  // These subcommands cannot dispatch a writer. Use the same parser, output
+  // and PPA discriminator as core dispatch without constructing Pi hooks.
+  const { runTicketCommand } = await import("@pa-platform/pa-core/cli/ticket");
+  try {
+    process.exitCode = runTicketCommand(process.argv.slice(3), {
+      stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`),
+    }, true);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
 } else if (process.argv[2] === "review") {
   const { runReviewPreflightCommand } = await import("./review-preflight.js");
   process.exitCode = runReviewPreflightCommand(process.argv.slice(3));
@@ -88,7 +106,7 @@ if (process.argv[2] === "sessions") {
       : action === "preflight"
         ? new PiAdapter().preflight().then(() => { process.stdout.write(`${JSON.stringify(probePiNativeRegistryAddon())}\n`); })
         : action === "smoke-tools"
-          ? Promise.resolve(runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
+          ? Promise.resolve().then(() => runPiManagedToolSmoke()).then((result) => { process.stdout.write(`${JSON.stringify(result)}\n`); })
           : action === "teardown-smoke"
             ? new PiAdapter().preflight().then(() => { runTeardownSmoke(process.argv.slice(4)); })
             : removePi({ local }).then((result) => { process.stdout.write(`${result.changed ? "Removed" : "Nothing removed"}: ${result.settingsPath}\n`); })
@@ -106,10 +124,14 @@ if (process.argv[2] === "sessions") {
   process.exitCode = await runCoreCommand(process.argv.slice(2), { hooks: createDefaultPiHooks(), binaryName: "ppa" });
   if (process.argv.length === 2 || process.argv[2] === "--help") {
     const { AUTO_USAGE } = await import("./auto-cli.js");
+    const { EVIDENCE_WORKSPACE_USAGE } = await import("./evidence-workspace-cli.js");
     const { CHILD_RECONCILIATION_USAGE } = await import("./child-reconciliation.js");
     const { TICKET_RECOVERY_USAGE } = await import("./ticket-recovery.js");
+    const { TERMINAL_RECONCILIATION_USAGE, TERMINAL_SETTLEMENT_USAGE } = await import("./terminal-reconciliation.js");
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
-    process.stdout.write(`\n${AUTO_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (selected administrative status owner; no approval/effects).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
+    const { usesBundledPi } = await import("./selected-pi-launch.js");
+    const piRuntime = usesBundledPi() ? "PPA uses its bundled Pi; no system Pi is needed." : "This source build uses Pi on PATH.";
+    process.stdout.write(`\n${piRuntime}\n${AUTO_USAGE}\n${EVIDENCE_WORKSPACE_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (local ticket status inspection and versioned edits; no approval or launch).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n`);
   }
 }
 

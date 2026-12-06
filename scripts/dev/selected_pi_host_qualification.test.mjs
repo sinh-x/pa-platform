@@ -38,7 +38,7 @@ test(visibleRootOwner ? "actual pinned Pi main invokes native inline factory und
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   const events = result.stdout.split("\n").filter(line => line.includes(marker)).map(line => JSON.parse(line));
   assert.equal(events.length, 1);
-  assert.deepEqual(events[0], { schema: marker, stage: "native-inline-factory", pi: "1.4.0", node: "24.21.0", closureCustody: true, readExceptionEnabled: false });
+  assert.deepEqual(events[0], { schema: marker, stage: "native-inline-factory", pi: "1.6.0", node: "24.22.2", closureCustody: true, readExceptionEnabled: false });
   assert.match(result.stdout, /Usage:/i, "the selected host executes help, not a mocked callback");
 });
 test("runtime args cannot select a document, host, root or agent operation", () => { expectDenied(execute([modulePath, "--version"])); });

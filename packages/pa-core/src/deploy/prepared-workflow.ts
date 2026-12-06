@@ -455,8 +455,13 @@ export class ProtectedWorkflowStore {
       return bytes.subarray(0, size);
     } finally { closeSync(fd); }
   }
-  read(name: string): unknown {
-    return this.#directory((fd) => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(this.#read(fd, name))) as unknown);
+  /** When supplied, the digest covers the complete saved bytes, including the newline. */
+  read(name: string, expectedSha256?: string): unknown {
+    return this.#directory(fd => {
+      const bytes = this.#read(fd, name);
+      if (expectedSha256 !== undefined && workflowDigest(bytes) !== workflowSha(expectedSha256)) throw workflowError();
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+    });
   }
   /** Reestablish publication durability on a resumed, successfully validated chain. */
   reaffirm(scope: PreparedLockScope): void { assertScope(scope); this.#directory((fd) => fsyncSync(fd)); }

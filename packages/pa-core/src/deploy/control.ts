@@ -10,13 +10,7 @@ import { MAX_REVIEW_OBJECTIVE_BYTES } from "../validation/review-contract.js";
 import type { SessionCommandBuilder, SessionEventNormalizer } from "../agent-api/ws/session-hub.js";
 import type { DeploymentInvocationChannel } from "./rogue-one.js";
 
-/** Retained planning/finite-authority metadata, NOT a deployment kill deadline.
- * Keep legacy request/registry contracts intact; adapters run until natural exit,
- * explicit cancellation or a causal safety/lifecycle failure. */
-export const DEFAULT_DEPLOY_TIMEOUT_SECONDS = 1800;
-export const MIN_DEPLOY_TIMEOUT_SECONDS = 60;
-export const MAX_DEPLOY_TIMEOUT_SECONDS = 7200;
-const PA_MAX_RUNTIME_ENV = "PA_MAX_RUNTIME";
+import { deployPlanningBudgetDiagnostic, isDeployPlanningSeconds } from "./planning-budget.js";
 
 const VALID_AUTONOMY_LEVELS = new Set<string>(["low", "medium", "high"]);
 
@@ -108,11 +102,6 @@ export function assertDeployResumeMode(team: TeamConfig, resume?: string, select
   if (prior?.mode !== undefined) resolveDeployMode(team, prior.mode);
 }
 
-export interface DeployTimeoutResolutionInput {
-  timeout?: number;
-  env?: Record<string, string | undefined>;
-}
-
 export interface DeployDiagnostics {
   stderr(message: string): void;
 }
@@ -123,6 +112,8 @@ export interface DeployHookResult {
   mode?: string | null;
   reason?: string;
   deploymentId?: string;
+  /** Internal cause used by the Agent API to preserve its BAD_REQUEST contract. */
+  invalidPlanningBudget?: true;
 }
 
 export interface SelfUpdateStatusResult {
@@ -225,12 +216,10 @@ export function validateDeployRequestFields(body: Record<string, unknown>, optio
   if (agentModel) return { error: "--agent-model is not supported; per-agent model overrides are tracked by PAP-148. Use --model for the deployment model." };
   if (resume && !/^[a-zA-Z0-9-]+$/.test(resume)) return { error: "Invalid resume deployment id" };
   if (autonomy && !VALID_AUTONOMY_LEVELS.has(autonomy)) return { error: "Invalid autonomy level: must be low, medium, or high" };
-  if (rawTimeout !== undefined && typeof rawTimeout !== "number") return { error: "timeout must be a number" };
+  if (rawTimeout !== undefined && !isDeployPlanningSeconds(rawTimeout)) return { error: deployPlanningBudgetDiagnostic("request") };
   if (Object.prototype.hasOwnProperty.call(body, "force") && force === undefined) return { error: "force must be a boolean" };
   if (Object.prototype.hasOwnProperty.call(body, "listModes") && listModes === undefined) return { error: "listModes must be a boolean" };
   if (Object.prototype.hasOwnProperty.call(body, "validate") && validate === undefined) return { error: "validate must be a boolean" };
-  const timeoutValidation = validateDeployTimeoutSeconds(timeout, "timeout");
-  if (timeoutValidation) return { error: timeoutValidation };
   const warnings: string[] = [];
   let sanitizedObjective: string | undefined;
   let sanitizedCharsRemoved: number | undefined;
@@ -282,36 +271,6 @@ export function validateDeployRequestFields(body: Record<string, unknown>, optio
   const result: ValidateDeployResult = { request };
   if (warnings.length > 0) result.warnings = warnings;
   return result;
-}
-
-export function resolveDeployTimeoutSeconds(input: DeployTimeoutResolutionInput = {}): { timeout: number } | { error: string } {
-  const explicitTimeoutError = validateDeployTimeoutSeconds(input.timeout, "timeout");
-  if (explicitTimeoutError) return { error: explicitTimeoutError };
-  if (input.timeout !== undefined) return { timeout: input.timeout };
-
-  const rawEnvTimeout = (input.env ?? process.env)[PA_MAX_RUNTIME_ENV];
-  if (rawEnvTimeout !== undefined && rawEnvTimeout !== "") {
-    const envTimeout = Number(rawEnvTimeout);
-    const envTimeoutError = validateDeployTimeoutSeconds(envTimeout, PA_MAX_RUNTIME_ENV);
-    if (envTimeoutError) return { error: envTimeoutError };
-    return { timeout: envTimeout };
-  }
-
-  return { timeout: DEFAULT_DEPLOY_TIMEOUT_SECONDS };
-}
-
-export function withResolvedDeployTimeout(request: DeployRequest, env: Record<string, string | undefined> = process.env): { request: DeployRequest } | { error: string } {
-  const resolved = resolveDeployTimeoutSeconds({ timeout: request.timeout, env });
-  if ("error" in resolved) return resolved;
-  return { request: { ...request, timeout: resolved.timeout } };
-}
-
-function validateDeployTimeoutSeconds(timeout: number | undefined, label: string): string | undefined {
-  if (timeout === undefined) return undefined;
-  if (!Number.isInteger(timeout) || timeout < MIN_DEPLOY_TIMEOUT_SECONDS || timeout > MAX_DEPLOY_TIMEOUT_SECONDS) {
-    return `${label} must be between ${MIN_DEPLOY_TIMEOUT_SECONDS} and ${MAX_DEPLOY_TIMEOUT_SECONDS} seconds`;
-  }
-  return undefined;
 }
 
 function stringField(body: Record<string, unknown>, key: string): string | undefined {

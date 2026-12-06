@@ -1,6 +1,6 @@
 # Pi Integration
 
-`ppa` supports Node.js 22.19.0 or newer and Pi 0.84.4 or newer. It does not install Pi, configure authentication, or copy credentials.
+The default Nix PPA output runs PA-patched Pi 1.6.0 with its matching Node 24.22.2 and Pi native addon. The PPA coordinator and PTY use the package's separate Node 22 build. The default aliases, overlay and `lib.mkPaPlatform` select the same packaged host; `ppa-selected-pi` is an alias of that default, not an alternate runtime. No system Pi is needed, no `pi` command is added to PATH, and PPA never falls back to system Pi. PPA does not install credentials or change the operator's Pi profile.
 
 ## Setup
 
@@ -13,7 +13,7 @@ ppa pi status
 ppa pi remove                # remove only the two PA package entries
 ```
 
-Setup is confirmation-gated and idempotent. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
+Setup validates the packaged runtime and native addon before offering to change settings. It is confirmation-gated and idempotent; a failed check or declined prompt leaves settings unchanged. `status` and `remove` inspect or update the registration without starting Pi. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
 
 Both ordinary sessions configured this way and managed deployments load the same trusted `pi-pa` entrypoint, so both receive the PA modules and the editors selected in the installed build. Ordinary Pi sessions can still discover other packages and extensions according to Pi's normal rules.
 
@@ -652,13 +652,38 @@ broad mode availability before paired validation. PAPC-037 owns worktree-local
 dependency and late canonical-reconciliation guidance; PAPC-031/PAPC-036 own
 related integration policy.
 
+### Return the checkout when quitting Pi
+
+After a normal exit from an interactive foreground PPA CLI session launched with
+`--ticket-worktree`, PPA settles the Pi run and then shows the exact checkout,
+branch, full HEAD, and lease. Press Enter to **keep** it, or type the displayed
+`yes` followed by its one-time code to request return. This prevents buffered
+Pi input from counting as consent. No reply, invalid input, or an interrupt
+keeps the checkout. An already blocked checkout is shown as keep-only. Dry runs,
+background, non-TTY, and abnormal exits do not ask.
+
+Return requires the exact linked tip to be an ancestor of the registered
+repository's local development branch. A dirty checkout (including ignored
+files), changed identity, or another managed run blocks return. PPA records
+confirmed consent on the ticket, checks again under its existing admission
+locks and the registry write fence, then requests one conditional, non-force
+Treehouse return. Returning makes the slot reusable and keeps the ticket branch
+and its commits; the Pi result is unchanged. A timed-out or unverified return
+is reported as unknown with its original reference, not retried automatically.
+
+The fence serializes PPA-managed use, not arbitrary shells or external Git or
+Treehouse commands. PPA also refuses a process reported on the checkout by
+Treehouse. Do not request return while a manual shell, service, or preview is
+using the worktree; do not start one while return is in progress.
+
 ## Treehouse-backed builder ticket checkouts
 
 PPA uses the pinned Treehouse v3.1.3 CLI as the checkout lifecycle manager while
 PA remains authoritative for ticket branch intent, repository identity, launch
-admission, concurrency, and deployment evidence. PPA intentionally has no
-worktree create/list/return/prune/destroy commands and does not merge, rebase,
-delete branches, clean checkouts, or claim filesystem sandboxing.
+admission, concurrency, and deployment evidence. PPA exposes no standalone
+Treehouse lifecycle command. The explicit foreground return above is separate
+from builder finalization. PPA does not merge, rebase, delete branches, force
+clean checkouts, or claim filesystem sandboxing.
 
 ### Exact runtime dependency (PAP-252)
 
@@ -799,7 +824,7 @@ above; all other routes retain their existing canonical/linked CWD behavior.
 
 Verified success, failure, or crash handling refreshes authenticated `headSha`
 and finalizes PA ticket/worktree slots, permits, mutation leases, and borrowers.
-It never returns the Treehouse checkout.
+Builder finalization never returns the Treehouse checkout.
 
 ### Conditional return requires Sinh's fresh approval
 
@@ -947,8 +972,8 @@ export EXPECTED='["pi-vimmode","proper-base"]' # [], either one, or both in this
   }
   console.log({ output: process.env.OUT, selected: expected, imports: pkg.imports });
 '
-PAP167_REAL_PI="$(command -v pi)" "$OUT/bin/ppa" pi preflight
-PAP167_REAL_PI="$(command -v pi)" "$OUT/bin/ppa" pi smoke-tools
+"$OUT/bin/ppa" pi preflight
+"$OUT/bin/ppa" pi smoke-tools
 ```
 
 The preflight must report the packaged Pi-host addon and a Node 24 host. `smoke-tools` must report all eight managed PA tools as passed. Its factory and command evidence is exact and ordered for each choice:
@@ -1134,15 +1159,21 @@ Managed compact status includes PA deployment/team/mode/ticket identity, provide
 
 If `PA_REPO_KEY` is missing or blank in a managed session, the compact segment is exactly `repo:unavailable`; neither canonical root, execution CWD, nor a path basename is used as a fallback. Before the repository key and CWD are placed in compact status, each maximal run of C0 or C1 controls (including any embedded newline run) is replaced by one ASCII `?`. Printable characters otherwise remain in their original order and are not abbreviated, so these compact values contain no C0/C1 control or embedded line break.
 
-The compact value remains one complete additive `setStatus` string. The extension does not install a custom footer or add a second width-clipping algorithm: Pi retains footer width handling and may reduce later-segment visibility at narrow widths. Run `/pa-context` or press Alt+I to toggle the same initially hidden PA Context overlay. Alt+I and Alt+G share the exact overlay geometry: top-right anchor, 68% terminal width, 42-column minimum width, 90% maximum height, and a one-column right margin. Both overlays stay hidden below 120 terminal columns; the compact status remains the Alt+I fallback there. Escape or the overlay's shortcut hides it. Overlay lines continue to use Pi's ANSI/Unicode-aware width utilities.
+The compact value remains one complete additive `setStatus` string. The extension does not install a custom footer or add a second width-clipping algorithm: Pi retains footer width handling and may reduce later-segment visibility at narrow widths. Run `/pa-context` or press Alt+I to toggle the same initially hidden PA Context overlay. Alt+I and Alt+G share the exact overlay geometry: top-right anchor, 68% terminal width, 42-column minimum width, 90% maximum height, and a one-column right margin. Context and its Ticket tab are available from **100 columns** (and six terminal rows); below that they are hidden and do not capture editor keys. Alt+G retains its **120-column** threshold. Compact status remains the fallback. Escape or Alt+I hides Context and restores editor focus. Overlay lines use Pi's Unicode-aware wrapping and a height-aware viewport, not bottom cropping.
 
-Alt+I semantics are unchanged. In a managed linked-worktree deployment, its `Repository` field is the canonical registered `repo_root`, while `Path` is Pi's execution-worktree `ctx.cwd` and `Git` is looked up from that same execution worktree. It does not resolve the repository again or use the canonical checkout for Path/Git state. Git and todo compact segments are also unchanged.
+Context opens first. While the overlay is focused, **Tab / Shift+Tab** switches Context and Ticket; **Up/Down**, **PgUp/PgDn**, and **Home/End** scroll the selected tab, with independent offsets and visible line position. Context includes wrapped tasks and the effective immutable launch objective (or explicit unavailable). The objective is not added to compact status, notices or the transcript. Text preserves hard line breaks; terminal controls and bidi overrides become inert `?`, CR/CRLF become LF, and tabs become four spaces. Each task, objective and ticket field is limited to 16,384 UTF-16 code units; at most 256 tasks and 131,072 code units per tab are rendered. Over-budget text is explicitly marked `[truncated]`.
 
-Relevant session, model, todo, tree, and turn events remain coalesced to at most one refresh per 2,000 ms. Git and deployment lookups retain their 500 ms deadline. A timed-out lookup retains the prior value with a `stale` label. Timers and overlays are disposed on session shutdown or reload; the extension starts no daemon or external server. Ordinary Pi sessions retain their existing unlabeled repository fallback while explicitly showing PA as unavailable, and this managed-Pi contract changes neither ordinary Pi behavior nor OpenCode or other non-Pi adapters.
+Ticket is a read-only summary of the **verified current** ticket: ID, project, title, status, priority, assignee, summary and description, with detail read time. It does not open attachments, comments or edit controls. Reads occur on opening Ticket, identity change, verification recovery while open, and focused **r** retry—not continuous same-ticket metadata polling. Loading, no ticket, unavailable details and withheld/unverified identity are distinct. Failed B reads never substitute A. Switching away, hiding and shutdown invalidate outstanding details. Viewing performs no ticket/registry initialization or writes.
+
+Repository/Path identity semantics are unchanged. In a managed linked-worktree deployment, its `Repository` field is the canonical registered `repo_root`, while `Path` is Pi's execution-worktree `ctx.cwd` and `Git` is looked up from that same execution worktree. It does not resolve the repository again or use the canonical checkout for Path/Git state. Git and todo compact segments are also unchanged.
+
+Relevant session, model, todo, tree, turn and idle events remain coalesced to at most one refresh per 2,000 ms. Command observations share the same serialized lane; native association readback publishes before its success notice and invalidates older observations. Git and deployment lookups retain their 500 ms deadline. Native read-only registry/ticket observations run in bounded, killable child processes so synchronous I/O does not block editing; there is at most one child per projection/detail lane, with no child backlog. Timed-out Git may retain stale prior data. Unavailable current-ticket verification clears details and current identity; Context may label the last verified ID stale, but never uses launch evidence for details or association. Compact status distinguishes `ticket:unavailable` and verified `ticket:none`. Launch ticket, objective, environment and native association safeguards remain unchanged. Timers, children and overlays are disposed on shutdown or reload; no daemon or external server starts. Ordinary Pi sessions retain their existing unlabeled repository fallback while explicitly showing PA as unavailable, and this managed-Pi contract changes neither ordinary Pi behavior nor OpenCode or other non-Pi adapters.
+
+When current-ticket verification fails, both tabs show the failed check and its time. A deadline names the last step Pi observed, if available; it does not prove what caused the delay. Pi checks again automatically. After a successful check, the most recent failure remains labelled **Last failed verification** for the same deployment and checkout. Review it in the sidebar rather than treating the compact `ticket:unavailable` status as evidence that the association was removed. No historical failure affects a fresh verified ticket or verified `none`.
 
 ## Git Context Panel
 
-In an ordinary TUI session with the trusted `pi-pa` package installed, or in a managed foreground `ppa deploy` TUI session, press Alt+G or run `/pa-git-context` to toggle the same dedicated Git overlay. It uses the exact shared Alt+I geometry: top-right anchor, 68% terminal width, 42-column minimum width, 90% maximum height, and a one-column right margin. Both overlays stay hidden below 120 terminal columns. Escape or Alt+G hides it. Panel and selector rendering is ANSI/Unicode-aware and bounded to the width Pi supplies, including at 40, 80, 119, 120, and 160 columns. The first Alt+G data row is `Path: <ctx.cwd>` in every pending, ready, stale, and named failure state. It shows every printable character of the exact Pi execution `ctx.cwd` unchanged; C0, DEL, and C1 terminal-control scalars are represented as inert printable lowercase `xNN` escapes so Path remains one terminal-safe line. This display encoding does not change Path's meaning: it still identifies the exact `ctx.cwd` used as the CWD for Git collection, not a canonicalized repository root.
+In an ordinary TUI session with the trusted `pi-pa` package installed, or in a managed foreground `ppa deploy` TUI session, press Alt+G or run `/pa-git-context` to toggle the same dedicated Git overlay. It uses the exact shared Alt+I geometry: top-right anchor, 68% terminal width, 42-column minimum width, 90% maximum height, and a one-column right margin. The Git overlay stays hidden below 120 terminal columns (Context separately supports 100). Escape or Alt+G hides it. Panel and selector rendering is ANSI/Unicode-aware and bounded to the width Pi supplies, including at 40, 80, 119, 120, and 160 columns. The first Alt+G data row is `Path: <ctx.cwd>` in every pending, ready, stale, and named failure state. It shows every printable character of the exact Pi execution `ctx.cwd` unchanged; C0, DEL, and C1 terminal-control scalars are represented as inert printable lowercase `xNN` escapes so Path remains one terminal-safe line. This display encoding does not change Path's meaning: it still identifies the exact `ctx.cwd` used as the CWD for Git collection, not a canonicalized repository root.
 
 While the panel has focus, press `r` to open the reference selector. It contains concrete local branches and remote-tracking branches already present in the clone. Symbolic remote `HEAD` aliases, tags, commit SHAs, and free-form refs are excluded. Up/Down moves, Enter selects, and Escape cancels; cancellation returns focus to the open panel. Selection immediately changes the visible reference and shows `loading (pending collection)`; the actual Git collection can remain deferred by the 10-second limiter. The choice is written atomically under the current execution worktree's guarded Pi project configuration directory at `<execution-worktree-root>/<CONFIG_DIR_NAME>/pa-git-context.json` (normally `<execution-worktree-root>/.pi/pa-git-context.json`) with owner-only file permissions. The canonical repository root is not used as the persistence root for a linked-worktree session. Temp creation, replacement, and cleanup stay relative to one validated open configuration-directory identity; replacing the lexical `.pi` path immediately before temp creation therefore cannot redirect data or cleanup into the replacement target. If the runtime platform cannot provide the guarded descriptor-relative primitive, persistence fails closed before creating a temp file. If persistence otherwise fails, the prior valid panel state remains visible. This approved project-local file is an observable side effect and can make the worktree appear untracked or modified. The extension never edits `.gitignore` or `.git/info/exclude`. Missing or malformed state is ignored safely. A concurrently replaced config path, non-canonical repository path, symlinked configuration directory, symlinked state file, or other canonical path escape is rejected or remains bound to the previously validated directory without reading, creating, replacing, or removing a file in an external target.
 
@@ -1179,11 +1210,21 @@ RPC mode can emit the `PA Git context requires TUI mode.` warning but opens no c
 
 ## Compatibility, Reuse, and Collisions
 
-The package targets Node.js 22.19.0 or later and Pi 0.84.4 or later. The question, todo, status, and overlay implementations adapt the MIT-licensed Pi 0.80.8 examples `examples/extensions/question.ts`, `todo.ts`, `status-line.ts`, and `overlay-qa-tests.ts`; that number identifies the adapted example source, not the supported Pi runtime floor. Comments in the source identify intentional PA changes.
+The external-Pi minimum for source development is Pi 0.84.4 with Node.js 22.19.0 or newer. That is not a prerequisite or fallback for packaged PPA. The question, todo, status, and overlay implementations adapt the MIT-licensed Pi 0.80.8 examples `examples/extensions/question.ts`, `todo.ts`, `status-line.ts`, and `overlay-qa-tests.ts`; that number identifies the adapted example source, not the supported Pi runtime floor. Comments in the source identify intentional PA changes.
 
 An ordinary session can load unrelated extensions that also register `question`, `todo`, `/pa-context`, `/pa-git-context`, Alt+I, or Alt+G. Pi keeps duplicate extension commands and assigns numeric invocation suffixes in load order (for example, `/pa-git-context:1` and `/pa-git-context:2`). For duplicate extension shortcuts, Pi emits a collision diagnostic and the later-loaded shortcut wins; an allowed built-in shortcut conflict is also diagnosed, while a restricted built-in shortcut cannot be overridden. Remove, disable, or reorder the conflicting ordinary-session extension when deterministic routing is required. The selector's plain `r` binding applies only while the Git panel is focused.
 
 Alt+I and `/pa-context` remain independent from Alt+G and `/pa-git-context`: toggling or cleaning up one PA panel does not invoke or dispose the other. Ordinary PPA deployments also load user/project extensions through [normal Pi discovery](#managed-deployments); conflicting tools or shortcuts retain Pi's diagnostics. Protected reviews keep explicit-only extension loading.
+
+### Agent Context
+
+In the editor of a managed foreground `ppa deploy` terminal session, press **Alt+A** or run **`/pa-agent-context`**. Agent Context uses the same top-right layout as Git Context and requires at least **120 columns and 12 rows**. Below that size an open panel is hidden and does not capture keys; an attempt to open it suggests resizing or using [`ppa sessions`](live-session-inventory.md). Ordinary standalone Pi, background deployments and non-TUI sessions do not collect through this panel.
+
+- **Up/Down** moves through the list. **Enter** opens the selected row's details; use **Up/Down** to scroll and **Escape** to return.
+- **r** reads a fresh inventory, clears the previous rows and resets the selection. Closing the panel discards late results. Nothing polls in the background.
+- **Escape** from the list or **Alt+A** from either view closes only Agent Context, preserves the editor draft and returns focus to the previous Pi component. PA Context (Alt+I) and Git Context (Alt+G) remain separate.
+
+The list sorts the verified current Pi process first, when identified, then by project and scoped location. It spans the same reachable local HerdR sessions and verified non-HerdR processes as `ppa sessions`. A `[current Pi]` marker requires fresh process identity evidence, not a matching label, folder or focus flag. Details distinguish HerdR-reported activity/focus, verified process liveness, and recorded registry status. Enter only shows details: it never changes the focused HerdR pane, sends input, or starts or stops a session.
 
 ## Immutable Sources, Licenses, and Updates
 
@@ -1312,9 +1353,16 @@ Existing `ppa deploy` users can run `ppa pi setup` once at the desired scope. Ex
 
 For the editor-default migration, choose one constructor combination above, rebuild the consumer, and rerun `ppa pi setup` only if the installed package path changed. Selecting neither does not delete editor state; it only removes editor bundles, import mappings, and registrations from that package output. Re-enabling a plugin in a later build reuses its existing user-owned state.
 
+## Bundled Pi recovery and rollback
+
+- In a Herdr pane, foreground PPA uses its own relay to publish and retire the managed Pi entry. Bundled deployments do not advertise Herdr’s external `pi --session` shortcut. To continue an eligible deployment, use the original verified PPA build with `ppa deploy <team> --resume <deployment-id>` from its supported repository context; the retained launch checks still apply.
+- A missing launch record means the required bundle is incomplete. An invalid selection means PPA could not verify its package record or immutable files. An incompatible host means the probe could not establish the expected runtime or addon. Ask the runtime maintainer to verify or repair the exact PPA package rather than change PATH. PPA excludes inherited `LD_LIBRARY_PATH` from the bundled child environment without changing the parent shell; the build-selected manifest and native entry still forbid that variable in the actual child. Other conflicting startup overrides still block execution; identify those conflicts with the runtime owner rather than broadly stripping overrides or replacing an uncertain deployment.
+- `ppa pi preflight` verifies the selected host and registry addon without starting a deployment. `ppa --help`, `ppa --version` and `ppa pi status` do not execute Pi. A successful preflight is not a real-provider launch, read qualification or acceptance.
+- Keep the prior verified package **and matching PA config** available before upgrading. Retained sessions from external Pi or a different bundle are not implicitly upgraded or rebound. With separate operator authorization, reselect the exact prior pair to recover eligible sessions under their original admission rules. Preserve both sets of registry/session/host-binding records, including sessions that cannot resume on the rollback pair. Resolve an interrupted launch with its original owner before repeating it.
+
 ## Troubleshooting
 
-- `Pi version must be 0.84.4 or later`: upgrade Pi and ensure `pi --version` is available on `PATH`. The version probe allows up to 15 seconds for a loaded system to start Pi.
+- A source-development version failure (not packaged PPA) may require Pi 0.84.4 or later on PATH. For bundled PPA use the package recovery guidance above.
 - `Missing ... entrypoint` or source/license drift: initialize recursively with `git submodule update --init --recursive`, confirm both submodules are clean at the commits above, and rerun the validator. Do not repair the mismatch by editing vendor contents.
 - `Pi PA extension package path is missing`: reinstall/build pa-platform or use the current packaged `ppa`; inspect the path printed by `ppa pi status`.
 - `PA config package path is missing`: set `PA_PLATFORM_CONFIG_DIR` to the existing `pa-platform-config` checkout.

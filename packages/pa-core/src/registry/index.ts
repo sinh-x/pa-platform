@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getDb, openReadonlyRegistryDatabase, readonlyRegistryFailure } from "./db.js";
+import { getDb, openDurableRegistryDatabase, openReadonlyRegistryDatabase, readonlyRegistryFailure } from "./db.js";
+import type { TicketWorktreeSelectionEvidence } from "../deploy/plan.js";
 import type { AssociateDeploymentTicketInput, AssociateDeploymentTicketResult, DeploymentStatus, EvaluatorResult, Rating, RegistryEvent, ReviewAuthorizationClaim, ReviewAuthorizationClaimInput, TicketAssociatedRegistryEvent } from "../types.js";
 import { parseTimestamp } from "../time.js";
 import { getRegistryDbPath } from "../paths.js";
@@ -143,7 +144,14 @@ export function validateRegistryEvent(event: RegistryEvent): void {
       || event.repo_root !== event.review_checkout.repoRoot || event.ticket_id !== event.review_checkout.ticket)) {
     throw new Error(correlationConflictDiagnostic("review candidate must match the exact Pi review start roots and ticket"));
   }
+  if (event.builder_authority === "foreground-phase" && event.event === "started"
+    && (event.team !== "builder" || event.mode !== "implement" || event.runtime !== "pi" || event.binary !== "ppa"
+      || event.rogue_one || event.fallback || event.resumed_from_deployment_id || event.pid != null || !event.repo_root
+      || event.repo_root === event.worktree_root || event.repo !== event.worktree_root || !/^foreground-builder-phase\/v1:[0-9a-f]{64}$/.test(event.note ?? ""))) {
+    throw new Error(correlationConflictDiagnostic("foreground phase start must be a fresh exact native Builder launch"));
+  }
   validateDeploymentCorrelationEvidence(correlationToValidationInput(event), {
+    allowForegroundPhase: true,
     ticketId: event.ticket_id,
     worktreeRoot: event.worktree_root,
     requireWorktreeMatch: event.event === "started" && hasTreehouseBinding(event),
@@ -761,13 +769,13 @@ function insertRegistryEvent(db: ReturnType<typeof getDb>, event: RegistryEvent)
       primer, agents, models, error, exit_code, ticket_id, previous_ticket_id, actor, reason, provider, rating,
       objective, repo, repo_root, worktree_root, repository_slot, parent_deployment_id, builder_authority,
       treehouse_path, treehouse_lease_id, treehouse_lease_holder, branch_state, branch_base_sha, branch_head_sha, ticket_slot_id, repository_permit,
-      mode, fallback, resumed_from_deployment_id, note, runtime, binary, effective_timeout_seconds, rogue_one, invocation_channel, ticket_worktree_selection, mode_capability_binding
+      mode, fallback, resumed_from_deployment_id, note, runtime, binary, effective_timeout_seconds, authority_timeout_seconds, rogue_one, invocation_channel, ticket_worktree_selection, mode_capability_binding
     ) VALUES (
       @review_checkout, @deployment_id, @team, @event, @timestamp, @pid, @status, @summary, @log_file,
       @primer, @agents, @models, @error, @exit_code, @ticket_id, @previous_ticket_id, @actor, @reason, @provider, @rating,
       @objective, @repo, @repo_root, @worktree_root, @repository_slot, @parent_deployment_id, @builder_authority,
       @treehouse_path, @treehouse_lease_id, @treehouse_lease_holder, @branch_state, @branch_base_sha, @branch_head_sha, @ticket_slot_id, @repository_permit,
-      @mode, @fallback, @resumed_from_deployment_id, @note, @runtime, @binary, @effective_timeout_seconds, @rogue_one, @invocation_channel, @ticket_worktree_selection, @mode_capability_binding
+      @mode, @fallback, @resumed_from_deployment_id, @note, @runtime, @binary, @effective_timeout_seconds, @authority_timeout_seconds, @rogue_one, @invocation_channel, @ticket_worktree_selection, @mode_capability_binding
     )
   `).run(row);
 }
@@ -793,6 +801,50 @@ export function queryReadonlyDeploymentEvents(deployId: string, existingFilesOnl
 export function queryDeploymentStatuses(): DeploymentStatus[] {
   const db = getDb();
   return sortDeploymentsByStartedAt((db.prepare("SELECT * FROM deployments").all() as Record<string, unknown>[]).map(deploymentFromRow));
+}
+
+export class WorktreeReleaseRegistryError extends Error {
+  constructor(readonly causeCode: "busy" | "unproven") { super(causeCode); }
+}
+
+/** PPA-managed execution fence. A pending registry start counts as a consumer
+ * even before its PID is published. Append of any new start is serialized by
+ * SQLite's writer lock. Call only INSIDE capacity -> worktree -> ticket locks;
+ * do not write registry events or wait for an operator inside the callback. */
+export function withWorktreeReleaseRegistryFence<T>(deploymentId: string, selected: TicketWorktreeSelectionEvidence, operation: () => T): T {
+  const unproven = () => new WorktreeReleaseRegistryError("unproven");
+  const assertExited = (pid: unknown): void => {
+    if (pid === null) return;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || process.platform !== "linux") throw unproven();
+    try { lstatSync(`/proc/${pid}`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" && existsSync("/proc/self/stat")) return; throw unproven(); }
+    throw new WorktreeReleaseRegistryError("busy");
+  };
+  const db = openDurableRegistryDatabase();
+  try {
+    return db.transaction(() => {
+      const starts = db.prepare("SELECT * FROM registry_events WHERE deployment_id = ? AND event = 'started' LIMIT 2").all(deploymentId) as Record<string, unknown>[];
+      const start = starts[0];
+      const own = db.prepare("SELECT status, pid FROM deployments WHERE deployment_id = ?").get(deploymentId) as { status: string; pid: unknown } | undefined;
+      if (starts.length !== 1 || !start || start.runtime !== "pi" || start.binary !== "ppa" || start.invocation_channel !== "cli"
+        || start.repo !== selected.worktreeRoot || start.worktree_root !== selected.worktreeRoot || start.repo_root !== selected.repoRoot
+        || start.ticket_id !== selected.ticket || start.ticket_worktree_selection !== JSON.stringify(selected)
+        || !own || !["success", "partial", "failed"].includes(own.status) || own.pid === null) throw unproven();
+      assertExited(own.pid);
+      const others = db.prepare(`SELECT status, pid FROM deployments
+        WHERE deployment_id <> ? AND (repo = ? OR worktree_root = ? OR treehouse_path = ?)
+          AND (pid IS NOT NULL OR COALESCE(status, '') NOT IN ('success','partial','failed','crashed')) LIMIT 257`)
+        .all(deploymentId, selected.worktreeRoot, selected.worktreeRoot, selected.worktreeRoot) as { status: string; pid: unknown }[];
+      if (others.length > 256) throw unproven();
+      for (const row of others) {
+        if (!["success", "partial", "failed", "crashed"].includes(row.status)) throw new WorktreeReleaseRegistryError("busy");
+        assertExited(row.pid);
+      }
+      const result = operation();
+      if (result && (typeof result === "object" || typeof result === "function") && "then" in result) throw unproven();
+      return result;
+    }).immediate();
+  } finally { db.close(); }
 }
 
 /** Board observations in authenticated helper context must not migrate registry state. */
@@ -1153,7 +1205,7 @@ const START_IDENTITY_COLUMNS = [
   "team", "pid", "status", "summary", "log_file", "primer", "agents", "models", "error", "exit_code", "ticket_id", "provider", "rating",
   "objective", "repo", "repo_root", "worktree_root", "repository_slot", "parent_deployment_id", "builder_authority", "treehouse_path",
   "treehouse_lease_id", "treehouse_lease_holder", "branch_state", "branch_base_sha", "branch_head_sha", "ticket_slot_id", "repository_permit",
-  "mode", "fallback", "resumed_from_deployment_id", "note", "runtime", "binary", "effective_timeout_seconds", "rogue_one", "invocation_channel", "ticket_worktree_selection", "mode_capability_binding",
+  "mode", "fallback", "resumed_from_deployment_id", "note", "runtime", "binary", "effective_timeout_seconds", "authority_timeout_seconds", "rogue_one", "invocation_channel", "ticket_worktree_selection", "mode_capability_binding",
 ] as const;
 
 const IMMUTABLE_CORRELATION_FIELDS = [
@@ -1275,6 +1327,7 @@ function toRow(event: RegistryEvent): Record<string, unknown> {
     runtime: event.runtime ?? null,
     binary: event.binary ?? null,
     effective_timeout_seconds: event.effective_timeout_seconds ?? null,
+    authority_timeout_seconds: event.authority_timeout_seconds ?? null,
     rogue_one: event.rogue_one ? 1 : 0,
     invocation_channel: event.invocation_channel ?? null,
   };
@@ -1317,6 +1370,7 @@ function fromRow(row: Record<string, unknown>): RegistryEvent {
     runtime: row["runtime"] as RegistryEvent["runtime"],
     binary: optionalString(row["binary"]),
     effective_timeout_seconds: optionalNumber(row["effective_timeout_seconds"]),
+    ...(row["authority_timeout_seconds"] != null ? { authority_timeout_seconds: typeof row["authority_timeout_seconds"] === "number" ? row["authority_timeout_seconds"] : NaN } : {}),
     rogue_one: Boolean(row["rogue_one"]),
     invocation_channel: row["invocation_channel"] as RegistryEvent["invocation_channel"],
     ...correlationFromRow(row),
@@ -1374,7 +1428,7 @@ function correlationFromRow(row: Record<string, unknown>): Pick<DeploymentStatus
       branchHeadSha: nullableValue(row["branch_head_sha"]),
       ticketSlotId: nullableValue(row["ticket_slot_id"]),
       repositoryPermit: nullableValue(row["repository_permit"]),
-    }, { ticketId: nullableValue(row["ticket_id"]), worktreeRoot: nullableValue(row["worktree_root"]), requireWorktreeMatch: row["treehouse_path"] != null && row["worktree_root"] != null });
+    }, { allowForegroundPhase: true, ticketId: nullableValue(row["ticket_id"]), worktreeRoot: nullableValue(row["worktree_root"]), requireWorktreeMatch: row["treehouse_path"] != null && row["worktree_root"] != null });
     return {
       ...(evidence.reviewCheckout ? { review_checkout: evidence.reviewCheckout } : {}),
       parent_deployment_id: evidence.parentDeploymentId,

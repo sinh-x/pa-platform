@@ -30,7 +30,7 @@ for (const generic of [false, true]) test(`${generic ? "PAP-318 v3 public builde
     process.chdir(repo);
     let help = "";
     assert.equal(runTicketStatusCommand(["--help"], { stdout: text => { help += text; }, stderr: () => assert.fail("help must not fail") }), 0);
-    assert.match(help, /natively bound analyst\/analyze/);
+    assert.match(help, /No document profile or active ticket association is needed/);
     const genericContext = resolveTrustedTicketMutationContext(); assert.equal(genericContext.privileged, true);
     const genericStore = new TicketStore(undefined, genericContext);
     assert.equal(genericStore.update("EX-001", { status: "done", summary: "Generic administration" }).status, "done");
@@ -57,5 +57,6 @@ for (const generic of [false, true]) test(`${generic ? "PAP-318 v3 public builde
     }
     process.env.PA_TEAM = "requirements";
     assert.throws(() => executePiTicketStatus(JSON.stringify(request), context), /TICKET_STATUS_SESSION/);
+    assert.equal(executePiTicketStatus(JSON.stringify(request)).status, "requirement-review", "ordinary CLI does not depend on the selected identity");
   } finally { closeDb(); process.chdir(cwd); process.env = prior; rmSync(root, { recursive: true, force: true }); }
 });

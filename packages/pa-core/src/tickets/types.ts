@@ -70,6 +70,8 @@ export interface DocRef {
   addedAt: string;
   addedBy: string;
   title?: string;
+  /** Content binding for an ordinary analysis-package attachment only. */
+  ordinaryArtifact?: { sha256: string };
 }
 
 export interface AuditEntry {

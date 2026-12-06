@@ -1,0 +1,13 @@
+# Native ticket branch observation
+
+In a Pi document session that explicitly selects `ticket.branch-observe`, use `pa_ticket_branch` with one strict JSON `request` string. `{"schemaVersion":"pa-ticket-branch/v1","action":"capabilities"}` lists the selected read actions. `inspect` requires `repository` (registered key) and the current associated `ticket`. Optionally supply the exact ticket-pattern `branch`; otherwise the reader uses a single applicable link or an exact handoff operation. Use `operation: {"subjectSha256":"…","decisionId":"…"}` only for coordinates returned by the native handoff owner. The reader will not choose a decision or ref on your behalf.
+
+The response separates recorded link state, local physical ref, full pinned base and recorded head, ancestry, and operation attribution. A matching ref and link do not identify the owning operation by themselves. Exact operation observations can distinguish ref-only or unsettled linkage from verified ref plus audited link. `recorded-approval` describes a saved record, not current write authority. Unknown or unsupported evidence is not absence. `BRANCH_CHANGED` means observations disagreed; reobserve without changing the original intent.
+
+The reader inspects the registered primary Git directory, supports standard SHA-1/files ref storage, and makes no claim about remote freshness. Checkout and lease evidence are explicitly `not-observed`; no reservation, checkout, mutation, or launch is performed. The older `pa_document` `branch-inspect` action still checks its separate Treehouse bridge; it is not a substitute for this lease-independent observation.
+
+## Exact ref/link effects remain with native handoff
+
+No new write action or Analyst approval adapter is introduced. The existing separately selected requirements `pa_handoff` route owns exact planning and issuing/consuming applicable review authority. Its chosen grammar and decision trust classification still apply. With that owner's exact approved review and verified publication, `complete-branch` receives the original `subjectSha256` and `decisionId`. For reply loss or a ref-only result, preserve those coordinates; the handoff owner must recheck current admission for every remaining effect. Do not submit a fresh plan, retarget the pinned base, delete the ref, or use a shell fallback to hide an unsettled operation.
+
+The observer has no commands for branch creation or reconciliation, arbitrary refs, checkout, worktree/lease management, remote push/merge, deletion, queue, launch, or source custody. Restricted-profile observation does not qualify a restricted deployment to write. Source fixtures and the capability inventory are not installed/config-paired qualification or human acceptance.

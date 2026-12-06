@@ -52,11 +52,9 @@ export function getSensitivePatternsConfigPath(configDir = getConfigDir()): stri
   return resolve(configDir, "sensitive-patterns.yaml");
 }
 
-export function loadSensitivePatterns(configPath = getSensitivePatternsConfigPath()): SensitivePatternSet {
+export function loadSensitivePatterns(configPath = getSensitivePatternsConfigPath(), read = (path: string) => existsSync(path) ? readFileSync(path, "utf-8") : undefined): SensitivePatternSet {
   const patterns = [...createBuiltInSensitivePatterns()];
-  if (!existsSync(configPath)) return { configPath, patterns };
-
-  const raw = loadRawSensitivePatternConfig(configPath);
+  const raw = loadRawSensitivePatternConfig(configPath, read);
   patterns.push(...createLocalSensitivePatterns(raw, configPath));
   return { configPath, patterns };
 }
@@ -93,9 +91,11 @@ function createBuiltInSensitivePatterns(): SensitivePattern[] {
     })));
 }
 
-function loadRawSensitivePatternConfig(configPath: string): RawSensitivePatternConfig {
+function loadRawSensitivePatternConfig(configPath: string, read: (path: string) => string | undefined): RawSensitivePatternConfig {
   try {
-    const loaded = yaml.load(readFileSync(configPath, "utf-8"));
+    const input = read(configPath);
+    if (input === undefined) return {};
+    const loaded = yaml.load(input);
     if (loaded === undefined || loaded === null) return {};
     if (!isRecord(loaded)) throw new Error("invalid-config-shape");
     return loaded as RawSensitivePatternConfig;
