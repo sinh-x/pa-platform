@@ -20,40 +20,31 @@ type HunkRow = { kind: "hunk" | "note"; text: string }
   | { kind: "add" | "delete" | "context"; old: number | null; new: number | null; text: string };
 type Row = HunkRow | { kind: "withheld" | "limited" };
 export type PatchPage = { state: "available"; rows: Row[]; next: number | null }
-  | { state: "binary" | "withheld" | "limited" | "unsupported" | "metadata" | "invalid-text" };
-type Hunk = { kind: "safe"; text: string } | { kind: "withheld" | "limited" };
-type ScreenedHunk = { kind: "safe"; text: string; old: string; next: string } | Exclude<Hunk, { kind: "safe" }>;
-const LINE_BYTES = 4096;
+  | { state: "binary" | "withheld" | "limited" | "unsupported" | "metadata" };
+type SafeHunk = { kind: "safe"; text: string; old: string; next: string } | { kind: "withheld" | "limited" };
 const heading = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 const noNewline = "\\ No newline at end of file";
 
-function hunkPosition(title: string) {
-  const [, a, aCount, b, bCount] = heading.exec(title) ?? [];
-  const old = Number(a), next = Number(b), remainingOld = Number(aCount ?? 1), remainingNext = Number(bCount ?? 1);
-  if (![old, next, remainingOld, remainingNext].every(value => Number.isSafeInteger(value) && value <= 1_000_000_000)) throw new Error("Invalid hunk");
-  return { old, next, remainingOld, remainingNext };
-}
-type Position = ReturnType<typeof hunkPosition>;
-function complete(position: Position | undefined) {
-  if (position && (position.remainingOld !== 0 || position.remainingNext !== 0)) throw new Error("Invalid hunk length");
-}
-function lineRow(line: string, position: Position): HunkRow {
-  if (line === noNewline) return { kind: "note", text: line };
-  const mark = line[0];
-  if (mark !== "+" && mark !== "-" && mark !== " ") throw new Error("Invalid diff row");
-  if ((mark !== "+" && --position.remainingOld < 0) || (mark !== "-" && --position.remainingNext < 0)) throw new Error("Invalid hunk length");
-  return { kind: mark === "+" ? "add" : mark === "-" ? "delete" : "context", old: mark === "+" ? null : position.old++,
-    new: mark === "-" ? null : position.next++, text: line.slice(1) };
-}
 function* hunkRows(text: string): Generator<HunkRow> {
   const lines = text.split("\n");
-  const title = lines.shift()!, position = hunkPosition(title);
+  const title = lines.shift()!;
+  const [, a, aCount, b, bCount] = heading.exec(title) ?? [];
+  let old = Number(a), next = Number(b), remainingOld = Number(aCount ?? 1), remainingNext = Number(bCount ?? 1);
+  if (![old, next, remainingOld, remainingNext].every(value => Number.isSafeInteger(value) && value <= 1_000_000_000)) throw new Error("Invalid hunk");
   yield { kind: "hunk", text: title };
-  for (const line of lines) yield lineRow(line, position);
-  complete(position);
+  for (const line of lines) {
+    if (line === noNewline) { yield { kind: "note", text: line }; continue; }
+    const mark = line[0];
+    if (mark !== "+" && mark !== "-" && mark !== " ") throw new Error("Invalid diff row");
+    if (mark !== "+") --remainingOld;
+    if (mark !== "-") --remainingNext;
+    yield { kind: mark === "+" ? "add" : mark === "-" ? "delete" : "context", old: mark === "+" ? null : old++,
+      new: mark === "-" ? null : next++, text: line.slice(1) };
+  }
+  if (remainingOld !== 0 || remainingNext !== 0) throw new Error("Invalid hunk length");
 }
 
-function screenHunk(text: string, patterns: SensitivePatternSet): ScreenedHunk {
+function screenHunk(text: string, patterns: SensitivePatternSet): SafeHunk {
   try {
     const sides = { old: [] as string[], next: [] as string[] };
     for (const row of hunkRows(text)) {
@@ -64,7 +55,7 @@ function screenHunk(text: string, patterns: SensitivePatternSet): ScreenedHunk {
     }
     const old = sides.old.join("\n"), next = sides.next.join("\n");
     if ([text, old, next].some(t => privateGitText(t, patterns)) || [old, next].some(t => opaque.test(t))) return { kind: "withheld" };
-    if (text.split("\n").some(line => Buffer.byteLength(line) > LINE_BYTES)) return { kind: "limited" };
+    if (text.split("\n").some(line => Buffer.byteLength(line) > 4096)) return { kind: "limited" };
     return { kind: "safe", text, old, next };
   } catch { return { kind: "withheld" }; }
 }
@@ -98,67 +89,4 @@ export function projectGitPatch(bytes: Buffer, patterns: SensitivePatternSet, of
     }
   }
   return rows.length ? { state: "available", rows, next: null } : null;
-}
-
-/** Authorized raw reads stream stdout until one bounded page is ready. No
- * whole-patch buffer or total-byte cutoff. Preserve UTF-8, hunk grammar and
- * per-line/page bounds; a continuation replays the same pinned Git diff. */
-export function rawGitPatchPager(offset: number) {
-  const buffer = Buffer.alloc(LINE_BYTES + 1); // 4 KiB payload plus Git marker
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const rows: Row[] = [];
-  let length = 0, index = 0, size = 0, overlong = false, header = false, binary = false, invalid = false;
-  let position: Position | undefined, next: number | null = null;
-  function emit(row: Row) {
-    const at = index++;
-    if (at < offset) return;
-    const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
-    if (rows.length >= PAGE_ROWS || size + bytes > PAGE_BYTES) { next = at; return; }
-    rows.push(row); size += bytes;
-  }
-  function newline() {
-    // Skip overlong source rows without decoding or retaining their tail. Still
-    // advance the hunk counters using the Git marker so later lines keep their numbers.
-    try {
-      const line = overlong ? String.fromCharCode(buffer[0]!) : decoder.decode(buffer.subarray(0, length));
-      if (!header) {
-        if (overlong || !line.startsWith("diff --git ")) throw new Error("Invalid patch header");
-        header = true;
-      } else if (line.startsWith("@@ ")) {
-        complete(position);
-        if (binary) throw new Error("Invalid binary diff");
-        position = hunkPosition(line); emit({ kind: "hunk", text: line });
-      } else if (position) {
-        const row = lineRow(line, position);
-        emit(overlong ? { kind: "limited" } : row);
-      } else {
-        if (overlong || line.startsWith("diff --git ")) throw new Error("Invalid patch header");
-        binary ||= /^Binary files .* differ$/.test(line);
-      }
-    } catch { invalid = true; }
-    length = 0; overlong = false;
-  }
-  return {
-    write(chunk: Buffer): boolean {
-      for (let start = 0; start < chunk.length;) {
-        const end = chunk.indexOf(10, start), pieceEnd = end < 0 ? chunk.length : end;
-        const count = Math.min(pieceEnd - start, buffer.length - length);
-        chunk.copy(buffer, length, start, start + count); length += count;
-        overlong ||= count < pieceEnd - start;
-        if (end < 0) break;
-        newline();
-        if (next !== null || invalid) return false;
-        start = end + 1;
-      }
-      return true;
-    },
-    finish(): PatchPage | null {
-      if (!invalid && next === null && (length || overlong)) newline();
-      if (invalid) return { state: "invalid-text" };
-      if (next === null) try { complete(position); } catch { return { state: "invalid-text" }; }
-      if (!header) return { state: "unsupported" };
-      if (!position) return { state: binary ? "binary" : "metadata" };
-      return rows.length ? { state: "available", rows, next } : null;
-    },
-  };
 }

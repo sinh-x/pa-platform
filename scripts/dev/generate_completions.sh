@@ -138,7 +138,6 @@ printf '%s\n' \
   "complete -c ppa -n '__fish_seen_subcommand_from sessions; and not __fish_seen_subcommand_from dashboard' -l repo -r -d 'Exact canonical repository key'" \
   "complete -c ppa -n '__fish_seen_subcommand_from sessions; and not __fish_seen_subcommand_from dashboard' -l help -d 'Show inventory scope and options'" \
   "complete -c ppa -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from dashboard' -l port -r -d 'Required explicit loopback port (1–65535)'" \
-  "complete -c ppa -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from dashboard' -l raw-diffs -d 'Allow unscreened diffs after a local browser tab is unlocked'" \
   "complete -c ppa -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from dashboard' -l help -d 'Show dashboard trust boundary without listening'" \
   >> "$PPA"
 # Match exact command paths: document review is not protected review preflight

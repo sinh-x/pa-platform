@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,46 +158,4 @@ test("branch comparisons use the guarded read transport and never invoke Worktre
   assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
   assert.deepEqual(await response.json(), { state: "unavailable", reason: "branch-missing", capture: { startedAt: "before", endedAt: "after" } });
   assert.deepEqual([calls, providerCalls], [1, 0]);
-});
-
-test("raw diff unlock requires the opted-in listener and exact key; only patch reads gain raw scope", async t => {
-  const fixture = "a".repeat(64), digest = createHash("sha256").update(fixture).digest("hex");
-  const observed: (string | undefined)[] = [];
-  const branchDetails = async (_selection: unknown, _current: () => boolean, projection?: string) => {
-    observed.push(projection);
-    return { state: "unavailable" as const, reason: "branch-missing" as const, capture: { startedAt: "before", endedAt: "after" } };
-  };
-  const screened = await startSessionDashboard({ port: 0, branchDetails });
-  const unlocked = await startSessionDashboard({ port: 0, branchDetails, rawDiffKeyDigest: digest });
-  t.after(async () => {
-    for (const server of [screened, unlocked]) await new Promise<void>(resolve => server.close(() => resolve()));
-  });
-  const base = (server: typeof unlocked) => {
-    const address = server.address(); assert.ok(address && typeof address !== "string"); return `http://127.0.0.1:${address.port}`;
-  };
-  const unlock = "/v2/project-branch-raw", branch = "/v2/project-branch?project=docs&branch=main";
-  const patch = branch + `&view=patch&observation=${"c".repeat(64)}&file=0`;
-  const get = (server: typeof unlocked, path: string, headers: Record<string, string> = {}) => fetch(base(server) + path,
-    { headers: { "X-PPA-Sessions": "1", ...headers }, credentials: "omit" });
-  const key = { "X-PPA-Raw-Diff-Key": fixture };
-  assert.doesNotMatch(await (await get(screened, "/")).text(), /data-raw-diff-review/);
-  assert.match(await (await get(unlocked, "/")).text(), /data-raw-diff-review/);
-  assert.equal((await get(screened, unlock, key)).status, 403);
-  assert.equal((await get(screened, patch, key)).status, 403);
-  assert.equal((await get(unlocked, unlock)).status, 403);
-  assert.equal((await get(unlocked, unlock, { ...key, Origin: "https://outside.invalid" })).status, 403);
-  assert.equal((await get(unlocked, patch, { "X-PPA-Raw-Diff-Key": "b".repeat(64) })).status, 403);
-  assert.equal((await get(unlocked, patch, { "X-PPA-Raw-Diff-Key": `${fixture}, ${fixture}` })).status, 403);
-  assert.equal((await get(unlocked, unlock + "?key=anything", key)).status, 400);
-  assert.equal((await get(unlocked, branch, key)).status, 403);
-  assert.equal((await get(unlocked, "/v2/projects", key)).status, 400);
-  assert.deepEqual(observed, []);
-  const proof = await get(unlocked, unlock, key);
-  assert.equal(proof.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await proof.json(), { state: "authorized" });
-  assert.equal((await get(unlocked, patch)).status, 200);
-  const raw = await get(unlocked, patch, key);
-  assert.equal(raw.status, 200);
-  assert.doesNotMatch(await raw.text(), new RegExp(fixture));
-  assert.deepEqual(observed, ["screened", "authorized-raw"]);
 });

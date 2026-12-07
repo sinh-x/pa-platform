@@ -84,11 +84,10 @@ Sinh selected the loopback/manual-refresh option during deployment d-9b3944 on
 ## Local binding, privacy and trust
 
 A dedicated foreground server binds only numeric `127.0.0.1` on an explicitly
-selected port. It never launches a browser. Ordinary reads trust local OS users
-and processes that can connect to the port. Unscreened patch text is a separate,
-opt-in view that requires the local review key. Do not use this on an untrusted
-multi-user host, publish it, proxy it, forward the port or treat loopback as user
-isolation.
+selected port. It never launches a browser. There is no separate user authentication:
+local OS users/processes that can connect to the port are trusted and can read the
+minimized inventory. Do not use this on an untrusted multi-user host, publish it,
+proxy it, forward the port or treat loopback as user isolation.
 
 Exact Host validation prevents DNS-rebinding names. Cross-origin Origin and
 Sec-Fetch-Site values are rejected. The JSON route also requires a custom request
@@ -96,10 +95,8 @@ header, so a cross-origin page cannot trigger collection through an image/form o
 simple request. There is no CORS/preflight grant. These checks constrain browsers;
 they are not authentication against local programs that can forge headers.
 
-Apart from the Worktrees status POST, this listener uses GET, with no request
-body, session controls, raw file routes, terminal contents or scrollback. The
-optional raw diff key is accepted only on its unlock and committed-patch reads.
-The static page, script and
+Only GET is supported, with no request body, authorization credentials, control
+routes, file routes, terminal contents or scrollback. The static page, script and
 CSS ignore incidental browser cookies: cookies for `127.0.0.1` can come from other
 local ports. They are never used for identity, reflected, stored or set by this
 server. Do not clear unrelated browser cookies to use the dashboard. The inventory
@@ -359,39 +356,12 @@ Continuation reads use an observation token with an exact branch-only commit
 selector or file index, not a caller path or Git revision expression. The listener
 bounds work to one branch request at a time with a best-effort eight-second Git
 read window, and rechecks repository, tips, screening and ticket identity before
-publishing. Pages contain up to 20 commits or 40 file rows. In the default
-screened view each committed Git patch is read within a 2 MiB input budget, with
-numbered diff pages of at most 260 rows and 32 KiB of row data. A hunk with a
-line over 4 KiB is not displayed.
+publishing. Pages contain up to 20 commits or 40 file rows. Each committed Git
+patch is read within a 2 MiB input budget, with numbered diff pages of at most
+260 rows and 32 KiB of row data. A hunk with a line over 4 KiB is not displayed.
 The server checks complete bounded hunks and the retained content together before
 publishing a page. This conservative screening can withhold benign text and cannot
 guarantee detection of every secret. Do not forward or publish the local listener.
-
-### Optional raw diff review
-
-For a private review on the dashboard host, start a separate foreground listener
-from a trusted terminal outside any PA deployment:
-
-```sh
-ppa sessions dashboard --port 8787 --raw-diffs
-```
-
-Generate a random, 64-character lowercase hex key locally (for example with
-`openssl rand -hex 32` in your private terminal) and paste it into the hidden
-prompt. Do not put it in a command argument, URL, or agent prompt. Open the
-printed loopback address in your browser, go to **Branch Details**, and enter the
-same key under **Raw diff review**. An unlocked tab may show secrets present in
-committed patch text. The application makes no external request and does not log
-or persist the key or patch. **Lock raw diffs**, reload, or close the tab to clear
-its unlock. Stop the foreground listener with Ctrl-C when finished. Do not
-proxy or forward this listener, including over a private network.
-
-Raw mode streams committed patches without the default 2 MiB per-file cutoff or
-content screening. Each request still has the normal Git deadline, page-size
-limits, strict UTF-8 and hunk validation, and a 4 KiB displayed-line bound. A
-continuation replays the same pinned Git diff and can still time out on a very
-large patch. File paths, refs, ticket metadata, and commit metadata retain their
-existing screening and scope checks. Binary files are not rendered as text.
 
 ## Scope exclusions and qualification
 
