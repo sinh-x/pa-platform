@@ -230,12 +230,11 @@ try {
     await awaitJs('chunked preview', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
     assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280|Fixture path/);
     await pressNamed('Load more diff');
-    await awaitJs('screened and admitted hunks', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("One hunk withheld")');
+    await awaitJs('paged literal diff rows', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("Fixture path /home/example/demo")');
     assert.match(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280/);
-    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Fixture path/);
     assert.equal(await noOverflow(), true);
     sections.push({ width, facts: rows, commitDropdown: ['newest to oldest', 'keyboard selects exact files', 'file-to-commit jump'],
-      treehouseReadsWhileOpeningAndClosing: 0, pagedAndScreenedDiff: true,
+      treehouseReadsWhileOpeningAndClosing: 0, pagedLiteralDiff: true,
       screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: directImage, byCommit: byCommitImage } });
   }
 

@@ -94,8 +94,9 @@ sources. This is source reconciliation, not live permission or packaged pairing.
 
 Branch Details adds a guarded dashboard GET, not a CLI alias, native operation,
 Agent API route, or new listener grant. It resolves exact local refs within a
-registered project, revalidates linked tickets, and returns bounded screened
-metadata and committed diff pages. It does not fetch, mutate the source tree,
+registered project, revalidates linked tickets, and returns bounded Git metadata
+and committed diff pages without sensitive-content screening in Branch Details.
+It does not fetch, mutate the source tree,
 change tickets or leases, or invoke Treehouse. The separate existing Worktrees
 status POST can reconcile pool metadata, but cannot acquire or return a lease.
 The operator-only dashboard start and the read-only help and inventory forms

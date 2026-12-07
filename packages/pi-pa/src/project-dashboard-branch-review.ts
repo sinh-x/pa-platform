@@ -17,7 +17,7 @@ function branchReview(host,scope,result,controller,wanted){
  let filePages={rows:[...data.files],next:data.filesNext,incomplete:data.filesIncomplete};
  let commitListPending=false;
  const labels={A:'Added',D:'Deleted',M:'Modified',T:'Type changed'};
- const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',withheld:'This diff could not be shown after content screening.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.'};
+ const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',invalid:'This diff contains invalid text or format.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.'};
  const message=(result,fallback)=>branchReason[result?.reason||result?.error]||fallback;
  function read(view,{offset=0,file,commit=null,signal=controller.signal}={}){
   const query=new URLSearchParams(scope);query.set('observation',result.observation);query.set('view',view);
@@ -161,14 +161,14 @@ function branchReview(host,scope,result,controller,wanted){
    const now=response.page;
    if(!loaded&&commit)page.rows=[];
    loaded=true;page.rows.push(...now.rows);page.next=now.next;page.incomplete||=now.incomplete;append(now.rows);
-   status.textContent=page.incomplete?'Some file names were withheld, unsupported, or exceeded the read limit.':!page.rows.length&&page.next===null?'No changed files.':'';
+   status.textContent=page.incomplete?'Some file names are unsupported or exceeded the read limit.':!page.rows.length&&page.next===null?'No changed files.':'';
    const focus=source&&(document.activeElement===source||document.activeElement===document.body);renderContinuation();
    if(focus)(cards.get(now.rows[0]?.path)?.querySelector('summary')||continuation.querySelector('button'))?.focus();
    return true;
   }
   async function start(){
    if(mode==='commit'&&!commit){status.textContent=data.ahead?'Commit list unavailable.':'No branch-only commits.';return;}
-   if(!commit){loaded=true;append(page.rows);renderContinuation();status.textContent=page.incomplete?'Some file names were withheld, unsupported, or exceeded the read limit.':!page.rows.length&&page.next===null?'No changed files since the common ancestor.':'';return;}
+   if(!commit){loaded=true;append(page.rows);renderContinuation();status.textContent=page.incomplete?'Some file names are unsupported or exceeded the read limit.':!page.rows.length&&page.next===null?'No changed files since the common ancestor.':'';return;}
    if(!await receive(0))return;
    if(target){
     while(live()&&!cards.has(target)&&page.next!==null){if(!await receive(page.next))return;}
@@ -224,8 +224,7 @@ function branchReview(host,scope,result,controller,wanted){
   return details;
  }
  function diffRow(row){
-  if(row.kind==='withheld')return node('p','One hunk withheld by content screening.','branch-patch-notice');
-  if(row.kind==='limited')return node('p','One hunk exceeded the line size limit.','branch-patch-notice');
+  if(row.kind==='invalid'||row.kind==='limited')return node('p',row.kind==='invalid'?'One hunk contains invalid text or format.':'One hunk exceeded the line size limit.','branch-patch-notice');
   if(row.kind==='hunk'||row.kind==='note')return node('p',row.text,row.kind==='hunk'?'branch-hunk':'branch-patch-notice');
   const n=node('div',undefined,'branch-diff-row '+row.kind);
   n.append(node('span',row.old??'','branch-line-number'),node('span',row.new??'','branch-line-number'),
