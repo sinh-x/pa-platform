@@ -57,7 +57,8 @@ function comparison(host,project,branch,ticket,current){
     facts.append(node('dt',label),node('dd',value));
    }
    const counts=node('p',data.ahead+' ahead · '+data.behind+' behind','branch-counts');counts.dataset.branchCounts='';
-   evidence.append(facts,counts,node('p','Local refs only. Dirty files, staged changes and ticket completion are not part of this comparison.','muted'));
+   evidence.append(facts,counts,node('p','Local refs only. Dirty files, staged changes and ticket completion are not part of this comparison.','muted'),
+    node('p','Committed diffs and Git labels can contain sensitive data. Do not share or forward this view.','muted'));
    if(data.ahead===0&&data.behind===0)evidence.append(node('p','The observed tips are equal. No committed differences.'));
    host.append(evidence);
    branchReview(host,scope,result,controller,wanted);

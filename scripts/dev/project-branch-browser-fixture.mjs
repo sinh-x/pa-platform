@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { loadSensitivePatterns, readDashboardProjects, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from '../../packages/pa-core/dist/index.js';
+import { readDashboardProjects, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from '../../packages/pa-core/dist/index.js';
 import { branchDetailsReader } from '../../packages/pi-pa/dist/project-dashboard-branch-details.js';
 import { worktreesReader } from '../../packages/pi-pa/dist/project-dashboard-worktrees.js';
 import { startSessionDashboard } from '../../packages/pi-pa/dist/session-dashboard-server.js';
@@ -46,7 +46,7 @@ try {
   put('debug.ts', 'Temporary log\n'); const first = commit('Apply export filters');
   put('export.test.ts', 'expect(filtered).toEqual(rows);\n'); commit('Cover filtered exports');
   rmSync(join(root,'debug.ts'));
-  put('guide.txt','Overview\n'+Array.from({length:280},(_,i)=>'Review line '+(i+1)+'\n').join('')+middle+'restricted note\n');
+  put('guide.txt','Overview\n'+Array.from({length:280},(_,i)=>'Review line '+(i+1)+'\n').join('')+middle+'Fixture path /home/example/demo\n');
   const branchTip = commit('Remove temporary logging and document filters');
   put('export.ts', 'Unstaged fixture line\n');
   const ticketRead = (project, id) => readDashboardTicket(project, id, store);
@@ -71,8 +71,7 @@ try {
       baseOrigin: 'configured', statePath, stateSha256: digest(state), rows: [{ name: 'Slot-04', status: 'leased', branch },
         { name: 'Slot-05', status: 'available', detached: true }, { name: 'Slot-06', status: 'unknown' }] }));
   } });
-  const compare = branchDetailsReader({ repositories, ticket: ticketRead, ticketIdentity: identity,
-    patterns: () => loadSensitivePatterns('unused', () => "contents:\n  - 'restricted note'") });
+  const compare = branchDetailsReader({ repositories, ticket: ticketRead, ticketIdentity: identity });
   server = await startSessionDashboard({ port: 0, worktrees, branchDetails: (query, current) => {
     if (query.read?.view === 'patch') patchReads++; else if (!query.read) branchReads++;
     return compare(query, current);
@@ -215,14 +214,13 @@ try {
     assert.equal(await evalIn(`document.querySelector('[data-commit="${first}"]').getAttribute('aria-pressed')`), 'true');
     await pressNamed('All file changes'); await click('[data-diff-file="guide.txt"] summary');
     await awaitJs('chunked preview', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
-    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280|restricted note/);
+    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280|Fixture path/);
     await pressNamed('Load more diff');
-    await awaitJs('screened and admitted hunks', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("One hunk withheld")');
+    await awaitJs('paged literal diff rows', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("Fixture path /home/example/demo")');
     assert.match(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280/);
-    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /restricted note/);
     assert.equal(await noOverflow(), true);
     sections.push({ width, facts: rows, commitList: ['3 rows', 'keyboard selects exact files', 'file-to-commit jump'],
-      treehouseReadsWhileOpeningAndClosing: 0, pagedAndScreenedDiff: true,
+      treehouseReadsWhileOpeningAndClosing: 0, pagedLiteralDiff: true,
       screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: directImage, byCommit: byCommitImage } });
   }
 
