@@ -332,7 +332,8 @@ history, not line blame or rename tracking. A change later reverted can appear
 in the commit list without appearing in the net file view.
 
 In **By commit**, use the **Commit** dropdown to choose a commit by short SHA
-and subject, oldest to newest. The selected commit's author, date, changed file
+and subject, newest to oldest. The most recent commit is selected initially.
+The selected commit's author, date, changed file
 count, and text line totals appear below the dropdown when available. Binary
 files do not contribute text line counts. The file viewer shows only that
 commit's changes. Merge commits are compared with their first parent; root

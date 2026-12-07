@@ -171,10 +171,10 @@ function gitLabel(bytes: string) {
 }
 
 async function logPage(git: Git, tips: { base: string; head: string },
-  skip: number, count: number, oldest: boolean, path?: string): Promise<{ commits: Commit[]; visited: number; limited: boolean }> {
+  skip: number, count: number, path?: string): Promise<{ commits: Commit[]; visited: number; limited: boolean }> {
   if (!count) return { commits: [], visited: 0, limited: false };
   const args = [`--attr-source=${tips.head}`, "log", "--topo-order", "--no-notes", "--no-show-signature", "--no-decorate",
-    "--encoding=UTF-8", "--format=%x00%H%x00%aI%x00%an%x00%s", "-z", `--skip=${skip}`, `--max-count=${count}`, ...(oldest ? ["--reverse"] : []),
+    "--encoding=UTF-8", "--format=%x00%H%x00%aI%x00%an%x00%s", "-z", `--skip=${skip}`, `--max-count=${count}`,
     ...(path === undefined ? [] : ["--full-history"])];
   const scope = [`${tips.base}..${tips.head}`, "--", ...(path === undefined ? [] : [path])];
   let limited = false, bytes;
@@ -304,7 +304,7 @@ export function branchDetailsReader(options: {
           await recheck();
           return { state: "patch" as const, ...identity, file: read.file, patch };
         }
-        const page = await logPage(git, tips, read.offset, LIMIT.commits, false, selected.path);
+        const page = await logPage(git, tips, read.offset, LIMIT.commits, selected.path);
         await recheck();
         return { state: "touches" as const, ...identity, file: read.file, commits: page.commits,
           next: page.visited === LIMIT.commits ? read.offset + page.visited : null };
@@ -316,7 +316,7 @@ export function branchDetailsReader(options: {
       const offset = read?.offset ?? 0;
       if (offset > 0 && offset >= ahead) throw new Unavailable("observation-changed");
       const perPage = Math.min(ahead - offset, LIMIT.commits);
-      const { commits, limited, visited } = await logPage(git, tips, ahead - offset - perPage, perPage, true);
+      const { commits, limited, visited } = await logPage(git, tips, offset, perPage);
       if (visited !== perPage) throw new Unavailable("history-incomplete");
       const commitsNext = offset + perPage < ahead ? offset + perPage : null;
       const commitsIncomplete = limited || commits.some(row => row.subject === null);

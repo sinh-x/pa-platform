@@ -48,11 +48,12 @@ try {
   rmSync(join(root,'debug.ts'));
   put('guide.txt','Overview\n'+Array.from({length:280},(_,i)=>'Review line '+(i+1)+'\n').join('')+middle+'Fixture path /home/example/demo\n');
   const branchTip = commit('Remove temporary logging and document filters');
-  const ancestorTree = git('rev-parse', `${ancestor}^{tree}`), finalTree = git('rev-parse', `${branchTip}^{tree}`);
-  let late = ancestor;
-  for (let i = 1; i <= 21; i++) late = git('commit-tree', i === 21 ? finalTree : ancestorTree, '-p', late, '-m', `Review history step ${i}`);
+  const finalTree = git('rev-parse', `${branchTip}^{tree}`);
+  const oldest = git('commit-tree', finalTree, '-p', ancestor, '-m', 'Review history step 1');
+  let historyTip = oldest;
+  for (let i = 2; i <= 21; i++) historyTip = git('commit-tree', finalTree, '-p', historyTip, '-m', `Review history step ${i}`);
   const historyBranch = 'feature/paged-history';
-  git('update-ref', `refs/heads/${historyBranch}`, late);
+  git('update-ref', `refs/heads/${historyBranch}`, historyTip);
   put('export.ts', 'Unstaged fixture line\n');
   const ticketRead = (project, id) => readDashboardTicket(project, id, store);
   const identity = (project, id) => readDashboardTicketIdentity(project, id, store);
@@ -171,8 +172,8 @@ try {
     assert.equal(await evalIn('document.querySelector(".branch-patch em")'), null);
     const worktreesImage = await screenshot();
     await pressNamed('By commit'); await awaitJs('Worktrees commit dropdown', 'document.querySelector("dialog[open] .branch-commit-picker:not([hidden]) select")?.options.length===3');
-    await chooseCommit(branchTip); await awaitJs('Worktrees commit files', '!!document.querySelector(`dialog[open] [data-diff-file="guide.txt"]`)');
-    assert.deepEqual(await files(), ['debug.ts','guide.txt']);
+    await chooseCommit(first); await awaitJs('Worktrees commit files', '!!document.querySelector(`dialog[open] [data-diff-file="export.ts"]`)');
+    assert.deepEqual(await files(), ['debug.ts','export.ts']);
     await key('Escape', 27);
     await awaitJs('Escape returns to original branch', '!document.querySelector("dialog").open && !!document.activeElement.dataset.worktreeBranch');
     assert.equal(await evalIn('scrollY'), scroll);
@@ -204,19 +205,20 @@ try {
     await click(tab); await comparison(pane); assert.deepEqual(await facts(pane), rows);
     assert.equal(await noOverflow(), true);
     const directImage = await screenshot();
-    await pressNamed('By commit'); await awaitJs('first commit file details', '!!document.querySelector(`[data-diff-file="debug.ts"]`)');
-    assert.deepEqual(await files(), ['debug.ts','export.ts']);
-    assert.equal(await evalIn('document.querySelectorAll(".branch-commit-picker .branch-commit-select option").length'), 3);
+    await pressNamed('By commit'); await awaitJs('newest commit file details', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
+    assert.deepEqual(await files(), ['debug.ts','guide.txt']);
+    assert.match(await evalIn('document.querySelector(`[data-diff-file="debug.ts"] summary`).textContent'), /^Deleted/);
+    const options = await evalIn('Array.from(document.querySelectorAll(".branch-commit-select option"), option=>option.value)');
+    assert.equal(options.length, 3); assert.equal(options[0], branchTip); assert.equal(options.at(-1), first);
+    assert.equal(await evalIn('document.querySelector(".branch-commit-select").value'), branchTip);
     assert.equal(await evalIn('document.querySelector(".branch-commit-select").labels[0].firstChild.textContent'), 'Commit');
-    assert.match(await evalIn('document.querySelector(".branch-commit-select option:checked").textContent'), /Apply export filters/);
-    assert.match(await evalIn('document.querySelector(".branch-commit-details").innerText'), /Fixture[\s\S]*\+3[\s\S]*−1/);
     assert.equal(await evalIn('!document.querySelector(".branch-commit-list, .branch-commit-choice")'), true);
     assert.equal(await evalIn('document.querySelector(".branch-commit-picker").nextElementSibling.classList.contains("branch-review-workspace")'), true);
     await focus('.branch-commit-select'); await key('End',35);
-    await awaitJs('selected third commit', 'document.querySelector(".branch-review-files h2").textContent.includes("Remove temporary logging")');
-    await awaitJs('third commit files', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
-    assert.deepEqual(await files(), ['debug.ts','guide.txt']);
-    assert.match(await evalIn('document.querySelector(`[data-diff-file="debug.ts"] summary`).textContent'), /^Deleted/);
+    await awaitJs('selected oldest commit', 'document.querySelector(".branch-review-files h2").textContent.includes("Apply export filters")');
+    await awaitJs('oldest commit files', '!!document.querySelector(`[data-diff-file="export.ts"]`)');
+    assert.deepEqual(await files(), ['debug.ts','export.ts']);
+    assert.match(await evalIn('document.querySelector(".branch-commit-details").innerText'), /Fixture[\s\S]*\+3[\s\S]*−1/);
     assert.equal(await noOverflow(), true);
     const byCommitImage = await screenshot();
     await pressNamed('All file changes'); await click('[data-diff-file="export.ts"] summary');
@@ -231,7 +233,7 @@ try {
     await awaitJs('paged literal diff rows', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("Fixture path /home/example/demo")');
     assert.match(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280/);
     assert.equal(await noOverflow(), true);
-    sections.push({ width, facts: rows, commitDropdown: ['3 options', 'keyboard selects exact files', 'file-to-commit jump'],
+    sections.push({ width, facts: rows, commitDropdown: ['newest to oldest', 'keyboard selects exact files', 'file-to-commit jump'],
       treehouseReadsWhileOpeningAndClosing: 0, pagedLiteralDiff: true,
       screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: directImage, byCommit: byCommitImage } });
   }
@@ -254,12 +256,13 @@ try {
   // Loading the rest should keep that selection without duplicating the option.
   await go(addr(server), `/${project}/tickets/EX-46`); await shownSummary(); await click(tab);
   assert.equal(await comparison(pane), '21 ahead · 1 behind');
-  await click('[data-diff-file="export.ts"] summary'); await awaitJs('late commit link', '!!document.querySelector(".branch-touches button")');
-  await click('.branch-touches button'); await awaitJs('late commit selected', `document.querySelector('.branch-commit-select')?.value===${JSON.stringify(late)}`);
+  await click('[data-diff-file="export.ts"] summary'); await awaitJs('oldest commit link', '!!document.querySelector(".branch-touches button")');
+  await click('.branch-touches button'); await awaitJs('oldest commit selected', `document.querySelector('.branch-commit-select')?.value===${JSON.stringify(oldest)}`);
   assert.match(await evalIn('document.querySelector(".branch-commit-select option:checked").textContent'), /outside loaded list/);
-  await pressNamed('Load more commits'); await awaitJs('late commit page loaded', '!document.querySelector(".branch-commit-select option:checked").textContent.includes("outside loaded list")');
-  assert.equal(await evalIn('document.querySelector(".branch-commit-select").value'), late);
-  assert.equal(await evalIn('document.querySelectorAll(".branch-commit-select option").length'), 21);
+  await pressNamed('Load more commits'); await awaitJs('oldest commit page loaded', '!document.querySelector(".branch-commit-select option:checked").textContent.includes("outside loaded list")');
+  assert.equal(await evalIn('document.querySelector(".branch-commit-select").value'), oldest);
+  const allOptions = await evalIn('Array.from(document.querySelectorAll(".branch-commit-select option"), option=>option.value)');
+  assert.equal(allOptions.length, 21); assert.equal(allOptions[0], historyTip); assert.equal(allOptions.at(-1), oldest);
 
   // Unqualified links never read Git; multiple require choosing. Hold A after
   // the network response so even a browser ignoring abort cannot publish it.

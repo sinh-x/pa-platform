@@ -54,8 +54,8 @@ test("compares exact, divergent committed tips and shares facts with a revalidat
   assert.notEqual(a.observation, b.observation);
   assert.deepEqual([a.data.ahead, a.data.behind, a.data.base, a.data.baseSource, a.data.baseId, a.data.head, a.data.ancestor],
     [2, 1, "origin/develop", "origin-tracking", short(f.base), short(f.head), short(f.common)]);
-  assert.deepEqual(a.data.commits.map(row => row.subject), ["Add export filter", "Cover filtered exports"]);
-  assert.deepEqual(a.data.commits.map(row => [row.author, row.files, row.added, row.deleted]), [["Fixture", 1, 1, 1], ["Fixture", 1, 1, 0]]);
+  assert.deepEqual(a.data.commits.map(row => row.subject), ["Cover filtered exports", "Add export filter"]);
+  assert.deepEqual(a.data.commits.map(row => [row.author, row.files, row.added, row.deleted]), [["Fixture", 1, 1, 0], ["Fixture", 1, 1, 1]]);
   assert.deepEqual(a.data.files.map(row => row.path), ["export.txt", "filters.txt"]);
   const read = { view: "patch" as const, observation: a.observation, file: a.data.files[0]!.index, offset: 0 };
   const p = await f.compare({ read });
@@ -171,7 +171,7 @@ test("compares previously screened Git labels without relaxing ref or path gramm
   assert.ok(comparison.data.files.some(row => row.path === file));
   assert.ok(comparison.data.filesIncomplete);
   assert.ok(!comparison.data.files.some(row => row.path.includes(" ")));
-  assert.deepEqual([comparison.data.commits.at(-1)?.subject, comparison.data.commits.at(-1)?.author], [subject, author]);
+  assert.deepEqual([comparison.data.commits[0]?.subject, comparison.data.commits[0]?.author], [subject, author]);
   f.entry.developBranch = "develop^";
   assert.equal((await f.compare({ branch: branchName })).state, "unavailable");
 });
@@ -190,7 +190,10 @@ test("bounded rows preserve counts; changed ticket, registration and refs fail r
   const files = await f.compare({ read: { view: "files", observation, offset: limited.data.filesNext! } });
   assert.ok(commits.state === "commits" && files.state === "files");
   assert.deepEqual([commits.commits.length, commits.next, files.page.rows.length, files.page.next], [4, null, 4, null]);
-  assert.equal(new Set([...limited.data.commits, ...commits.commits].map(c => c.oid)).size, 24);
+  assert.deepEqual([...limited.data.commits, ...commits.commits].map(c => c.oid),
+    f.git("rev-list", "--topo-order", `${f.base}..HEAD`).split("\n"));
+  assert.equal(limited.data.commits[0]?.oid, f.git("rev-parse", "HEAD"));
+  assert.equal(commits.commits.at(-1)?.subject, "Add export filter");
   let calls = 0;
   const changed = branchDetailsReader({ repositories: () => { if (++calls === 2) delete f.entries[project]; return f.entries; } });
   const stale = await changed({ project, branch }, () => true);
