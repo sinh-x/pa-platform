@@ -151,6 +151,18 @@ test("withholds full candidates; binary, invalid encoding, size and unsupported 
   };
   for (const [file, state] of [["ordinary.txt", "available"], ["binary.bin", "binary"], ["encoding.txt", "withheld"],
     ["screened.txt", "withheld"], ["private.txt", "withheld"], ["huge.txt", "available"], ["over-budget.txt", "limited"], ["pointer", "unsupported"]] as const) await patch(file, state);
+  const raw = (path: string, offset: number) => f.reader({ project, branch, read: { view: "patch", offset,
+    observation: summary.observation, file: summary.data.files.find(row => row.path === path)!.index } }, () => true, "authorized-raw");
+  const admitted = await raw("screened.txt", 295);
+  assert.ok(admitted.state === "patch" && admitted.rawText && admitted.patch.state === "available");
+  assert.ok(admitted.patch.rows.some(row => row.kind === "add" && row.text === "restricted note"));
+  const tail = await raw("over-budget.txt", 179990);
+  assert.ok(tail.state === "patch" && tail.rawText && tail.patch.state === "available", JSON.stringify(tail));
+  assert.equal(tail.patch.next, null);
+  const last = tail.patch.rows.at(-1);
+  assert.ok(last?.kind === "add" && last.new === 180000);
+  const bytes = await raw("encoding.txt", 0);
+  assert.ok(bytes.state === "patch" && bytes.patch.state === "invalid-text");
 });
 
 test("bounded rows preserve counts; changed ticket, registration and refs fail rechecks", async t => {

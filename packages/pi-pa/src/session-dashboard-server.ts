@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
@@ -22,6 +23,8 @@ export interface DashboardServerOptions {
   projectReaders?: ProjectDashboardReaders;
   worktrees?: ReturnType<typeof worktreesReader>;
   branchDetails?: ReturnType<typeof branchDetailsReader>;
+  /** An operator-selected raw-diff key's SHA-256, never the key itself. */
+  rawDiffKeyDigest?: string;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -48,6 +51,8 @@ function deadline(value: number | undefined, maximum: number): number {
   if (!Number.isInteger(value) || value < 1 || value > maximum) throw new Error("Invalid dashboard deadline");
   return value;
 }
+const KEY = /^[a-f0-9]{64}$/;
+const RAW_HEADER = "x-ppa-raw-diff-key", RAW_UNLOCK = "/v2/project-branch-raw";
 const SECURITY_HEADERS = {
   "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
@@ -55,7 +60,8 @@ const SECURITY_HEADERS = {
 };
 /** Dedicated transport, not the Agent API. Worktrees status is the only
  * collection allowed to reconcile metadata; require POST, not a navigable GET.
- * Trusts local OS processes; browser-origin guards are not user authentication. */
+ * Ordinary observations trust local processes. Raw patch disclosure additionally
+ * requires an explicit listener opt-in and the operator's exact review key. */
 export async function startSessionDashboard(options: DashboardServerOptions): Promise<Server> {
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) throw new Error("Invalid dashboard port");
   const headerMs = deadline(options.deadlines?.headerMs, DASHBOARD_LIMITS.headerMs);
@@ -65,6 +71,11 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const projectData = projectDashboardData(options.projectReaders);
   const worktrees = options.worktrees ?? worktreesReader();
   const branchDetails = options.branchDetails ?? branchDetailsReader();
+  if (options.rawDiffKeyDigest !== undefined && !KEY.test(options.rawDiffKeyDigest)) throw new Error("Invalid raw review setup");
+  const rawDigest = options.rawDiffKeyDigest === undefined ? null : Buffer.from(options.rawDiffKeyDigest, "hex");
+  const authorizedRaw = (values: string[]) => rawDigest !== null && values.length === 1 && KEY.test(values[0]!)
+    && timingSafeEqual(createHash("sha256").update(values[0]!).digest(), rawDigest);
+  const projectHtml = rawDigest ? PROJECT_HTML.replace("<body>", "<body data-raw-diff-review>") : PROJECT_HTML;
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
   let active = false, worktreesActive = false, branchActive = false;
@@ -110,10 +121,12 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (request.method !== (worktreesRoute ? "POST" : "GET")) { reject(405, "method"); return; }
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
-    const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE;
-    if (!worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE, rawUnlock = path === RAW_UNLOCK;
+    const rawKeys = headers(request, RAW_HEADER);
+    if (rawKeys.length && !branchRoute && !rawUnlock) { reject(400, "headers"); return; }
+    if (!worktreesRoute && !projectRoute && !branchRoute && !rawUnlock && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
-      if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
+      if (path === "/" || path === "/projects") send(200, projectHtml, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(200, assets.html, "text/html; charset=utf-8");
       else if (path === "/dashboard.js") send(200, assets.script, "text/javascript; charset=utf-8");
       else if (path === "/dashboard.css") send(200, assets.css, "text/css; charset=utf-8");
@@ -147,14 +160,21 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
       })();
       return;
     }
+    if (rawUnlock) {
+      if (query !== undefined) { reject(400, "filters"); return; }
+      if (!authorizedRaw(rawKeys)) { reject(403, "raw-diff-locked"); return; }
+      send(200, '{"state":"authorized"}'); return;
+    }
     if (branchRoute) {
       const selection = parseBranchSelection(query);
       if (!selection) { reject(400, "filters"); return; }
+      const raw = rawKeys.length !== 0;
+      if (raw && (selection.read?.view !== "patch" || !authorizedRaw(rawKeys))) { reject(403, "raw-diff-locked"); return; }
       if (branchActive) { reject(503, "busy"); return; }
       branchActive = true;
       void (async () => {
         try {
-          const body = JSON.stringify(await branchDetails(selection, current));
+          const body = JSON.stringify(await branchDetails(selection, current, raw ? "authorized-raw" : "screened"));
           if (Buffer.byteLength(body) > 128 * 1024) { reject(503, "response-limit"); return; }
           send(200, body);
         } catch { reject(503, "capture-unavailable"); }
