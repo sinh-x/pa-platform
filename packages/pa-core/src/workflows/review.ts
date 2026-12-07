@@ -15,6 +15,7 @@ export function structuredReviewArtifact(repoKey: string, ticket: string, source
   return withExistingWorkflowJournal(journal => {
     const state = journal ? adoptedWorkflow(journal, repoKey, ticket) : null;
     if (!state) { if (approval.startsWith("workflow-decision:")) reject("WORKFLOW_AUTHORITY"); return null; }
+    if (state.subject.organizer) reject("WORKFLOW_AUTHORITY"); // No generic Review fallback for a sealed Organizer route.
     const match = /^workflow-decision:([a-z][a-z0-9.-]{0,127}):([a-z][a-z0-9.-]{0,127}):([a-f0-9]{64})$/.exec(approval);
     if (!match || match[1] !== state.runId || match[3] !== state.subjectSha256 || source !== state.subject.requirements.ref) reject("WORKFLOW_AUTHORITY");
     requireDecision(state, match[2]!, ["check.execute-scoped"]);

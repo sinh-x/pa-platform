@@ -22,6 +22,23 @@ test("synthetic UI fixture displays exact subject/permissions; outcome and princ
   for (const view of views.slice(0, -1)) { assert.ok(view.split("\n").length <= 10); assert.ok(view.split("\n").slice(1).every(line => line.length <= 72)); }
   assert.match(result.evidence.ref, /^native-workflow-capture:/); assert.equal(result.evidence.version, "v2");
 });
+test("Organizer approval pages show actual effects, dependencies, integration ID and repair limit", async () => {
+  const views: string[] = [];
+  const capture = createPiWorkflowCapture({ mode: "tui", cwd: caller.repoRoot, ui: { select: async (title, choices) => {
+    views.push(title); return choices[0];
+  } } }, () => caller);
+  const result = await capture({ ...request, subject: { ...subject, route: { team: "builder", mode: "organizer" }, organizer: {
+    schemaVersion: "pa-organizer-plan/v1", integrationId: "combine", repairCap: 1,
+    phases: [{ id: "rename", scope: "alpha", dependsOn: [], effect: { kind: "move-file/v1", source: "old.ts", destination: "new.ts" } },
+      { id: "barrel", scope: "beta", dependsOn: ["rename"], effect: { kind: "typescript-barrel/v1", modules: ["item"] } }],
+    moves: [{ id: "cross", sourceScope: "alpha", source: "new.ts", destinationScope: "beta", destination: "new.ts", dependsOn: ["barrel"] }],
+  } } });
+  assert.equal(result.outcome, "approved");
+  const text = views.join("\n");
+  for (const fragment of ["Move old.ts to new.ts.", "waits for rename.", "Generate index.ts from item.", "alpha/new.ts to beta/new.ts", "Combined commit task: combine.", "Automatic repair limit: 1.", "not enable or start Organizer."]) {
+    assert.ok(text.replaceAll("\n", " ").includes(fragment), fragment);
+  }
+});
 test("nonforeground, stale caller, cancellation and explicit named revoke stay distinct", async () => {
   for (const mode of ["rpc", "json", "print"] as const) await assert.rejects(createPiWorkflowCapture({ mode, cwd: "/canonical/example" }, () => caller)(request), /WORKFLOW_AUTHORITY/);
   let reads = 0;

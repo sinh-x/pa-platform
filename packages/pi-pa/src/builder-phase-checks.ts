@@ -2,8 +2,8 @@ import {
   JsonWorkflowError, parseReviewMatrixPlan, readCanonicalWorkflowArtifact, runNativeExecutionProcess, withPreparedWorkflowLocks, workflowDigest,
   type NativeExecutionEvidence, type NativeProcessResult, type PreparedLockScope, type SourceVersion,
 } from "@pa-platform/pa-core";
-import { readBuilderPhasePackage, type BuilderPhasePackageSelector } from "./builder-phase-intake.js";
-import { withOriginalBuilderPhaseCommit, type BuilderPhaseCommitHost } from "./builder-phase-commit.js";
+import { readBuilderPhasePackage, readOrganizerPhasePackage, type BuilderPhasePackageSelector } from "./builder-phase-intake.js";
+import { withOriginalBuilderPhaseCommit, type BuilderPhaseCommitBinding, type BuilderPhaseCommitHost } from "./builder-phase-commit.js";
 import { ProjectCommandContract } from "./project-command-contract.js";
 
 export interface BuilderPhaseChecksHost extends BuilderPhaseCommitHost {
@@ -20,8 +20,10 @@ function resolveBuilderPhaseChecks(host: BuilderPhaseChecksHost) {
   const { checks, package: selector } = assignment;
   if (assignment.bindingSha256 !== hash(binding) || !Array.isArray(checks) || !checks.length || checks.length > 64
     || checks.length !== new Set(checks).size || host.evidence.store !== host.store || host.evidence.locks !== host.locks) return fail("phase-check-binding");
-  const approved = readBuilderPhasePackage(selector, true);
-  if (approved.branch !== binding.branch || approved.initialSha !== binding.startSha || checks.some(id => !approved.scope.checks.includes(id))) return fail("phase-check-roster");
+  const readPackage = () => binding.organizerTrace ? readOrganizerPhasePackage(selector) : readBuilderPhasePackage(selector, true);
+  const approved = readPackage();
+  if (approved.branch !== binding.branch || approved.initialSha !== binding.startSha || checks.some(id => !approved.scope.checks.includes(id))
+    || (binding.organizerTrace && hash(checks) !== hash(approved.scope.checks))) return fail("phase-check-roster");
   const matrix = parseReviewMatrixPlan(readCanonicalWorkflowArtifact(approved.requirements.ref), approved.matrix.ref);
   if (matrix.digest !== approved.matrix.sha256) return fail("phase-check-matrix");
   const matrixRoster = checks.map(id => matrix.matrix.commands.find(command => command.id === id) ?? fail("phase-check-matrix"));
@@ -40,7 +42,7 @@ function resolveBuilderPhaseChecks(host: BuilderPhaseChecksHost) {
   const withCurrent = <T>(use: (candidate: Candidate, scope: PreparedLockScope) => T) =>
     withOriginalBuilderPhaseCommit(host, allInputs, (candidate, scope) => {
       if (hash(host.authenticate()) !== assignment.bindingSha256 || hash(host.assignment()) !== hash(assignment)
-        || hash(readBuilderPhasePackage(selector, true)) !== hash(approved)) return fail("phase-check-drift");
+        || hash(readPackage()) !== hash(approved)) return fail("phase-check-drift");
       return use(candidate, scope);
     });
   const current = () => withCurrent(candidate => candidate);
@@ -140,7 +142,8 @@ export function readOriginalBuilderPhaseChecks(host: BuilderPhaseChecksHost) {
 /** Freeze a native handback under the original worker's locks. There are no
  * caller-supplied paths, reports, pass flags, or commands. A repeat can only
  * read/reaffirm the identical record; it cannot replay checks or Git effects. */
-export function observeBuilderPhaseHandback(host: BuilderPhaseChecksHost, publish = false) {
+export function withVerifiedBuilderPhaseHandback<T>(host: BuilderPhaseChecksHost, publish: boolean,
+  use: (seal: BuilderPhaseHandback, scope: PreparedLockScope) => T): T {
   return withVerifiedCheckReceipt(host, ({ binding, approved, first, batch }, receiptSha256, scope) => {
     const name = `${hash(["foreground-builder-handback/v1", binding.deploymentId, binding.attemptSha256])}.1.json`;
     const record = {
@@ -149,10 +152,40 @@ export function observeBuilderPhaseHandback(host: BuilderPhaseChecksHost, publis
       subjectSha256: approved.subjectSha256, checkAssignmentSha256: batch.assignmentSha256,
       startSha: binding.startSha, candidateSha: first.endSha, treeSha256: first.treeSha256, changedPaths: first.paths,
       checkIds: batch.checks, checkBatchSha256: hash(batch), checkReceiptSha256: receiptSha256,
+      ...(binding.organizerTrace ? { organizerTrace: binding.organizerTrace, requirements: approved.requirements, uat: approved.uat,
+        loadedInputs: batch.loadedInputs, profileSha256: batch.profileSha256 } : {}),
     };
     if (publish) host.store.publish(scope, name, record);
     const recordSha256 = workflowDigest(`${JSON.stringify(record)}\n`);
     host.store.read(name, recordSha256);
-    return { outcome: "handback-observed" as const, recordSha256, ...record, phaseAccepted: false as const, custodyReleased: false as const };
+    return use({ outcome: "handback-observed", recordSha256, ...record, phaseAccepted: false, custodyReleased: false }, scope);
   });
+}
+
+export type BuilderPhaseHandback = {
+  readonly outcome: "handback-observed";
+  readonly schemaVersion: "foreground-builder-handback/v1";
+  readonly recordSha256: string;
+  readonly deploymentId: string;
+  readonly attemptSha256: string;
+  readonly subjectSha256: string;
+  readonly checkAssignmentSha256: string;
+  readonly startSha: string;
+  readonly candidateSha: string;
+  readonly treeSha256: string;
+  readonly changedPaths: readonly string[];
+  readonly checkIds: readonly string[];
+  readonly checkBatchSha256: string;
+  readonly checkReceiptSha256: string;
+  readonly organizerTrace?: NonNullable<BuilderPhaseCommitBinding["organizerTrace"]>;
+  readonly requirements?: ReturnType<typeof readOrganizerPhasePackage>["requirements"];
+  readonly uat?: ReturnType<typeof readOrganizerPhasePackage>["uat"];
+  readonly loadedInputs?: readonly string[];
+  readonly profileSha256?: string;
+  readonly phaseAccepted: false;
+  readonly custodyReleased: false;
+};
+
+export function observeBuilderPhaseHandback(host: BuilderPhaseChecksHost, publish = false) {
+  return withVerifiedBuilderPhaseHandback(host, publish, seal => seal);
 }

@@ -23,7 +23,7 @@ async function fixture(run: (root: string) => Promise<void>): Promise<void> {
   try {
     for (const path of ["config", "teams", "repo"]) mkdirSync(join(root, path));
     writeFileSync(join(root, "config/config.yaml"), `repos:\n example:\n  path: ${join(root, "repo")}\n  prefix: EX\n`);
-    for (const [name, mode, profile] of [["analyst", "analyze"], ["analyst-other", "investigate"], ["requirements", "analyze"], ["evidence-lab", "inspect", "pa-readonly-document/v1"], ["coordinator", "coordinate"], ["rogue-one", "rogue-one"]]) {
+    for (const [name, mode, profile] of [["analyst", "analyze"], ["analyst-other", "investigate"], ["requirements", "analyze"], ["evidence-lab", "inspect", "pa-readonly-document/v1"], ["coordinator", "coordinate"], ["rogue-one", "rogue-one"], ["builder", "organizer"]]) {
       writeFileSync(join(root, `teams/${name}.yaml`), JSON.stringify({ name: name === "analyst-other" ? "analyst" : name, description: "Disposable", objective: "Source plan", agents: [], default_mode: mode,
         deploy_modes: [{ id: mode, label: "Selected", mode_type: "interactive", ...(profile ? { document_profile: profile, objective: "docs/objective.md", capability_policy: { version: "pa-mode-capabilities/v1", allow: [] } } : {}) }] }));
     }
@@ -96,6 +96,30 @@ for (const runtime of ["pi", "opencode"] as const) test(`PAP-334 direct ${runtim
     assertBlocker(stopped?.reason);
   }
   assert.deepEqual(effects, []);
+}));
+
+test("PAP-353 selected Organizer never crosses CLI or native launch admission while unqualified", () => fixture(async root => {
+  const effects: string[] = [], before = snapshot(root), adapter = forbiddenAdapter("pi", effects);
+  const mode = "organizer", request = { team: "builder", mode, ticket: "EX-404", objective: "Disposable candidate" };
+  for (const controls of [{}, { background: true }, { dryRun: true }, { force: true }]) {
+    for (const result of [await deployWithPi({ ...request, ...controls }, adapter),
+      await deployWithOpencode({ ...request, ...controls }, forbiddenAdapter("opencode", effects))]) {
+      assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
+      assert.equal(result.reason, new RepositoryIsolationUnavailableError("organizer").message);
+    }
+  }
+  const checkoutAttempt = await deployWithPi({ ...request, ticketWorktree: true }, adapter);
+  assert.equal(checkoutAttempt.deploymentId, undefined);
+  assert.equal(checkoutAttempt.reason, new RepositoryIsolationUnavailableError("organizer").message);
+  const stdout: string[] = [], stderr: string[] = [];
+  assert.equal(await runCoreCommand(["deploy", request.team, "--ticket", request.ticket, "--dry-run"], {
+    binaryName: "ppa", io: { stdout: line => stdout.push(line), stderr: line => stderr.push(line) },
+    hooks: { deployPreflight: () => { effects.push("preflight"); return undefined; }, deploy: () => { effects.push("deploy"); return { status: "pending" }; } },
+  }), 1);
+  assert.deepEqual(stdout, []);
+  assert.deepEqual(stderr, [new RepositoryIsolationUnavailableError("organizer").message]);
+  assert.deepEqual(effects, []);
+  assert.deepEqual(snapshot(root), before);
 }));
 
 function readonlyBinding(root: string) {

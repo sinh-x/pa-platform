@@ -1,6 +1,6 @@
 import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
-import { repositoryIsolationSelection, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
+import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
 import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
@@ -280,8 +280,8 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (isRogueOneTeam(team.name)) throw new DeployModeSelectionError("execution plan");
       const mode = resolveDeployMode(team, request.mode);
       plainInteractive = !request.ticketWorktree && isPlainInteractiveMode(mode);
-      if (!request.dryRun) {
-        const selection = repositoryIsolationSelection(team, mode, request, binaryName === "ppa" ? "pi" : "opencode");
+      const selection = repositoryIsolationSelection(team, mode, request, binaryName === "ppa" ? "pi" : "opencode");
+      if (!request.dryRun || isReservedOrganizerRoute(selection)) {
         assertRepositoryIsolationAvailable(selection);
         assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);
       }

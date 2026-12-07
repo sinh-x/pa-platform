@@ -20,6 +20,7 @@ import { isCanonicalTicketId } from "./validate.js";
 import { statusFail, statusVersion, TICKET_STATUSES, type TicketStatusHooks } from "./status-intent.js";
 import type { TicketStore } from "./store.js";
 import type { TicketStatus } from "./types.js";
+import type { EffectIntent } from "../workflows/service.js";
 export interface TicketStatusCaller { deploymentId: string; repoKey: string; profile?: string; capabilities?: ModeCapabilityBinding }
 export type TicketStatusRequest = { schemaVersion: "pa-ticket-status/v1"; action: "inspect"; project: string; ticket: string }
   | { schemaVersion: "pa-ticket-status/v1"; action: "set"; project: string; ticket: string; requestId: string; expectedVersion: string; status: TicketStatus };
@@ -62,13 +63,25 @@ export function assertTicketStatusOwner(store: TicketStore, ticket: string, call
  * owning journal replayers so corrupt/unknown and unsettled effects still fail
  * closed; never import their approvals as administrative authority. */
 export function assertTicketAdminOwner(store: TicketStore, ticket: string, caller: TicketStatusCaller): void {
+  assertTicketWriteCustody(store, ticket, caller);
+}
+/** Internal queue owner only. This is custody proof, not effect authorization. */
+export function assertWorkflowQueueTicketOwner(store: TicketStore, ticket: string, caller: TicketStatusCaller, intent: EffectIntent): void {
+  assertTicketWriteCustody(store, ticket, caller, intent);
+}
+function assertTicketWriteCustody(store: TicketStore, ticket: string, caller: TicketStatusCaller, ownQueueIntent?: EffectIntent): void {
   let cause: TicketOwnershipCause = "ticket-read";
   try {
     const record = store.get(ticket);
     if (!record || record.project !== caller.repoKey) { cause = "ticket-scope"; return statusFail("TICKET_STATUS_OWNER", cause); }
     cause = "workflow-read";
     const workflow = readTicketWorkflow(ticket);
-    if (workflow?.pending.length) { cause = "workflow-pending"; return statusFail("TICKET_STATUS_OWNER", cause); }
+    // Only the dedicated native queue writer passes this exact replayed intent.
+    // Independent administration never treats an existing intent as permission.
+    const ownsPendingQueue = ownQueueIntent && workflow?.pending.length === 1
+      && isDeepStrictEqual(workflow.pending[0], ownQueueIntent) && ownQueueIntent.owner === "tickets"
+      && workflow.definition.steps.find(step => step.id === ownQueueIntent.stepId)?.operation.id === "ticket.queue";
+    if (ownQueueIntent ? !ownsPendingQueue : workflow?.pending.length) { cause = "workflow-pending"; return statusFail("TICKET_STATUS_OWNER", cause); }
     cause = "document-read";
     let present = false;
     try { lstatSync(getRegistryDbPath()); present = true; }

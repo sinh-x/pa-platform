@@ -1,5 +1,8 @@
-export { WORKFLOW_CONTRACT, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_RECORD_BYTES, MAX_WORKFLOW_STEPS, PACKAGE_PERMISSIONS, STEP_OUTCOMES, JsonWorkflowError, parseReviewBundle, parseWorkflowBinding, parseWorkflowRequest } from "./contracts.js";
+export { WORKFLOW_CONTRACT, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_RECORD_BYTES, MAX_WORKFLOW_STEPS, PACKAGE_PERMISSIONS, STEP_OUTCOMES, JsonWorkflowError, parseReviewBundle, parseWorkflowBinding, parseWorkflowRequest, reviewBundleTemplateId, workflowReportPath } from "./contracts.js";
 export type { WorkflowDefinition, WorkflowStep, WorkflowBinding, ReviewBundle, EvidenceRef as JsonWorkflowEvidenceRef, PackagePermission } from "./contracts.js";
+export type { OrganizerPlan, OrganizerMove, OrganizerPhase, OrganizerWorkerEffect } from "./organizer-plan.js";
+export { OrganizerBudgetError, OrganizerRunBudget } from "./organizer-budget.js";
+export type { OrganizerBudgetBinding, OrganizerBudgetCommand, OrganizerBudgetState, OrganizerCheckedCandidate, OrganizerRepairProposal, OrganizerReviewEvidence } from "./organizer-budget.js";
 export { parseWorkflowDefinition, evaluatePredicate } from "./definition.js";
 export { OPERATIONS, operationContract } from "./operations.js";
 export { loadSelectedWorkflows, selectNewWorkflow } from "./selected.js";
@@ -17,7 +20,7 @@ export { documentRevisionEligibility } from "./revisions.js";
 export { RegistryWorkflowJournal } from "../registry/workflows.js";
 export { authorizeStructuredConsumer, structuredTaskBaseline, readCanonicalWorkflowArtifact } from "./consumers.js";
 export type { StructuredTaskBaseline, StructuredConsumerContext } from "./consumers.js";
-export { reviewBundleTemplateConsumer, produceWorkflowSubject } from "./producer.js";
+export { reviewBundleTemplateConsumer, reviewBundleWithReportTemplateConsumer, produceWorkflowSubject } from "./producer.js";
 export { readWorkflowEvidence } from "./evidence.js";
 export { createTicketWorkflowOwners } from "./ticket-owner.js";
 export { adoptedWorkflow, packageDecision, withExistingWorkflowJournal, assertWorkflowMarkerAvailable, assertWorkflowMarkerReferences } from "./catalog.js";

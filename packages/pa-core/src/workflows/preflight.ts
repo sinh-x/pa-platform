@@ -1,5 +1,5 @@
 import { JsonWorkflowError, type EvidenceRef, type ReviewBundle } from "./contracts.js";
-import { operationContract } from "./operations.js";
+import { operationContract, workflowBundleSchema } from "./operations.js";
 import { readWorkflowEvidence } from "./evidence.js";
 import { gate, type WorkflowGateResult } from "./presentation.js";
 import { selectNewWorkflow, type SelectedWorkflow, type WorkflowSelection } from "./selected.js";
@@ -38,7 +38,8 @@ function inspectWorkflow(selected: Pick<SelectedWorkflow, "definition" | "sha256
       const contract = operationContract(step.operation.id, step.operation.version);
       if (!contract || !observations.capabilities.has(contract.capability)) gates.push(gate("WORKFLOW_CAPABILITY", "operation-owner", "blocked", "runtime-owner"));
     }
-    if (subject && (subject.workflow.id !== selected.definition.workflowId || subject.workflow.version !== selected.definition.version || subject.workflow.sha256 !== selected.sha256)) gates.push(gate("WORKFLOW_AUTHORITY", "subject-binding", "blocked", "package-owner"));
+    if (subject && (subject.workflow.id !== selected.definition.workflowId || subject.workflow.version !== selected.definition.version || subject.workflow.sha256 !== selected.sha256
+      || subject.schemaVersion !== workflowBundleSchema(selected.definition))) gates.push(gate("WORKFLOW_AUTHORITY", "subject-binding", "blocked", "package-owner"));
   }
   // Independent prerequisites are reported even when the selected definition is incompatible.
   if (observations.producerContract !== "supported") {
@@ -47,7 +48,10 @@ function inspectWorkflow(selected: Pick<SelectedWorkflow, "definition" | "sha256
   }
   if (subject) {
     try { readWorkflowEvidence(subject, observations.readEvidence); }
-    catch { gates.push(gate("WORKFLOW_SOURCE", "subject-evidence", "blocked", "artifact-owner")); }
+    catch (error) {
+      gates.push(error instanceof JsonWorkflowError && error.gateId === "review-report-bytes"
+        ? gate(error.code, error.gateId, "blocked", error.correctionOwner) : gate("WORKFLOW_SOURCE", "subject-evidence", "blocked", "artifact-owner"));
+    }
   }
   const status = gates.some(g => g.outcome === "blocked") ? "blocked" : "static-compatible";
   if (status === "static-compatible") gates.push(gate("WORKFLOW_STATIC_COMPATIBLE", "static-contract", "compatible", "workflow-owner"));

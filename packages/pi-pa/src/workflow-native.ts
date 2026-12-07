@@ -149,11 +149,28 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
       `Branch: ${subject.handoff.branch} (${subject.handoff.branchAction})`,
       `Base: ${subject.handoff.baseSha}`,
       ...(subject.handoff.type === "amendment" ? [`Feature: ${subject.handoff.featureSha}`] : []),
-      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`, subject[kind].ref]),
+      ...(subject.report ? [
+        "Review the final Analyst HTML, Requirements, and UAT Plan before deciding. Pi lists their exact identities here; it does not display the HTML.",
+        `Final Analyst HTML: ${subject.report.version}`, subject.report.ref, "HTML SHA256:", subject.report.sha256,
+      ] : []),
+      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`, subject[kind].ref,
+        ...(subject.report ? ["SHA256:", subject[kind].sha256] : [])]),
       "Exact document/check hashes are bound by the subject SHA256; full bindings are available in technical details.",
       ...identifiers("Requirements", subject.scope.requirements), ...identifiers("Acceptance criteria", subject.scope.acceptanceCriteria),
       ...list("Files", subject.scope.files), ...list("Directories", subject.scope.directories), ...list("New paths", subject.scope.newPaths),
       ...identifiers("Checks (IDs in the exact matrix above)", subject.scope.checks.map(check => check.commandId)),
+      ...(subject.organizer ? [
+        "Organizer phases (only independent, non-overlapping scopes can run together):",
+        ...subject.organizer.phases.flatMap(phase => [
+          `- ${phase.id}: ${phase.scope}/; waits for ${phase.dependsOn.join(", ") || "no earlier phase"}.`,
+          phase.effect.kind === "move-file/v1" ? `  Move ${phase.effect.source} to ${phase.effect.destination}.`
+            : `  Generate index.ts from ${phase.effect.modules.join(", ")}.`,
+        ]),
+        ...list("Organizer moves after all workers settle", subject.organizer.moves.map(move =>
+          `${move.id}: ${move.sourceScope}/${move.source} to ${move.destinationScope}/${move.destination}`)),
+        `Combined commit task: ${subject.organizer.integrationId}.`,
+        `Automatic repair limit: ${subject.organizer.repairCap}. Approval does not enable or start Organizer.`,
+      ] : []),
       ...list("Requested permissions", subject.requestedPermissions), ...list("Excluded effects", subject.scope.excludedEffects),
       `Run: ${request.runId}; revision: ${request.revision}`, `Subject: ${subject.subjectId}; revision: ${subject.revision}`, `Subject SHA256: ${request.subjectSha256}`,
       `Workflow: ${subject.workflow.id}/${subject.workflow.version}`,

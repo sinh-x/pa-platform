@@ -6,7 +6,7 @@ import { runTemplateCommand } from "../cli/commands/template.js";
 import { digest, JsonWorkflowError } from "../workflows/contracts.js";
 import { templateService } from "../templates/service.js";
 import { workflowFailure } from "../workflows/public.js";
-import { reviewBundleTemplateConsumer } from "../workflows/producer.js";
+import { produceWorkflowSubject, reviewBundleTemplateConsumer } from "../workflows/producer.js";
 import { bytes, fixtureEvidence } from "./workflow-fixtures.js";
 import { workflowRuntimeFixture } from "./workflow-runtime-fixture.js";
 import { templateFixture } from "./template-fixture.js";
@@ -43,6 +43,43 @@ test("actual shared producer retains exact candidate, provenance and artifact/ma
     assert.equal(code, 0); assert.equal(JSON.parse(output[0]!).candidate, rendered.candidate);
   } finally { f.close(); }
 });
+test("retained review producer cannot bind the Analyst HTML as a third approval artifact", () => {
+  const f = fixture(); try {
+    const host = { selection: f.templates };
+    const trace = `${f.bundle.scope.requirements[0]} / ${f.bundle.scope.acceptanceCriteria[0]}`;
+    const finalHtml = Buffer.from(`<!doctype html><title>EX-1 Analyst review</title><h1>${trace}</h1><p>UAT: Not run</p>`);
+    const requirements = Buffer.concat([Buffer.from(`# EX-1 Requirements\n\nTrace: ${trace}\n\n`), f.evidence.get(f.bundle.requirements.ref)!]);
+    const uat = Buffer.from(`# EX-1 UAT Plan\n\nTrace: ${trace}\n\nExpected: the documented behavior is observed.\n\nStatus: Not run\n`);
+    f.evidence.set(f.bundle.requirements.ref, requirements); f.bundle.requirements.sha256 = digest(requirements);
+    f.evidence.set(f.bundle.uat.ref, uat); f.bundle.uat.sha256 = digest(uat);
+    const report = { schemaVersion: "pa-workflow-evidence-ref/v1", ref: "report-html:deployments/d-abcdef/artifacts/reports/final.html", version: "r001", sha256: digest(finalHtml) };
+    f.evidence.set(report.ref, finalHtml);
+    // A valid digest and an available report do not make it part of the
+    // contract consumed by native review.
+    const render = (bundle: unknown) => bytes({ action: "render", id: "review-bundle", version: "1", bindings: { bundle } });
+    const proposed = render({ ...f.bundle, report });
+    assert.throws(() => f.service.admitProduced(f.selection, proposed, host), /TEMPLATE_(?:BINDING|REJECTED)/);
+    assert.deepEqual(f.journal.runs(f.bundle.repository.key, f.bundle.ticket), []);
+
+    // The retained pair is accepted, but changing only the report is invisible
+    // to the exact subject. This control is not approval of an HTML handoff.
+    const pair = f.request();
+    const before = produceWorkflowSubject(f.selection, pair, host);
+    const changed = Buffer.from(finalHtml);
+    changed[changed.indexOf("Not run")] = 0x6e;
+    assert.notEqual(digest(changed), report.sha256);
+    f.evidence.set(report.ref, changed);
+    const after = produceWorkflowSubject(f.selection, pair, host);
+    assert.deepEqual(after.raw, before.raw);
+    const run = f.service.admitProduced(f.selection, pair, host);
+    assert.equal(run.subjectSha256, digest(after.raw));
+    assert.deepEqual(run.decisions, []);
+    assert.deepEqual(Buffer.from(f.journal.snapshot(run.subject.requirements.sha256)), requirements);
+    assert.deepEqual(Buffer.from(f.journal.snapshot(run.subject.uat.sha256)), uat);
+    assert.throws(() => f.journal.snapshot(report.sha256), /WORKFLOW_UNCERTAIN/);
+  } finally { f.close(); }
+});
+
 test("uppercase subjectId is a safe causal producer error, not missing runtime capability or an admission write", () => {
   const f = fixture(); try {
     const original = f.bundle.subjectId, requirements = f.bundle.requirements.sha256, uat = f.bundle.uat.sha256, matrix = f.bundle.matrix.sha256;
