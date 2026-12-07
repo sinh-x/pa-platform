@@ -147,7 +147,7 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        extension.registerPiSessionModules(pi, lifecycle, extension.PI_PA_MODULES, read, bashRenderers);
+        extension.registerPiSessionModules(pi, lifecycle, [...extension.PI_PA_MODULES, extension.registerEvidenceWorkspaceModule], read, bashRenderers);
       } catch (error) { factoryFailure = error; throw error; }
     };
     const publish = event => publication.publishReadEvent(owners, event, binding.assertStable, publication.recordSelectedReadOutcome);

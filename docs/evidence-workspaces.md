@@ -2,7 +2,7 @@
 
 Named workspaces locate existing private evidence. They do not produce or move artifacts, open folders, grant file access, or alter the PA deployment, ticket, or Treehouse lifecycle.
 
-## Configuration contract for PAPC-119
+## Configuration contract for PAPC-119 (legacy locator)
 
 The selected PAPC checkout supplies committed `config.yaml`. The examples below show only the new fields and are not a live mapping. Add assignments to the existing full repository records:
 
@@ -23,7 +23,22 @@ Only the operator-local PA `config.yaml` supplies the top-level `evidence_worksp
 
 Pair the exact PAP and PAPC candidates and exercise the shared, distinct, and unassigned cases before adopting real assignments. Source fixture results do not replace packaged qualification or operator acceptance.
 
-## Check an assignment
+## Absolute definition for the native Pi lookup (PAP-396)
+
+In selected, committed PAPC `config.yaml`, a definition may instead use exactly one `path` field:
+
+```yaml
+evidence_workspaces:
+  shared: { path: /example/private/evidence }
+```
+
+Keep `repos.<repo>.evidenceWorkspace: shared` on each independently registered repository. A definition cannot mix `path` and `locator`. The path must be an exact absolute physical directory, owned by the runtime user and not accessible to group or other users. The directory verifier rejects aliases, unsafe mounts and overlap with other configured destinations, checkouts or protected PA locations. No operator-local root is needed for an absolute definition. This does not provision storage or grant access.
+
+`pa_evidence_workspace` takes an empty object (`{}`). It derives the current Pi session and the canonical repository and physical worktree from native launch evidence. An exact linked selection must still match the ticket, Git branch/HEAD and live Treehouse lease. There is no input to select another target and no use of `.local/project-workspace.json`. Locator-only configurations do not produce a native path. Any subsequent file read still uses the regular file rules.
+
+**Availability limit:** the bundled foreground host currently withholds path results (`{"status":"unavailable"}`). Its generic terminal capture and export paths have not been qualified for the tool result and later path-bearing arguments. The source tests exercise `{"status":"available","path":"/example/private/evidence"}` only with an isolated delivery fixture. A positive installed run and separate human UAT are still required. Other hosts or restricted sessions may omit the tool. No CLI or environment option bypasses the disclosure boundary.
+
+## Check a legacy locator assignment
 
 From the physical canonical checkout root, run `ppa evidence-workspace check`. From the exact linked checkout root, use `ppa evidence-workspace check --ticket ID`, replacing `ID` with its exact ticket ID. The check matches the registered checkout, materialized branch and recorded HEAD, and existing Treehouse lease. It never selects or allocates another checkout.
 

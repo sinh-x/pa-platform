@@ -9,6 +9,16 @@ import { workspaceFixture } from "./evidence-workspace-fixture.js";
 const entry = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
 
+test("absolute-workspace configuration never turns the legacy CLI into a path reader", t => {
+  const f = workspaceFixture(t, "absolute");
+  const result = spawnSync(process.execPath, ["--import", tsx, entry, "evidence-workspace", "check"],
+    { cwd: f.roots.alpha, env: { ...f.env, NO_COLOR: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^Evidence workspace not verified\./);
+  assert.ok(!result.stderr.includes(f.shared));
+});
+
 test("headless PPA dispatch keeps checkout, ticket, destination and raw errors out of both streams", t => {
   const f = workspaceFixture(t);
   const a = f.linked("alpha", "ALP-1");

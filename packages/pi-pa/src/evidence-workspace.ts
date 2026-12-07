@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   observeWorkspaceConfig, isExactWorkspacePath, WorkspaceConfigError, observeEvidenceWorkspaceGit,
-  observeWorkspaceDirectories, observeLegacyWorkspaceMarker, WorkspaceDirectoryError,
+  observeWorkspaceDirectories, observeAbsoluteWorkspaceDirectories, observeLegacyWorkspaceMarker, WorkspaceDirectoryError,
+  assertLocalFileSource, checkSourceContent, loadSensitivePatterns,
   getConfigDir, getDataDir, getPlatformHomeDir, getTeamsDir, getSkillsDir,
   getAgentTeamsDir, getDeploymentsDir, getTicketsDir, getBulletinsDir, getTrashDir,
   getSessionsDir, getSignalDir, getQueueDir, getRegistryDbPath, getRepoHealthDbPath, getRepoHealthDir,
@@ -100,6 +101,7 @@ export function verifyEvidenceWorkspace(request: LookupRequest, dependencies: Pa
       const assignment = config.assignments.get(checkout.repoKey);
       if (!assignment) return undefined;
       if (assignment.repoRoot !== checkout.repoRoot) return refuse("registry-mismatch");
+      if (!config.workspaces.has(assignment.id)) return refuse("configuration");
       const legacy = [observeLegacyWorkspaceMarker(checkout.repoRoot), ...(linked ? [observeLegacyWorkspaceMarker(request.cwd)] : [])];
       if (!config.root) return refuse("root-missing");
       const directory = observeWorkspaceDirectories(config.root, config.workspaces, [...checkout.protectedPaths, ...protectedLocations()]);
@@ -118,6 +120,59 @@ export function verifyEvidenceWorkspace(request: LookupRequest, dependencies: Pa
       return { status: "refused", reason: error.reason };
     return { status: "refused", reason: "checkout" };
   }
+}
+
+/** Scope assembled by the authenticated native Pi session owner, not tool input. */
+export interface NativeWorkspaceScope {
+  readonly repoKey: string;
+  readonly repoRoot: string;
+  readonly worktreeRoot: string;
+  readonly gitDir: string;
+  readonly gitCommonDir: string;
+  readonly configStamp: string;
+  readonly selection?: TicketWorktreeSelectionEvidence;
+}
+
+/** Separate from the locator/legacy route: no project-local marker observation,
+ * no root inference, no fallback. This result remains private to its caller. */
+export function verifyNativeEvidenceWorkspace(scope: NativeWorkspaceScope, dependencies: Partial<LookupDependencies> = {}):
+  { path: string; stamp: string } | undefined {
+  try {
+    const readConfig = dependencies.config ?? observeWorkspaceConfig;
+    const treehouse = dependencies.treehouse ?? new TreehouseClient();
+    const observe = () => {
+      const config = readConfig();
+      if (config.stamp !== scope.configStamp) return;
+      const assignment = config.assignments.get(scope.repoKey);
+      if (assignment?.repoRoot !== scope.repoRoot || !config.absoluteWorkspaces.has(assignment.id)) return;
+      const checkout = observeCheckout(scope.worktreeRoot, config.effective);
+      const git = checkout.requesting.git;
+      if (checkout.repoKey !== scope.repoKey || checkout.repoRoot !== scope.repoRoot || git.worktreeRoot !== scope.worktreeRoot ||
+          git.gitDir !== scope.gitDir || git.gitCommonDir !== scope.gitCommonDir) return;
+      const linked = git.kind === "linked", expected = scope.selection;
+      if (linked !== Boolean(expected)) return;
+      const ticket = expected && observeTicketWorktree(expected.ticket, checkout, treehouse);
+      if (ticket && !Object.keys(ticket.selection).every(key => {
+        const field = key as keyof TicketWorktreeSelectionEvidence;
+        return ticket.selection[field] === expected?.[field];
+      })) return;
+      const excluded = [...checkout.protectedPaths, ...protectedLocations()];
+      const directories = observeAbsoluteWorkspaceDirectories(config.absoluteWorkspaces, excluded,
+        config.root ? { root: config.root, definitions: config.workspaces } : undefined);
+      const path = directories.found.get(assignment.id)?.path;
+      if (!path) return;
+      const patterns = loadSensitivePatterns();
+      assertLocalFileSource(path, patterns);
+      const checked = checkSourceContent({ source: { kind: "local-tool-output", tool: "pa_evidence_workspace" }, content: JSON.stringify({ status: "available", path }) }, patterns);
+      if (checked.disposition !== "allow") return;
+      const stamp = createHash("sha256").update(JSON.stringify([
+        config.stamp, checkout.canonical, checkout.requesting, ticket, directories.stamp,
+      ])).digest("hex");
+      return { path, stamp };
+    };
+    const first = observe();
+    return first && observe()?.stamp === first.stamp ? first : undefined;
+  } catch { return undefined; }
 }
 
 export function checkEvidenceWorkspace(request: LookupRequest): WorkspaceCheck {

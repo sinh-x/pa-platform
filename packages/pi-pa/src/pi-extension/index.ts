@@ -16,6 +16,8 @@ import { registerTemplateModule } from "./template-tool.js";
 import { registerJsonWorkflowModule } from "./workflow.js";
 import { registerDocumentModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./document-tool.js";
 import { registerOrdinaryReportModule } from "./ordinary-report-tool.js";
+import { EVIDENCE_WORKSPACE_TOOL, unavailableWorkspaceResult } from "./evidence-workspace-tool.js";
+export { registerEvidenceWorkspaceModule } from "./evidence-workspace-tool.js";
 import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
@@ -235,6 +237,7 @@ export function registerPiSessionModules(
           // Preserve retained intake's bounded late-call result without
           // reopening its registry after shutdown. Policy callers keep rejection.
           if (!policyDeploymentId && tool.name === "pa_ticket_intake") return ticketIntakeFailure(error);
+          if (tool.name === EVIDENCE_WORKSPACE_TOOL) return unavailableWorkspaceResult();
           throw error;
         });
         } };

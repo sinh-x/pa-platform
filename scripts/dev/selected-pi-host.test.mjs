@@ -271,6 +271,81 @@ test("default PPA probes and setup ignore absent and conflicting PATH Pi; startu
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("PAP-396 packaged foreground lookup withholds an unqualified synthetic path; legacy CLI stays redacted", { skip: !root }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "selected-evidence-workspace-"));
+  const config = join(directory, "config"), local = join(directory, "operator"), repo = join(directory, "project");
+  const storage = join(directory, "storage"), canary = join(storage, "INERT_WORKSPACE_PATH_CANARY"), agent = join(directory, ".pi", "agent");
+  const requests = [], responseErrors = [];
+  const doneText = "INERT_WORKSPACE_FIXTURE_DONE", model = "pap396-fixture";
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      try {
+        requests.push(JSON.parse(body));
+        const first = requests.length === 1;
+        const delta = first ? { role: "assistant", tool_calls: [{ index: 0, id: "workspace-fixture", type: "function",
+          function: { name: "pa_evidence_workspace", arguments: "{}" } }] } : { role: "assistant", content: doneText };
+        const event = (value, finish_reason) => JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model,
+          choices: [{ index: 0, delta: value, finish_reason }] });
+        res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "close" });
+        res.end(`data: ${event(delta, null)}\n\ndata: ${event({}, first ? "tool_calls" : "stop")}\n\ndata: [DONE]\n\n`);
+      } catch { responseErrors.push("invalid inert fixture request"); res.writeHead(500); res.end(); }
+    });
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  try {
+    for (const path of [config, local, repo, storage, canary, agent, join(config, "teams"), join(config, "docs")]) mkdirSync(path, { mode: 0o700, recursive: true });
+    const provider = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "$OPENAI_API_KEY",
+      models: [{ id: model, name: "Inert workspace fixture", api: "openai-completions", reasoning: false, contextWindow: 131072, maxTokens: 256,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] };
+    writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { openai: provider, "openai-codex": provider } }), { mode: 0o600 });
+    writeFileSync(join(agent, "settings.json"), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }), { mode: 0o600 });
+    writeFileSync(join(local, "config.yaml"), `config_dir: ${JSON.stringify(config)}\nevidence_workspace_root: ${JSON.stringify(storage)}\n`, { mode: 0o600 });
+    writeFileSync(join(config, "teams", "rogue-one.yaml"), "name: rogue-one\ndescription: Inert workspace qualification fixture\nagents: []\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    label: Direct\n    mode_type: interactive\n    objective: docs/objective.md\n    agents: []\n    skills: []\n");
+    writeFileSync(join(config, "docs", "objective.md"), "Run only the inert workspace fixture.");
+    const gitEnv = { HOME: directory, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const git = (cwd, ...args) => {
+      const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd, env: gitEnv, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    git(repo, "init", "--quiet", "--initial-branch=develop"); git(repo, "commit", "--quiet", "--allow-empty", "-m", "Fixture");
+    git(config, "init", "--quiet", "--initial-branch=develop");
+    const env = selectedModule.selectedPiEnvironment(selected, { HOME: directory, TMPDIR: directory, PATH: process.env.PATH,
+      PA_PLATFORM_HOME: config, PA_PLATFORM_CONFIG: local, PA_PLATFORM_TEAMS: join(config, "teams"), PA_AI_USAGE_HOME: directory,
+      PA_REGISTRY_DB: join(directory, "registry.db"), PI_OFFLINE: "1", NO_COLOR: "1", OPENAI_API_KEY: randomUUID() });
+    const ppa = join(root, "bin", "ppa"), deploymentRoot = join(directory, "deployments");
+    for (const form of ["absolute", "locator", "unassigned"]) {
+      const definition = form === "absolute" ? `path: ${JSON.stringify(canary)}` : "locator: INERT_WORKSPACE_PATH_CANARY";
+      writeFileSync(join(config, "config.yaml"), `evidence_workspaces:\n  shared: { ${definition} }\nrepos:\n  fixture:\n    path: ${JSON.stringify(repo)}\n${form === "unassigned" ? "" : "    evidenceWorkspace: shared\n"}`);
+      git(config, "add", "."); git(config, "commit", "--quiet", "-m", `Fixture ${form}`);
+      const cli = spawnSync(ppa, ["evidence-workspace", "check"], { cwd: repo, env, encoding: "utf8", timeout: 20000 });
+      assert.equal(cli.status, form === "locator" ? 0 : 1, form);
+      assert.equal((cli.stdout + cli.stderr).includes("INERT_WORKSPACE_PATH_CANARY"), false, form);
+      requests.length = 0;
+      const previous = new Set(form === "absolute" ? [] : readdirSync(deploymentRoot));
+      const attempt = await executeTerminal(prefix, ppa, ["deploy", "rogue-one", "--repo", "fixture", "--provider", "openai", "--model", `openai/${model}`,
+        "--objective", "Invoke the inert fixture workspace tool."], env, repo, doneText);
+      const observed = attempt.stdout.replaceAll(directory, "[fixture]").replaceAll("INERT_WORKSPACE_PATH_CANARY", "[canary]").slice(-2000);
+      assert.equal(attempt.timedOut, false, form); assert.equal(attempt.code, 0, `${form}: ${observed}`);
+      assert.deepEqual(responseErrors, []); assert.equal(requests.length, 2, form);
+      assert.ok(requests[0].tools.some(tool => tool.function?.name === "pa_evidence_workspace"), form);
+      const result = requests[1].messages.find(message => message.role === "tool" && message.tool_call_id === "workspace-fixture");
+      assert.match(JSON.stringify(result), /unavailable/);
+      const entries = readdirSync(deploymentRoot).filter(name => /^d-[a-f0-9]{6}$/.test(name) && !previous.has(name));
+      assert.equal(entries.length, 1, form);
+      const deployDir = join(deploymentRoot, entries[0]);
+      for (const file of ["pi.log", "pi-output.jsonl", "activity.jsonl"]) {
+        assert.equal(readFileSync(join(deployDir, file), "utf8").includes("INERT_WORKSPACE_PATH_CANARY"), false, `${form}: ${file}`);
+      }
+      assert.equal(JSON.stringify([requests, attempt.stdout]).includes("INERT_WORKSPACE_PATH_CANARY"), false, form);
+    }
+  } finally {
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 const fixture = process.env.PA_TEST_SELECTED_PPA_FIXTURE;
 const fixturePi = process.env.PA_TEST_SELECTED_PI_FIXTURE;
 test("production bootstrap and full PPA reader deliver qualified hard links through real parallel Pi dispatch", { skip: !root || !fixture || !fixturePi }, async () => {
