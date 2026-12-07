@@ -2,8 +2,8 @@ import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { getDeployPaths, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, readProcessFingerprint, processIsWithinFingerprintLineage,
   resolveRepoExecutionPath, isCanonicalTicketId, parseModeCapabilityBinding, modeCapabilitySessionMatches, modeCapabilityRouteMatches,
-  hasModeResources, modeCapabilityActor, creationDigest, isRogueOneTeam, reportFail, ticketAdminFail,
-  type OrdinaryReferenceAuthorizer, type ReportAttachmentCaller, type TicketAdminCaller } from "@pa-platform/pa-core";
+  hasModeResources, modeCapabilityActor, creationDigest, isRogueOneTeam, reportFail, ticketAdminFail, parseReviewEvidenceJson,
+  type OrdinaryReferenceAuthorizer, type ReportAttachmentCaller, type TicketAdminCaller, type TicketWorktreeSelectionEvidence } from "@pa-platform/pa-core";
 import { DOCUMENT_SESSION_VERSIONS } from "./document-session.js";
 import { readPiProcessIdentity } from "./process-identity.js";
 
@@ -117,6 +117,57 @@ export function authenticatePiPrivateReleaseCaller(context: PiTicketContext, env
   if (context.mode !== "tui" || !privateReleaseRoute(start, status, env) || !isDeepStrictEqual(current, owner)
     || (env.PA_REPO_KEY !== undefined && env.PA_REPO_KEY !== repo.repoKey)) return ticketAdminFail("TICKET_ADMIN_SESSION");
   return { deploymentId, directory, sessionSha256: creationDigest({ start, owner, sessionId, repo, startedAt: status.started_at }) };
+}
+
+function evidenceWorkspaceForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
+  const rogue = isRogueOneTeam(status.team);
+  return unselectedForeground(start, status, env) && !start.review_checkout && !status.review_checkout
+    && !start.resumed_from_deployment_id && !status.resumed_from_deployment_id
+    && (rogue ? start.rogue_one === true && status.rogue_one === true && env.PA_ROGUE_ONE === "1"
+      && start.invocation_channel === "cli" && status.invocation_channel === "cli"
+      : !start.rogue_one && !status.rogue_one && !env.PA_ROGUE_ONE);
+}
+
+/** A tool can be advertised only on a supported route, never in lieu of runtime auth. */
+export function evidenceWorkspaceDeployment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  try {
+    const id = env.PA_DEPLOYMENT_ID;
+    if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_PI_EXECUTION_MODE !== "foreground") return;
+    const status = queryReadonlyDeploymentStatus(id, true);
+    const starts = queryReadonlyDeploymentEvents(id, true).filter(event => event.event === "started"), start = starts[0];
+    if (starts.length === 1 && start && status?.status === "running" && status.runtime === "pi" && start.runtime === "pi"
+      && start.binary === "ppa" && status.binary === start.binary && start.team === status.team && start.mode === status.mode
+      && env.PA_TEAM === status.team && env.PA_MODE === status.mode && evidenceWorkspaceForeground(start, status, env)) return id;
+  } catch { /* Absent or uncertain selection cannot advertise the lookup. */ }
+}
+
+export function authenticatePiEvidenceWorkspaceCaller(context: PiTicketContext, env: NodeJS.ProcessEnv = process.env, overrides: Partial<PiTicketSessionDependencies> = {}) {
+  const deny = (): never => ticketAdminFail("TICKET_ADMIN_SESSION");
+  const { deploymentId, repo, sessionId, owner, current, start, status, ticket } = authenticatePiTicketSession(context, env, overrides);
+  if (context.mode !== "tui" || status.binary !== "ppa" || !isDeepStrictEqual(owner, current)
+    || !evidenceWorkspaceForeground(start, status, env) || context.sessionManager?.getCwd?.() !== context.cwd
+    || env.PA_REPO_KEY !== repo.repoKey || env.PA_REPO_ROOT !== repo.repoRoot || status.repo !== status.worktree_root
+    || (env.PA_TICKET_ID || null) !== ticket) return deny();
+  let selection: TicketWorktreeSelectionEvidence | undefined;
+  const raw = status.ticket_worktree_selection;
+  if (start.ticket_worktree_selection !== raw) return deny();
+  if (repo.repoRoot !== repo.worktreeRoot) {
+    if (!raw || Buffer.byteLength(raw) > 16384 || !ticket) return deny();
+    const value = parseReviewEvidenceJson(Buffer.from(raw), "workspace selection");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return deny();
+    const keys = ["baseSha", "branch", "gitCommonDir", "gitDir", "headSha", "leaseHolder", "leaseId", "repoKey", "repoRoot", "ticket", "worktreeRoot"];
+    const row = value as Record<string, unknown>;
+    if (Object.keys(row).length !== keys.length || keys.some(key => !Object.hasOwn(row, key) || typeof row[key] !== "string" || !row[key])
+      || row.repoKey !== repo.repoKey || row.repoRoot !== repo.repoRoot || row.worktreeRoot !== repo.worktreeRoot
+      || row.ticket !== ticket || row.gitDir !== repo.gitDir || row.gitCommonDir !== repo.gitCommonDir) return deny();
+    // The live branch/base/head and Treehouse values must still match every field.
+    selection = Object.freeze(row) as unknown as TicketWorktreeSelectionEvidence;
+  } else if (raw !== undefined || env.PA_TREEHOUSE_LEASE_ID || env.PA_TREEHOUSE_LEASE_HOLDER) return deny();
+  if (selection && (env.PA_TREEHOUSE_LEASE_ID || env.PA_TREEHOUSE_LEASE_HOLDER)
+    && (env.PA_TREEHOUSE_LEASE_ID !== selection.leaseId || env.PA_TREEHOUSE_LEASE_HOLDER !== selection.leaseHolder)) return deny();
+  const { repoKey, repoRoot, worktreeRoot, gitDir, gitCommonDir } = repo;
+  return { deploymentId, sessionSha256: creationDigest({ start, owner, sessionId, repoKey, repoRoot, worktreeRoot, gitDir, gitCommonDir, ticket }),
+    repoKey, repoRoot, worktreeRoot, gitDir, gitCommonDir, selection };
 }
 
 /** Generic administration is unchanged: no document-profile or report gate. */

@@ -121,29 +121,51 @@ function physicalFuture(path: string): string {
   return current;
 }
 
-/** Read-only snapshots, never caching or publishing a destination. */
-export function observeWorkspaceDirectories(root: string, definitions: ReadonlyMap<string, string>, excludedPaths: readonly string[]) {
+type Locators = { root: string; definitions: ReadonlyMap<string, string> };
+function observeDirectories(absolute: ReadonlyMap<string, string>, excludedPaths: readonly string[], locators?: Locators) {
   try {
     if (process.platform !== "linux") return refuse("destination");
     const table = mounts();
     const excluded = [...new Set(excludedPaths)].sort().map(path => [path, physicalFuture(path)] as const);
-    const base = observeDirectory(root, root, table);
+    const base = locators && observeDirectory(locators.root, locators.root, table);
+    const destinations = [...absolute].map(([key, path]) => ({ key, path, privateRoot: path, legacy: false }));
+    if (locators) for (const [key, locator] of locators.definitions) {
+      const path = join(locators.root, locator);
+      if (path === locators.root || !containsWorkspacePath(locators.root, path)) return refuse("destination");
+      destinations.push({ key, path, privateRoot: locators.root, legacy: true });
+    }
     const found = new Map<string, { path: string; id: string; observation: ReturnType<typeof observeDirectory> }>();
-    for (const [key, locator] of definitions) {
-      const path = join(root, locator);
-      if (path === root || !containsWorkspacePath(root, path)) return refuse("destination");
-      if (excluded.some(pair => pair.some(other => overlaps(path, other)))) return refuse("overlap");
-      const observation = observeDirectory(path, root, table);
-      if (observation.mount !== base.mount || base.stamp.some((part, i) => observation.stamp[i] !== part)) return refuse("destination");
+    for (const { key, path, privateRoot, legacy } of destinations) {
+      if (found.has(key) || excluded.some(pair => pair.some(other => overlaps(path, other)))) return refuse("overlap");
+      const observation = observeDirectory(path, privateRoot, table);
+      if (legacy && (!base || observation.mount !== base.mount || base.stamp.some((part, i) => observation.stamp[i] !== part))) return refuse("destination");
       const mount = pathMount(path, table);
       if (excluded.some(([, other]) => {
         const otherMount = pathMount(other, table);
         return sameVolume(mount, otherMount) && overlaps(volumePath(path, mount), volumePath(other, otherMount));
       })) return refuse("overlap");
-      if ([...found.values()].some(other => observation.id === other.id || overlaps(path, other.path))) return refuse("overlap");
+      if ([...found.values()].some(other => {
+        if (observation.id === other.id || overlaps(path, other.path)) return true;
+        // Legacy-only verification compares entries within one mount. Absolute
+        // destinations can be on different views of the same volume.
+        if (!absolute.size) return false;
+        const otherMount = pathMount(other.path, table);
+        return sameVolume(mount, otherMount) && overlaps(volumePath(path, mount), volumePath(other.path, otherMount));
+      })) return refuse("overlap");
       found.set(key, { path, id: observation.id, observation });
     }
     if (JSON.stringify(mounts()) !== JSON.stringify(table)) return refuse("destination");
     return { found, stamp: JSON.stringify([excluded, base, [...found]]) };
   } catch (error) { if (error instanceof WorkspaceDirectoryError) throw error; return refuse("destination"); }
+}
+
+/** Legacy observations remain locator-only. */
+export function observeWorkspaceDirectories(root: string, definitions: ReadonlyMap<string, string>, excludedPaths: readonly string[]) {
+  return observeDirectories(new Map(), excludedPaths, { root, definitions });
+}
+
+/** Private observations only. If configured, include legacy destinations in
+ * cross-ID separation checks, never as a fallback for an absolute assignment. */
+export function observeAbsoluteWorkspaceDirectories(definitions: ReadonlyMap<string, string>, excludedPaths: readonly string[], locators?: Locators) {
+  return observeDirectories(definitions, excludedPaths, locators?.definitions.size ? locators : undefined);
 }

@@ -45,6 +45,23 @@ test("strict source, YAML and locator grammar; no arbitrary exception text", () 
   }
 });
 
+test("absolute form is committed, exact and exclusive; legacy locators stay separate", () => {
+  const absolute = tracked.replace("locator: team/shared", "path: /synthetic/private/team/shared");
+  const result = parse(absolute, null);
+  assert.deepEqual([...result.absoluteWorkspaces], [["shared", "/synthetic/private/team/shared"]]);
+  assert.deepEqual([...result.workspaces], [["distinct", "team/distinct"]]);
+  for (const key of ["alpha", "beta"]) assert.equal(result.assignments.get(key)?.id, "shared");
+  const invalid = (input: string) => assert.throws(() => parse(input, null), { message: "configuration" });
+  for (const path of ["synthetic/dir", "~/dir", "/", "//synthetic/dir", "/synthetic/dir/", "/synthetic/./dir", "/synthetic/../dir", "/dir\tname", "/dir\u200bname", "/dir\\name"]) {
+    invalid(absolute.replace("/synthetic/private/team/shared", JSON.stringify(path)));
+  }
+  invalid(absolute.replace("path: /synthetic/private/team/shared", "path: /private, locator: fallback"));
+  invalid(absolute.replace("path: /synthetic/private/team/shared", "path: /private, path: /other"));
+  invalid(absolute.replace("  distinct:", "  shared:"));
+  invalid(absolute.replace("evidenceWorkspace: shared", "evidenceWorkspace: not-defined"));
+  assert.throws(() => parse(null, absolute), { message: "configuration" });
+});
+
 test("effective registry identity must be exact even with a local repository override", () => {
   for (const repos of [{ ...effective, beta: { path: "/synthetic/other" } }, { ...effective, beta: effective.alpha! }, { alpha: effective.alpha! }]) {
     assert.throws(() => parse(tracked, local, repos), (error) => error instanceof WorkspaceConfigError && error.reason === "registry-mismatch");
