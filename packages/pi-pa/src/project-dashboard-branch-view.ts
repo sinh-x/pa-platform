@@ -1,5 +1,8 @@
+import { BRANCH_REVIEW_CSS, BRANCH_REVIEW_SCRIPT } from "./project-dashboard-branch-review.js";
+
 // One committed-comparison renderer for the Worktrees pane and every ticket host.
 export const BRANCH_DETAILS_SCRIPT = String.raw`
+${BRANCH_REVIEW_SCRIPT}
 const branchReason={
  'project-unavailable':'The registered repository could not be verified.',
  'ticket-link-unavailable':'This ticket no longer has a verified link to that branch. Reopen the ticket to read its current links.',
@@ -56,47 +59,9 @@ function comparison(host,project,branch,ticket,current){
    const counts=node('p',data.ahead+' ahead · '+data.behind+' behind','branch-counts');counts.dataset.branchCounts='';
    evidence.append(facts,counts,node('p','Local refs only. Dirty files, staged changes and ticket completion are not part of this comparison.','muted'));
    if(data.ahead===0&&data.behind===0)evidence.append(node('p','The observed tips are equal. No committed differences.'));
-   const columns=node('div',undefined,'branch-columns'), commits=section('Branch-only commits'), files=section('Changed files');
-   if(data.commitsIncomplete)commits.append(node('p','Some subjects or commits were withheld or exceeded the display limit.','muted'));
-   if(!data.ahead)commits.append(node('p','No branch-only commits.','muted'));
-   const list=node('ul',undefined,'ticket-list');
-   for(const row of data.commits){const item=node('li');item.append(node('code',row.id),node('span',' · '+(row.subject??'Subject unavailable')));list.append(item);}
-   if(list.children.length)commits.append(list);
-   files.append(node('p','Committed changes since the common ancestor.','muted'));
-   if(data.filesIncomplete)files.append(node('p','Some file names were withheld or exceeded the display limit.','muted'));
-   if(!data.files.length&&!data.filesIncomplete)files.append(node('p','No changed files since the common ancestor.','muted'));
-   let patchQueue=Promise.resolve();
-   const labels={A:'Added',D:'Deleted',M:'Modified',T:'Type changed'};
-   for(const file of data.files){
-    const name=labels[file.change]+' · '+file.path;
-    if(!file.preview){files.append(node('p',name+' · Diff preview unavailable for this file type.'));continue;}
-    const preview=node('div'), details=disclosure(name,preview);details.dataset.diffFile=file.path;
-    let request;
-    details.ontoggle=()=>{
-     request?.abort();request=undefined;
-     if(!details.open||!wanted())return;
-     const item=new AbortController();request=item;
-     const signal=AbortSignal.any([item.signal,controller.signal]);
-     const live=()=>wanted()&&details.open&&request===item&&!signal.aborted;
-     const message=node('p','Reading committed diff…','muted');message.setAttribute('role','status');preview.replaceChildren(message);
-     const query=new URLSearchParams(scope);query.set('view','patch');query.set('observation',result.observation);query.set('file',String(file.index));
-     patchQueue=patchQueue.then(async()=>{
-      if(!live())return;
-      let response;
-      try{response=await branchJson(query,AbortSignal.any([signal,AbortSignal.timeout(16000)]));}catch{/* unavailable */}
-      if(!live())return;
-      const matched=response?.state==='patch'&&response.observation===result.observation&&response.file===file.index;
-      if(matched&&response.patch.state==='available'){
-       const text=response.patch.rows.map(row=>(({add:'+',delete:'-',context:' '})[row.kind]||'')+(row.text??(row.kind==='withheld'?'Hunk withheld by screening.':'Hunk exceeded the line limit.'))).join('\n');
-       const pre=node('pre',text,'branch-patch');pre.tabIndex=0;pre.setAttribute('aria-label','Committed diff for '+file.path);preview.replaceChildren(pre);return;
-      }
-      const patchLabel={binary:'Binary file. No text diff.',limited:'Diff exceeds the preview limit.',withheld:'Diff withheld by content screening.',unsupported:'Diff preview is not supported for this change.'};
-      message.textContent=matched?(patchLabel[response.patch.state]||'Diff unavailable.'):(branchReason[response?.reason||response?.error]||'Diff unavailable. Close and reopen the file to retry.');
-     });
-    };
-    files.append(details);
-   }
-   columns.append(commits,files);host.append(evidence,columns,reload());
+   host.append(evidence);
+   branchReview(host,scope,result,controller,wanted);
+   host.append(reload());
   })();
  }
  refresh();return stop;
@@ -154,10 +119,8 @@ export const BRANCH_DETAILS_CSS = `
 .branch-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .branch-tabs [aria-selected=true]{background:#dff1ef;border-color:var(--teal);font-weight:700}
 [role=tabpanel]:focus-visible,.branch-patch:focus-visible{outline:3px solid #168b96;outline-offset:2px}
-.branch-comparison,.branch-columns{min-width:0}.branch-comparison>p,[role=tabpanel]>label{display:block;margin:0 0 8px}
+.branch-comparison{min-width:0}.branch-comparison>p,[role=tabpanel]>label{display:block;margin:0 0 8px}
 [role=tabpanel] select{max-width:100%;font:inherit;color:inherit}
-.branch-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:start}
 .branch-counts{width:fit-content;background:#dff1ef;color:#115859;padding:2px 8px;border-radius:6px;font-weight:700}
-.branch-patch{white-space:pre;overflow:auto;max-height:24rem;max-width:100%;margin:4px 0;background:#edf3f7;padding:8px;border:1px solid var(--line)}
-@media(max-width:730px){.branch-columns{grid-template-columns:minmax(0,1fr)}}
+${BRANCH_REVIEW_CSS}
 `;
