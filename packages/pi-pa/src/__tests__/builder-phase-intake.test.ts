@@ -131,6 +131,20 @@ test("missing, changed, stale or revoked document evidence is rejected before ev
   assert.deepEqual(f.calls, []);
 }));
 
+test("ordinary HTML and package links cannot substitute for the exact protected pair at P0", async () => withFixture(f => {
+  const ticket = JSON.parse(readFileSync(f.ticketPath, "utf8"));
+  const addedAt = new Date().toISOString(), addedBy = "analyst/analyze";
+  // Keep the valid fixture decision, queue and selected checkout. Only the
+  // ticket links differ from the positive control.
+  ticket.doc_refs = [
+    { path: "deployments/d-aabbcc/artifacts/reports/final.html", type: "attachment", primary: false, addedAt, addedBy },
+    { path: "deployments/d-aabbcc/artifacts/plans/exact/analysis-package.json", type: "attachment", primary: false, addedAt, addedBy, ordinaryArtifact: { sha256: "a".repeat(64) } },
+  ];
+  writeFileSync(f.ticketPath, JSON.stringify(ticket));
+  assert.throws(() => f.inspect(), /builder-phase-pair-links/);
+  assert.deepEqual(f.calls, []);
+}));
+
 test("publication and lifecycle fields without the native queue result cannot reach checkout", async () => withFixture(f => {
   assert.throws(() => f.inspect(), /builder-phase-publication-queue/);
   assert.deepEqual(f.calls, []);

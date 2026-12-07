@@ -70,6 +70,24 @@ test("default native template host and planner retain the exact run config after
   } finally { f.close(); }
 });
 
+test("retained foreground workflow does not let a separate Analyst launch act on the publisher's approved run", async () => {
+  const f = fixture(false, true); try {
+    f.approve();
+    await f.service.decide(f.state.runId, f.state.revision, "approve");
+    const state = f.service.status(f.state.runId), before = f.journal.read(state.runId);
+    const repo = state.subject.repository.root, ticketPath = join(f.root, "tickets/EX-1.json");
+    const ticket = readFileSync(ticketPath);
+    const id = "d-aabbcc", dir = join(f.root, "deployments", id); mkdirSync(dir);
+    Object.assign(process.env, { PA_TEAM: "analyst", PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: dir });
+    appendRegistryEvent({ deployment_id: id, team: "analyst", mode: "analyze", event: "started", runtime: "pi", binary: "ppa", invocation_channel: "cli",
+      timestamp: new Date().toISOString(), pid: process.pid, repo, repo_root: repo, worktree_root: repo, ticket_id: "EX-1" });
+    const context = { ...f.context, sessionManager: { getSessionId: () => "synthetic-analyst" }, ui: { select: async () => assert.fail("must not open a review") } };
+    await assert.rejects(mutatePiWorkflow({ action: "request-step", revision: state.revision, stepId: "publish" }, context), /prepared workflow stopped/);
+    assert.deepEqual(f.journal.read(state.runId), before);
+    assert.deepEqual(readFileSync(ticketPath), ticket);
+  } finally { f.close(); }
+});
+
 test("default native mutation host recovers a cancelled package through supported continuation and compatible config advance without publication", async () => {
   const f = fixture(false, true); try {
     const cancelled = await f.service.decide(f.state.runId, 1, "approve"); assert.equal(cancelled.outcome, "cancelled");
