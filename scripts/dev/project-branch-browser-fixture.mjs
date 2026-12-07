@@ -1,5 +1,5 @@
 // Run the built local dashboard with disposable Git/ticket data and a synthetic
-// Treehouse provider projection. Arguments: absolute Chrome and Analyst HTML paths.
+// Treehouse provider projection. Arguments: absolute Chrome and approved diff-review mockup HTML paths.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readDashboardProjects, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from '../../packages/pa-core/dist/index.js';
+import { loadSensitivePatterns, readDashboardProjects, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from '../../packages/pa-core/dist/index.js';
 import { branchDetailsReader } from '../../packages/pi-pa/dist/project-dashboard-branch-details.js';
 import { worktreesReader } from '../../packages/pi-pa/dist/project-dashboard-worktrees.js';
 import { startSessionDashboard } from '../../packages/pi-pa/dist/session-dashboard-server.js';
@@ -37,11 +37,17 @@ try {
   const put = (path, text) => writeFileSync(join(root, path), text);
   const commit = message => { git('add', '--all'); git('commit', '-qm', message); return git('rev-parse', 'HEAD'); };
   git('init', '-b', 'develop'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
-  put('export.ts', 'return rows;\n'); const ancestor = commit('Start export example');
+  const middle = Array.from({length:20},(_,i)=>'Unchanged note '+(i+1)+'\n').join('');
+  put('export.ts', 'return rows;\n'); put('guide.txt', 'Overview\n'+middle+'Last note\n');
+  const ancestor = commit('Start export example');
   git('branch', branch); git('branch', other);
   put('base-only.ts', 'Base only\n'); git('update-ref', 'refs/remotes/origin/develop', commit('Base note'));
-  git('switch', branch); put('export.ts', 'return applyFilters(rows, filters);\n// <em>Literal preview</em>\n'); commit('Apply export filters');
-  put('export.test.ts', 'expect(filtered).toEqual(rows);\n'); const branchTip = commit('Cover filtered exports');
+  git('switch', branch); put('export.ts', 'return applyFilters(rows, filters);\n// <em>Literal preview</em>\n');
+  put('debug.ts', 'Temporary log\n'); const first = commit('Apply export filters');
+  put('export.test.ts', 'expect(filtered).toEqual(rows);\n'); commit('Cover filtered exports');
+  rmSync(join(root,'debug.ts'));
+  put('guide.txt','Overview\n'+Array.from({length:280},(_,i)=>'Review line '+(i+1)+'\n').join('')+middle+'restricted note\n');
+  const branchTip = commit('Remove temporary logging and document filters');
   put('export.ts', 'Unstaged fixture line\n');
   const ticketRead = (project, id) => readDashboardTicket(project, id, store);
   const identity = (project, id) => readDashboardTicketIdentity(project, id, store);
@@ -65,9 +71,10 @@ try {
       baseOrigin: 'configured', statePath, stateSha256: digest(state), rows: [{ name: 'Slot-04', status: 'leased', branch },
         { name: 'Slot-05', status: 'available', detached: true }, { name: 'Slot-06', status: 'unknown' }] }));
   } });
-  const compare = branchDetailsReader({ repositories, ticket: ticketRead, ticketIdentity: identity });
+  const compare = branchDetailsReader({ repositories, ticket: ticketRead, ticketIdentity: identity,
+    patterns: () => loadSensitivePatterns('unused', () => "contents:\n  - 'restricted note'") });
   server = await startSessionDashboard({ port: 0, worktrees, branchDetails: (query, current) => {
-    if (query.patch) patchReads++; else branchReads++;
+    if (query.read?.view === 'patch') patchReads++; else if (!query.read) branchReads++;
     return compare(query, current);
   }, projectReaders: { projects: () => readDashboardProjects(repositories), tickets: () => readDashboardTickets(store), ticket: ticketRead,
     sessions: async () => ({ state: 'unavailable', capture, reasons: ['synthetic-fixture'] }) } });
@@ -104,7 +111,8 @@ try {
   const click = selector => evalIn(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const focus = selector => evalIn(`document.querySelector(${JSON.stringify(selector)}).focus()`);
   const key = async (key, code) => {
-    for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+    for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key, code: key===' '?'Space':key, windowsVirtualKeyCode: code,
+      ...(key===' '&&type==='keyDown'&&{text:' ',unmodifiedText:' '}) });
   };
   const go = async (base, hash) => {
     const url = base + '/#' + hash;
@@ -120,17 +128,21 @@ try {
     }
   };
   const noOverflow = () => evalIn('document.documentElement.clientWidth===document.documentElement.scrollWidth');
-  const facts = selector => evalIn(`(() => {const n=document.querySelector(${JSON.stringify(selector)});return [...n.querySelectorAll('.ticket-facts dd,[data-branch-counts],.branch-columns .ticket-list li,[data-diff-file]>summary')].map(row=>row.textContent);})()`);
+  const facts = selector => evalIn(`(() => {const n=document.querySelector(${JSON.stringify(selector)});return [...n.querySelectorAll('.ticket-facts dd,[data-branch-counts],.branch-commit-list strong,[data-diff-file]>summary')].map(row=>row.textContent);})()`);
+  const files = () => evalIn(`Array.from(document.querySelectorAll('[data-diff-file]'),row=>row.dataset.diffFile)`);
+  const pressNamed = text => evalIn(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(text)}).click()`);
   const screenshot = async () => digest(Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   const shownSummary = () => awaitJs('default Ticket Summary', `document.querySelector('#ticket-tab-0')?.getAttribute('aria-selected')==='true' && !document.querySelector('#ticket-tabpanel-0').hidden && document.querySelector('#ticket-tabpanel-0').innerText.includes('Preserve filters')`);
   const sections = [];
   await call('Page.bringToFront');
   for (const width of [1440, 390]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 850, deviceScaleFactor: 1, mobile: false });
-    await go(addr(reference), 'mockup-comparison');
-    await awaitJs('Analyst inline mockup', '!!document.querySelector("#mockup-comparison pre")');
-    const mockFacts = await evalIn('document.querySelector("#mockup-comparison").innerText');
-    assert.match(mockFacts, /origin\/develop.*observed/); assert.match(mockFacts, /2 commits ahead · 1 behind · 2 files changed/);
+    await go(addr(reference), '');
+    await awaitJs('Approved interactive mockup', '!!document.querySelector("#commit-picker")');
+    assert.match(await evalIn('document.querySelector(".fact-strip").innerText'), /3 ahead · 1 behind/);
+    await click('[data-mode="commit"]');
+    assert.equal(await evalIn('document.querySelectorAll(".commit-choice").length'), 3);
+    assert.match(await evalIn('document.querySelector(".commit-choice").innerText'), /2d71a3e[\s\S]*\+5[\s\S]*−1/);
     const mockupImage = await screenshot();
     await go(addr(server), `/${project}/worktrees`);
     await awaitJs('named Worktrees branch', '!!document.querySelector("[data-worktree-branch]")');
@@ -140,17 +152,18 @@ try {
     await focus('[data-worktree-branch]');
     const scroll = await evalIn('scrollY');
     await key('Enter', 13);
-    assert.equal(await comparison(open), '2 ahead · 1 behind');
+    assert.equal(await comparison(open), '3 ahead · 1 behind');
     const rows = await facts(open);
     assert.match(rows.join('\n'), /origin\/develop.*local origin tracking ref/);
-    for (const label of ['Cover filtered exports', 'Apply export filters', 'export.ts', 'export.test.ts']) assert.ok(rows.some(x=>x.includes(label)) && mockFacts.includes(label));
+    for (const label of ['Cover filtered exports', 'Apply export filters', 'export.ts', 'export.test.ts', 'guide.txt']) assert.ok(rows.some(x=>x.includes(label)));
+    assert.doesNotMatch(rows.join('\n'), /debug\.ts/);
     assert.doesNotMatch(rows.join('\n'), /base-only|Unstaged/);
     assert.equal(await noOverflow(), true);
     assert.equal(patchReads, before[2]);
     await click('[data-diff-file="export.ts"] summary');
-    await awaitJs('first committed patch', '!!document.querySelector(".branch-patch")');
+    await awaitJs('first committed patch', '!!document.querySelector(".branch-patch .branch-diff-row.add")');
     assert.match(await evalIn('document.querySelector(".branch-patch").textContent'), /\+return applyFilters[\s\S]*<em>Literal preview<\/em>/);
-    assert.equal(await evalIn('document.querySelector(".branch-patch").children.length'), 0);
+    assert.equal(await evalIn('document.querySelector(".branch-patch em")'), null);
     const worktreesImage = await screenshot();
     await key('Escape', 27);
     await awaitJs('Escape returns to original branch', '!document.querySelector("dialog").open && !!document.activeElement.dataset.worktreeBranch');
@@ -165,6 +178,7 @@ try {
     await focus('#ticket-tab-0'); await key('ArrowRight', 39); assert.equal(await evalIn('document.activeElement.id'), 'ticket-tab-1');
     await key('Enter', 13); await comparison(pane); assert.deepEqual(await facts(pane), rows);
     assert.equal(await noOverflow(), true);
+    assert.equal(await evalIn('document.querySelector(".branch-commit-picker").hidden'), true);
     const ticketImage = await screenshot();
     await click('dialog header button');
     await awaitJs('Close returns to original ticket', '!document.querySelector("dialog").open && !!document.activeElement.dataset.worktreeTicket');
@@ -181,9 +195,50 @@ try {
     assert.equal(await evalIn('!!document.querySelector("main #ticket-title") && !document.querySelector("dialog").open'), true);
     await click(tab); await comparison(pane); assert.deepEqual(await facts(pane), rows);
     assert.equal(await noOverflow(), true);
-    sections.push({ width, facts: rows, treehouseReadsWhileOpeningAndClosing: 0, patchRequests: 1,
-      screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: await screenshot() } });
+    const directImage = await screenshot();
+    await pressNamed('By commit'); await awaitJs('first commit file details', '!!document.querySelector(`[data-diff-file="debug.ts"]`)');
+    assert.deepEqual(await files(), ['debug.ts','export.ts']);
+    assert.equal(await evalIn('document.querySelectorAll(".branch-commit-picker .branch-commit-choice").length'), 3);
+    assert.match(await evalIn('document.querySelector(".branch-commit-choice").innerText'), /Apply export filters[\s\S]*Fixture[\s\S]*\+3[\s\S]*−1/);
+    assert.equal(await evalIn('document.querySelector(".branch-commit-picker").nextElementSibling.classList.contains("branch-review-workspace")'), true);
+    await focus(`[data-commit="${branchTip}"]`); await key(' ',32);
+    await awaitJs('selected third commit', 'document.querySelector(".branch-review-files h2").textContent.includes("Remove temporary logging")');
+    await awaitJs('third commit files', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
+    assert.deepEqual(await files(), ['debug.ts','guide.txt']);
+    assert.match(await evalIn('document.querySelector(`[data-diff-file="debug.ts"] summary`).textContent'), /^Deleted/);
+    assert.equal(await noOverflow(), true);
+    const byCommitImage = await screenshot();
+    await pressNamed('All file changes'); await click('[data-diff-file="export.ts"] summary');
+    await awaitJs('file-to-commit link', '!!document.querySelector(".branch-touches button")');
+    await click('.branch-touches button');
+    await awaitJs('file-to-commit jump', 'document.activeElement.closest("[data-diff-file]")?.dataset.diffFile==="export.ts"');
+    assert.equal(await evalIn(`document.querySelector('[data-commit="${first}"]').getAttribute('aria-pressed')`), 'true');
+    await pressNamed('All file changes'); await click('[data-diff-file="guide.txt"] summary');
+    await awaitJs('chunked preview', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
+    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280|restricted note/);
+    await pressNamed('Load more diff');
+    await awaitJs('screened and admitted hunks', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("One hunk withheld")');
+    assert.match(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280/);
+    assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /restricted note/);
+    assert.equal(await noOverflow(), true);
+    sections.push({ width, facts: rows, commitList: ['3 rows', 'keyboard selects exact files', 'file-to-commit jump'],
+      treehouseReadsWhileOpeningAndClosing: 0, pagedAndScreenedDiff: true,
+      screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: directImage, byCommit: byCommitImage } });
   }
+
+  // Hold the first commit's files after its network response. Switching to a
+  // different commit must not wait for or paint the first response.
+  await evalIn(`(() => {const live=fetch;window.originalCommitFetch=live;
+    window.fetch=async (...args)=>{const response=await live(...args), url=new URL(args[0],location.href);
+      if(url.searchParams.get('view')==='files'&&url.searchParams.get('commit')===${JSON.stringify(first)}){
+        await new Promise(resolve=>{window.releaseOldCommit=resolve;});
+      }return response;};})()`);
+  await pressNamed('By commit'); await awaitJs('held commit file response', '!!window.releaseOldCommit');
+  await click(`[data-commit="${branchTip}"]`);
+  await awaitJs('other commit files before old response releases', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
+  assert.deepEqual(await files(), ['debug.ts','guide.txt']);
+  await evalIn('window.releaseOldCommit();window.fetch=window.originalCommitFetch'); await delay(100);
+  assert.deepEqual(await files(), ['debug.ts','guide.txt']);
 
   // Unqualified links never read Git; multiple require choosing. Hold A after
   // the network response so even a browser ignoring abort cannot publish it.
@@ -222,10 +277,10 @@ try {
   assert.equal(await evalIn('!!document.querySelector("[data-branch-counts]")'), false);
   git('update-ref', `refs/heads/${branch}`, branchTip);
   await evalIn(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Retry comparison').click()`);
-  assert.equal(await comparison(pane), '2 ahead · 1 behind');
+  assert.equal(await comparison(pane), '3 ahead · 1 behind');
   assert.equal(digest(readFileSync(statePath)), digest(state));
   console.log(JSON.stringify({ mockupSha256: digest(mockup), chrome: (await call('Browser.getVersion')).product, sections,
-    recovery: ['No Git reads for unqualified links or a multiple-branch tab before selection', 'Delayed A cannot replace B or reopen the comparison after dismissal', 'Missing ref is not zero; exact retry recovers'],
+    recovery: ['A delayed commit file response cannot block or replace a newer selection', 'No Git reads for unqualified links or a multiple-branch tab before selection', 'Delayed A cannot replace B or reopen the comparison after dismissal', 'Missing ref is not zero; exact retry recovers'],
     limitations: ['Built listener with synthetic provider, not installed PPA/Treehouse', 'Automated comparison and keyboard checks, not independent review or human UAT'] }));
 } finally {
   ws?.close();
