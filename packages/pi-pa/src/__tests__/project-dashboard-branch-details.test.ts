@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readDashboardTicket, readDashboardTicketIdentity, type RepoEntry } from "@pa-platform/pa-core";
+import { loadSensitivePatterns, readDashboardTicket, readDashboardTicketIdentity, type RepoEntry } from "@pa-platform/pa-core";
 import { branchDetailsReader, parseBranchSelection } from "../project-dashboard-branch-details.js";
 
 const project = "widget-lab", branch = "feature/export-filters", id = "DEMO-42";
@@ -31,10 +31,11 @@ function fixture(t: TestContext) {
   const saveTicket = (linkedBranches: unknown[], key = project) => writeFileSync(join(store, id + ".json"),
     JSON.stringify({ id, project: key, status: "implementing", title: "Export filters", blockedBy: [], linkedBranches }));
   saveTicket([link]);
-  const reader = branchDetailsReader({ repositories: () => entries, ticket: (p, i) => readDashboardTicket(p, i, store),
+  const patterns = () => loadSensitivePatterns("unused", () => "contents:\n  - 'restricted note'");
+  const reader = branchDetailsReader({ repositories: () => entries, patterns, ticket: (p, i) => readDashboardTicket(p, i, store),
     ticketIdentity: (p, i) => readDashboardTicketIdentity(p, i, store) });
   const compare = (params: Partial<Parameters<typeof reader>[0]> = {}) => reader({ project, branch, ...params }, () => true);
-  return { dir, root, store, git, put, commit, common, base, head, entry, entries, link, saveTicket, reader, compare };
+  return { dir, root, store, git, put, commit, common, base, head, entry, entries, link, saveTicket, reader, compare, patterns };
 }
 
 const short = (sha: string) => sha.slice(0, 12);
@@ -115,7 +116,7 @@ test("chooses the same-named fallback, distinguishes bad refs/history, and does 
   await unavailable("history-incomplete");
 });
 
-test("serves literal committed text; binary, invalid encoding, size and unsupported file modes stay distinct", async t => {
+test("withholds full candidates; binary, invalid encoding, size and unsupported file modes stay distinct", async t => {
   const f = fixture(t);
   f.git("reset", "--hard", f.head);
   f.put(".gitattributes", "ordinary.txt diff=fixture\n");
@@ -139,9 +140,6 @@ test("serves literal committed text; binary, invalid encoding, size and unsuppor
     const response = await f.compare({ read });
     assert.ok(response.state === "patch" && response.patch.state === state, JSON.stringify(response));
     assert.equal(Object.hasOwn(response.patch, "rows"), state === "available");
-    if (path === "private.txt") {
-      assert.ok(response.patch.state === "available" && response.patch.rows.some(row => row.kind === "add" && row.text === "Location /home/example/private"));
-    }
     if (path === "huge.txt" && response.patch.state === "available") {
       const offset = response.patch.next;
       assert.ok(offset !== null);
@@ -151,29 +149,8 @@ test("serves literal committed text; binary, invalid encoding, size and unsuppor
       assert.ok(last?.kind === "add" && first?.kind === "add" && first.new === last.new! + 1);
     }
   };
-  for (const [file, state] of [["ordinary.txt", "available"], ["binary.bin", "binary"], ["encoding.txt", "invalid"],
-    ["screened.txt", "available"], ["private.txt", "available"], ["huge.txt", "available"], ["over-budget.txt", "limited"], ["pointer", "unsupported"]] as const) await patch(file, state);
-});
-
-test("compares previously screened Git labels without relaxing ref or path grammar", async t => {
-  const f = fixture(t);
-  f.git("reset", "--hard", f.head);
-  const long = "fixture".repeat(6), baseName = `base-${long}`, branchName = `feature/${long}`;
-  const file = `${long}.txt`, subject = "Review https://example.invalid/docs", author = "Fixture /home/example";
-  f.git("config", "user.name", author);
-  f.put(file, "Fixture text\n"); f.put("a path with spaces.txt", "Unsupported filename\n");
-  const tip = f.commit(subject);
-  f.git("branch", branchName, tip);
-  f.git("update-ref", `refs/remotes/origin/${baseName}`, f.base);
-  f.entry.developBranch = baseName;
-  const comparison = data(await f.compare({ branch: branchName }));
-  assert.deepEqual([comparison.data.branch, comparison.data.base], [branchName, `origin/${baseName}`]);
-  assert.ok(comparison.data.files.some(row => row.path === file));
-  assert.ok(comparison.data.filesIncomplete);
-  assert.ok(!comparison.data.files.some(row => row.path.includes(" ")));
-  assert.deepEqual([comparison.data.commits[0]?.subject, comparison.data.commits[0]?.author], [subject, author]);
-  f.entry.developBranch = "develop^";
-  assert.equal((await f.compare({ branch: branchName })).state, "unavailable");
+  for (const [file, state] of [["ordinary.txt", "available"], ["binary.bin", "binary"], ["encoding.txt", "withheld"],
+    ["screened.txt", "withheld"], ["private.txt", "withheld"], ["huge.txt", "available"], ["over-budget.txt", "limited"], ["pointer", "unsupported"]] as const) await patch(file, state);
 });
 
 test("bounded rows preserve counts; changed ticket, registration and refs fail rechecks", async t => {
@@ -195,12 +172,12 @@ test("bounded rows preserve counts; changed ticket, registration and refs fail r
   assert.equal(limited.data.commits[0]?.oid, f.git("rev-parse", "HEAD"));
   assert.equal(commits.commits.at(-1)?.subject, "Add export filter");
   let calls = 0;
-  const changed = branchDetailsReader({ repositories: () => { if (++calls === 2) delete f.entries[project]; return f.entries; } });
+  const changed = branchDetailsReader({ repositories: () => { if (++calls === 2) delete f.entries[project]; return f.entries; }, patterns: f.patterns });
   const stale = await changed({ project, branch }, () => true);
   assert.ok(stale.state === "unavailable" && stale.reason === "observation-changed");
   f.entries[project] = f.entry;
   calls = 0;
-  const moved = branchDetailsReader({ repositories: () => f.entries,
+  const moved = branchDetailsReader({ repositories: () => f.entries, patterns: f.patterns,
     ticket: (p, i) => readDashboardTicket(p, i, f.store), ticketIdentity: () => ++calls < 3 ? "before" : "after" });
   const lostLink = await moved({ project, branch, ticket: id }, () => true);
   assert.ok(lostLink.state === "unavailable" && lostLink.reason === "observation-changed");

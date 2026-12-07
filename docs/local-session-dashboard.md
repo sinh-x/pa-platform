@@ -333,8 +333,8 @@ in the commit list without appearing in the net file view.
 
 In **By commit**, use the **Commit** dropdown to choose a commit by short SHA
 and subject, newest to oldest. The most recent commit is selected initially.
-The selected commit's author, date, changed file
-count, and text line totals appear below the dropdown when available. Binary
+The selected commit's author, date, changed file count, and text line totals
+appear below the dropdown when available. Binary
 files do not contribute text line counts. The file viewer shows only that
 commit's changes. Merge commits are compared with their first parent; root
 commits are compared with the empty tree. The file tree filters loaded file
@@ -342,8 +342,9 @@ names without replacing the diff scope. Use **Load more commits** or **Load
 more files** to continue a longer list.
 
 Open a file for numbered unified diff rows. **Load more diff** adds rows to the
-same observation. Invalid UTF-8, malformed hunks, and unsupported display controls
-are not shown. Binary, unsupported, metadata-only and bounded-read states are separate.
+same observation. A file can have readable hunks with individual hunks withheld;
+if the text cannot be qualified as independent hunks, the entire diff stays
+withheld. Binary, unsupported, metadata-only and bounded-read states are separate.
 If the ref or ticket association changes, refresh the same comparison; a missing
 ref, incomplete history or non-unique common ancestor is not zero.
 Uncommitted and staged changes are excluded. Dismissing the Worktrees pane
@@ -352,18 +353,17 @@ retrying, switching tabs and expanding diffs do not fetch, switch a checkout,
 edit files or modify worktree or lease state.
 
 The guarded GET at `/v2/project-branch` accepts an exact registered project and
-structurally valid local branch name, plus the exact ticket when opened from Ticket
-Details. Continuation reads use an observation token with an exact branch-only
-commit selector or file index, not a caller path or Git revision expression. The
-listener bounds work to one branch request at a time with a best-effort eight-second
-Git read window, and rechecks repository, tips, and ticket identity before
+screened local branch name, plus the exact ticket when opened from Ticket Details.
+Continuation reads use an observation token with an exact branch-only commit
+selector or file index, not a caller path or Git revision expression. The listener
+bounds work to one branch request at a time with a best-effort eight-second Git
+read window, and rechecks repository, tips, screening and ticket identity before
 publishing. Pages contain up to 20 commits or 40 file rows. Each committed Git
 patch is read within a 2 MiB input budget, with numbered diff pages of at most
 260 rows and 32 KiB of row data. A hunk with a line over 4 KiB is not displayed.
-Branch Details does not screen committed diff text or Git labels for sensitive
-content. Its output can contain secrets, private paths, or personal information.
-Keep the listener local and do not share or forward this view. Worktrees and
-Ticket Summary keep their own screening, including on links into Branch Details.
+The server checks complete bounded hunks and the retained content together before
+publishing a page. This conservative screening can withhold benign text and cannot
+guarantee detection of every secret. Do not forward or publish the local listener.
 
 ## Scope exclusions and qualification
 
@@ -421,11 +421,11 @@ commit, and include an unstaged or staged edit. Repeat at wide and narrow widths
    files are absent. Switch to **All
    file changes**, expand a net file and follow one of its commit links. If the
    fixture includes a reverted debug file, it should only appear in commit diffs.
-4. Expand a text file containing markup and a synthetic URL, and a binary file.
-   Try **Load more diff** on a long text file. Confirm that the text is displayed
-   literally, including the URL, and that the binary file shows no text diff.
-   With the fixture operator, remove the local branch ref, retry, and confirm that
-   missing is not clean; restore the ref and retry.
+4. Expand a safe file and one expected to contain a withheld hunk or binary
+   content. Try **Load more diff** on a long text file. Confirm that admitted
+   text is literal and unavailable content does not remove other admitted hunks
+   or the summary. With the fixture operator, remove the local branch ref, retry,
+   and confirm that missing is not clean; restore the ref and retry.
 5. Record commit, installed build, fixture, viewport, observer, and an actual
    disposition for each step. Keep human UAT and independent review separate.
 
