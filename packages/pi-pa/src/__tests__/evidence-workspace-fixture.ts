@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-export function workspaceFixture(t: TestContext) {
+export function workspaceFixture(t: TestContext, form: "locator" | "absolute" = "locator") {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "pap-workspace-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), central = join(dir, "central"), local = join(dir, "local"), ai = join(dir, "ai-usage");
@@ -25,10 +25,10 @@ export function workspaceFixture(t: TestContext) {
     return [key, p];
   })) as Record<"alpha" | "beta" | "gamma" | "delta", string>;
   init(central);
-  const tracked = `evidence_workspaces:\n  shared: { locator: private-canary }\n  distinct: { locator: distinct }\nrepos:\n  alpha: { path: ${JSON.stringify(roots.alpha)}, evidenceWorkspace: shared }\n  beta: { path: ${JSON.stringify(roots.beta)}, evidenceWorkspace: shared }\n  gamma: { path: ${JSON.stringify(roots.gamma)}, evidenceWorkspace: distinct }\n  delta: { path: ${JSON.stringify(roots.delta)} }\n`;
+  const tracked = `evidence_workspaces:\n  shared: { ${form === "absolute" ? `path: ${JSON.stringify(shared)}` : "locator: private-canary"} }\n  distinct: { ${form === "absolute" ? `path: ${JSON.stringify(distinct)}` : "locator: distinct"} }\nrepos:\n  alpha: { path: ${JSON.stringify(roots.alpha)}, evidenceWorkspace: shared }\n  beta: { path: ${JSON.stringify(roots.beta)}, evidenceWorkspace: shared }\n  gamma: { path: ${JSON.stringify(roots.gamma)}, evidenceWorkspace: distinct }\n  delta: { path: ${JSON.stringify(roots.delta)} }\n`;
   writeFileSync(join(central, "config.yaml"), tracked);
   git(central, "add", "config.yaml"); git(central, "commit", "-m", "configure fixture");
-  writeFileSync(join(local, "config.yaml"), `config_dir: ${JSON.stringify(central)}\nevidence_workspace_root: ${JSON.stringify(root)}\n`, { mode: 0o600 });
+  writeFileSync(join(local, "config.yaml"), `config_dir: ${JSON.stringify(central)}\n${form === "locator" ? `evidence_workspace_root: ${JSON.stringify(root)}\n` : ""}`, { mode: 0o600 });
   function linked(repo: "alpha" | "beta", id: string) {
     const worktree = join(dir, `checkout-${repo}`), branch = `feature/${id}-workspace-fixture`;
     git(roots[repo], "worktree", "add", "-b", branch, worktree);

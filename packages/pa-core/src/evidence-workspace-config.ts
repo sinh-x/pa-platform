@@ -43,7 +43,9 @@ function readLocator(value: unknown): string {
 export interface WorkspaceAssignment { readonly id: string; readonly repoRoot: string }
 export interface WorkspaceConfig {
   readonly root: string | undefined;
+  /** Legacy locators only; never project absolute paths into the locator check. */
   readonly workspaces: ReadonlyMap<string, string>;
+  readonly absoluteWorkspaces: ReadonlyMap<string, string>;
   readonly assignments: ReadonlyMap<string, WorkspaceAssignment>;
 }
 
@@ -60,13 +62,16 @@ export function parseWorkspaceConfig(tracked: Uint8Array | null, local: Uint8Arr
       if (reserved.some(key => Object.hasOwn(mapping(row), key))) return invalid();
     }
     const workspaces = new Map<string, string>();
+    const absoluteWorkspaces = new Map<string, string>();
     if (Object.hasOwn(central, "evidence_workspaces")) {
       const definitions = Object.entries(mapping(central.evidence_workspaces));
       if (definitions.length > MAX_WORKSPACES) return invalid();
       for (const [id, value] of definitions) {
         const row = mapping(value);
-        if (!workspaceId.test(id) || Object.keys(row).length !== 1 || !Object.hasOwn(row, "locator")) return invalid();
-        workspaces.set(id, readLocator(row.locator));
+        if (!workspaceId.test(id) || Object.keys(row).length !== 1) return invalid();
+        if (Object.hasOwn(row, "locator")) workspaces.set(id, readLocator(row.locator));
+        else if (Object.hasOwn(row, "path") && isExactWorkspacePath(row.path)) absoluteWorkspaces.set(id, row.path);
+        else return invalid();
       }
     }
     const assignments = new Map<string, WorkspaceAssignment>();
@@ -75,13 +80,13 @@ export function parseWorkspaceConfig(tracked: Uint8Array | null, local: Uint8Arr
       if (reserved.some(field => field !== "evidenceWorkspace" && Object.hasOwn(repo, field))) return invalid();
       if (!Object.hasOwn(repo, "evidenceWorkspace")) continue;
       const id = repo.evidenceWorkspace;
-      if (typeof id !== "string" || !workspaces.has(id) || typeof repo.path !== "string") return invalid();
+      if (typeof id !== "string" || !(workspaces.has(id) || absoluteWorkspaces.has(id)) || typeof repo.path !== "string") return invalid();
       const repoRoot = expandHome(repo.path);
       if (!isExactWorkspacePath(repoRoot) || !Object.hasOwn(effective, key) || effective[key]?.path !== repoRoot ||
           Object.entries(effective).some(([other, entry]) => other !== key && entry.path === repoRoot)) throw new WorkspaceConfigError("registry-mismatch");
       assignments.set(key, Object.freeze({ id, repoRoot }));
     }
-    return { root: typeof root === "string" ? root : undefined, workspaces, assignments };
+    return { root: typeof root === "string" ? root : undefined, workspaces, absoluteWorkspaces, assignments };
   } catch (error) { if (error instanceof WorkspaceConfigError) throw error; return invalid(); }
 }
 

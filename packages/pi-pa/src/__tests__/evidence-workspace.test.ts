@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { observeWorkspaceConfig } from "@pa-platform/pa-core";
+import { observeAbsoluteWorkspaceDirectories, observeWorkspaceConfig } from "@pa-platform/pa-core";
 import { verifyEvidenceWorkspace, checkEvidenceWorkspace } from "../evidence-workspace.js";
 import { workspaceFixture } from "./evidence-workspace-fixture.js";
 
@@ -31,6 +31,36 @@ test("committed projection verifies independently from both canonical and leased
     assert.deepEqual(checkEvidenceWorkspace({ cwd: f.roots.delta }), { status: "unassigned" });
     assert.deepEqual(checkEvidenceWorkspace({ cwd: f.dir }), refusal("checkout"));
   });
+});
+
+test("committed absolute definitions verify without a locator root and refuse unsafe destinations", t => {
+  const f = workspaceFixture(t, "absolute");
+  const config = f.withEnv(observeWorkspaceConfig);
+  assert.equal(config.root, undefined);
+  assert.deepEqual([...config.absoluteWorkspaces], [["shared", f.shared], ["distinct", f.distinct]]);
+  const observe = (paths = config.absoluteWorkspaces, excluded = Object.values(f.roots)) => observeAbsoluteWorkspaceDirectories(paths, excluded);
+  assert.equal(observe().found.get("shared")?.path, f.shared);
+  assert.equal(observe().stamp, observe().stamp);
+  const reject = (path: string, reason: string) => assert.throws(() => observe(new Map([["test", path]])), { message: reason });
+  chmodSync(f.shared, 0o750);
+  reject(f.shared, "destination");
+  chmodSync(f.shared, 0o700);
+  symlinkSync(f.shared, join(f.root, "alias"));
+  reject(join(f.root, "alias"), "destination");
+  reject(join(f.root, "missing"), "destination");
+  const nested = join(f.shared, "nested");
+  mkdirSync(nested, { mode: 0o700 });
+  for (const path of [f.shared, nested]) {
+    assert.throws(() => observe(new Map([["shared", f.shared], ["duplicate", path]])), { message: "overlap" });
+  }
+  reject(f.roots.alpha, "overlap");
+  reject(f.dir, "overlap");
+  assert.throws(() => observe(config.absoluteWorkspaces, [join(f.root, "alias", "future")]), { message: "overlap" });
+  assert.throws(() => observeAbsoluteWorkspaceDirectories(config.absoluteWorkspaces, [], {
+    root: f.root, definitions: new Map([["legacy", "private-canary"]]),
+  }), { message: "overlap" });
+  writeFileSync(join(f.central, "config.yaml"), f.tracked + "# changed working bytes\n");
+  assert.throws(() => f.withEnv(observeWorkspaceConfig), { message: "configuration" });
 });
 
 test("wrong identity, stale HEAD, returned or reissued lease cannot produce a path", t => {
