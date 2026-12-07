@@ -1,4 +1,4 @@
-import { array, ID, integer, literal, MAX_WORKFLOW_STEPS, object, oneOf, PACKAGE_PERMISSIONS, reject, STEP_OUTCOMES, strictJson, text, unique, WORKFLOW_CONTRACT, type InputReference, type OutputDeclaration, type Predicate, type WorkflowDefinition, type WorkflowStep } from "./contracts.js";
+import { array, ID, integer, literal, MAX_WORKFLOW_STEPS, object, oneOf, PACKAGE_PERMISSIONS, reject, REVIEW_BUNDLE_V1, REVIEW_BUNDLE_V2, STEP_OUTCOMES, strictJson, text, unique, WORKFLOW_CONTRACT, type InputReference, type OutputDeclaration, type Predicate, type WorkflowDefinition, type WorkflowStep } from "./contracts.js";
 import { CONTEXT_FIELDS, operationContract, PREDICATE_FIELDS } from "./operations.js";
 
 function predicate(value: unknown, depth = 0): Predicate {
@@ -38,7 +38,8 @@ function step(value: unknown): WorkflowStep {
   // Declarations must exactly describe the operation; omission cannot hide an effect or permission.
   if (authorization.length !== contract.permissions.length || contract.permissions.some(p => !authorization.includes(p))
     || effects.length !== contract.effects.length || inputs.length !== contract.inputSchemas.length
-    || contract.inputSchemas.some(s => inputs.filter(i => i.schemaVersion === s).length !== 1)
+    || contract.inputSchemas.some(s => inputs.filter(i => i.schemaVersion === s
+      || (s === REVIEW_BUNDLE_V1 && i.schemaVersion === REVIEW_BUNDLE_V2 && i.source === "context" && i.field === "bundleWithReport")).length !== 1)
     || outputs.length !== 1 || outputs[0]?.schemaVersion !== contract.outputSchema) reject();
   const verification = array(r.verification, v => {
     const verifier = object(v, ["id", "version", "inputs"]);
@@ -61,6 +62,8 @@ export function parseWorkflowDefinition(bytes: Uint8Array): WorkflowDefinition {
   literal(r.schemaVersion, WORKFLOW_CONTRACT);
   const steps = array(r.steps, step, MAX_WORKFLOW_STEPS); if (!steps.length) reject();
   unique(steps.map(s => s.id)); unique(steps.map(s => s.order));
+  const bundleInputs = steps.flatMap(s => s.inputs.filter(i => i.schemaVersion === REVIEW_BUNDLE_V1 || i.schemaVersion === REVIEW_BUNDLE_V2));
+  if (new Set(bundleInputs.map(i => i.schemaVersion)).size > 1) reject();
   if (steps.some(s => ["completed", "blocked", "cancelled"].includes(s.id))) reject();
   const byId = new Map(steps.map(s => [s.id, s]));
   const ancestorCache = new Map<string, Set<string>>();

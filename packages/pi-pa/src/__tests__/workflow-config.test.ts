@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { appendRegistryEvent, PA_PI_EXECUTION_MODE_ENV, closeDb, captureWorkflowResources, generatePrimer, loadSelectedWorkflows, workflowReadService, readProcessFingerprint } from "@pa-platform/pa-core";
+import { appendRegistryEvent, PA_PI_EXECUTION_MODE_ENV, closeDb, captureWorkflowResources, generatePrimer, loadSelectedWorkflows, workflowReadService, readProcessFingerprint, resolveTrustedTicketMutationContext, TicketStore, workflowDigest } from "@pa-platform/pa-core";
 import { bytes, fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
 import { committedConfigFixture } from "../../../pa-core/src/__tests__/committed-config-fixture.js";
 import { workflowRuntimeFixture } from "../../../pa-core/src/__tests__/workflow-runtime-fixture.js";
+import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
+import { readBuilderPhasePackage } from "../builder-phase-intake.js";
 import { authenticatePiWorkflowCaller, createPiWorkflowCapture, type PiWorkflowContext } from "../workflow-native.js";
 import { mutatePiWorkflow, piRetainedTemplateHost, piWorkflowReadHost } from "../workflow-host.js";
 import { assertPiDocumentContinuation, piDocumentContinuationView } from "../workflow-document.js";
@@ -86,6 +88,102 @@ test("retained foreground workflow does not let a separate Analyst launch act on
     assert.deepEqual(f.journal.read(state.runId), before);
     assert.deepEqual(readFileSync(ticketPath), ticket);
   } finally { f.close(); }
+});
+
+test("selected v2 native workflow binds Analyst HTML through review, publication, queue and Manager readback", async () => {
+  const env = process.env, cwd = process.cwd();
+  process.env = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
+  const f = ticketOwnerFixture(), workflow = structuredClone(f.selection.definitions[0]!.definition);
+  for (const step of workflow.steps) step.inputs = step.inputs.map(input => input.source === "context" && input.field === "bundle"
+    ? { ...input, field: "bundleWithReport", schemaVersion: "pa-review-bundle/v2" } : input);
+  const config = committedConfigFixture(workflow);
+  try {
+    const ticket = f.bundle.ticket, repo = join(f.root, "repo"), id = "d-abcdef", dir = join(f.root, "deployments", id);
+    mkdirSync(join(config.root, "operator-config"));
+    config.write("operator-config/config.yaml", JSON.stringify({ repos: { example: { path: repo, prefix: "EX" } } }));
+    execFileSync("git", ["init", "-q", "-b", "develop", repo]); process.chdir(repo);
+    mkdirSync(dir, { recursive: true });
+    Object.assign(process.env, { PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), PA_TEAM: "requirements", PA_MODE: "analyze",
+      PA_TICKET_ID: ticket, [PA_PI_EXECUTION_MODE_ENV]: "foreground", PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: dir, PA_REPO: repo, PA_WORKTREE_ROOT: repo });
+    const start = { event: "started" as const, runtime: "pi" as const, binary: "ppa", invocation_channel: "cli" as const,
+      timestamp: new Date().toISOString(), pid: process.pid, repo, repo_root: repo, worktree_root: repo };
+    appendRegistryEvent({ ...start, deployment_id: id, team: "requirements", mode: "analyze", ticket_id: ticket });
+    const html = "<!doctype html><html lang=\"en\"><title>EX-1</title><p>FR-01 / AC-01. UAT: Not run.</p></html>";
+    const changed = html.replace("Not run", "not run");
+    const reportFor = (deploymentId: string, reportTicket: string) => {
+      appendRegistryEvent({ ...start, pid: undefined, deployment_id: deploymentId, team: "analyst", mode: "analyze", ticket_id: reportTicket });
+      appendRegistryEvent({ event: "completed", deployment_id: deploymentId, team: "analyst", timestamp: new Date().toISOString(), status: "success" });
+      const locator = `deployments/${deploymentId}/artifacts/reports/final.html`, path = join(f.root, locator);
+      mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, html);
+      return { path, ref: { schemaVersion: "pa-workflow-evidence-ref/v1" as const, ref: `report-html:${locator}`, version: "r001", sha256: workflowDigest(html) } };
+    };
+    const report = reportFor("d-abc123", ticket), differentTicket = reportFor("d-123abc", "EX-2");
+    const selected = loadSelectedWorkflows().definitions[0]!;
+    const base = structuredClone(f.bundle); base.repository.root = repo; base.workflow.sha256 = selected.sha256;
+    base.requestedPermissions = ["artifact.publish-pair", "ticket.queue.advance"];
+    const exports = fixtureEvidence(base), preview = join(f.root, "agent-teams/requirements/artifacts/reviews", ticket, "r001");
+    const requirements = Buffer.concat([Buffer.from("# EX-1 Requirements\n\nTrace: FR-01 / AC-01\n"), exports.get(base.requirements.ref)!]);
+    const uat = Buffer.from("# EX-1 UAT Plan\n\nTrace: FR-01 / AC-01\n\nStatus: Not run\n");
+    base.requirements.sha256 = workflowDigest(requirements); base.uat.sha256 = workflowDigest(uat);
+    mkdirSync(preview, { recursive: true }); writeFileSync(join(preview, "requirements.md"), requirements); writeFileSync(join(preview, "uat-preview.md"), uat);
+    const bundle = { ...base, schemaVersion: "pa-review-bundle/v2" as const, report: report.ref };
+    const admit = (binding: unknown, template = "review-bundle-v2") => ({ action: "admit" as const, producer: JSON.stringify({ action: "render", id: template, version: "1", bindings: { bundle: binding } }) });
+    let mutateAtDecision = true;
+    const views: string[] = [];
+    const context: PiWorkflowContext = { mode: "tui", cwd: repo, sessionManager: { getSessionId: () => "synthetic-v2" },
+      ui: { select: async (title, choices) => { views.push(title); if (mutateAtDecision && choices[0]?.startsWith("Approve")) writeFileSync(report.path, changed); return choices[0]; } } };
+    await assert.rejects(mutatePiWorkflow(admit(base), context), /TEMPLATE_REJECTED/);
+    await assert.rejects(mutatePiWorkflow(admit({ ...bundle, report: { ...report.ref, ref: report.ref.ref.replace("reports/", "reports/../") } }), context), /TEMPLATE_REJECTED/);
+    await assert.rejects(mutatePiWorkflow(admit(base, "review-bundle"), context), /subject-binding/);
+    await assert.rejects(mutatePiWorkflow(admit({ ...bundle, report: differentTicket.ref }), context), /review-report-bytes/);
+    assert.deepEqual(f.journal.runs("example", ticket), []);
+    const result = await mutatePiWorkflow(admit(bundle), context);
+    assert.equal(result.ok, true);
+    const { runId } = result.result as { runId: string };
+    const run = f.service.status(runId);
+    assert.deepEqual(run.subject.report, report.ref);
+    assert.deepEqual(Buffer.from(f.journal.snapshot(report.ref.sha256)), Buffer.from(html));
+    const capture = { action: "capture" as const, revision: run.revision, stepId: "approve" };
+    await assert.rejects(mutatePiWorkflow(capture, context), /review-report-bytes/);
+    assert.deepEqual(f.service.status(runId).decisions, []);
+    assert.ok(views.join("\n").includes(report.ref.sha256));
+    mutateAtDecision = false; writeFileSync(report.path, html);
+    await mutatePiWorkflow(capture, context);
+    const approved = f.service.status(runId), decision = approved.decisions[0]!;
+    assert.equal(decision.subjectSha256, run.subjectSha256);
+    const publish = { action: "request-step" as const, revision: approved.revision, stepId: "publish" };
+    const canonical = (ref: string) => join(f.root, ref.slice(ref.indexOf(":") + 1));
+    const reqPath = canonical(base.requirements.ref), uatPath = canonical(base.uat.ref);
+    writeFileSync(report.path, changed);
+    await assert.rejects(mutatePiWorkflow(publish, context), /review-report-bytes/);
+    assert.equal(f.service.status(runId).revision, approved.revision);
+    assert.ok(!existsSync(reqPath) && !existsSync(uatPath));
+    writeFileSync(report.path, html);
+    await mutatePiWorkflow(publish, context);
+    const published = f.service.status(runId);
+    assert.equal(published.outcomes.queue, undefined);
+    assert.deepEqual(readFileSync(reqPath), requirements); assert.deepEqual(readFileSync(uatPath), uat);
+    const queue = { action: "request-step" as const, revision: published.revision, stepId: "queue" };
+    const competitor = "d-654321", ticketPath = join(f.root, "tickets", `${ticket}.json`), beforeQueue = readFileSync(ticketPath);
+    appendRegistryEvent({ ...start, pid: undefined, deployment_id: competitor, team: "analyst", mode: "analyze", ticket_id: ticket });
+    await assert.rejects(mutatePiWorkflow(queue, context), /competing deployment lifecycle/);
+    const pending = f.service.status(runId);
+    assert.equal(pending.pending.length, 1); assert.equal(pending.pending[0]!.stepId, "queue");
+    assert.deepEqual(readFileSync(ticketPath), beforeQueue);
+    appendRegistryEvent({ event: "completed", deployment_id: competitor, team: "analyst", timestamp: new Date().toISOString(), status: "success" });
+    const ordinary = new TicketStore(undefined, resolveTrustedTicketMutationContext({ deploymentId: id }, false));
+    assert.throws(() => ordinary.update(ticket, { status: "pending-implementation" }), /pending workflow operations/);
+    assert.deepEqual(readFileSync(ticketPath), beforeQueue);
+    await mutatePiWorkflow({ action: "reconcile", revision: pending.revision, intentId: pending.pending[0]!.intentId }, context);
+    const selector = { repo: "example", ticket, runId, subjectSha256: run.subjectSha256, decisionId: decision.decisionId };
+    const manager = readBuilderPhasePackage(selector);
+    assert.equal(manager.executionAdmitted, false); assert.deepEqual(manager.report, report.ref);
+    const links = f.store.get(ticket)!.doc_refs;
+    assert.deepEqual(links.filter(link => link.type === "requirements" || link.type === "uat").map(link => [link.type, link.primary]), [["requirements", true], ["uat", false]]);
+    assert.equal(readFileSync(report.path, "utf8"), html);
+    writeFileSync(report.path, changed);
+    assert.throws(() => readBuilderPhasePackage(selector), /review-report-bytes/);
+  } finally { process.chdir(cwd); closeDb(); config.close(); f.close(); process.env = env; }
 });
 
 test("default native mutation host recovers a cancelled package through supported continuation and compatible config advance without publication", async () => {

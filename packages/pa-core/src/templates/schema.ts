@@ -9,7 +9,7 @@ export const MAX_TEMPLATE_BYTES = 1_048_576;
 export const MAX_TEMPLATE_REQUEST_BYTES = 65_536;
 export const TEMPLATE_IDS = ["requirements", "uat-review", "builder-objective", "implementation-phase-report", "orchestration-report", "project-agent-guide", "spike-full-requirements", "spike-learning-note", "spike-light-report", "spike-research-report", "uat-plan", "handoff-fresh", "handoff-amendment", "pair-signoff", "review-matrix", "review-objective"] as const;
 /** Explicit PAP-271 extension; definitions/enablement/decisions remain workflow-owned. */
-export const TEMPLATE_EXTENSION_IDS = ["review-bundle"] as const;
+export const TEMPLATE_EXTENSION_IDS = ["review-bundle", "review-bundle-v2"] as const;
 export type TemplateId = typeof TEMPLATE_IDS[number] | typeof TEMPLATE_EXTENSION_IDS[number];
 export type Row = Record<string, unknown>;
 export type BindingType = "text" | "multiline" | "ticket" | "repository" | "root" | "path" | "branch" | "sha" | "digest" | "revision" | "handoff" | "matrix-source" | "comment-ref" | "json";
@@ -92,7 +92,7 @@ export function parseTemplateRegistry(bytes: Uint8Array): TemplateRegistry {
     if (typeof v.kind !== "string" || !["sections", "review-matrix", "review-objective", "review-bundle", "task-handoff", "pair-signoff"].includes(v.kind)) reject("TEMPLATE_CAPABILITY", "registry", "unsupported structural validator");
     const sections = list(v.sections).map((s) => string(s, /^#{1,6} [^#].*$/));
     if (new Set(sections).size !== sections.length || (v.kind === "sections" && !sections.length) || (v.kind !== "sections" && sections.length)) reject("TEMPLATE_FIELD", "registry", "unique section contracts required for Markdown only");
-    const requiredKind = e.id === "handoff-fresh" || e.id === "handoff-amendment" ? "task-handoff" : ["review-matrix", "review-objective", "review-bundle", "pair-signoff"].includes(e.id as string) ? e.id : "sections";
+    const requiredKind = e.id === "review-bundle-v2" ? "review-bundle" : e.id === "handoff-fresh" || e.id === "handoff-amendment" ? "task-handoff" : ["review-matrix", "review-objective", "review-bundle", "pair-signoff"].includes(e.id as string) ? e.id : "sections";
     if (v.kind !== requiredKind) reject("TEMPLATE_CAPABILITY", "registry", "each producer requires its actual runtime-owned structural consumer");
     if (v.kind === "sections" && sections.length < (DOCUMENT_PROFILES[e.id as TemplateId]?.minimumSections ?? Infinity)) reject("TEMPLATE_STRUCTURE", "registry", "standard document must declare its complete minimum section contract");
     const c = object(e.capabilities, ["render", "validate", "reason", "authorityGate"]);

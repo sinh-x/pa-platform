@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, realpa
 import { basename, dirname, join } from "node:path";
 import { openArtifactDirectory, readArtifactFileAt } from "../artifacts/manifest.js";
 import { digest, MAX_WORKFLOW_BYTES, reject, relativePath, JsonWorkflowError } from "../workflows/contracts.js";
+import type { EffectIntent } from "../workflows/service.js";
 import { TicketStore } from "./store.js";
 import type { Ticket } from "./types.js";
 
@@ -128,20 +129,19 @@ export class TicketPairPublication {
     const lastAssignment = audit.filter(row => row.changes.assignee).at(-1)?.changes.assignee;
     return Boolean(lastAssignment && lastAssignment[1] === ticket.assignee);
   }
-  queue(pair: TicketPublicationPair, authorize: () => void): void {
+  queue(pair: TicketPublicationPair, intent: EffectIntent, authorize: () => void): void {
     this.store.withWorkflowTransaction(() => {
       if (this.observe(pair) !== "complete") reject("WORKFLOW_UNCERTAIN");
       const ticket = this.ticket(pair);
       if (this.queueComplete(pair, ticket)) return;
       if (!["requirement-review", "pending-approval"].includes(ticket.status) && !this.recognizedQueueOverride(pair, ticket))
         throw new JsonWorkflowError("WORKFLOW_CONFLICT", "queue-state-or-override-unproven", "tickets");
-      authorize();
-      if (this.observe(pair) !== "complete") reject("WORKFLOW_UNCERTAIN");
-      const current = this.ticket(pair);
-      if (current.status !== ticket.status || current.assignee !== ticket.assignee) reject("WORKFLOW_CONFLICT");
-      // TicketStore retains lifecycle ownership checks and its authenticated context.
-      this.store.update(pair.ticket, { ...(current.status === "pending-implementation" ? {} : { status: "pending-implementation" as const }),
-        ...(current.assignee === "builder/team-manager" ? {} : { assignee: "builder/team-manager" }) }, "workflow/tickets");
+      this.store.advancePublishedWorkflowQueue(pair.ticket, ticket.status, intent, () => {
+        authorize();
+        if (this.observe(pair) !== "complete") reject("WORKFLOW_UNCERTAIN");
+        const current = this.ticket(pair);
+        if (current.status !== ticket.status || current.assignee !== ticket.assignee) reject("WORKFLOW_CONFLICT");
+      });
     });
   }
   queued(pair: TicketPublicationPair): boolean {

@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { MAX_TEMPLATE_REQUEST_BYTES, TemplateError, templateFailure, templateService, reviewBundleTemplateConsumer, type TemplateHost } from "@pa-platform/pa-core";
+import { MAX_TEMPLATE_REQUEST_BYTES, TemplateError, templateFailure, templateService, reviewBundleTemplateConsumer, reviewBundleWithReportTemplateConsumer, type TemplateHost } from "@pa-platform/pa-core";
 import type { PiExtensionModule, PiToolDefinition } from "./index.js";
 import { piRetainedTemplateHost } from "../workflow-host.js";
 
@@ -19,7 +19,7 @@ export function createPaTemplateTool(host: TemplateHost = {}): PiToolDefinition 
       try {
         const retained = valid && !host.selection ? piRetainedTemplateHost() : {};
         result = valid
-          ? templateService(input.request as string, { ...retained, ...host, reviewBundleConsumer: host.reviewBundleConsumer ?? reviewBundleTemplateConsumer, team: host.team ?? process.env.PA_TEAM, mode: host.mode ?? process.env.PA_MODE })
+          ? templateService(input.request as string, { ...retained, ...host, reviewBundleConsumer: host.reviewBundleConsumer ?? reviewBundleTemplateConsumer, reviewBundleWithReportConsumer: host.reviewBundleWithReportConsumer ?? reviewBundleWithReportTemplateConsumer, team: host.team ?? process.env.PA_TEAM, mode: host.mode ?? process.env.PA_MODE })
           : templateFailure(new TemplateError("TEMPLATE_FIELD", "native-request", "one raw request document string is required; structured or unknown framing fields are unsupported"));
       } catch (error) { result = templateFailure(error); }
       return { content: [{ type: "text", text: JSON.stringify(result) }], details: {}, isError: !result.ok };

@@ -81,6 +81,7 @@ export function readBuilderPhasePackage(input: BuilderPhasePackageSelector, requ
         directories: Object.freeze([...subject.scope.directories]), requirements: Object.freeze([...subject.scope.requirements]),
         acceptanceCriteria: Object.freeze([...subject.scope.acceptanceCriteria]), checks: Object.freeze(subject.scope.checks.map(check => check.commandId)) }),
       requirements: Object.freeze({ ...subject.requirements }), uat: Object.freeze({ ...subject.uat }), matrix: Object.freeze({ ...subject.matrix }),
+      ...(subject.report ? { report: Object.freeze({ ...subject.report }) } : {}),
       branch: subject.handoff.branch, baseSha: subject.handoff.baseSha,
       initialSha: subject.handoff.type === "fresh" ? subject.handoff.baseSha : subject.handoff.featureSha,
       executionAdmitted: false as const });

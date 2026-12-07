@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   createTicketWorkflowOwners, getAiUsageDir, getDb, RegistryWorkflowJournal, JsonWorkflowService, JsonWorkflowError,
   loadTemplateRegistry, produceWorkflowSubject, loadSelectedWorkflows, readCanonicalWorkflowArtifact, readReviewEvidenceFile,
+  queryReadonlyDeploymentStatus, reviewBundleTemplateId, workflowReportPath,
   packageDecision, adoptedWorkflow, assertWorkflowMarkerAvailable, TicketStore, resolveTrustedTicketMutationContext, observeReadonlyRepositoryTicketSlot,
   workflowTemplateError, TemplateError, captureWorkflowResources, retainedTemplateHost, retainedWorkflowSelection,
   assertRetainedConfigIdentity, withExistingWorkflowJournal, readTicketWorkflow,
@@ -17,6 +18,14 @@ import { authenticatePiWorkflowCaller, createPiWorkflowCapture, createPiWorkflow
 
 /** Exact preview location derives from the immutable subject, never directory discovery or a tool path override. */
 function sourceBytes(subject: ReviewBundle | undefined, ref: JsonWorkflowEvidenceRef): Uint8Array | null {
+  if (ref.ref.startsWith("report-html:")) {
+    if (subject?.report?.ref !== ref.ref) return null;
+    const producerId = workflowReportPath(ref.ref).split("/")[1]!;
+    const producer = queryReadonlyDeploymentStatus(producerId, true);
+    if (!producer || producer.deploy_id !== producerId || producer.runtime !== "pi" || producer.rogue_one
+      || producer.team !== "analyst" || producer.mode !== "analyze" || producer.repo_root !== subject.repository.root || producer.ticket_id !== subject.ticket) return null;
+    return readCanonicalWorkflowArtifact(ref.ref);
+  }
   const relative = ref.ref.slice(ref.ref.indexOf(":") + 1), canonical = join(getAiUsageDir(), relative);
   try { lstatSync(canonical); return readCanonicalWorkflowArtifact(ref.ref); }
   catch (error) {
@@ -35,9 +44,10 @@ export function piWorkflowObservations(subject?: ReviewBundle, repository?: Work
   let producerFailure: JsonWorkflowError | undefined;
   if (repo) { try { profile = ProjectCommandContract.inspect(repo.key, repo.root) ? "supported" : "missing"; } catch { profile = "unsupported"; } }
   try {
-    const entry = loadTemplateRegistry(retained?.selection, retained?.resources).registry.entries.find(e => e.id === "review-bundle" && e.validation.kind === "review-bundle");
-    if (entry) {
-      producer = entry.capabilities.render && entry.capabilities.validate ? "supported" : "unsupported";
+    const entries = loadTemplateRegistry(retained?.selection, retained?.resources).registry.entries.filter(e => e.validation.kind === "review-bundle"
+      && (!subject || e.id === reviewBundleTemplateId(subject.schemaVersion)));
+    if (entries.length) {
+      producer = entries.some(entry => entry.capabilities.render && entry.capabilities.validate) ? "supported" : "unsupported";
       if (producer === "unsupported") producerFailure = workflowTemplateError("TEMPLATE_CAPABILITY");
     }
   } catch (error) {
