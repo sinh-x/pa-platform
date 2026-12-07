@@ -1,6 +1,6 @@
 import {
-  JsonWorkflowError, parseReviewMatrixPlan, readCanonicalWorkflowArtifact, runNativeExecutionProcess, withPreparedWorkflowLocks, workflowDigest,
-  type NativeExecutionEvidence, type NativeProcessResult, type PreparedLockScope, type SourceVersion,
+  inspectRetainedProcess, JsonWorkflowError, parseReviewMatrixPlan, readCanonicalWorkflowArtifact, runNativeExecutionProcess, withPreparedWorkflowLocks, workflowDigest,
+  type NativeExecutionEvidence, type NativeProcessResult, type PreparedLockScope, type ProcessFingerprint, type SourceVersion,
 } from "@pa-platform/pa-core";
 import { readBuilderPhasePackage, readOrganizerPhasePackage, type BuilderPhasePackageSelector } from "./builder-phase-intake.js";
 import { withOriginalBuilderPhaseCommit, type BuilderPhaseCommitBinding, type BuilderPhaseCommitHost } from "./builder-phase-commit.js";
@@ -22,7 +22,8 @@ function resolveBuilderPhaseChecks(host: BuilderPhaseChecksHost) {
     || checks.length !== new Set(checks).size || host.evidence.store !== host.store || host.evidence.locks !== host.locks) return fail("phase-check-binding");
   const readPackage = () => binding.organizerTrace ? readOrganizerPhasePackage(selector) : readBuilderPhasePackage(selector, true);
   const approved = readPackage();
-  if (approved.branch !== binding.branch || approved.initialSha !== binding.startSha || checks.some(id => !approved.scope.checks.includes(id))
+  if (approved.branch !== binding.branch || (binding.managerTrace ? binding.managerTrace.subjectSha256 !== approved.subjectSha256
+    || binding.managerTrace.ordinal === 0 && approved.initialSha !== binding.startSha : approved.initialSha !== binding.startSha) || checks.some(id => !approved.scope.checks.includes(id))
     || (binding.organizerTrace && hash(checks) !== hash(approved.scope.checks))) return fail("phase-check-roster");
   const matrix = parseReviewMatrixPlan(readCanonicalWorkflowArtifact(approved.requirements.ref), approved.matrix.ref);
   if (matrix.digest !== approved.matrix.sha256) return fail("phase-check-matrix");
@@ -116,8 +117,14 @@ function withVerifiedCheckReceipt<T>(host: BuilderPhaseChecksHost,
     const intent = host.evidence.read(result.intent, "foreground-phase-check-intent");
     const expected = { batchSha256: hash(batch), checkId: batch.checks[index], candidateSha: first.endSha,
       committedTreeSha256: first.treeSha256, loadedInputsSha256: batch.loadedInputs[index] };
-    const frame = host.evidence.read(result.process.frame, "process-frame") as { intent: SourceVersion; command: string; cwd: string; program: unknown };
+    const frame = host.evidence.read(result.process.frame, "process-frame") as { intent: SourceVersion; command: string; cwd: string; program: unknown;
+      process?: ProcessFingerprint; groupId?: number; sessionId?: number; environment?: unknown };
     if (hash(intent) !== hash(expected) || hash(frame.intent) !== hash(result.intent) || frame.command !== commands[index] || frame.cwd !== binding.worktreeRoot || !frame.program) return fail("phase-check-original-attempt");
+    // Manager acceptance requires a reaped CHECK and the pinned isolated PID
+    // namespace program, not just group emptiness from an arbitrary command.
+    if (binding.managerTrace && (!frame.process || !Number.isSafeInteger(frame.process.pid) || frame.process.pid < 2
+      || frame.groupId !== frame.process.pid || frame.sessionId !== frame.process.pid || hash(frame.environment) !== hash({})
+      || hash(frame.program) !== hash(profile.expectedProgram(roster[index]!)) || inspectRetainedProcess(frame.process) !== "dead")) return fail("manager-check-terminal-proof");
     host.evidence.blob(result.process.stdout);
     host.evidence.blob(result.process.stderr);
   }

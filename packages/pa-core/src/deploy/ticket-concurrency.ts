@@ -115,6 +115,17 @@ export function observeRetainedRepositoryTicketSlot(canonicalRepoRoot: string, t
   if (!slot) throw new Error("retained ordinary capacity is absent or uncertain");
   return Object.freeze({ ...slot, processFingerprint: Object.freeze({ ...slot.processFingerprint }) });
 }
+/** Existing read-only snapshot for Manager attempt readback. Only genuine absence
+ * is empty; prepared, incompatible and malformed evidence remain conflicting. */
+export function observeManagerPhaseCapacity(canonicalRepoRoot: string, ticket: string): RepositoryTicketSlot | undefined {
+  let path: string;
+  try { path = executionSlotPath(canonicalRepoRoot, ticket, false); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  if (path.endsWith(".prepared.json")) throw new Error("Manager capacity conflicts with prepared custody");
+  const slot = readSlot(path);
+  if (slot === null) throw new Error("Manager capacity evidence is invalid");
+  return slot;
+}
 export function authenticateRepositoryTicketSlot(options: {
   canonicalRepoKey: string;
   canonicalRepoRoot: string;
@@ -562,6 +573,8 @@ function writeSlot(path: string, slot: RepositoryTicketSlot): void {
  */
 export interface PreparedTicketCapacityTransaction {
   /** Retained ordinary direct custody only; no allocation, token/permit reset or prepared adoption. */
+  /** Release only the exact direct slot after its native original-attempt owner seals verified terminal evidence. */
+  readonly settleManagerDirect: (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void) => void;
   readonly handoffExecution: (expected: RepositoryTicketSlot, source: NativeExecutionRestartSource, worktreeOwner: ExecutionWorktreeTransaction) => RepositoryTicketSlot;
   readonly inventory: () => readonly (RepositoryTicketSlot | IdlePreparationReservation)[];
   readonly reserve: (input: {
@@ -643,6 +656,25 @@ export function withPreparedTicketCapacity<T>(options: {
     };
     const transaction = Object.freeze<PreparedTicketCapacityTransaction>({
       inventory,
+      settleManagerDirect(expected, worktreeOwner, verify) {
+        assertActive();
+        const phase = expected.foregroundPhase;
+        if (!phase?.managerGeneration || expected.foregroundDispatch || expected.canonicalRepoRoot !== root || expected.canonicalRepoKey !== key) throw new Error("direct Manager capacity identity conflicts");
+        const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, phase.worktreeRoot);
+        const path = repositoryTicketSlotPath(root, expected.ticket);
+        const sameSlot = () => JSON.stringify(readSlot(path)) === JSON.stringify(expected);
+        const free = () => {
+          const custody = observeReadonlyRepositoryAuthority(gitDir);
+          return !custody.owner && !custody.borrower && !custody.implement && !custody.review;
+        };
+        if (!sameSlot() || !free()) throw new Error("direct Manager original writer custody conflicts");
+        // Only a trusted native verifier can seal terminal evidence under these
+        // same locks. No tool/CLI flag may clear a retained capacity claim.
+        if (verify() !== undefined || !sameSlot() || !free()) throw new Error("direct Manager receipt or custody conflicted during settlement");
+        unlinkSync(path);
+        syncPreparedCapacityDirectory(root);
+        if (readSlot(path) !== undefined) throw new Error("direct Manager release readback could not be verified");
+      },
       handoffExecution(expected, source, worktreeOwner) {
         assertActive();
         const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, source.binding.worktreeRoot);

@@ -22,7 +22,7 @@ import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
 import { createManagerDeployDir } from "../builder-manager.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
-import { inspectManagerCheckout, openManagerDirectPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
+import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile } from "../builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
@@ -145,6 +145,49 @@ test("Manager direct uses the exact approved roster and shared capacity without 
   assert.deepEqual(readFileSync(join(f.canonical, ".git", "index")), index);
   assert.throws(() => commitBuilderPhaseOnce(host), /phase-commit-original-attempt/);
 }, true, true, undefined, false, true));
+
+test("successor reconciles one checked Manager commit and starts the next phase at that SHA", async t => {
+  const fixtureNode = realpathSync(process.execPath);
+  try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }
+  catch { return t.skip("bubblewrap namespace unavailable"); }
+  await withFixture(async f => {
+    const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+    const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+    const a = sampleManagerActor("d-392001", "original-session", process.pid), b = sampleManagerActor("d-392002", "successor-session", process.pid);
+    let stopped = false;
+    const owner = new BuilderManagerOwner(key, actor => actor.deploymentId === a.deploymentId && stopped ? "dead" : "live");
+    const initial = { key, owner, actor: a, generation: owner.acquire(a, owner.expected(), () => {}).generation };
+    mkdirSync(dirname(getDeployPaths(a.deploymentId).deployDir), { recursive: true });
+    for (const actor of [a, b]) createManagerDeployDir(actor.deploymentId);
+    const input = { runId, decisionId, subjectSha256, requestId: "phase-one-attempt", phaseId: "phase-one" };
+    const original = { deploymentId: a.deploymentId, requestId: input.requestId };
+    reserveManagerDirectPhase(initial, input, f.treehouse);
+    const host = openManagerDirectPhase(initial, f.treehouse), before = accessBuilderPhaseFile(host, "tracked.txt");
+    accessBuilderPhaseFile(host, "tracked.txt", { expectedSha256: before.sha256, content: "from Manager one\n" });
+    const candidate = commitBuilderPhaseOnce(host);
+    assert.throws(() => reconcileManagerOriginal(initial, original, f.treehouse)); // HEAD alone cannot release a writer.
+    assert.equal(readManagerOriginalAttempt(initial, original).outcome, "direct-writer-retained");
+    assert.equal((await checkCommittedBuilderPhaseOnce(host)).outcome, "passed");
+    stopped = true;
+    const successor = { key, owner, actor: b, generation: owner.acquire(b, owner.expected(), () => {}).generation };
+    const next = { ...input, requestId: "phase-two-attempt", phaseId: "phase-two" };
+    assert.throws(() => reserveManagerDirectPhase(successor, next, f.treehouse)); // No acceptance from candidate + takeover alone.
+    assert.throws(() => openManagerDirectPhase(initial, f.treehouse));
+    const settled = reconcileManagerOriginal(successor, original, f.treehouse);
+    assert.equal(settled.outcome, "accepted");
+    assert.equal(settled.candidateSha, candidate.endSha);
+    assert.equal(settled.custodyReleased, true);
+    assert.deepEqual(reconcileManagerOriginal(successor, original, f.treehouse), settled);
+    assert.deepEqual(readManagerOriginalAttempt(successor, original), settled);
+    assert.equal(f.store.get(ticket)?.linkedBranches[0]?.headSha, candidate.endSha);
+    const ready = reserveManagerDirectPhase(successor, next, f.treehouse);
+    assert.equal(ready.outcome, "direct-writer-admitted");
+    assert.equal(ready.startSha, candidate.endSha);
+    assert.deepEqual(readManagerOriginalAttempt(successor, original), settled);
+    assert.deepEqual(reconcileManagerOriginal(successor, original, f.treehouse), settled);
+    assert.equal(f.git(f.checkout, "rev-list", "--count", `${f.selector.startSha}..HEAD`), "1");
+  }, true, true, fixtureNode, false, true);
+});
 
 test("a retained delegated slot prevents Manager direct reservation", async () => withFixture(async f => {
   const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;

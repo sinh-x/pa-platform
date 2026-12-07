@@ -1,11 +1,15 @@
+import { lstatSync } from "node:fs";
 import {
   captureRepositoryGitSnapshot, getDeployPaths, JsonWorkflowError, NativeExecutionEvidence, observeReadonlyRepositoryAuthority,
-  observeRetainedRepositoryTicketSlot, parseReviewEvidenceJson, ProtectedWorkflowStore, readCanonicalWorkflowArtifact,
-  reserveForegroundBuilderPhaseCapacity, resolveRepoExecutionPath, withPreparedWorkflowLocks, workflowDigest, workflowObject,
-  type ForegroundBuilderPhaseIntent, type RepositoryTicketSlot,
+  observeManagerPhaseCapacity, observeRetainedRepositoryTicketSlot, parseReviewEvidenceJson, ProtectedWorkflowStore, readCanonicalWorkflowArtifact,
+  refreshTicketLinkedBranchHead, reserveForegroundBuilderPhaseCapacity, resolveRepoExecutionPath, withExecutionWorktreeAdmission,
+  withPreparedTicketCapacity, withPreparedWorkflowLocks, workflowDigest, workflowObject,
+  type ExecutionWorktreeTransaction, type ForegroundBuilderPhaseIntent, type PreparedLockOwners, type PreparedTicketCapacityTransaction, type RepositoryTicketSlot,
 } from "@pa-platform/pa-core";
 import type { ManagerCaller } from "./builder-manager.js";
-import { builderPhaseDescriptorName, builderPhaseEvidenceRoot, builderPhaseLocks, createBuilderPhaseEvidenceRoot, verifyBuilderPhaseAssignment, type BuilderPhaseAssignment } from "./builder-phase-attempt.js";
+import { builderPhaseEvidenceRoot, createBuilderPhaseEvidenceRoot, readOriginalBuilderPhaseAttempt, verifyBuilderPhaseAssignment, type BuilderPhaseAssignment } from "./builder-phase-attempt.js";
+import { withVerifiedBuilderPhaseHandback } from "./builder-phase-checks.js";
+import { publishManagerAcceptance, readManagerLineage, type AcceptedManagerPhase } from "./builder-manager-lineage.js";
 import { readBuilderPhasePackage, type BuilderPhasePackageSelector } from "./builder-phase-intake.js";
 import type { BuilderPhaseWorkerHost } from "./builder-phase-worker.js";
 import { observeFreeTicketWorktree } from "./ticket-worktree-recovery.js";
@@ -42,24 +46,40 @@ function readApproved(caller: ManagerCaller, input: ManagerPackageInput) {
   return { selector, pair, roster, approval: hash(authority) };
 }
 function assertLive(caller: ManagerCaller) { caller.owner.assertCurrent(caller.actor, caller.generation); }
+function checkoutIdentity(physical: { worktreeRoot: string; gitDir: string; gitCommonDir: string }, lease: { leaseId: string; leaseHolder: string }): string {
+  return hash([[physical.worktreeRoot, physical.gitDir, physical.gitCommonDir].map(path => {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return fail("manager-worktree-identity", "checkout-owner");
+    return [path, stat.dev, stat.ino];
+  }), lease.leaseId, lease.leaseHolder]);
+}
+function lineage(caller: ManagerCaller, approved: ReturnType<typeof readApproved>) {
+  const rows = readManagerLineage(caller.owner);
+  if (rows.some((row, index) => row.approval !== approved.approval || row.subjectSha256 !== approved.pair.subjectSha256
+    || row.phaseId !== approved.roster[index]?.phaseId || index === 0 && row.startSha !== approved.pair.initialSha)) return fail("manager-accepted-lineage");
+  return rows;
+}
 
 /** This is reuse of an already attributed checkout, not allocation or a
  * fallback to a similarly named checkout. The pair and roster precede Treehouse. */
 export function inspectManagerCheckout(caller: ManagerCaller, input: ManagerPackageInput, treehouse = new TreehouseClient()) {
   assertLive(caller);
   const approved = readApproved(caller, input), { pair } = approved;
+  const accepted = lineage(caller, approved), previous = accepted.at(-1);
   const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse);
   if (!checkout || checkout.ticketSha256 !== pair.ticketSha256 || checkout.canonical.repoRoot !== pair.repoRoot
-    || checkout.snapshot.branch !== pair.branch || checkout.snapshot.head !== pair.initialSha || checkout.baseSha !== pair.baseSha) return fail("manager-attributed-checkout", "checkout-owner");
-  if (hash(readApproved(caller, approved.selector)) !== hash(approved)) return fail("manager-approved-input-drift", "document-owner");
+    || checkout.snapshot.branch !== pair.branch || checkout.snapshot.head !== (previous?.candidateSha ?? pair.initialSha)
+    || checkout.baseSha !== pair.baseSha || previous && previous.checkoutSha256 !== checkoutIdentity(checkout.physical, checkout.lease)) return fail("manager-attributed-checkout", "checkout-owner");
+  if (hash(readApproved(caller, approved.selector)) !== hash(approved) || hash(lineage(caller, approved)) !== hash(accepted)) return fail("manager-approved-input-drift", "document-owner");
   assertLive(caller);
-  return { approved, checkout };
+  return { approved, checkout, accepted };
 }
 
 interface DirectDescriptor {
   readonly schemaVersion: "pa-builder-manager-direct/v1";
   readonly requestId: string;
   readonly assignment: BuilderPhaseAssignment;
+  readonly ordinal: number;
   readonly selector: BuilderPhasePackageSelector;
   readonly approval: string;
   readonly gitDir: string;
@@ -74,6 +94,7 @@ const receipt = (slot: RepositoryTicketSlot) => ({
   worktreeRoot: slot.foregroundPhase!.worktreeRoot, managerCoordinationOnly: false as const,
 });
 const attemptId = (slot: RepositoryTicketSlot) => hash([slot.deploymentId, slot.foregroundPhase]);
+const descriptorName = (deploymentId: string, requestId: string) => `${hash(["manager-direct-descriptor/v1", deploymentId, requestId])}.intent.json`;
 const directory = (caller: ManagerCaller) => getDeployPaths(caller.actor.deploymentId).deployDir;
 
 /** Shared native ticket slot, also used by the delegated worker and legacy
@@ -83,8 +104,13 @@ export function reserveManagerDirectPhase(caller: ManagerCaller, input: ManagerP
   if (!id.test(input.requestId) || !id.test(input.phaseId)) return fail("manager-phase-request");
   assertLive(caller);
   const key = caller.key;
-  let original: RepositoryTicketSlot | undefined;
-  try { original = observeRetainedRepositoryTicketSlot(key.repoRoot, key.ticket); } catch { /* reservation owner rechecks absence and uncertainty */ }
+  const prior = readManagerLineage(caller.owner).find(row => row.requestId === input.requestId);
+  if (prior) {
+    const approved = readApproved(caller, input);
+    if (prior.deploymentId !== caller.actor.deploymentId || prior.phaseId !== input.phaseId || prior.approval !== approved.approval) return fail("manager-original-attempt");
+    return acceptanceView(prior, observeManagerPhaseCapacity(key.repoRoot, key.ticket));
+  }
+  const original = observeManagerPhaseCapacity(key.repoRoot, key.ticket);
   if (original) {
     const host = openManagerDirectPhase(caller, treehouse);
     const selector = host.assignment().package;
@@ -95,12 +121,13 @@ export function reserveManagerDirectPhase(caller: ManagerCaller, input: ManagerP
   const deploymentId = caller.actor.deploymentId;
   const deploymentDirectory = directory(caller);
   const reservation = reserveForegroundBuilderPhaseCapacity({ canonicalRepoKey: key.repoKey, canonicalRepoRoot: key.repoRoot, ticket: key.ticket, deploymentId, deploymentDirectory }, () => {
-    const { approved, checkout } = inspectManagerCheckout(caller, input, treehouse);
-    const assignment = approved.roster[0]!;
-    if (assignment.phaseId !== input.phaseId) return fail("manager-phase-order");
+    const { approved, checkout, accepted } = inspectManagerCheckout(caller, input, treehouse);
+    const assignment = approved.roster[accepted.length];
+    if (!assignment || assignment.phaseId !== input.phaseId || accepted.some(row => row.requestId === input.requestId)) return fail("manager-phase-order");
     const value: DirectDescriptor = { schemaVersion: "pa-builder-manager-direct/v1", requestId: input.requestId,
-      assignment, selector: approved.selector, approval: approved.approval, gitDir: checkout.physical.gitDir,
-      gitCommonDir: checkout.physical.gitCommonDir, leaseId: checkout.lease.leaseId, leaseHolder: checkout.lease.leaseHolder, checkoutSha256: checkout.observationSha256 };
+      assignment, ordinal: accepted.length, selector: approved.selector, approval: approved.approval, gitDir: checkout.physical.gitDir,
+      gitCommonDir: checkout.physical.gitCommonDir, leaseId: checkout.lease.leaseId, leaseHolder: checkout.lease.leaseHolder,
+      checkoutSha256: checkoutIdentity(checkout.physical, checkout.lease) };
     const intent: ForegroundBuilderPhaseIntent = { schemaVersion: "foreground-builder-phase/v1", requestId: input.requestId,
       phaseId: assignment.phaseId, worktreeRoot: checkout.physical.worktreeRoot, startSha: checkout.snapshot.head,
       subjectSha256: approved.pair.subjectSha256, assignmentSha256: hash(assignment), observationSha256: hash(value),
@@ -108,7 +135,7 @@ export function reserveManagerDirectPhase(caller: ManagerCaller, input: ManagerP
     // reserveForegroundBuilderPhaseCapacity is synchronously holding capacity.
     withPreparedWorkflowLocks({ repository: run => run(), worktree: run => run() }, scope => {
       createBuilderPhaseEvidenceRoot(deploymentDirectory);
-      new ProtectedWorkflowStore(builderPhaseEvidenceRoot(deploymentDirectory)).publish(scope, builderPhaseDescriptorName(deploymentId, intent), value);
+      new ProtectedWorkflowStore(builderPhaseEvidenceRoot(deploymentDirectory)).publish(scope, descriptorName(deploymentId, input.requestId), value);
     });
     assertLive(caller);
     return intent;
@@ -121,41 +148,120 @@ export function reserveManagerDirectPhase(caller: ManagerCaller, input: ManagerP
  * A location in the descriptor is insufficient without current slot, exact
  * Manager generation, approved bytes, lease, and physical Git association. */
 export function openManagerDirectPhase(caller: ManagerCaller, treehouse = new TreehouseClient()): BuilderPhaseWorkerHost {
+  return openManagerOriginal(caller, treehouse).host;
+}
+interface OriginalAttempt { readonly deploymentId: string; readonly requestId: string }
+function openManagerOriginal(caller: ManagerCaller, treehouse: TreehouseClient, recovery?: OriginalAttempt) {
   assertLive(caller);
-  const { key, actor } = caller, deploymentId = actor.deploymentId, deploymentDirectory = directory(caller);
+  const { key, actor } = caller;
   const readSlot = () => observeRetainedRepositoryTicketSlot(key.repoRoot, key.ticket);
   const slot = readSlot(), phase = slot.foregroundPhase;
-  if (!phase || phase.managerGeneration !== caller.generation || phase.initiatorSha256 !== hash(actor) || slot.foregroundDispatch
-    || slot.canonicalRepoKey !== key.repoKey || slot.canonicalRepoRoot !== key.repoRoot || slot.ticket !== key.ticket
-    || slot.deploymentId !== deploymentId || slot.deploymentDirectory !== deploymentDirectory || hash(slot.processFingerprint) !== hash(actor.process)) return fail("manager-direct-writer");
+  const deploymentId = slot.deploymentId, deploymentDirectory = getDeployPaths(deploymentId).deployDir;
+  if (!phase?.managerGeneration || slot.foregroundDispatch || slot.canonicalRepoKey !== key.repoKey || slot.canonicalRepoRoot !== key.repoRoot
+    || slot.ticket !== key.ticket || slot.deploymentDirectory !== deploymentDirectory || !/^d-[a-f0-9]{6}$/.test(deploymentId)
+    || (recovery ? recovery.deploymentId !== deploymentId || phase.requestId !== recovery.requestId : phase.managerGeneration !== caller.generation
+      || phase.initiatorSha256 !== hash(actor) || deploymentId !== actor.deploymentId || hash(slot.processFingerprint) !== hash(actor.process))) return fail("manager-direct-writer");
+  const verifyActor = () => {
+    assertLive(caller);
+    if (recovery) caller.owner.assertOriginalWriter(actor, phase.managerGeneration!, deploymentId, phase.initiatorSha256, slot.processFingerprint);
+  };
+  verifyActor();
   const worktreeRoot = phase.worktreeRoot;
   const root = builderPhaseEvidenceRoot(deploymentDirectory), store = new ProtectedWorkflowStore(root);
-  const name = builderPhaseDescriptorName(deploymentId, phase), descriptor = store.read(name) as DirectDescriptor;
+  const name = descriptorName(deploymentId, phase.requestId), descriptor = store.read(name) as DirectDescriptor;
   if (!descriptor || descriptor.schemaVersion !== "pa-builder-manager-direct/v1" || hash(descriptor) !== phase.observationSha256
     || descriptor.requestId !== phase.requestId || hash(descriptor.assignment) !== phase.assignmentSha256
     || descriptor.selector.repo !== key.repoKey || descriptor.selector.ticket !== key.ticket || descriptor.selector.subjectSha256 !== phase.subjectSha256
-    || descriptor.assignment.phaseId !== phase.phaseId || descriptor.gitCommonDir !== key.gitCommonDir) return fail("manager-phase-descriptor");
+    || descriptor.assignment.phaseId !== phase.phaseId || !Number.isSafeInteger(descriptor.ordinal) || descriptor.ordinal < 0 || descriptor.ordinal >= 32
+    || descriptor.gitCommonDir !== key.gitCommonDir) return fail("manager-phase-descriptor");
   const approved = readApproved(caller, descriptor.selector);
   const binding = Object.freeze({ deploymentId, attemptSha256: attemptId(slot), worktreeRoot, gitDir: descriptor.gitDir,
-    gitCommonDir: descriptor.gitCommonDir, branch: approved.pair.branch, startSha: phase.startSha, paths: Object.freeze(descriptor.assignment.paths) });
-  const locks = builderPhaseLocks(key.repoKey, key.repoRoot, worktreeRoot);
+    gitCommonDir: descriptor.gitCommonDir, branch: approved.pair.branch, startSha: phase.startSha, paths: Object.freeze(descriptor.assignment.paths),
+    managerTrace: Object.freeze({ phaseId: phase.phaseId, ordinal: descriptor.ordinal, subjectSha256: phase.subjectSha256 }) });
+  let capacity: PreparedTicketCapacityTransaction | undefined, worktree: ExecutionWorktreeTransaction | undefined;
+  const locks: PreparedLockOwners = {
+    repository: run => withPreparedTicketCapacity({ canonicalRepoKey: key.repoKey, canonicalRepoRoot: key.repoRoot }, current => {
+      capacity = current; try { return run(); } finally { capacity = undefined; }
+    }), worktree: run => withExecutionWorktreeAdmission(key.repoRoot, worktreeRoot, capacity!, current => {
+      worktree = current; try { return run(); } finally { worktree = undefined; }
+    }),
+  };
   const authenticate = () => {
-    assertLive(caller);
+    verifyActor();
     const physical = resolveRepoExecutionPath(undefined, worktreeRoot, { allowLinkedWorktreeCwd: true });
     if (physical.repoKey !== key.repoKey || physical.repoRoot !== key.repoRoot || physical.worktreeKind !== "linked" || physical.worktreeRoot !== worktreeRoot
       || physical.gitDir !== binding.gitDir || physical.gitCommonDir !== key.gitCommonDir || hash(readSlot()) !== hash(slot)
       || hash(store.read(name)) !== phase.observationSha256) return fail("manager-worktree-identity");
     const lease = treehouse.authenticatePrepared(key.repoRoot, key.repoKey, key.ticket, worktreeRoot);
-    const current = readApproved(caller, descriptor.selector);
+    const current = readApproved(caller, descriptor.selector), rows = lineage(caller, current), prior = rows[descriptor.ordinal - 1];
+    const acceptedHere = rows[descriptor.ordinal];
     const custody = observeReadonlyRepositoryAuthority(binding.gitDir);
     if (descriptor.leaseId !== lease.leaseId || descriptor.leaseHolder !== lease.leaseHolder || lease.leaseHolder !== slot.slotId
-      || current.approval !== descriptor.approval || hash(current.roster[0]) !== phase.assignmentSha256 || current.pair.initialSha !== phase.startSha
+      || current.approval !== descriptor.approval || hash(current.roster[descriptor.ordinal]) !== phase.assignmentSha256
+      || (prior?.candidateSha ?? current.pair.initialSha) !== phase.startSha || checkoutIdentity(physical, lease) !== descriptor.checkoutSha256
+      || rows.length < descriptor.ordinal || rows.length > descriptor.ordinal + 1 || acceptedHere && (!recovery || acceptedHere.slotSha256 !== hash(slot))
       || captureRepositoryGitSnapshot(worktreeRoot).branch !== binding.branch || custody.owner || custody.borrower || custody.implement || custody.review) return fail("manager-phase-input-drift");
     return binding;
   };
   authenticate();
-  return { locks, store, authenticate, evidence: new NativeExecutionEvidence(store, root, locks),
+  const host: BuilderPhaseWorkerHost = { locks, store, authenticate, evidence: new NativeExecutionEvidence(store, root, locks),
     assignment: () => { authenticate(); return { bindingSha256: hash(binding), package: descriptor.selector, checks: descriptor.assignment.checks }; },
     description: () => { authenticate(); return { phaseId: phase.phaseId, paths: binding.paths, checks: descriptor.assignment.checks }; },
   };
+  return { host, slot, phase, approved, descriptor, owners: () => {
+    if (!capacity || !worktree) return fail("manager-settlement-locks");
+    return { capacity, worktree };
+  } };
+}
+
+function acceptanceView(row: AcceptedManagerPhase, retained?: RepositoryTicketSlot) {
+  const held = retained !== undefined && (hash(retained) === row.slotSha256
+    || retained.deploymentId === row.deploymentId && retained.foregroundPhase?.requestId === row.requestId);
+  return { outcome: held ? "acceptance-recorded-release-pending" as const : "accepted" as const,
+    requestId: row.requestId, deploymentId: row.deploymentId, phaseId: row.phaseId, startSha: row.startSha,
+    candidateSha: row.candidateSha, handbackSha256: row.handbackSha256, custodyReleased: !held, executionAdmitted: false as const };
+}
+function originalObservation(caller: ManagerCaller, input: OriginalAttempt) {
+  if (!/^d-[a-f0-9]{6}$/.test(input.deploymentId) || !id.test(input.requestId)) return fail("manager-original-attempt");
+  assertLive(caller);
+  const { repoKey: repo, repoRoot, ticket } = caller.key;
+  const slot = observeManagerPhaseCapacity(repoRoot, ticket);
+  const accepted = readManagerLineage(caller.owner).find(row => row.deploymentId === input.deploymentId && row.requestId === input.requestId);
+  return { slot, accepted, delegated: () => readOriginalBuilderPhaseAttempt({ repo, ticket, ...input }) };
+}
+/** Read original acceptance or retained custody without replaying any effect. */
+export function readManagerOriginalAttempt(caller: ManagerCaller, input: OriginalAttempt) {
+  const { slot, accepted, delegated } = originalObservation(caller, input), phase = slot?.foregroundPhase;
+  if (accepted) return acceptanceView(accepted, slot);
+  if (!slot || !phase?.managerGeneration || slot.deploymentId !== input.deploymentId || phase.requestId !== input.requestId) return delegated();
+  return { outcome: "direct-writer-retained" as const, requestId: phase.requestId, deploymentId: slot.deploymentId, phaseId: phase.phaseId,
+    startSha: phase.startSha, custodyReleased: false, executionAdmitted: false };
+}
+
+/** A successor may verify original evidence, never replay source effects. Only
+ * an exact checked candidate on the original worktree can advance the link.
+ * Keep the permit held until both the exact accepted head and ledger record
+ * are durable; any intermediate observation is reconciliation, not a redo. */
+export function reconcileManagerOriginal(caller: ManagerCaller, input: OriginalAttempt, treehouse = new TreehouseClient()) {
+  const { slot: observed, accepted } = originalObservation(caller, input);
+  if (accepted && acceptanceView(accepted, observed).custodyReleased) return acceptanceView(accepted, observed);
+  const { host, slot, phase, approved, descriptor, owners } = openManagerOriginal(caller, treehouse, input);
+  return withVerifiedBuilderPhaseHandback(host, true, (seal, scope) => {
+    const { capacity, worktree } = owners();
+    if (seal.subjectSha256 !== phase.subjectSha256 || seal.attemptSha256 !== attemptId(slot) || seal.startSha !== phase.startSha) return fail("manager-original-handback");
+    const row: AcceptedManagerPhase = { schemaVersion: "pa-builder-manager-acceptance/v1", ordinal: descriptor.ordinal,
+      phaseId: phase.phaseId, requestId: phase.requestId, deploymentId: slot.deploymentId, approval: approved.approval,
+      subjectSha256: seal.subjectSha256, slotSha256: hash(slot), checkoutSha256: descriptor.checkoutSha256,
+      startSha: seal.startSha, candidateSha: seal.candidateSha, handbackSha256: seal.recordSha256 };
+    capacity.settleManagerDirect(slot, worktree, () => {
+      host.authenticate();
+      refreshTicketLinkedBranchHead({ canonicalRepoKey: caller.key.repoKey, canonicalRepoRoot: caller.key.repoRoot, ticketId: caller.key.ticket,
+        worktreeRoot: phase.worktreeRoot, actor: "ppa/builder-manager", preparedCapacityOwner: capacity,
+        authenticateHeadRefresh: () => { caller.owner.assertCurrent(caller.actor, caller.generation); },
+        settlement: { branch: approved.pair.branch, baseSha: approved.pair.baseSha, expectedHeadSha: phase.startSha, headSha: seal.candidateSha } });
+      host.authenticate();
+      publishManagerAcceptance(caller.owner, scope, row);
+    });
+    return acceptanceView(row);
+  });
 }

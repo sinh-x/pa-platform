@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platform/pa-core";
 import { authenticateManagerCaller, managerDiagnostic } from "../builder-manager.js";
-import { inspectManagerCheckout, openManagerDirectPhase, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
+import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile, builderPhaseWorkerEffects } from "../builder-phase-worker.js";
 import type { PiRuntime } from "./index.js";
 
@@ -38,12 +38,15 @@ export default function registerBuilderManager(pi: PiRuntime): void {
   const identifier = Type.String({ pattern: "^[a-z][a-z0-9.-]{0,127}$" }), sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
   const selector = { runId: identifier, subjectSha256: sha, decisionId: identifier };
   const path = Type.String({ maxLength: 240 });
+  const original = { deploymentId: Type.String({ pattern: "^d-[a-f0-9]{6}$" }), requestId: identifier };
   const actionSchema = <T extends string>(action: T) => Type.Object({ action: Type.Literal(action) }, { additionalProperties: false });
   pi.registerTool({ name, label: "Builder Manager", executionMode: "sequential",
-    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by its ordered phase ID and original request ID. Read or replace assigned text by SHA-256, commit once and run the approved check batch. No shell, launch, merge or checkout return.",
+    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by its ordered phase ID and original request ID. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
     parameters: Type.Union([
       actionSchema("status"), actionSchema("assignment"), actionSchema("commit"), actionSchema("check"), actionSchema("read-checks"),
       actionSchema("handback"), actionSchema("read-handback"),
+      Type.Object({ action: Type.Literal("attempt"), ...original }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("reconcile"), ...original }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("checkout"), ...selector }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("reserve-direct"), ...selector, requestId: identifier, phaseId: identifier }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("read"), path }, { additionalProperties: false }),
@@ -64,6 +67,11 @@ export default function registerBuilderManager(pi: PiRuntime): void {
         }
         if (input.action === "reserve-direct" && keys === "action,decisionId,phaseId,requestId,runId,subjectSha256") {
           return content(reserveManagerDirectPhase(caller, input as unknown as ManagerPhaseInput));
+        }
+        if (keys === "action,deploymentId,requestId" && typeof input.deploymentId === "string" && typeof input.requestId === "string") {
+          const attempt = { deploymentId: input.deploymentId, requestId: input.requestId };
+          if (input.action === "attempt") return content(readManagerOriginalAttempt(caller, attempt));
+          if (input.action === "reconcile") return content(reconcileManagerOriginal(caller, attempt));
         }
         const host = openManagerDirectPhase(caller);
         if (input.action === "read" && keys === "action,path" && typeof input.path === "string") return content(accessBuilderPhaseFile(host, input.path));

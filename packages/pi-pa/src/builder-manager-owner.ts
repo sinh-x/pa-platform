@@ -194,6 +194,23 @@ export class BuilderManagerOwner {
       return true;
     });
   }
+  /** Called under the existing capacity transaction when creating the ledger. */
+  phaseLedger(create = false): ProtectedWorkflowStore | undefined {
+    const path = join(this.#path, "phases");
+    if (create) {
+      if (!this.#store(false)) return deny();
+      return new ProtectedWorkflowStore(ensureChild(this.#path, "phases"));
+    }
+    if (!this.#store(false)) return;
+    try { lstatSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return; throw err; }
+    return new ProtectedWorkflowStore(path);
+  }
+  /** Verify the phase's original actor without inheriting writer authority. */
+  assertOriginalWriter(actor: ManagerActor, generation: string, deploymentId: string, initiatorSha256: string, fingerprint: ProcessFingerprint): void {
+    const original = this.snapshot().claims.find(claim => claim.generation === generation);
+    if (!original || original.actor.deploymentId !== deploymentId || hash(original.actor) !== initiatorSha256
+      || hash(original.actor.process) !== hash(fingerprint) || (hash(original.actor) !== hash(actor) && this.#lifetime(original.actor) !== "dead")) deny("changed");
+  }
   /** Use from an existing capacity transaction. No additional lock or effect. */
   assertCurrent(actor: ManagerActor, generation: string): void {
     const row = this.snapshot();

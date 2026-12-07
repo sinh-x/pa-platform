@@ -19,6 +19,8 @@ export interface BuilderPhaseCommitBinding {
   readonly branch: string;
   readonly startSha: string;
   readonly paths: readonly string[];
+  /** Set only by the native sequential Manager host after validating accepted lineage. */
+  readonly managerTrace?: { readonly phaseId: string; readonly ordinal: number; readonly subjectSha256: string };
   readonly organizerTrace?: { readonly ticket: string; readonly integrationId: string; readonly contributors: readonly string[] };
 }
 export interface BuilderPhaseCommitHost {
@@ -53,6 +55,9 @@ function bindingOf(host: BuilderPhaseCommitHost): BuilderPhaseCommitBinding {
     || !Array.isArray(input.paths) || input.paths.length < 1 || input.paths.length > 64 || new Set(input.paths).size !== input.paths.length
     || input.paths.some(path => typeof path !== "string" || path.length > 240 || path.split("/").some(part =>
       !/^(?:[a-zA-Z0-9_@-]|\.(?!\.?$))[a-zA-Z0-9._@+-]*$/.test(part) || part.toLowerCase() === ".git"))) return fail("phase-commit-binding");
+  if (input.managerTrace && (input.organizerTrace || !/^[a-z][a-z0-9.-]{0,127}$/.test(input.managerTrace.phaseId)
+    || !Number.isSafeInteger(input.managerTrace.ordinal) || input.managerTrace.ordinal < 0 || input.managerTrace.ordinal >= 32
+    || !sha256.test(input.managerTrace.subjectSha256))) return fail("manager-commit-trace");
   if (input.organizerTrace) {
     const { ticket, integrationId, contributors } = input.organizerTrace;
     const id = /^[a-z0-9][a-z0-9-]{0,63}$/;
