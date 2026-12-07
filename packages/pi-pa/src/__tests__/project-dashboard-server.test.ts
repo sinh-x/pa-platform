@@ -150,7 +150,9 @@ test("branch comparisons use the guarded read transport and never invoke Worktre
   assert.equal(calls, 0);
   const pending = fetch(url, { headers }); await entered.promise;
   assert.equal((await fetch(url, { headers })).status, 503);
-  assert.equal((await fetch(`${base}/projects.js`)).status, 200);
+  const script = await fetch(`${base}/projects.js`);
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /function branchReview\(/);
   release.resolve();
   const response = await pending;
   assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");

@@ -325,10 +325,26 @@ The view labels the fallback. Tracking refs are local evidence, not a remote
 freshness claim. Equal tips mean no committed differences; counts and file
 changes do not determine whether a branch was merged or a ticket is complete.
 
-Open a changed file to read its committed text diff. The view can report binary,
-unsupported, withheld and size-limited previews without losing the summary.
-If the ref or ticket association changes, retry or refresh the same comparison;
-a missing ref, incomplete history or non-unique common ancestor is not zero.
+**All file changes** is the default. It shows a net diff per file from the
+common ancestor to the branch tip. Open a file to see which branch-only commits
+touched that exact path; select one to jump into its commit diff. This is path
+history, not line blame or rename tracking. A change later reverted can appear
+in the commit list without appearing in the net file view.
+
+**By commit** lists commits above the file viewer, oldest to newest, with the
+subject, short SHA, author, date, changed file count and text line totals when
+available. Binary files do not contribute text line counts. Select a row to see
+only that commit's changed files. Merge commits are compared with their first
+parent; root commits are compared with the empty tree. The file tree filters
+loaded file names without replacing the diff scope. Use **Load more commits**
+or **Load more files** to continue a longer list.
+
+Open a file for numbered unified diff rows. **Load more diff** adds rows to the
+same observation. A file can have readable hunks with individual hunks withheld;
+if the text cannot be qualified as independent hunks, the entire diff stays
+withheld. Binary, unsupported, metadata-only and bounded-read states are separate.
+If the ref or ticket association changes, refresh the same comparison; a missing
+ref, incomplete history or non-unique common ancestor is not zero.
 Uncommitted and staged changes are excluded. Dismissing the Worktrees pane
 returns to its link and does not start a new Treehouse observation. Comparing,
 retrying, switching tabs and expanding diffs do not fetch, switch a checkout,
@@ -336,13 +352,15 @@ edit files or modify worktree or lease state.
 
 The guarded GET at `/v2/project-branch` accepts an exact registered project and
 screened local branch name, plus the exact ticket when opened from Ticket Details.
-File expansion adds the observation token and file index rather than a caller
-path. The listener bounds work to one branch request at a time with a best-effort
-eight-second Git read window. It rechecks repository, tips, screening and ticket
-identity before publishing. It displays up to 20 commits and 40 file rows,
-with an explicit coverage limit when not all rows qualify. Text patches above
-24 KiB are not previewed. Full bounded patches are screened before delivery;
-this conservative, rule-based screening can withhold benign text and cannot
+Continuation reads use an observation token with an exact branch-only commit
+selector or file index, not a caller path or Git revision expression. The listener
+bounds work to one branch request at a time with a best-effort eight-second Git
+read window, and rechecks repository, tips, screening and ticket identity before
+publishing. Pages contain up to 20 commits or 40 file rows. Each committed Git
+patch is read within a 2 MiB input budget, with numbered diff pages of at most
+260 rows and 32 KiB of row data. A hunk with a line over 4 KiB is not displayed.
+The server checks complete bounded hunks and the retained content together before
+publishing a page. This conservative screening can withhold benign text and cannot
 guarantee detection of every secret. Do not forward or publish the local listener.
 
 ## Scope exclusions and qualification
@@ -396,16 +414,21 @@ commit, and include an unstaged or staged edit. Repeat at wide and narrow widths
    In each, check that Ticket Summary opens first with the ticket's original data.
    Switch tabs and compare the facts to step 1. Verify that a ticket with multiple
    eligible links waits for selection and a planned link does not open a read.
-3. Expand a safe file and a file expected to be withheld or binary. Confirm that
-   the safe patch is literal text and the other state does not replace the summary.
-   With the fixture operator, remove the local branch ref, retry, and check that
-   the missing-ref result is not a clean comparison. Restore the ref and retry.
-4. Record commit, installed build, fixture, viewport, observer, and an actual
+3. In **By commit**, verify the list above the files, metadata and line totals.
+   Select a commit and confirm that unrelated files are absent. Switch to **All
+   file changes**, expand a net file and follow one of its commit links. If the
+   fixture includes a reverted debug file, it should only appear in commit diffs.
+4. Expand a safe file and one expected to contain a withheld hunk or binary
+   content. Try **Load more diff** on a long text file. Confirm that admitted
+   text is literal and unavailable content does not remove other admitted hunks
+   or the summary. With the fixture operator, remove the local branch ref, retry,
+   and confirm that missing is not clean; restore the ref and retry.
+5. Record commit, installed build, fixture, viewport, observer, and an actual
    disposition for each step. Keep human UAT and independent review separate.
 
 For automated source-build reproduction, run
 `scripts/dev/project-branch-browser-fixture.mjs` with an absolute Chrome binary
-and the exact Analyst HTML report mounted read-only in a disposable browser
+and the confirmed interactive diff-review mockup mounted read-only in a disposable browser
 namespace. The runner uses the real built listener and disposable Git/ticket
 state with a synthetic Treehouse provider projection. Its screenshots and network
 counts do not qualify the installed wrapper or provider.
