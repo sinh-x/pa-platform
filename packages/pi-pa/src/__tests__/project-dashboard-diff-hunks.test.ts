@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadSensitivePatterns } from "@pa-platform/pa-core";
-import { projectGitPatch, rawGitPatchPager } from "../project-dashboard-diff-hunks.js";
+import { projectGitPatch } from "../project-dashboard-diff-hunks.js";
 
 const headers = "diff --git a/example.txt b/example.txt\nindex 0000000..1111111 100644\n--- a/example.txt\n+++ b/example.txt\n";
 const candidate = (a: string, b: string) => Buffer.from(headers + `@@ -1,1 +1,1 @@\n-old first\n+${a}\n@@ -21,1 +21,1 @@\n-old last\n+${b}\n`);
@@ -31,18 +31,4 @@ test("oversized lines hide their entire hunk; malformed or invalid UTF-8 bytes d
   assert.deepEqual(result?.rows.at(-1), { kind: "limited" });
   assert.equal(projectGitPatch(Buffer.from([0xff, 10]), patterns, 0)?.state, "withheld");
   assert.deepEqual(projectGitPatch(Buffer.from(headers + "@@ -1,3 +1,3 @@\n+Unexpected\n"), patterns, 0), { state: "withheld" });
-});
-
-test("raw pages keep screened-looking text literal, bound overlong lines and parse across byte chunks", () => {
-  const pager = rawGitPatchPager(0);
-  const bytes = Buffer.from(headers + "@@ -0,0 +1,3 @@\n+const cache_key = 'Québec';\n+" + "a".repeat(9000) + "\n+after\n");
-  for (let i = 0; i < bytes.length; i += 7) assert.equal(pager.write(bytes.subarray(i, i + 7)), true);
-  assert.deepEqual(pager.finish(), { state: "available", next: null, rows: [
-    { kind: "hunk", text: "@@ -0,0 +1,3 @@" },
-    { kind: "add", old: null, new: 1, text: "const cache_key = 'Québec';" },
-    { kind: "limited" }, { kind: "add", old: null, new: 3, text: "after" },
-  ] });
-  const invalid = rawGitPatchPager(0);
-  assert.equal(invalid.write(Buffer.from([0xff, 10])), false);
-  assert.deepEqual(invalid.finish(), { state: "invalid-text" });
 });

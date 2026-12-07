@@ -6,7 +6,7 @@ import { findSensitiveMatch, isCanonicalTicketId, isDashboardProjectKey, loadDas
   loadSensitivePatterns, readDashboardConfig, readDashboardProjects, readDashboardTicket,
   readDashboardTicketIdentity, screenDashboardBranchName, screenDashboardTicketProse, screenSessionObjective,
   type SensitivePatternSet } from "@pa-platform/pa-core";
-import { decodeGitText as decode, privateGitText, projectGitPatch, rawGitPatchPager, type PatchPage } from "./project-dashboard-diff-hunks.js";
+import { decodeGitText as decode, privateGitText, projectGitPatch, type PatchPage } from "./project-dashboard-diff-hunks.js";
 
 export const PROJECT_BRANCH_ROUTE = "/v2/project-branch";
 const LIMIT = { ms: 8_000, files: 40, commits: 20, names: 2 * 1024 * 1024, log: 2 * 1024 * 1024, patch: 2 * 1024 * 1024 } as const;
@@ -59,7 +59,7 @@ function screenLabel(value: string, patterns: SensitivePatternSet) {
 /** Fixed local commands only. No inherited Git settings, helpers, network, replacement
  * objects, grafts, text converters, working-tree attributes, or caller-provided options. */
 function gitRead(root: string, remaining: () => number, current: () => boolean) {
-  return (args: string[], limit: number | ((chunk: Buffer) => boolean) = 4096): Promise<{ code: number; bytes: Buffer }> => {
+  return (args: string[], limit = 4096): Promise<{ code: number; bytes: Buffer }> => {
     const time = remaining();
     if (!current() || time <= 0) throw new Unavailable();
     return new Promise((resolve, reject) => {
@@ -70,30 +70,24 @@ function gitRead(root: string, remaining: () => number, current: () => boolean) 
           GIT_ATTR_NOSYSTEM: "1", GIT_GRAFT_FILE: "/dev/null", GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1",
           GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
       });
-      let length = 0, pageReady = false, failure: Unavailable | undefined;
+      let length = 0, failure: Unavailable | undefined;
       const chunks: Buffer[] = [];
-      const terminate = () => {
-        if (child.pid !== undefined) try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
-      };
       const stop = (reason?: Reason) => {
         if (failure) return;
-        failure = new Unavailable(reason); terminate();
+        failure = new Unavailable(reason);
+        if (child.pid !== undefined) try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
       };
       const timer = setInterval(() => { if (!current() || remaining() <= 0) stop(); }, Math.min(50, time));
       child.on("error", () => stop());
       child.stdout.on("data", (chunk: Buffer) => {
-        if (failure || pageReady) return;
-        if (typeof limit === "function") {
-          try { if (!limit(chunk)) { pageReady = true; terminate(); } } catch { stop(); }
-        } else {
-          length += chunk.length;
-          if (length > limit) stop("limit"); else chunks.push(chunk);
-        }
+        if (failure) return;
+        length += chunk.length;
+        if (length > limit) stop("limit"); else chunks.push(chunk);
       });
       child.once("close", code => {
         clearInterval(timer);
-        if (failure || (code === null && !pageReady) || !current() || remaining() <= 0) reject(failure ?? new Unavailable());
-        else resolve({ code: code ?? 0, bytes: Buffer.concat(chunks, length) });
+        if (failure || code === null || !current() || remaining() <= 0) reject(failure ?? new Unavailable());
+        else resolve({ code, bytes: Buffer.concat(chunks, length) });
       });
     });
   };
@@ -158,22 +152,17 @@ async function files(git: Git, range: Range, patterns: SensitivePatternSet, offs
   return { rows, incomplete: rows.length !== end - offset, next: end < total ? end : null };
 }
 
-async function readPatch(git: Git, range: Range, selected: File, patterns: SensitivePatternSet, offset: number, rawText: boolean): Promise<PatchPage> {
+async function readPatch(git: Git, range: Range, selected: File, patterns: SensitivePatternSet, offset: number): Promise<PatchPage> {
   if (!selected.preview) return { state: "unsupported" };
   try {
     // Literal pathspecs also match descendants. Refuse mixed identity when a
     // file was replaced by a directory or vice versa.
     const exact = await files(git, range, patterns, 0, selected.path);
     if (exact.incomplete || exact.next !== null || exact.rows.length !== 1 || exact.rows[0]?.path !== selected.path) return { state: "unsupported" };
-    const args = diff(range, ["--no-indent-heuristic", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/",
-      "--line-prefix=", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ", "--patch"], selected.path);
-    let page;
-    if (rawText) {
-      const pager = rawGitPatchPager(offset);
-      if ((await git(args, pager.write)).code !== 0) throw new Unavailable();
-      page = pager.finish();
-    } else page = projectGitPatch(await success(git, args, LIMIT.patch), patterns, offset);
-    if (!page || (offset !== 0 && page.state !== "available" && page.state !== "invalid-text")) throw new Unavailable("observation-changed");
+    const raw = await success(git, diff(range, ["--no-indent-heuristic", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/",
+      "--line-prefix=", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ", "--patch"], selected.path), LIMIT.patch);
+    const page = projectGitPatch(raw, patterns, offset);
+    if (!page || (offset !== 0 && page.state !== "available")) throw new Unavailable("observation-changed");
     return page;
   } catch (error) {
     if (error instanceof Unavailable && error.reason === "limit") return { state: "limited" };
@@ -252,7 +241,7 @@ export function branchDetailsReader(options: {
   const ticket = options.ticket ?? readDashboardTicket, identity = options.ticketIdentity ?? readDashboardTicketIdentity;
   const patternsFor = options.patterns ?? (() => loadSensitivePatterns(undefined, readDashboardConfig));
   const key = randomBytes(32); // per-listener, stateless continuation identities
-  return async ({ project, branch, ticket: id, read }: Selection, current: () => boolean, projection: "screened" | "authorized-raw" = "screened") => {
+  return async ({ project, branch, ticket: id, read }: Selection, current: () => boolean) => {
     const deadline = performance.now() + LIMIT.ms, startedAt = new Date().toISOString();
     const capture = () => ({ startedAt, endedAt: new Date().toISOString() });
     const scope = () => {
@@ -324,10 +313,9 @@ export function branchDetailsReader(options: {
         const selected = (await files(git, range, patterns, read.file, undefined, 1)).rows[0];
         if (!selected || selected.index !== read.file) throw new Unavailable("observation-changed");
         if (read.view === "patch") {
-          const rawText = projection === "authorized-raw";
-          const patch = await readPatch(git, range, selected, patterns, read.offset, rawText);
+          const patch = await readPatch(git, range, selected, patterns, read.offset);
           await recheck();
-          return { state: "patch" as const, ...identity, file: read.file, ...(rawText && { rawText }), patch };
+          return { state: "patch" as const, ...identity, file: read.file, patch };
         }
         const page = await logPage(git, tips, patterns, read.offset, LIMIT.commits, false, selected.path);
         await recheck();
