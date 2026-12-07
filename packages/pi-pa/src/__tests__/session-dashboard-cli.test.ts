@@ -3,21 +3,23 @@ import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { DASHBOARD_USAGE, dashboardFailure, parseDashboardArgs, runSessionDashboardCommand } from "../session-dashboard-cli.js";
+import { DASHBOARD_USAGE, dashboardFailure, parseDashboardArgs, rawDashboardFailure, runSessionDashboardCommand } from "../session-dashboard-cli.js";
 import { startSessionDashboard } from "../session-dashboard-server.js";
 const output = () => { const stdout: string[] = [], stderr: string[] = []; return { stdout, stderr, io: { stdout: (s: string) => { stdout.push(s); }, stderr: (s: string) => { stderr.push(s); } } }; };
 const root = new URL("../../../..", import.meta.url);
 test("dashboard args require one explicit bounded port; help/usage cannot listen or collect", async () => {
-  for (const args of [[], ["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "01"], ["--port", "1e3"], ["--host", "0.0.0.0"], ["--port", "9000", "--json"], ["--help", "--port", "9000"], ["--port", "9000", "--port", "9001"]]) {
+  for (const args of [[], ["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "01"], ["--port", "1e3"], ["--host", "0.0.0.0"], ["--port", "9000", "--json"], ["--help", "--port", "9000"], ["--port", "9000", "--port", "9001"], ["--raw-diffs"], ["--raw-diffs", "--port", "9000", "--raw-diffs"]]) {
     assert.equal(parseDashboardArgs(args), null);
     const out = output(); assert.equal(await runSessionDashboardCommand(args, out.io, async () => { throw new Error("must not start"); }), 1); assert.equal(out.stdout.length, 0); assert.equal(out.stderr[0], dashboardFailure("usage"));
   }
   for (const port of [1, 9000, 65535]) assert.equal(parseDashboardArgs(["--port", String(port)]), port);
+  assert.deepEqual(parseDashboardArgs(["--port", "9000", "--raw-diffs"]), { port: 9000, rawDiffs: true });
+  assert.deepEqual(parseDashboardArgs(["--raw-diffs", "--port", "9000"]), { port: 9000, rawDiffs: true });
   const out = output(); assert.equal(await runSessionDashboardCommand(["--help"], out.io, async () => { throw new Error("must not start"); }), 0); assert.deepEqual(out.stdout, [DASHBOARD_USAGE]); assert.equal(out.stderr.length, 0);
 });
 test("human messages are plain, bounded, safe and single-envelope; startup cause never prints exceptions", async () => {
-  for (const kind of ["usage", "listen"] as const) {
-    const text = dashboardFailure(kind); assert.ok(text.length <= 2000);
+  for (const text of [dashboardFailure("usage"), dashboardFailure("listen"), rawDashboardFailure("terminal"), rawDashboardFailure("key")]) {
+    assert.ok(text.length <= 2000);
     for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(text.split(label).length - 1, 1);
     for (const label of ["Impact:", "Actor:", "New approval:", "Prerequisite:"]) assert.ok(text.includes(label));
     assert.ok(!text.includes("\u001b"));
@@ -40,7 +42,26 @@ test("generated completions keep dashboard flags scoped and absent from OPA", ()
   const ppa = readFileSync(new URL("completions/ppa.fish", root), "utf8"), opa = readFileSync(new URL("completions/opa.fish", root), "utf8");
   assert.ok(!opa.includes("dashboard"));
   assert.match(ppa, /sessions; and __fish_seen_subcommand_from dashboard' -l port/);
+  assert.match(ppa, /sessions; and __fish_seen_subcommand_from dashboard' -l raw-diffs/);
   for (const flag of ["json", "all", "deployment", "ticket", "repo"]) assert.ok(ppa.includes(`sessions; and not __fish_seen_subcommand_from dashboard' -l ${flag}`));
+});
+test("raw diff CLI setup does not listen on a headless route or reflect its digest in output", async () => {
+  const args = ["--port", "9000", "--raw-diffs"], managed = output();
+  assert.equal(await runSessionDashboardCommand(args, managed.io, async () => { assert.fail("must not start"); },
+    async () => ({ state: "terminal" })), 1);
+  assert.equal(managed.stdout.length, 0); assert.deepEqual(managed.stderr, [rawDashboardFailure("terminal")]);
+  const cli = spawnSync(process.execPath, ["--import", "tsx", "packages/pi-pa/src/cli.ts", "sessions", "dashboard", ...args],
+    { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(cli.status, 1); assert.equal(cli.stdout, ""); assert.match(cli.stderr, /private interactive terminal/);
+  const fixtureDigest = "c".repeat(64), out = output(), server = await startSessionDashboard({ port: 0 });
+  try {
+    assert.equal(await runSessionDashboardCommand(args, out.io, async options => {
+      assert.deepEqual(options, { port: 9000, rawDiffKeyDigest: fixtureDigest }); return server;
+    }, async () => ({ state: "authorized", digest: fixtureDigest })), 0);
+    assert.match(out.stdout[0]!, /Diffs stay screened until you unlock Raw diff review/);
+    assert.doesNotMatch(out.stdout[0]!, new RegExp(fixtureDigest));
+    assert.deepEqual(out.stderr, []);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 test("real CLI dispatch keeps help/usage separate from list JSON", () => {
   for (const args of [["--help"], ["-h"], [], ["--json"], ["--port", "0"]]) {
