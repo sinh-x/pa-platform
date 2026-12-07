@@ -87,6 +87,7 @@ async function run() {
     const host = await import(pathToFileURL(selection.hostModule).href);
     requireFact(host.VERSION === selection.piVersion && host.PA_READ_PUBLICATION_VERSION === "pa-read-publication/v1"
       && host.PA_EXTENSION_PATH_FILTER_VERSION === "pa-extension-path-filter/v1"
+      && host.PA_WORKSPACE_PRIVATE_STREAM_VERSION === "pa-workspace-private-stream/v1"
       && typeof host.main === "function" && typeof host.createReadToolDefinition === "function"
       && fs.realpathSync(host.getPackageDir()) === selection.packageRoot);
     const args = process.argv.slice(2);
@@ -131,6 +132,8 @@ async function run() {
     const extension = await import(pathToFileURL(selection.extensionModule).href);
     const source = await import(pathToFileURL(selection.sourceModule).href);
     const publication = await import(pathToFileURL(selection.publicationModule).href);
+    const workspace = new extension.WorkspaceDisclosureOwner(binding.assertStable);
+    const workspaceModule = extension.createEvidenceWorkspaceModule({ owner: workspace });
     const inScope = path => path === `${selection.packageRoot}/README.md` || path.startsWith(`${selection.packageRoot}/docs/`) || path.startsWith(`${selection.packageRoot}/examples/`);
     requireFact(typeof host.createBashToolDefinition === "function", "BASH_RENDERERS");
     const { renderCall, renderResult } = host.createBashToolDefinition(process.cwd());
@@ -147,7 +150,7 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        extension.registerPiSessionModules(pi, lifecycle, [...extension.PI_PA_MODULES, extension.registerEvidenceWorkspaceModule], read, bashRenderers);
+        extension.registerPiSessionModules(pi, lifecycle, [...extension.PI_PA_MODULES, workspaceModule], workspace.wrapRead(read), bashRenderers);
       } catch (error) { factoryFailure = error; throw error; }
     };
     const publish = event => publication.publishReadEvent(owners, event, binding.assertStable, publication.recordSelectedReadOutcome);
@@ -171,7 +174,8 @@ async function run() {
     let initialArgs;
     try { initialArgs = prompt.consumePiPromptArgs(launchArgs, process.env.PA_DEPLOYMENT_DIR); }
     catch { requireFact(false, "PROMPT_INPUT"); }
-    try { await host.main(initialArgs, { extensionFactories: [factory], paReadPublication: publish, paExtensionPathFilter }); }
+    try { await host.main(initialArgs, { extensionFactories: [factory], paReadPublication: publish, paExtensionPathFilter,
+      paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }); }
     catch (error) { throw factoryFailure ?? error; }
   } finally {
     active = false;
