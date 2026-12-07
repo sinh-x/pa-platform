@@ -45,7 +45,7 @@ function inspectPiTerminalSettlement(request: TerminalReconciliationRequest): Te
 /** Finite public text, no raw errors, paths, process scans or formatter effects. */
 export function terminalReconciliationDiagnostic(nativeRequired = false): string {
   return "Deployment reconciliation was not applied.\nCondition: The requested process-release disposition is blocked.\nSource: Native Pi launch evidence and operator confirmation (DEPLOYMENT_RELEASE_UNPROVEN).\nReason: "
-    + (nativeRequired ? "Shell and model requests cannot supply authenticated foreground operator consent." : "An exact original-launch no-start proof is unavailable or conflicts with current records; terminal labels and missing PIDs do not prove release.")
+    + (nativeRequired ? "Shell and model requests cannot supply authenticated foreground operator consent." : "This route requires terminal history with no recorded PID and exact original-launch proof that Pi never started. Running history or a recorded PID cannot qualify here, even if that process is now absent.")
     + "\nCorrection: Ask the runtime operator to inspect this same deployment. Impact: read-only. Actor: operator. New approval: not required for inspection; reconciliation requires native confirmation. Prerequisite: preserve original records; historical proof cannot be backfilled."
     + "\nResume Action: Reconcile only after native evidence establishes eligibility and the operator confirms the exact observation. Ticket writes recheck custody; no launch, lease return, execution or workflow approval is granted.";
 }
@@ -59,7 +59,7 @@ export function formatTerminalReconciliation(result: TerminalDeploymentInspectio
 export function terminalSettlementDiagnostic(reason: "proof" | "native" | "cancelled" | "uncertain" = "proof"): string {
   const uncertain = reason === "uncertain";
   const detail = {
-    proof: "The exact native supervisor and child are not proven to have closed before Pi was dispatched, or current records conflict. A missing PID does not prove closure.",
+    proof: "This route requires terminal history with no recorded PID and native proof that the supervisor and child closed before Pi was dispatched. It does not settle a running deployment with a recorded PID, even if that process is now absent.",
     native: "Shell and model requests cannot supply direct foreground operator confirmation.",
     cancelled: "The operator did not confirm this exact observation. No settlement was requested.",
     uncertain: "A current settlement could not be confirmed after the apply attempt. An earlier effect may have been recorded.",

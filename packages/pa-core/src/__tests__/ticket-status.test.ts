@@ -109,6 +109,9 @@ test("guarded status still refuses the same running Pi record after its recorded
         assert.ok(error instanceof TicketStatusError);
         assert.equal(error.code, "TICKET_STATUS_OWNER");
         assert.match(error.message, /registered outside the terminal release states/);
+        assert.match(error.message, /Its process was not checked/);
+        assert.match(error.message, /does not establish settlement or authorize checkout return/);
+        assert.match(error.message, /compare the registry record and the original process/);
         assert.match(error.message, /Registry deployment: d-292002/);
         return true;
       });
