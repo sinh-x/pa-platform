@@ -29,6 +29,22 @@ test("actual ticket publication/queue owners publish exact pair once and preserv
     for (const table of ["deployments", "review_authorization_claims"]) assert.equal((f.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0);
   } finally { f.close(); }
 });
+test("native approval without publish permission cannot create a pair intent or link", async () => {
+  const f = fixture(); try {
+    f.bundle.requestedPermissions = ["ticket.queue.advance"];
+    const run = f.admit(), decision = await f.service.decide(run.runId, run.revision, "approve");
+    assert.equal(decision.outcome, "approved");
+    assert.deepEqual(decision.permissions, ["ticket.queue.advance"]);
+    const before = f.journal.read(run.runId), ticketPath = join(f.root, "tickets/EX-1.json"), ticket = readFileSync(ticketPath);
+    await assert.rejects(f.service.requestStep(run.runId, run.revision + 1, "publish", decision.decisionId), /WORKFLOW_AUTHORITY/);
+    assert.deepEqual(f.journal.read(run.runId), before);
+    assert.deepEqual(readFileSync(ticketPath), ticket);
+    assert.deepEqual(f.store.readAudit(), []);
+    assert.equal(existsSync(f.req), false);
+    assert.equal(existsSync(f.uat), false);
+  } finally { f.close(); }
+});
+
 test("recognized prequeued override converges the SAME intent and approved pair without recapture, republish or execution profile", async () => {
   const f = fixture(); try {
     const run = f.admit(), decision = await f.service.decide(run.runId, 1, "approve"), published = await f.service.requestStep(run.runId, 2, "publish", decision.decisionId);

@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { WorkflowInputError } from "../workflows/contracts.js";
+import { REVIEW_BUNDLE_V1, REVIEW_BUNDLE_V2, WorkflowInputError, type ReviewBundleSchema } from "../workflows/contracts.js";
 import { ProducerContractError } from "../tickets/producer-contract.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
 import { findSensitiveMatch } from "../sensitive-patterns.js";
@@ -11,14 +11,15 @@ import { digest, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_REQUEST_BYTES, object, reject,
 
 export interface TemplateConsumerPort {
   /** Runtime-owned actual consumer, never a field supplied by CLI/tool JSON. */
-  schemaVersion: "pa-review-bundle/v1";
+  schemaVersion: ReviewBundleSchema;
   validate: (raw: Uint8Array) => unknown;
 }
-export interface TemplateHost { selection?: TemplateSelection; resources?: ReadonlyMap<string, Uint8Array>; team?: string; mode?: string; reviewBundleConsumer?: TemplateConsumerPort }
+export interface TemplateHost { selection?: TemplateSelection; resources?: ReadonlyMap<string, Uint8Array>; team?: string; mode?: string; reviewBundleConsumer?: TemplateConsumerPort; reviewBundleWithReportConsumer?: TemplateConsumerPort }
 export type TemplateResult = { schemaVersion: "pa-template-result/v1"; unsigned: true; ok: boolean; operation: string; [key: string]: unknown };
 export const TEMPLATE_LIMITATIONS = "Structural drafts only: no human decision, authenticated native facts, readiness, custody, publication or executed UAT is certified.";
 export const MAX_TEMPLATE_RESULT_BYTES = 50 * 1024;
 function templateSchema(entry: TemplateEntry): string {
+  if (entry.id === "review-bundle-v2") return REVIEW_BUNDLE_V2;
   const schemas: Record<TemplateEntry["validation"]["kind"], string> = { sections: "pa-template-document/v1", "task-handoff": "pa-task-handoff/v1", "pair-signoff": "pa-pair-signoff/v1", "review-matrix": "pa-review-matrix/v1", "review-objective": "pa-review-objective/v1", "review-bundle": "pa-review-bundle/v1" };
   return schemas[entry.validation.kind];
 }
@@ -105,7 +106,7 @@ export function templateService(input: Uint8Array | string | Row, host: Template
         result = { ...base, entry: entryMetadata(entry), candidate,
           producer: { schemaVersion: "pa-template-producer/v1", templateId: entry.id, templateRevision: entry.revision, templateSchema: templateSchema(entry), sourceSha256: entry.source.sha256,
             configRevision: loaded.identity.configRevision, registrySha256: loaded.identity.registrySha256, bindingsSha256: digest(canonicalJson(bindings)), candidateSha256: digest(candidate),
-            consumerContract: entry.validation.kind === "review-bundle" ? "pa-review-bundle/v1" : entry.validation.kind === "review-matrix" ? "pa-review-matrix/v1" : entry.validation.kind === "review-objective" ? "pa-review-objective/v1" : entry.validation.kind === "task-handoff" ? "pa-task-handoff/v1" : entry.validation.kind === "pair-signoff" ? "pa-pair-signoff/v1" : null },
+            consumerContract: entry.validation.kind === "review-bundle" ? templateSchema(entry) : entry.validation.kind === "review-matrix" ? "pa-review-matrix/v1" : entry.validation.kind === "review-objective" ? "pa-review-objective/v1" : entry.validation.kind === "task-handoff" ? "pa-task-handoff/v1" : entry.validation.kind === "pair-signoff" ? "pa-pair-signoff/v1" : null },
           validation: { structural: true, consumer: entry.validation.kind !== "sections", authority: false } };
       }
     }
@@ -151,8 +152,12 @@ function binding(value: unknown, schema: TemplateBinding, source: string): strin
 function validateShape(candidate: string, entry: TemplateEntry, host: TemplateHost, bindings: Row): void {
   if (entry.validation.kind === "task-handoff" || entry.validation.kind === "pair-signoff") { validateWorkflowProducer(candidate, entry, bindings); return; }
   if (entry.validation.kind === "review-bundle") {
-    if (!host.reviewBundleConsumer || host.reviewBundleConsumer.schemaVersion !== "pa-review-bundle/v1") reject("TEMPLATE_CONSUMER_REQUIRED", "workflow", "PAP-271 must register its actual pa-review-bundle/v1 parser; no template-side authority or fallback exists");
-    host.reviewBundleConsumer.validate(Buffer.from(candidate)); return;
+    const schema = entry.id === "review-bundle-v2" ? REVIEW_BUNDLE_V2 : REVIEW_BUNDLE_V1;
+    const consumer = schema === REVIEW_BUNDLE_V2 ? host.reviewBundleWithReportConsumer : host.reviewBundleConsumer;
+    if (!consumer || consumer.schemaVersion !== schema) reject("TEMPLATE_CONSUMER_REQUIRED", "workflow", schema === REVIEW_BUNDLE_V1
+      ? "PAP-271 must register its actual pa-review-bundle/v1 parser; no template-side authority or fallback exists"
+      : "The selected runtime has not registered the review bundle parser that requires the final HTML. No older parser can substitute for it.");
+    consumer.validate(Buffer.from(candidate)); return;
   }
   if (entry.validation.kind === "review-matrix") { parseReviewMatrix(candidate); return; }
   if (entry.validation.kind === "review-objective") { parseReviewObjective(candidate); return; }

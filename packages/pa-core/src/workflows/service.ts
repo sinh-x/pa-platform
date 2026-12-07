@@ -3,8 +3,9 @@ import type { TemplateHost } from "../templates/service.js";
 import { readWorkflowEvidence } from "./evidence.js";
 import { produceWorkflowSubject } from "./producer.js";
 import { RegistryWorkflowJournal, type WorkflowJournalEntry } from "../registry/workflows.js";
-import { array, digest, evidenceRef, ID, integer, workflowTicket, literal, object, oneOf, PACKAGE_PERMISSIONS, parseReviewBundle, reject, JsonWorkflowError, SHA256, strictJson, STEP_OUTCOMES, text, unique, type EvidenceRef, type PackagePermission, type ReviewBundle, type StepOutcome, type WorkflowDefinition } from "./contracts.js";
+import { array, digest, evidenceRef, ID, integer, workflowTicket, literal, object, oneOf, PACKAGE_PERMISSIONS, parseReviewBundle, reject, reviewBundleTemplateId, JsonWorkflowError, SHA256, strictJson, STEP_OUTCOMES, text, unique, type EvidenceRef, type PackagePermission, type ReviewBundle, type StepOutcome, type WorkflowDefinition } from "./contracts.js";
 import { evaluatePredicate, parseWorkflowDefinition } from "./definition.js";
+import { workflowBundleSchema } from "./operations.js";
 import { preflightWorkflow, preflightPinnedWorkflow, projectExecutionPrerequisites, type WorkflowObservations, type WorkflowPreflight } from "./preflight.js";
 import { documentRevisionEligibility, subjectRevisionReason, type WorkflowAttempt } from "./revisions.js";
 import { selectNewWorkflow, type WorkflowSelection } from "./selected.js";
@@ -77,7 +78,9 @@ export function replayWorkflow(journal: RegistryWorkflowJournal, runId: string, 
   const first = entries[0]; if (!first || first.event.type !== "admitted") reject("WORKFLOW_UNCERTAIN");
   const a = object(first.event.data, ["definitionSha256", "subjectSha256", "configRevision", "caller"], ["producerSha256", "resourcesSha256"]);
   let subjectSha256 = text(a.subjectSha256, SHA256); const definitionSha256 = text(a.definitionSha256, SHA256);
-  const definition = parseWorkflowDefinition(journal.snapshot(definitionSha256)); let subject = parseReviewBundle(journal.snapshot(subjectSha256));
+  const definition = parseWorkflowDefinition(journal.snapshot(definitionSha256));
+  const subjectSchema = workflowBundleSchema(definition);
+  let subject = parseReviewBundle(journal.snapshot(subjectSha256), subjectSchema);
   if (subject.workflow.sha256 !== definitionSha256 || subject.workflow.id !== definition.workflowId || subject.workflow.version !== definition.version) reject("WORKFLOW_UNCERTAIN");
   const state: WorkflowState = { runId, revision: 1, definition, subject, subjectSha256, configRevision: text(a.configRevision, /^[a-f0-9]{40}$/), caller: parseCaller(a.caller), decisions: [], revoked: [], outcomes: Object.create(null) as Record<string, StepOutcome>, pending: [], attempts: [] };
   state.attempts.push({ attemptId: `attempt-${runId}`, predecessor: null, subjectRef: subject.subjectId, subjectSha256, revision: 1, reason: "initial", outcomes: state.outcomes });
@@ -88,11 +91,12 @@ export function replayWorkflow(journal: RegistryWorkflowJournal, runId: string, 
     validateWorkflowResources(resources, sha => journal.snapshot(sha), state.subject); state.resources = resources;
   }
   if (a.producerSha256 !== undefined) verifyRetainedProducer(journal, state, a.producerSha256);
+  else if (subject.report) reject("WORKFLOW_UNCERTAIN");
   for (const entry of entries.slice(1)) {
     const { type, data } = entry.event;
     if (type === "subject-revised") {
       const r = object(data, ["previousSubjectSha256", "subjectSha256", "previousAttemptId", "attemptId", "reason"], ["producerSha256"]);
-      const next = parseReviewBundle(journal.snapshot(text(r.subjectSha256, SHA256)));
+      const next = parseReviewBundle(journal.snapshot(text(r.subjectSha256, SHA256)), subjectSchema);
       const previous = state.attempts.at(-1)!;
       if (r.previousSubjectSha256 !== subjectSha256 || r.previousAttemptId !== previous.attemptId || subjectRevisionReason(state, next) !== r.reason) reject("WORKFLOW_UNCERTAIN");
       const attemptId = text(r.attemptId, ID);
@@ -102,6 +106,7 @@ export function replayWorkflow(journal: RegistryWorkflowJournal, runId: string, 
       state.attempts.push({ attemptId, predecessor: previous.attemptId, subjectRef: subject.subjectId, subjectSha256, revision: entry.revision, reason: oneOf(r.reason, ["changes-requested", "material-amendment", "document-revision"]), outcomes: state.outcomes });
       readWorkflowEvidence(subject, ref => journal.snapshot(ref.sha256));
       if (r.producerSha256 !== undefined) verifyRetainedProducer(journal, state, r.producerSha256);
+      else if (subject.report) reject("WORKFLOW_UNCERTAIN");
     } else if (type === "coordinator-adopted") {
       const r = object(data, ["previous", "current", "subjectSha256", "resourcesSha256", "captureEvidenceRef", "principal"], ["purpose"]);
       const previous = parseCaller(r.previous), current = parseCaller(r.current);
@@ -183,7 +188,7 @@ function verifyRetainedProducer(journal: RegistryWorkflowJournal, state: Workflo
   const p = object(strictJson(journal.snapshot(text(producerSha256, SHA256))), ["schemaVersion", "unsigned", "requestSha256", "producer"]);
   literal(p.schemaVersion, "pa-workflow-producer-provenance/v1"); text(p.requestSha256, SHA256);
   const producer = p.producer as Record<string, unknown>;
-  if (p.unsigned !== true || producer?.candidateSha256 !== state.subjectSha256 || producer.configRevision !== state.configRevision || producer.consumerContract !== "pa-review-bundle/v1" || (state.resources && producer.registrySha256 !== state.resources.registrySha256)) reject("WORKFLOW_UNCERTAIN");
+  if (p.unsigned !== true || producer?.candidateSha256 !== state.subjectSha256 || producer.configRevision !== state.configRevision || producer.consumerContract !== state.subject.schemaVersion || (state.subject.report && producer.templateId !== reviewBundleTemplateId(state.subject.schemaVersion)) || (state.resources && producer.registrySha256 !== state.resources.registrySha256)) reject("WORKFLOW_UNCERTAIN");
   readWorkflowEvidence(state.subject, ref => journal.snapshot(ref.sha256));
 }
 /** Only the current cancelled package decision before any effect can be retried.
@@ -272,6 +277,7 @@ export class JsonWorkflowService {
   }
   private admitInternal(selection: WorkflowSelection, rawSubject: Uint8Array, provenance?: Uint8Array, originalCaller?: WorkflowCaller): WorkflowState {
     const caller = parseCaller(this.host.authenticate()); const subject = parseReviewBundle(rawSubject);
+    if (subject.report && !provenance) reject("WORKFLOW_SOURCE");
     if (originalCaller && JSON.stringify(caller) !== JSON.stringify(originalCaller)) reject("WORKFLOW_AUTHORITY");
     const selected = selectNewWorkflow(selection, caller.team, caller.mode);
     const report = preflightWorkflow(selection, caller.team, caller.mode, this.host.observations(), subject);
@@ -313,7 +319,9 @@ export class JsonWorkflowService {
     if (originalCaller && JSON.stringify(caller) !== JSON.stringify(originalCaller)) reject("WORKFLOW_AUTHORITY");
     if (state.revision !== expectedRevision) reject("WORKFLOW_CONFLICT");
     requireWorkflowResources(state);
-    const subject = parseReviewBundle(rawSubject), reason = subjectRevisionReason(state, subject);
+    const subject = parseReviewBundle(rawSubject, workflowBundleSchema(state.definition));
+    if (subject.report && !provenance) reject("WORKFLOW_SOURCE");
+    const reason = subjectRevisionReason(state, subject);
     const unmaterialized = reason === "document-revision" || (state.subject.handoff.type === "fresh" && subject.handoff.type === "fresh");
     this.documentBoundary(state, subject, unmaterialized);
     const report = preflightPinnedWorkflow({ definition: state.definition, sha256: state.subject.workflow.sha256, configRevision: state.configRevision }, this.host.observations(), subject);
@@ -340,7 +348,12 @@ export class JsonWorkflowService {
     const issuedAt = this.host.now();
     const decision = parseDecision({ schemaVersion: "pa-decision/v1", decisionId: `decision-${randomUUID()}`, kind: "package", runId, stepId, subjectRef: state.subject.subjectId, subjectSha256: state.subjectSha256,
       outcome: capture.outcome, permissions: capture.outcome === "approved" ? state.subject.requestedPermissions : [], captureEvidenceRef: capture.evidence, principal: capture.principal, issuedAt });
-    this.journal.append(runId, expectedRevision, entries => { const current = replayWorkflow(this.journal, runId, entries); this.caller(current); if (current.subjectSha256 !== state.subjectSha256 || !eligibleSteps(current).includes(stepId)) reject("WORKFLOW_CONFLICT"); return { eventId: `event-${randomUUID()}`, type: "decision", data: { record: decision } }; });
+    this.journal.append(runId, expectedRevision, entries => {
+      const current = replayWorkflow(this.journal, runId, entries); this.caller(current);
+      if (current.subjectSha256 !== state.subjectSha256 || !eligibleSteps(current).includes(stepId)) reject("WORKFLOW_CONFLICT");
+      if (current.subject.report) readWorkflowEvidence(current.subject, this.host.observations().readEvidence);
+      return { eventId: `event-${randomUUID()}`, type: "decision", data: { record: decision } };
+    });
     return decision;
   }
   async adoptCoordinator(runId: string, expectedRevision: number, subjectSha256: string): Promise<WorkflowState> {

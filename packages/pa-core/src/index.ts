@@ -30,7 +30,7 @@ export * from "./operations/host.js";
 export * from "./operations/recovery-inspection.js";
 export * from "./operations/files.js";
 export { TEMPLATE_TOOL_REFERENCE } from "./templates/reference.js";
-export { reviewBundleTemplateConsumer } from "./workflows/producer.js";
+export { reviewBundleTemplateConsumer, reviewBundleWithReportTemplateConsumer } from "./workflows/producer.js";
 export { parseTaskHandoff, parsePairSignoff, ProducerContractError, type TaskHandoff, type PairSignoff } from "./tickets/producer-contract.js";
 export { workflowProducerBindings } from "./templates/binding-contracts.js";
 export { templateService, templateFailure, TEMPLATE_LIMITATIONS, MAX_TEMPLATE_RESULT_BYTES, type TemplateHost, type TemplateConsumerPort, type TemplateResult } from "./templates/service.js";

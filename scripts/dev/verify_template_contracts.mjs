@@ -87,11 +87,17 @@ try {
   assert.equal(manifest.schemaVersion, "pa-template-fixtures/v1");
   assert.ok(Array.isArray(manifest.fixtures)); assert.equal(manifest.fixtures.length, loaded.registry.entries.length);
   const host = { selection, team: "requirements", mode: "analyze" };
-  if (loaded.registry.entries.some(e => e.id === "review-bundle")) {
-    const consumer = await import(pathToFileURL(join(root, "packages/pa-core/dist/workflows/contracts.js")));
-    assert.equal(typeof consumer.parseReviewBundle, "function");
-    host.reviewBundleConsumer = { schemaVersion: "pa-review-bundle/v1", validate: consumer.parseReviewBundle };
+  const expectsBundle = loaded.registry.entries.some(e => e.validation.kind === "review-bundle");
+  async function registerBundleConsumers(at) {
+    if (!expectsBundle) return;
+    const consumer = await import(pathToFileURL(join(at, "packages/pa-core/dist/workflows/producer.js")));
+    host.reviewBundleConsumer = consumer.reviewBundleTemplateConsumer;
+    if (loaded.registry.entries.some(e => e.id === "review-bundle-v2")) {
+      host.reviewBundleWithReportConsumer = consumer.reviewBundleWithReportTemplateConsumer;
+      assert.equal(host.reviewBundleWithReportConsumer?.schemaVersion, "pa-review-bundle/v2");
+    }
   }
+  await registerBundleConsumers(root);
   const modulePaths = ["packages/pa-core/dist/index.js", "packages/pa-core/dist/templates/service.js", "packages/pa-core/dist/templates/schema.js", "packages/pa-core/dist/templates/registry.js", "packages/pa-core/dist/selected-config-source.js", "packages/pa-core/dist/workflows/resources.js", "packages/pi-pa/dist/workflow-config.js", "packages/pi-pa/dist/workflow-host.js", "packages/pa-core/dist/templates/documents.js", "packages/pa-core/dist/templates/document-profiles.js", "packages/pa-core/dist/templates/reference.js", "packages/pa-core/dist/templates/binding-contracts.js", "packages/pa-core/dist/templates/workflow-producers.js", "packages/pa-core/dist/tickets/producer-contract.js", "packages/pa-core/dist/tickets/materialization.js", "packages/pa-core/dist/tickets/validate.js", "packages/pa-core/dist/cli/commands/template.js", "packages/pa-core/dist/validation/review-contract.js", "packages/pa-core/dist/primer/index.js", "packages/pi-pa/dist/cli.js", "packages/pi-pa/dist/adapter.js", "packages/pi-pa/dist/pi-extension/template-tool.js", "packages/pi-pa/dist/pi-extension/index.js"];
   if (host.reviewBundleConsumer) modulePaths.push("packages/pa-core/dist/workflows/contracts.js", "packages/pa-core/dist/workflows/producer.js");
   const candidateModules = Object.fromEntries(modulePaths.map(path => [path, schema.digest(readReviewEvidenceFile(join(root, path), 1_048_576, "candidate.module"))]));
@@ -110,10 +116,7 @@ try {
     const buildPins = verifyBuildPins(root, { share }, provenance);
     for (const [path, sha256] of Object.entries(candidateModules)) assert.equal(schema.digest(readReviewEvidenceFile(join(share, path), 1_048_576, "installed.module")), sha256, "installed module bytes differ from the built candidate");
     const native = await import(pathToFileURL(join(share, "packages/pi-pa/dist/pi-extension/template-tool.js")));
-    if (host.reviewBundleConsumer) {
-      const consumer = await import(pathToFileURL(join(share, "packages/pa-core/dist/workflows/contracts.js")));
-      assert.equal(typeof consumer.parseReviewBundle, "function"); host.reviewBundleConsumer.validate = consumer.parseReviewBundle;
-    }
+    await registerBundleConsumers(share);
     installed = { binary, createTemplateModule: native.createTemplateModule, share, buildPins, sourceSha: provenance.sourceSha, binarySha256: schema.digest(readReviewEvidenceFile(physical, 1_048_576, "installed.binary")) };
   }
   const invokeCli = async (argv, body, fixtureHost) => {

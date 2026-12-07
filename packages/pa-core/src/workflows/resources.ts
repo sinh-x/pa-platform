@@ -8,7 +8,7 @@ import type { TeamConfig } from "../types.js";
 import { loadTemplateRegistry } from "../templates/registry.js";
 import type { TemplateHost } from "../templates/service.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
-import { array, digest, GIT_SHA, ID, JsonWorkflowError, literal, object, relativePath, SHA256, strictJson, text, unique, type ReviewBundle } from "./contracts.js";
+import { array, digest, GIT_SHA, ID, JsonWorkflowError, literal, object, relativePath, reviewBundleTemplateId, SHA256, strictJson, text, unique, type ReviewBundle } from "./contracts.js";
 import { loadSelectedWorkflows, type WorkflowSelection } from "./selected.js";
 import type { WorkflowCaller, WorkflowState } from "./service.js";
 import type { RegistryWorkflowJournal } from "../registry/workflows.js";
@@ -89,7 +89,7 @@ export function validateWorkflowResources(manifest: WorkflowResources, read: (sh
   }
   const at = (path: string): Uint8Array => { const raw = files.get(managedPath(path)); if (!raw) return blocked(); return raw; };
   const loaded = loadTemplateRegistry({ root: manifest.configRoot, configRevision: manifest.configRevision, registrySha256: manifest.registrySha256 }, files);
-  if (!loaded.registry.entries.some(entry => entry.id === "review-bundle" && entry.validation.kind === "review-bundle" && entry.capabilities.render && entry.capabilities.validate)) blocked();
+  if (!loaded.registry.entries.some(entry => entry.id === reviewBundleTemplateId(subject.schemaVersion) && entry.validation.kind === "review-bundle" && entry.capabilities.render && entry.capabilities.validate)) blocked();
   const selected = loadSelectedWorkflows({ root: () => manifest.configRoot, revision: () => manifest.configRevision, read: (_root, path) => at(path) });
   if (!selected.definitions.some(row => row.sha256 === subject.workflow.sha256 && row.definition.workflowId === subject.workflow.id && row.definition.version === subject.workflow.version)) blocked();
   for (const route of manifest.routes) teamClosure((path, optional) => optional && manifest.absentReferences.includes(path) ? null : at(path), route, manifest.repositoryKey);
