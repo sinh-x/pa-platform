@@ -229,7 +229,7 @@ export const BRANCH_REVIEW_CSS = `
 .branch-commit-stats{justify-content:end;font-weight:700;white-space:nowrap}.branch-insertions{color:#176138}.branch-deletions{color:#9c302a}
 .branch-review-workspace{display:grid;grid-template-columns:minmax(145px,220px) minmax(0,1fr);gap:10px;align-items:start}
 .branch-review-tree label{display:grid;gap:4px}.branch-review-tree input{min-width:0;width:100%;font:inherit;border:1px solid #a4b5c4;border-radius:5px;padding:4px 6px}
-.branch-review-tree nav{max-height:22rem;overflow:auto}.branch-review-tree nav>details{padding-top:4px}.branch-review-files{min-width:0}
+.branch-review-tree nav{max-height:44rem;overflow:auto}.branch-review-tree nav>details{padding-top:4px}.branch-review-files{min-width:0}
 .branch-tree-list{padding-left:8px}.branch-tree-list li+li{border:0;margin:0;padding:0}.branch-file-link{border:0;text-align:left;color:var(--teal);width:100%;overflow-wrap:anywhere}
 .branch-file-link[aria-current=true]{background:#e6f3f5;font-weight:700}
 .branch-diff-card{border:1px solid var(--line);border-radius:6px;margin:0 0 8px;min-width:0;background:white;scroll-margin-top:6rem}
@@ -240,5 +240,5 @@ export const BRANCH_REVIEW_CSS = `
 .branch-diff-row{display:grid;grid-template-columns:5ch 5ch 2.5ch minmax(0,1fr);min-width:max-content}
 .branch-diff-row.add{background:#e3f7e9}.branch-diff-row.delete{background:#ffece8}.branch-line-number,.branch-line-marker{padding-inline:3px;text-align:right;color:var(--muted);user-select:none}
 .branch-line-number{border-right:1px solid #a5b5c477}.branch-line-marker{text-align:center}.branch-diff-row code{padding-right:1ch}
-@media(max-width:730px){.branch-review-workspace{grid-template-columns:minmax(0,1fr)}.branch-review-tree nav{max-height:12rem}}
+@media(max-width:730px){.branch-review-workspace{grid-template-columns:minmax(0,1fr)}.branch-review-tree nav{max-height:24rem}}
 `;
