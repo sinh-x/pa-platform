@@ -13,21 +13,56 @@ const branchReason={
  'ambiguous-base':'Local history has more than one best common ancestor.',
  'observation-changed':'The comparison changed. Refresh the comparison before inspecting the diff.',
  'limit':'The Git read exceeded the observation limit.',
+ 'raw-diff-locked':'Raw diff review is locked. Lock this tab, then unlock it with the current listener key.',
  'busy':'Another branch comparison is still running.'
 };
 const branchName=value=>typeof value==='string'&&value.length<=120&&/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value)
  && !value.includes('..')&&!value.startsWith('-')&&value!=='HEAD'&&!value.endsWith('.')
  && value.split('/').every(part=>!part.startsWith('.')&&!part.endsWith('.lock'));
 const branchRoute=(project,branch)=>route(project,'worktrees')+'/branch/'+encodeURIComponent(branch);
-async function branchJson(query,signal){
+async function branchJson(query,signal,rawKey=null){
+ const headers={'X-PPA-Sessions':'1'};if(rawKey)headers['X-PPA-Raw-Diff-Key']=rawKey;
  for(let n=0;;n++){
   signal.throwIfAborted();
-  const response=await fetch('/v2/project-branch?'+query,{credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal});
+  const response=await fetch('/v2/project-branch?'+query,{credentials:'omit',cache:'no-store',redirect:'error',headers,signal});
   const body=await response.json();
   // A cancelled Git read can hold its slot briefly while the child closes.
   if(response.status!==503||body.error!=='busy'||n>=4)return body;
   await new Promise(resolve=>setTimeout(resolve,80));
  }
+}
+// Memory for this page only. Never place the key in a URL, browser storage,
+// rendered text, app logs or a request outside the raw patch/unlock routes.
+let dashboardRawDiffKey=null;
+function rawDiffAccess(host,signal,wanted,refresh){
+ if(!document.body.hasAttribute('data-raw-diff-review'))return;
+ const access=section('Raw diff review');access.dataset.rawDiffAccess='';
+ if(dashboardRawDiffKey){
+  access.append(node('p','Unlocked in this tab. Committed patches can contain secrets. They are not screened.','branch-raw-notice'),
+   button('Lock raw diffs',()=>{dashboardRawDiffKey=null;refresh();}));
+ }else{
+  access.append(node('p','Diffs stay screened until you unlock this tab. The key is cleared when you reload or close the page.','muted'));
+  const form=node('form',undefined,'row'), label=node('label','Review key '), key=node('input');
+  key.type='password';key.autocomplete='off';key.required=true;key.maxLength=64;key.spellcheck=false;label.append(key);
+  const unlock=node('button','Unlock raw diffs');unlock.type='submit';
+  const status=node('p',undefined,'muted');status.setAttribute('role','status');
+  form.onsubmit=async event=>{
+   event.preventDefault();if(unlock.disabled||!wanted())return;
+   const candidate=key.value;key.value='';
+   if(!/^[a-f0-9]{64}$/.test(candidate)){status.textContent='Enter the 64-character lowercase hex key from the local start.';key.focus();return;}
+   unlock.disabled=true;status.textContent='Checking the review key…';
+   try{
+    const response=await fetch('/v2/project-branch-raw',{credentials:'omit',cache:'no-store',redirect:'error',
+     headers:{'X-PPA-Sessions':'1','X-PPA-Raw-Diff-Key':candidate},signal:AbortSignal.any([signal,AbortSignal.timeout(5000)])});
+    if(response.ok&&(await response.json()).state==='authorized'&&wanted()){
+     dashboardRawDiffKey=candidate;refresh();return;
+    }
+   }catch{/* no authorized result */}
+   if(wanted()){unlock.disabled=false;status.textContent='Raw diffs are still locked. Check the key and retry.';key.focus();}
+  };
+  form.append(label,unlock);access.append(form,status);
+ }
+ host.append(access);
 }
 function comparison(host,project,branch,ticket,current){
  let active;
@@ -60,6 +95,7 @@ function comparison(host,project,branch,ticket,current){
    evidence.append(facts,counts,node('p','Local refs only. Dirty files, staged changes and ticket completion are not part of this comparison.','muted'));
    if(data.ahead===0&&data.behind===0)evidence.append(node('p','The observed tips are equal. No committed differences.'));
    host.append(evidence);
+   rawDiffAccess(host,controller.signal,wanted,refresh);
    branchReview(host,scope,result,controller,wanted);
    host.append(reload());
   })();
@@ -122,5 +158,6 @@ export const BRANCH_DETAILS_CSS = `
 .branch-comparison{min-width:0}.branch-comparison>p,[role=tabpanel]>label{display:block;margin:0 0 8px}
 [role=tabpanel] select{max-width:100%;font:inherit;color:inherit}
 .branch-counts{width:fit-content;background:#dff1ef;color:#115859;padding:2px 8px;border-radius:6px;font-weight:700}
+[data-raw-diff-access] input{font:inherit;max-width:100%;border:1px solid var(--line);border-radius:5px;padding:4px 6px}.branch-raw-notice{color:#70420b;background:#fff0d4;padding:4px 8px}
 ${BRANCH_REVIEW_CSS}
 `;

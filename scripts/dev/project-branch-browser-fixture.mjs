@@ -73,9 +73,10 @@ try {
   } });
   const compare = branchDetailsReader({ repositories, ticket: ticketRead, ticketIdentity: identity,
     patterns: () => loadSensitivePatterns('unused', () => "contents:\n  - 'restricted note'") });
-  server = await startSessionDashboard({ port: 0, worktrees, branchDetails: (query, current) => {
+  const syntheticKey = '7a'.repeat(32);
+  server = await startSessionDashboard({ port: 0, worktrees, rawDiffKeyDigest: digest(syntheticKey), branchDetails: (query, current, projection) => {
     if (query.read?.view === 'patch') patchReads++; else if (!query.read) branchReads++;
-    return compare(query, current);
+    return compare(query, current, projection);
   }, projectReaders: { projects: () => readDashboardProjects(repositories), tickets: () => readDashboardTickets(store), ticket: ticketRead,
     sessions: async () => ({ state: 'unavailable', capture, reasons: ['synthetic-fixture'] }) } });
   reference = createServer((_req, response) => { response.setHeader('content-type','text/html; charset=utf-8'); response.end(mockup); });
@@ -278,8 +279,27 @@ try {
   git('update-ref', `refs/heads/${branch}`, branchTip);
   await evalIn(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Retry comparison').click()`);
   assert.equal(await comparison(pane), '3 ahead · 1 behind');
+
+  // The synthetic key never enters the URL or storage. Only unlocked patch
+  // fetches may return the synthetic content that the default view withheld.
+  const unlock = async value => evalIn(`(() => {const f=document.querySelector('[data-raw-diff-access] form');f.querySelector('input').value=${JSON.stringify(value)};f.requestSubmit();})()`);
+  await unlock('8b'.repeat(32)); await awaitJs('wrong key stays locked', 'document.querySelector("[data-raw-diff-access]").innerText.includes("Raw diffs are still locked")');
+  await unlock(syntheticKey); await awaitJs('raw browser tab authorized', 'document.querySelector("[data-raw-diff-access]")?.innerText.includes("Unlocked in this tab")');
+  assert.equal(await evalIn(`!location.href.includes(${JSON.stringify(syntheticKey)}) && sessionStorage.length===0 && localStorage.length===0`),true);
+  await click('[data-diff-file="guide.txt"] summary');
+  await awaitJs('raw diff can page', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
+  await pressNamed('Load more diff');
+  await awaitJs('raw row present', 'document.querySelector(`[data-diff-file="guide.txt"]`).innerText.includes("restricted note")');
+  await pressNamed('Lock raw diffs');
+  assert.equal(await evalIn('!document.body.innerText.includes("restricted note")'),true);
+  await awaitJs('net file view restored after locking', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
+  await click('[data-diff-file="guide.txt"] summary');
+  await awaitJs('screened diff can page', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
+  await pressNamed('Load more diff'); await awaitJs('screening restored', 'document.querySelector(`[data-diff-file="guide.txt"]`).innerText.includes("One hunk withheld")');
+  assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).innerText'), /restricted note/);
   assert.equal(digest(readFileSync(statePath)), digest(state));
   console.log(JSON.stringify({ mockupSha256: digest(mockup), chrome: (await call('Browser.getVersion')).product, sections,
+    rawReview: ['Wrong key rejected', 'Explicit unlock exposes only the requested raw patch', 'Lock removes raw content and restores screening'],
     recovery: ['A delayed commit file response cannot block or replace a newer selection', 'No Git reads for unqualified links or a multiple-branch tab before selection', 'Delayed A cannot replace B or reopen the comparison after dismissal', 'Missing ref is not zero; exact retry recovers'],
     limitations: ['Built listener with synthetic provider, not installed PPA/Treehouse', 'Automated comparison and keyboard checks, not independent review or human UAT'] }));
 } finally {

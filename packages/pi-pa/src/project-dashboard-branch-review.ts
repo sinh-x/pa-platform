@@ -2,7 +2,7 @@
 // observation selectors, never as executable HTML, CSS or a browser URL.
 export const BRANCH_REVIEW_SCRIPT = String.raw`
 function branchReview(host,scope,result,controller,wanted){
- const data=result.data, root=node('div',undefined,'branch-review');
+ const data=result.data, root=node('div',undefined,'branch-review'), reviewKey=dashboardRawDiffKey;
  const modes=node('div',undefined,'row branch-review-modes');modes.setAttribute('role','group');modes.setAttribute('aria-label','Change grouping');
  const allButton=button('All file changes',()=>showMode('all')), commitButton=button('By commit',()=>showMode('commit'));
  modes.append(allButton,commitButton);
@@ -15,7 +15,7 @@ function branchReview(host,scope,result,controller,wanted){
  let filePages={rows:[...data.files],next:data.filesNext,incomplete:data.filesIncomplete};
  let commitListPending=false;
  const labels={A:'Added',D:'Deleted',M:'Modified',T:'Type changed'};
- const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',withheld:'This diff could not be shown after content screening.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.'};
+ const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',withheld:'This diff could not be shown after content screening.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.','invalid-text':'Git did not produce a valid UTF-8 text diff for this page.'};
  const message=(result,fallback)=>branchReason[result?.reason||result?.error]||fallback;
  function read(view,{offset=0,file,commit=null,signal=controller.signal}={}){
   const query=new URLSearchParams(scope);query.set('observation',result.observation);query.set('view',view);
@@ -26,11 +26,13 @@ function branchReview(host,scope,result,controller,wanted){
    let cancel;
    try{
     const abort=new Promise(resolve=>{cancel=()=>resolve(null);bounded.addEventListener('abort',cancel,{once:true});});
-    const value=await Promise.race([branchJson(query,bounded),abort]);
+    const rawKey=view==='patch'?reviewKey:null;
+    const value=await Promise.race([branchJson(query,bounded,rawKey),abort]);
     if(!value||!wanted()||signal.aborted)return null;
     if(value.state==='unavailable'||value.error)return value;
     return value.state===view&&value.observation===result.observation&&value.offset===offset
-     &&(value.commit??null)===commit&&(file===undefined||value.file===file)?value:null;
+     &&(value.commit??null)===commit&&(file===undefined||value.file===file)
+     &&(view!=='patch'||Boolean(value.rawText)===Boolean(rawKey))?value:null;
    }catch{return null;}finally{bounded.removeEventListener('abort',cancel);}
   });
   queue=next.then(()=>{},()=>{});return next;
@@ -210,7 +212,7 @@ function branchReview(host,scope,result,controller,wanted){
   return details;
  }
  function diffRow(row){
-  if(row.kind==='withheld'||row.kind==='limited')return node('p',row.kind==='withheld'?'One hunk withheld by content screening.':'One hunk exceeded the line size limit.','branch-patch-notice');
+  if(row.kind==='withheld'||row.kind==='limited')return node('p',row.kind==='withheld'?'One hunk withheld by content screening.':'Some diff text exceeded the per-line size limit.','branch-patch-notice');
   if(row.kind==='hunk'||row.kind==='note')return node('p',row.text,row.kind==='hunk'?'branch-hunk':'branch-patch-notice');
   const n=node('div',undefined,'branch-diff-row '+row.kind);
   n.append(node('span',row.old??'','branch-line-number'),node('span',row.new??'','branch-line-number'),
