@@ -13,7 +13,7 @@ import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentS
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bindBuilderManagerChild, BUILDER_MANAGER_START, prepareBuilderManagerLaunch, selectsBuilderManager } from "./builder-manager.js";
+import { bindBuilderManagerChild, BUILDER_MANAGER_START, createManagerDeployDir, managerDiagnostic, prepareBuilderManagerLaunch, selectsBuilderManager } from "./builder-manager.js";
 import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, observedPiForegroundQuit, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
 import { environmentSecrets, PiRedactionAudit } from "./diagnostics.js";
@@ -689,7 +689,13 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       return { status: "failed", team: request.team, mode: request.mode ?? null, reason: boundedDiagnostic(reason, process.env, 2000) };
     }
   }
-  const deployDir = ensureDeployDir(deploymentId); const paths = getDeployPaths(deploymentId);
+  let deployDir: string;
+  try { deployDir = managerLaunch ? createManagerDeployDir(deploymentId) : ensureDeployDir(deploymentId); }
+  catch (error) {
+    if (!managerLaunch) throw error;
+    return { status: "failed", team: request.team, mode: mode!.id, reason: managerDiagnostic() };
+  }
+  const paths = getDeployPaths(deploymentId);
   const audit = new PiRedactionAudit(deploymentId, deployDir);
   const observe = (surfaceId: string, value: unknown, configuredEnv: NodeJS.ProcessEnv = process.env): void => { audit.observe(surfaceId, value, environmentSecrets({ ...process.env, ...configuredEnv })); };
   const appendActivity = (event: ReturnType<typeof createActivityEvent>, configuredEnv: NodeJS.ProcessEnv = process.env): void => {

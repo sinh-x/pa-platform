@@ -20,14 +20,18 @@ import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
 import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
 import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
+import { createManagerDeployDir } from "../builder-manager.js";
+import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
+import { inspectManagerCheckout, openManagerDirectPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
+import { accessBuilderPhaseFile } from "../builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
-async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string, organizer = false) {
+async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string, organizer = false, manager = false) {
   const f = ticketOwnerFixture(), env = process.env;
-  try { await check(await prepare(f, queued, source, executable, organizer)); }
+  try { await check(await prepare(f, queued, source, executable, organizer, manager)); }
   finally { closeDb(); process.env = env; f.close(); }
 }
-async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string, organizer = false) {
+async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean, source: boolean, executable?: string, organizer = false, manager = false) {
   const canonical = join(f.root, "canonical"), checkout = join(f.root, "ticket-worktree"), config = join(f.root, "config");
   process.env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   Object.assign(process.env, { PA_PLATFORM_CONFIG: config, PA_PLATFORM_HOME: config, PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
@@ -64,8 +68,15 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   f.bundle.repository.root = canonical;
   f.bundle.handoff.baseSha = startSha;
   if (!source) f.bundle.requestedPermissions = ["artifact.publish-pair", "ticket.queue.advance"];
-  if (executable) f.bundle.scope.files = ["tracked.txt"];
+  if (executable || manager) f.bundle.scope.files = ["tracked.txt"];
   for (const [key, bytes] of fixtureEvidence(f.bundle, executable ? `${basename(executable)} 'check.cjs'` : undefined)) f.evidence.set(key, bytes);
+  if (manager) {
+    const ref = f.bundle.requirements.ref;
+    const roster = { schemaVersion: "pa-builder-manager-phases/v1", phases: ["phase-one", "phase-two"].map(phaseId => ({ phaseId, paths: ["tracked.txt"], criteria: ["FR-01"], checks: ["command-01"] })) };
+    const bytes = Buffer.concat([f.evidence.get(ref)!, Buffer.from(`\n\`\`\`pa-builder-manager-phases\n${JSON.stringify(roster)}\n\`\`\`\n`)]);
+    f.evidence.set(ref, bytes);
+    f.bundle.requirements.sha256 = workflowDigest(bytes);
+  }
   f.bundle.scope.checks = [{ matrixSource: f.bundle.matrix.ref, matrixSha256: f.bundle.matrix.sha256, commandId: "command-01" }];
   f.selection = { ...f.selection, configRoot: config, definitions: f.selection.definitions.map(d => ({ ...d, configRoot: config })) };
   const requirements = join(f.root, f.bundle.requirements.ref.slice("requirements:".length)), uat = join(f.root, f.bundle.uat.ref.slice("uat:".length));
@@ -98,6 +109,56 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   return { ...f, canonical, checkout, git, ticketPath, selector, calls, requirements, uat, state, treehouse,
     setStatusProbe: (probe: () => void) => { onStatus = probe; }, inspect: (override: Partial<typeof selector> = {}) => inspectBuilderFirstPhase({ ...selector, ...override }, treehouse) };
 }
+
+test("Manager direct uses the exact approved roster and shared capacity without touching canonical source", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  mkdirSync(dirname(getDeployPaths(actor.deploymentId).deployDir), { recursive: true });
+  createManagerDeployDir(actor.deploymentId);
+  const owner = new BuilderManagerOwner(key);
+  const { generation } = owner.acquire(actor, owner.expected(), () => {});
+  const caller = { actor, owner, generation, key };
+  const selector = { runId, decisionId, subjectSha256 };
+  const input = { ...selector, requestId: "phase-one-attempt", phaseId: "phase-one" };
+  const terminal = { assertAvailable() {}, confirm: async () => true };
+  const delegated = { ...f.selector, requestId: "other-lane", assignment: { phaseId: "phase-one", paths: ["tracked.txt"], criteria: ["FR-01"], checks: ["command-01"] } };
+  const index = readFileSync(join(f.canonical, ".git", "index"));
+  assert.throws(() => inspectManagerCheckout(caller, { ...selector, subjectSha256: "0".repeat(64) }, f.treehouse));
+  assert.deepEqual(f.calls, []); // Missing authority never reaches checkout selection.
+  assert.equal(inspectManagerCheckout(caller, selector, f.treehouse).checkout.physical.worktreeRoot, f.checkout);
+  assert.throws(() => reserveManagerDirectPhase(caller, { ...input, phaseId: "phase-two" }, f.treehouse), /manager-phase-order/);
+  const original = reserveManagerDirectPhase(caller, input, f.treehouse);
+  assert.equal(original.deploymentId, actor.deploymentId);
+  assert.deepEqual(reserveManagerDirectPhase(caller, input, f.treehouse), original);
+  assert.throws(() => reserveManagerDirectPhase(caller, { ...input, requestId: "another-try" }, f.treehouse), /manager-original-attempt/);
+  await assert.rejects(reserveOperatorBuilderFirstPhase(delegated, "d-392002", { terminal, treehouse: f.treehouse }));
+  const host = openManagerDirectPhase(caller, f.treehouse);
+  assert.throws(() => accessBuilderPhaseFile(host, join(f.canonical, "tracked.txt")), /phase-worker-path/);
+  const old = accessBuilderPhaseFile(host, "tracked.txt");
+  accessBuilderPhaseFile(host, "tracked.txt", { expectedSha256: old.sha256, content: "same Manager write\n" });
+  assert.equal(readFileSync(join(f.checkout, "tracked.txt"), "utf8"), "same Manager write\n");
+  assert.equal(readFileSync(join(f.canonical, "tracked.txt"), "utf8"), "fixture\n");
+  const commit = commitBuilderPhaseOnce(host);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), commit.endSha);
+  assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), f.selector.startSha);
+  assert.deepEqual(readFileSync(join(f.canonical, ".git", "index")), index);
+  assert.throws(() => commitBuilderPhaseOnce(host), /phase-commit-original-attempt/);
+}, true, true, undefined, false, true));
+
+test("a retained delegated slot prevents Manager direct reservation", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
+  const terminal = { assertAvailable() {}, confirm: async () => true };
+  const request = { ...f.selector, requestId: "delegated-original", assignment: { phaseId: "phase-one", paths: ["tracked.txt"], criteria: ["FR-01"], checks: ["command-01"] } };
+  assert.equal((await reserveOperatorBuilderFirstPhase(request, "d-392002", { terminal, treehouse: f.treehouse })).outcome, "reserved");
+  const before = observeRetainedRepositoryTicketSlot(f.canonical, ticket);
+  assert.throws(() => reserveManagerDirectPhase({ actor, owner, generation, key }, { runId, decisionId, subjectSha256, requestId: "direct-attempt", phaseId: "phase-one" }, f.treehouse), /manager-direct-writer/);
+  assert.deepEqual(observeRetainedRepositoryTicketSlot(f.canonical, ticket), before);
+  assert.equal(f.git(f.checkout, "status", "--porcelain"), "");
+}, true, true, undefined, false, true));
 
 test("approved exact pair and free physical ticket checkout produce a read-only observation", async () => withFixture(f => {
   const canonicalIndex = readFileSync(join(f.canonical, ".git", "index")), ticket = readFileSync(f.ticketPath);

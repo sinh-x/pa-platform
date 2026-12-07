@@ -51,6 +51,8 @@ export interface ForegroundBuilderPhaseIntent {
   readonly assignmentSha256: string;
   readonly observationSha256: string;
   readonly initiatorSha256: string;
+  /** Present only for a same-session Manager writer, never a child dispatch. */
+  readonly managerGeneration?: string;
 }
 export interface OrdinaryMaterializationIntent {
   readonly schemaVersion: "ordinary-materialization/v1";
@@ -266,7 +268,7 @@ function acquireTicketCapacity(options: RepositoryTicketSlotRequest, foreground?
 export function advanceForegroundBuilderPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
   return withTicketMutex(expected.canonicalRepoRoot, () => {
     const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
-    if (!isForegroundDispatch(next) || !slot.foregroundPhase || JSON.stringify(slot) !== JSON.stringify(expected)
+    if (!isForegroundDispatch(next) || !slot.foregroundPhase || slot.foregroundPhase.managerGeneration || JSON.stringify(slot) !== JSON.stringify(expected)
       || slot.processFingerprint.pid !== process.pid || !fingerprintsEqual(slot.processFingerprint, readProcessFingerprint(process.pid))
       || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : next.state === "child-bound"
         ? slot.foregroundDispatch?.state !== "dispatching" : slot.foregroundDispatch?.state !== "child-bound"
@@ -489,7 +491,7 @@ function isSlot(value: unknown): value is RepositoryTicketSlot {
     && (row["materializationIntent"] === undefined || isOrdinaryIntent(row["materializationIntent"]))
     && (row.foregroundPhase === undefined || row.materializationIntent === undefined && isForegroundPhase(row.foregroundPhase)
       && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot)
-    && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && isForegroundDispatch(row.foregroundDispatch));
+    && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && !row.foregroundPhase.managerGeneration && isForegroundDispatch(row.foregroundDispatch));
 }
 
 function isForegroundDispatch(value: unknown): value is ForegroundBuilderPhaseDispatch {
@@ -507,7 +509,9 @@ function isForegroundPhase(value: unknown): value is ForegroundBuilderPhaseInten
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   const matches = (key: string, pattern: RegExp) => typeof row[key] === "string" && pattern.test(row[key]);
-  return Object.keys(row).sort().join(",") === "assignmentSha256,initiatorSha256,observationSha256,phaseId,requestId,schemaVersion,startSha,subjectSha256,worktreeRoot"
+  const direct = Object.hasOwn(row, "managerGeneration");
+  return Object.keys(row).sort().join(",") === `assignmentSha256,initiatorSha256,${direct ? "managerGeneration," : ""}observationSha256,phaseId,requestId,schemaVersion,startSha,subjectSha256,worktreeRoot`
+    && (!direct || matches("managerGeneration", /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/))
     && row.schemaVersion === "foreground-builder-phase/v1"
     && ["phaseId", "requestId"].every(key => matches(key, /^[a-z][a-z0-9.-]{0,127}$/))
     && matches("startSha", /^[0-9a-f]{40}$/)

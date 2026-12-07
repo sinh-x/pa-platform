@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   captureRepositoryGitSnapshot, formatBoundedFiveFieldDiagnostic, getDeployPaths, getTicketsDir,
   operatorTerminal, parseReviewEvidenceJson, processIsWithinFingerprintLineage, queryReadonlyDeploymentEvents,
@@ -27,6 +27,20 @@ export function managerDiagnostic(reason: ManagerState | "changed" | "launch" = 
 }
 const launchError = () => new Error(managerDiagnostic("launch"));
 const ownershipError = (error: unknown) => new Error(managerDiagnostic(error instanceof ManagerOwnerError ? error.state : "unknown"));
+
+/** A new protected deployment starts private; never chmod or adopt an old directory. */
+export function createManagerDeployDir(deploymentId: string): string {
+  if (!/^d-[a-f0-9]{6}$/.test(deploymentId)) throw launchError();
+  const directory = getDeployPaths(deploymentId).deployDir, parent = dirname(directory);
+  const fd = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const anchor = `/proc/self/fd/${fd}`;
+    if (realpathSync(anchor) !== parent) throw launchError();
+    mkdirSync(join(anchor, basename(directory)), { mode: 0o700 });
+    fsyncSync(fd);
+    return directory;
+  } finally { closeSync(fd); }
+}
 
 /** Normalize only the authoritative physical registered checkout, never a path
  * supplied by a tool caller. No ticket status/assignee here: missing document

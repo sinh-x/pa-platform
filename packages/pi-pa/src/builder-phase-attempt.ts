@@ -158,7 +158,7 @@ export function prepareBuilderPhaseDispatchGate(request: BuilderPhaseRequest, de
   const directory = getDeployPaths(deploymentId).deployDir;
   let expected = observeRetainedRepositoryTicketSlot(repoRoot, input.ticket);
   const intent = expected.foregroundPhase;
-  if (!intent || expected.foregroundDispatch || expected.deploymentId !== deploymentId || expected.deploymentDirectory !== directory
+  if (!intent || intent.managerGeneration || expected.foregroundDispatch || expected.deploymentId !== deploymentId || expected.deploymentDirectory !== directory
     || expected.canonicalRepoRoot !== repoRoot || expected.canonicalRepoKey !== input.repo || expected.ticket !== input.ticket
     || intent.requestId !== input.requestId || intent.worktreeRoot !== input.worktreeRoot || intent.startSha !== input.startSha
     || intent.subjectSha256 !== input.subjectSha256) return deny("builder-phase-dispatch");
