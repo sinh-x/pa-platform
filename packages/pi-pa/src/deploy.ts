@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { reconcileRepositoryTerminalChild, withPreparedTicketCapacity, type RepositoryChildSettlementResult } from "@pa-platform/pa-core";
 import { observeReadonlyRepositoryTicketSlot, readReviewEvidenceFile } from "@pa-platform/pa-core";
 import { randomBytes } from "node:crypto";
-import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentStatus, withOrdinaryRepositoryStartup, repositoryIsolationSelection, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
+import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentStatus, withOrdinaryRepositoryStartup, repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -525,8 +525,8 @@ export function createPiHooks(adapter: RuntimeAdapter = new PiAdapter(), depende
       let mode: ReturnType<typeof resolveDeployMode>;
       try {
         ({ team, mode } = selectPiTeamConfig(request));
-        if (!request.dryRun) {
-          const selection = repositoryIsolationSelection(team, mode, request, "pi");
+        const selection = repositoryIsolationSelection(team, mode, request, "pi");
+        if (!request.dryRun || isReservedOrganizerRoute(selection)) {
           assertRepositoryIsolationAvailable(selection);
           // Ordinary history keeps runtime diagnostics with the session reader.
           assertRepositoryIsolationResumeAvailable(request.resume, selection.instructionOnly ? "pi" : undefined, selection);
@@ -612,8 +612,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (rogueConfig) request = rogueConfig.continuation(request);
     else if (isRogueOneTeam(team.name)) request = { ...request, mode: mode!.id };
     if (plainInteractive) inheritedAttempt = undefined;
-    if (!request.dryRun) {
-      const selection = repositoryIsolationSelection(team, mode, request, "pi");
+    const selection = repositoryIsolationSelection(team, mode, request, "pi");
+    if (!request.dryRun || isReservedOrganizerRoute(selection)) {
       assertRepositoryIsolationAvailable(selection);
       // Rogue-One already checked its exact native runtime before selection;
       // other historical routes keep runtime diagnostics with readSession.

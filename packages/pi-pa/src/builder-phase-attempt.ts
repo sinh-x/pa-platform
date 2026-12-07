@@ -115,7 +115,7 @@ export async function reserveOperatorBuilderFirstPhase(request: BuilderPhaseRequ
 export const builderPhaseLaunchNote = (deploymentId: string, intent: ForegroundBuilderPhaseIntent) => `foreground-builder-phase/v1:${digest([deploymentId, intent])}`;
 export const builderPhaseDescriptorName = (deploymentId: string, intent: ForegroundBuilderPhaseIntent) => `${digest(["foreground-phase-worker/v1", deploymentId, intent])}.intent.json`;
 export const builderPhaseEvidenceRoot = (deploymentDirectory: string) => join(deploymentDirectory, "builder-phase");
-function createBuilderPhaseEvidenceRoot(directory: string): void {
+export function createBuilderPhaseEvidenceRoot(directory: string): void {
   // Validate the deployment workspace before effect. Keep the phase journal
   // separate from process, primer and other native deployment sidecars.
   new ProtectedWorkflowStore(directory);

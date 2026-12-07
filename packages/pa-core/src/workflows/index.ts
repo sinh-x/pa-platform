@@ -1,5 +1,8 @@
 export { WORKFLOW_CONTRACT, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_RECORD_BYTES, MAX_WORKFLOW_STEPS, PACKAGE_PERMISSIONS, STEP_OUTCOMES, JsonWorkflowError, parseReviewBundle, parseWorkflowBinding, parseWorkflowRequest, reviewBundleTemplateId, workflowReportPath } from "./contracts.js";
 export type { WorkflowDefinition, WorkflowStep, WorkflowBinding, ReviewBundle, EvidenceRef as JsonWorkflowEvidenceRef, PackagePermission } from "./contracts.js";
+export type { OrganizerPlan, OrganizerMove, OrganizerPhase, OrganizerWorkerEffect } from "./organizer-plan.js";
+export { OrganizerBudgetError, OrganizerRunBudget } from "./organizer-budget.js";
+export type { OrganizerBudgetBinding, OrganizerBudgetCommand, OrganizerBudgetState, OrganizerCheckedCandidate, OrganizerRepairProposal, OrganizerReviewEvidence } from "./organizer-budget.js";
 export { parseWorkflowDefinition, evaluatePredicate } from "./definition.js";
 export { OPERATIONS, operationContract } from "./operations.js";
 export { loadSelectedWorkflows, selectNewWorkflow } from "./selected.js";

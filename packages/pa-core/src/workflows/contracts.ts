@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
+import { parseOrganizerPlan, type OrganizerPlan } from "./organizer-plan.js";
 
 // Shared pure contract for template validation and workflow consumers.
 // No selector, store, authority capture or effect owner is loaded here.
@@ -56,6 +57,7 @@ export interface ReviewBundleFields {
   workflow: { id: string; version: string; sha256: string };
   scope: { requirements: string[]; acceptanceCriteria: string[]; files: string[]; directories: string[]; newPaths: string[]; checks: CommandReference[]; excludedEffects: string[] };
   requestedPermissions: PackagePermission[];
+  organizer?: OrganizerPlan;
 }
 export type ReviewBundle = ReviewBundleFields & ({ schemaVersion: typeof REVIEW_BUNDLE_V1; report?: never }
   | { schemaVersion: typeof REVIEW_BUNDLE_V2; report: EvidenceRef });
@@ -158,7 +160,7 @@ export function parseReviewBundle(input: Uint8Array, expectedSchema?: ReviewBund
   const schema = oneOf(value?.schemaVersion, [REVIEW_BUNDLE_V1, REVIEW_BUNDLE_V2]);
   if (expectedSchema !== undefined && schema !== expectedSchema) reject();
   const r = object(value, ["schemaVersion", "subjectId", "revision", "requirements", "uat", "matrix", "repository", "ticket", "route", "handoff", "workflow", "scope", "requestedPermissions",
-    ...(schema === REVIEW_BUNDLE_V2 ? ["report"] : [])]);
+    ...(schema === REVIEW_BUNDLE_V2 ? ["report"] : [])], ["organizer"]);
   const report = schema === REVIEW_BUNDLE_V2 ? evidenceRef(r.report) : undefined;
   if (report) workflowReportPath(report.ref);
   const repository = object(r.repository, ["key", "root"]); const route = object(r.route, ["team", "mode"]);
@@ -181,6 +183,13 @@ export function parseReviewBundle(input: Uint8Array, expectedSchema?: ReviewBund
   if (matrix.ref !== requirements.ref || requirements.ref.slice("requirements:".length) === uat.ref.slice("uat:".length)) reject();
   const checks = array(s.checks, commandReference); unique(checks.map(c => c.commandId));
   if (checks.some(c => c.matrixSource !== matrix.ref || c.matrixSha256 !== matrix.sha256)) reject();
+  const directories = unique(array(s.directories, relativePath));
+  const requestedPermissions = unique(array(r.requestedPermissions, v => oneOf(v, PACKAGE_PERMISSIONS)));
+  const organizerRoute = route.team === "builder" && route.mode === "organizer";
+  if (organizerRoute !== Object.hasOwn(r, "organizer")) reject();
+  const organizer = organizerRoute ? parseOrganizerPlan(r.organizer, directories) : undefined;
+  if (organizer && (!requestedPermissions.includes("source.edit-scoped") || !requestedPermissions.includes("git.commit-local")
+    || !requestedPermissions.includes("check.execute-scoped") || (organizer.repairCap > 0 && !requestedPermissions.includes("repair.same-scope")))) reject();
   return {
     ...(report ? { schemaVersion: REVIEW_BUNDLE_V2, report } : { schemaVersion: REVIEW_BUNDLE_V1 }),
     subjectId: inputText(r.subjectId, "subjectId", ID), revision: inputRevision(r.revision),
@@ -188,9 +197,9 @@ export function parseReviewBundle(input: Uint8Array, expectedSchema?: ReviewBund
     repository: { key: inputText(repository.key, "repository.key", ID), root }, ticket, route: { team: text(route.team, ID), mode: text(route.mode, ID) }, handoff,
     workflow: { id: inputText(w.id, "workflow.id", ID), version: inputText(w.version, "workflow.version", ID), sha256: inputText(w.sha256, "workflow.sha256", SHA256) },
     scope: { requirements: unique(array(s.requirements, v => text(v, /^FR-[0-9]+$/))), acceptanceCriteria: unique(array(s.acceptanceCriteria, v => text(v, /^AC-[0-9]+$/))),
-      files: unique(array(s.files, relativePath)), directories: unique(array(s.directories, relativePath)), newPaths: unique(array(s.newPaths, relativePath)), checks,
+      files: unique(array(s.files, relativePath)), directories, newPaths: unique(array(s.newPaths, relativePath)), checks,
       excludedEffects: unique(array(s.excludedEffects, v => text(v, ID))) },
-    requestedPermissions: unique(array(r.requestedPermissions, v => oneOf(v, PACKAGE_PERMISSIONS))),
+    requestedPermissions, ...(organizer ? { organizer } : {}),
   };
 }
 export function parseWorkflowBinding(value: unknown): WorkflowBinding {

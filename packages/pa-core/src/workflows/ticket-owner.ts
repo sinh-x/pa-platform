@@ -28,7 +28,9 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
     const state = replayWorkflow(journal, intent.runId);
     if (intent.subjectSha256 !== state.subjectSha256 || intent.owner !== "tickets") reject("WORKFLOW_AUTHORITY");
     const subject = state.subject;
-    if (subject.route.team !== "builder" || subject.route.mode !== "orchestrator") reject("WORKFLOW_CAPABILITY");
+    // Publication and queue only; a typed Organizer package does not activate
+    // a Builder mode and cannot be consumed by the legacy source owners.
+    if (subject.route.team !== "builder" || (subject.route.mode !== "orchestrator" && !(subject.route.mode === "organizer" && subject.organizer))) reject("WORKFLOW_CAPABILITY");
     const member = (ref: EvidenceRef) => ({ path: ref.ref.slice(ref.ref.indexOf(":") + 1), sha256: ref.sha256, raw: journal.snapshot(ref.sha256) });
     const result: TicketPublicationPair = { ticket: subject.ticket, project: subject.repository.key, requirements: member(subject.requirements), uat: member(subject.uat) };
     const publications = state.definition.steps.filter(step => step.operation.id === "publication.pair");

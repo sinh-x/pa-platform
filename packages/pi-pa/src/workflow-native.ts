@@ -159,6 +159,18 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
       ...identifiers("Requirements", subject.scope.requirements), ...identifiers("Acceptance criteria", subject.scope.acceptanceCriteria),
       ...list("Files", subject.scope.files), ...list("Directories", subject.scope.directories), ...list("New paths", subject.scope.newPaths),
       ...identifiers("Checks (IDs in the exact matrix above)", subject.scope.checks.map(check => check.commandId)),
+      ...(subject.organizer ? [
+        "Organizer phases (only independent, non-overlapping scopes can run together):",
+        ...subject.organizer.phases.flatMap(phase => [
+          `- ${phase.id}: ${phase.scope}/; waits for ${phase.dependsOn.join(", ") || "no earlier phase"}.`,
+          phase.effect.kind === "move-file/v1" ? `  Move ${phase.effect.source} to ${phase.effect.destination}.`
+            : `  Generate index.ts from ${phase.effect.modules.join(", ")}.`,
+        ]),
+        ...list("Organizer moves after all workers settle", subject.organizer.moves.map(move =>
+          `${move.id}: ${move.sourceScope}/${move.source} to ${move.destinationScope}/${move.destination}`)),
+        `Combined commit task: ${subject.organizer.integrationId}.`,
+        `Automatic repair limit: ${subject.organizer.repairCap}. Approval does not enable or start Organizer.`,
+      ] : []),
       ...list("Requested permissions", subject.requestedPermissions), ...list("Excluded effects", subject.scope.excludedEffects),
       `Run: ${request.runId}; revision: ${request.revision}`, `Subject: ${subject.subjectId}; revision: ${subject.revision}`, `Subject SHA256: ${request.subjectSha256}`,
       `Workflow: ${subject.workflow.id}/${subject.workflow.version}`,
