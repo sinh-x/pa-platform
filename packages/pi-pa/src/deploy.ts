@@ -558,6 +558,10 @@ function selectPiTeamConfig(request: DeployRequest) {
     configured = loadTeamConfig(request.team);
     if (isRogueOneTeam(configured.name)) throw new RogueOneConfigError("contract");
     const mode = resolveDeployMode(configured, request.mode);
+    // Coordination is the selected Manager route, not the document producer's
+    // retained consumer route. Verify retained inputs separately before writer
+    // admission; absent/mismatched documents do not suppress Manager status.
+    if (selectsBuilderManager(configured.name, mode?.id)) return { team: configured, mode, pinned: null, plainInteractive: false, rogueConfig: undefined };
     if (!request.ticketWorktree && isPlainInteractiveMode(mode)) plainMode = mode;
   } catch {
     // Legacy continuation can still select its retained configuration if the

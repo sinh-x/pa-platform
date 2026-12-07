@@ -295,12 +295,14 @@ export class PiAdapter implements RuntimeAdapter {
     if (phaseDispatch) this.builderPhaseDispatches.set(opts.deployId, "consumed");
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
+    const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
+    const manager = managerRegistered || selectsBuilderManager(plan?.team, plan?.mode) || [this.env, opts.env, env].some(value => selectsBuilderManager(value?.PA_TEAM, value?.PA_MODE));
     let id: string;
     // Every identity source is restrictive: an environment overlay cannot erase
     // a protected immutable plan, and a direct/legacy resume needs native scope.
     // No probe, prompt snapshot, runtime process or output file precedes this.
     try {
-      const selection = assertRepositoryIsolationIngressAvailable([this.env, opts.env, env], plan, opts.mode === "foreground");
+      const selection = assertRepositoryIsolationIngressAvailable([this.env, opts.env, env], plan, opts.mode === "foreground", managerRegistered);
       if (resumeId !== undefined) {
         if (!resumedFromDeploymentId) throw new RepositoryIsolationUnavailableError();
         assertRepositoryIsolationResumeAvailable(resumedFromDeploymentId, "pi", selection);
@@ -318,9 +320,7 @@ export class PiAdapter implements RuntimeAdapter {
         if (this.freshSessionIds.get(id) !== "reserved") throw new RepositoryIsolationUnavailableError();
         this.freshSessionIds.set(id, "consumed");
       }
-    } catch (error) { return failure(error instanceof RepositoryIsolationUnavailableError ? error.message : new RepositoryIsolationUnavailableError().message); }
-    const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
-    const manager = managerRegistered || selectsBuilderManager(plan?.team, plan?.mode) || [this.env, opts.env, env].some(value => selectsBuilderManager(value?.PA_TEAM, value?.PA_MODE));
+    } catch (error) { return failure(manager ? managerDiagnostic("launch") : error instanceof RepositoryIsolationUnavailableError ? error.message : new RepositoryIsolationUnavailableError().message); }
     let selectedHost;
     try {
       selectedHost = resolveSelectedPiLaunch();
@@ -396,8 +396,11 @@ export class PiAdapter implements RuntimeAdapter {
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
     }
-    if (manager) args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
-      "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/builder-manager.js"));
+    if (manager) {
+      args.unshift("--pa-builder-manager");
+      args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
+    }
     if (phaseDispatch) {
       if (plan?.trustedExtension || env.PA_PI_EXECUTION_MODE !== "foreground" || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement"
         || env.PA_REPO !== phaseDispatch.worktreeRoot || env.PA_WORKTREE_ROOT !== phaseDispatch.worktreeRoot || env.PA_TICKET_ID !== phaseDispatch.ticket

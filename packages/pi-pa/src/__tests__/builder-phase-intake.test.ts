@@ -20,7 +20,8 @@ import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
 import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
 import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
-import { createManagerDeployDir } from "../builder-manager.js";
+import { createManagerDeployDir, prepareBuilderManagerLaunch } from "../builder-manager.js";
+import { runBuilderManagerStatus } from "../builder-manager-cli.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
 import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile } from "../builder-phase-worker.js";
@@ -109,6 +110,19 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
   return { ...f, canonical, checkout, git, ticketPath, selector, calls, requirements, uat, state, treehouse,
     setStatusProbe: (probe: () => void) => { onStatus = probe; }, inspect: (override: Partial<typeof selector> = {}) => inspectBuilderFirstPhase({ ...selector, ...override }, treehouse) };
 }
+
+test("Manager status is read-only and an unsupported launch cannot allocate ownership", async () => withFixture(f => {
+  const stdout: string[] = [], stderr: string[] = [];
+  const io = { stdout: (s: string) => { stdout.push(s); }, stderr: (s: string) => { stderr.push(s); } };
+  assert.equal(runBuilderManagerStatus(["status", "--repo", "example", "--ticket", f.selector.ticket, "--json"], io), 0);
+  assert.equal(JSON.parse(stdout[0]!).state, "unbound");
+  assert.equal(runBuilderManagerStatus(["status", "--repo", "other", "--ticket", f.selector.ticket], io), 1);
+  assert.match(stderr[0]!, /not admitted/);
+  assert.equal(runBuilderManagerStatus(["status", "--repo", "example", "--repo", "other", "--ticket", f.selector.ticket], io), 1);
+  assert.throws(() => prepareBuilderManagerLaunch({ team: "builder", mode: "manager", repo: "example", ticket: f.selector.ticket, background: true }, false), /not admitted/);
+  assert.throws(() => readFileSync(join(f.canonical, ".git", "pa-builder-managers")), { code: "ENOENT" });
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM deployments").pluck().get(), 0);
+}));
 
 test("Manager direct uses the exact approved roster and shared capacity without touching canonical source", async () => withFixture(async f => {
   const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;

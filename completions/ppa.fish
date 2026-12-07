@@ -570,6 +570,13 @@ complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_f
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree; and __fish_seen_subcommand_from refresh-head' -l expected-observation -r -d 'Exact inspect digest; ticket metadata only'
 complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_from ticket-worktree' -l json -d 'Versioned non-secret result'
 
+# Pi-only native Manager status; no runtime or capacity effects
+complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree builder-manager' -a builder-manager -d 'Inspect Builder Manager coordination'
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and not __fish_seen_subcommand_from status' -f -a status
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l repo -r -d 'Exact registered repository key'
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l ticket -r -d 'Exact ticket ID'
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l json -d 'Versioned redacted status'
+
 # Pi/PPA-only canonical template drafts; no output writer
 complete -c ppa -n __fish_use_subcommand -a template -d 'Selected canonical template drafts'
 complete -c ppa -n '__fish_seen_subcommand_from template; and not __fish_seen_subcommand_from list show render validate' -a 'list show render validate'

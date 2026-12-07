@@ -23,6 +23,13 @@ export { WorkspaceDisclosureOwner } from "./workspace-disclosure.js";
 import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
+import registerBuilderManager from "./builder-manager.js";
+
+/** Fixed selected-host factory, not part of ordinary extension discovery. */
+export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
+  registerBuilderManager(pi);
+  pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
+}
 import { recordSourceGuardCoverage } from "./source-guard-coverage.js";
 import type { PiWorkflowContext } from "../workflow-native.js";
 import { registerRepoSetupModule } from "./repo-setup.js";

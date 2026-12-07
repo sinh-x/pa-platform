@@ -85,7 +85,7 @@ function registryMatches(key: ManagerTicket, actor: ManagerActor) {
   const status = queryReadonlyDeploymentStatus(deploymentId);
   const directory = getDeployPaths(deploymentId).deployDir;
   if (starts.length !== 1 || start?.note !== BUILDER_MANAGER_START || !status || status.status !== "running" || status.pid !== actor.process.pid
-    || [start, status].some(row => row.team !== "builder" || row.mode !== "manager" || row.runtime !== "pi" || row.binary !== "ppa"
+    || [start, status].some(row => row.team !== "builder" || row.mode !== "manager" || row.runtime !== "pi" || row.binary !== "ppa" || row.invocation_channel !== "cli"
       || row.rogue_one || row.fallback || row.parent_deployment_id || row.resumed_from_deployment_id || row.builder_authority || row.treehouse_path
       || row.ticket_id !== key.ticket || row.repo_root !== key.repoRoot || row.worktree_root !== key.repoRoot || row.repo !== key.repoRoot)
     || readRecordedRuntimeSession(deploymentId, "session-id-pi.txt") !== actor.sessionId

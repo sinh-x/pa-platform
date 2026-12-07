@@ -9,7 +9,7 @@ const summaries: Record<ManagerState, string> = {
   "proven-stale": "The previous Manager is no longer running. A foreground request must recheck ownership; this does not release any writer.",
   unknown: "Manager ownership could not be verified. Preserve the original records and ask the runtime owner to inspect them.",
 };
-export function runBuilderManagerStatus(args: string[], io = { stdout: (s: string) => process.stdout.write(`${s}\n`), stderr: (s: string) => process.stderr.write(`${s}\n`) }): number {
+export function runBuilderManagerStatus(args: string[], io: { stdout(value: string): void; stderr(value: string): void } = { stdout: (s: string) => process.stdout.write(`${s}\n`), stderr: (s: string) => process.stderr.write(`${s}\n`) }): number {
   if (!args.length || args.length === 1 && args[0] === "--help" || args.length === 2 && args[0] === "status" && args[1] === "--help") {
     io.stdout(BUILDER_MANAGER_USAGE); return 0;
   }

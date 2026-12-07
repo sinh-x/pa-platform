@@ -38,6 +38,15 @@ test("PAP-353 an unqualified Organizer launch cannot fall through to direct Buil
   assert.doesNotThrow(() => assertRepositoryIsolationAvailable({ team: "reviewer", mode: "auto" }));
 });
 
+test("PAP-392 Manager claims cannot fall through generic ingress or be erased by an overlay", () => {
+  const manager = { team: "builder", mode: "manager" };
+  assert.equal(requiresRepositoryIsolation(manager), true);
+  assert.throws(() => assertRepositoryIsolationAvailable(manager), /Builder Manager not started/);
+  assert.throws(() => assertRepositoryIsolationIngressAvailable([{ PA_TEAM: "builder", PA_MODE: "manager" }, { PA_MODE: "orchestrator" }]), RepositoryIsolationUnavailableError);
+  assert.throws(() => assertRepositoryIsolationIngressAvailable([{ PA_TEAM: "builder", PA_MODE: "manager" }], undefined, true, true), RepositoryIsolationUnavailableError);
+  assert.doesNotThrow(() => assertRepositoryIsolationAvailable({ team: "builder", mode: "implement" }));
+});
+
 test("PAP-334 absent native resume is read-only and cannot create a registry or grant execution", () => {
   const previous = process.env, root = mkdtempSync(join(tmpdir(), "pap334-resume-"));
   process.env = { ...previous, PA_REGISTRY_DB: join(root, "missing/registry.db"), PA_AI_USAGE_HOME: root };
