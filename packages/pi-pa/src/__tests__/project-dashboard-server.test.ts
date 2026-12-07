@@ -147,6 +147,9 @@ test("branch comparisons use the guarded read transport and never invoke Worktre
   assert.equal((await fetch(url, { headers: { ...headers, Cookie: "a=b" } })).status, 400);
   assert.equal((await fetch(url, { method: "POST", headers })).status, 405);
   assert.equal((await fetch(url + "&root=%2Ftmp", { headers })).status, 400);
+  const patch = `${url}&view=patch&observation=${"a".repeat(64)}&file=0`;
+  assert.equal((await fetch(patch + "&raw=true", { headers })).status, 400);
+  assert.equal((await fetch(patch + "&commit=HEAD", { headers })).status, 400);
   assert.equal(calls, 0);
   const pending = fetch(url, { headers }); await entered.promise;
   assert.equal((await fetch(url, { headers })).status, 503);

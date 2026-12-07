@@ -90,6 +90,18 @@ prints a path and has no native agent, generic forwarding, or OPA route. The new
 CLI/resolver owners are tracked with the affected config, repository and export
 sources. This is source reconciliation, not live permission or packaged pairing.
 
+## PAP-393 local branch comparison
+
+Branch Details adds a guarded dashboard GET, not a CLI alias, native operation,
+Agent API route, or new listener grant. It resolves exact local refs within a
+registered project, revalidates linked tickets, and returns bounded screened
+metadata and committed diff pages. It does not fetch, mutate the source tree,
+change tickets or leases, or invoke Treehouse. The separate existing Worktrees
+status POST can reconcile pool metadata, but cannot acquire or return a lease.
+The operator-only dashboard start and the read-only help and inventory forms
+remain unchanged. The tracked sources cover the listener, screen, and new
+browser and Git readers; exact hashes are source evidence, not installed approval.
+
 ## Remaining P1 work
 
 This is not an exhaustive operation qualification. Finish semantic reconciliation
