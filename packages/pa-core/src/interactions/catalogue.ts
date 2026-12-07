@@ -110,6 +110,9 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ...family("repos", "repository registry", [["list", ["repos list", "repos list --json"], "read", "native"]]),
   entry("evidence-workspace.help", ["evidence-workspace --help", "evidence-workspace check --help"], "read", "native", `${pi}evidence-workspace-cli.ts`, "PPA workspace check help", { reason: "PPA-only syntax metadata; does not resolve a workspace, disclose a location or supply a native binding." }),
   entry("evidence-workspace.check", ["evidence-workspace check", "evidence-workspace check --ticket <ID>"], "read", "native", `${pi}evidence-workspace-cli.ts`, "PPA read-only workspace verification", { reason: "PPA-only redacted local/headless verification of the current physical canonical checkout or an exact linked checkout with a matching ticket and live lease. No repository override, path disclosure, navigation, file access grant, artifact routing, lease mutation or native tool binding." }),
+  Object.freeze({ ...entry("evidence-workspace.lookup", [], "read", "owner", `${pi}pi-extension/evidence-workspace-tool.ts`, "selected Pi model delivery", {
+    reason: "No-argument native lookup in an authenticated current Pi deployment. Committed absolute assignment, physical checkout, live linked lease when applicable, and model-only delivery must all verify. The path is unavailable otherwise. No CLI form, project-local marker, cross-repository selector, file grant, provisioning, or delegation.",
+  }), nativeForms: Object.freeze(["pa_evidence_workspace"]), channels: Object.freeze(["native"] as const) }),
   ...family("repository", "repository ownership", [
     ["inspect", ["repository inspect"], "read", "native"], ["quarantine", ["repository quarantine"], "resource", "operator"],
   ]),
@@ -383,7 +386,7 @@ const mustNotRead = new Set(["health.save", "status.wait", "deploy.preview", "ev
 const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze({
   "sensitive-policy.help": "read", "sensitive-policy.status": "read", "sensitive-policy.replace": "sensitive",
   "sessions.dashboard": "resource", "sessions.dashboard-help": "read",
-  "evidence-workspace.help": "read", "evidence-workspace.check": "read",
+  "evidence-workspace.help": "read", "evidence-workspace.check": "read", "evidence-workspace.lookup": "read",
   "ticket.native.inspect": "read", "ticket.native.create": "write", "ticket.native.update": "write",
   "ticket.native.set-status": "write", "ticket.native.comment": "write",
   "ticket.native.archive": "write", "ticket.native.unarchive": "write", "ticket.native.move": "write",
