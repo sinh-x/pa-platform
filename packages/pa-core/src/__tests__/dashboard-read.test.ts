@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readDashboardProjects } from "../dashboard-projects.js";
+import { readDashboardProjects, screenDashboardBranchName } from "../dashboard-projects.js";
+import { loadSensitivePatterns } from "../sensitive-patterns.js";
 import { loadReposYaml } from "../repos.js";
 import { getUserConfigPath } from "../paths.js";
 import { DASHBOARD_TICKET_LIMITS, readDashboardTicket, readDashboardTicketIdentity, readDashboardTickets } from "../tickets/dashboard-read.js";
@@ -26,6 +27,20 @@ test("registered projects include no-session projects and never publish configur
   assert.deepEqual(observation.data, [{ key: "no-sessions", label: "no-sessions" }, { key: "widget-lab", label: "widget-lab" }]);
   assert.ok(!JSON.stringify(observation).includes("private"));
   assert.equal(readDashboardProjects(() => { throw new Error("private source"); }).state, "unavailable");
+});
+
+test("branch labels qualify structured long ticket slugs without opening opaque or policy-blocked names", t => {
+  const name = "feature/PAP-393-dashboard-branch-details";
+  const patterns = loadSensitivePatterns("unused", () => undefined);
+  assert.equal(screenDashboardBranchName(name, patterns), true);
+  assert.equal(screenDashboardBranchName("feature/abcdefghijklmnopqrstuvwxyzabcdef", patterns), false);
+  assert.equal(screenDashboardBranchName("feature/PAP-393-abcdefghijklmnopqrstuvwxyzabcdef", patterns), false);
+  assert.equal(screenDashboardBranchName(name, loadSensitivePatterns("unused", () => "contents:\n  - 'dashboard-branch'")), false);
+  const f = fixture(t);
+  f.ticket("DEMO-42", { linkedBranches: [{ repo: "widget-lab", branch: name, state: "materialized" }] });
+  const result = readDashboardTicket("widget-lab", "DEMO-42", f.dir);
+  assert.ok(result.state === "available");
+  assert.equal(result.data.branches.items[0]?.branch, name);
 });
 
 test("only a readable declared repository catalogue can establish a complete empty catalogue", () => {
