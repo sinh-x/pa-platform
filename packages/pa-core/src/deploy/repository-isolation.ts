@@ -69,7 +69,8 @@ export function assertRepositoryIsolationResumeAvailable(deploymentId?: string, 
       // writer-labelled projection. These existing document protocols require
       // protected execution; an unrecognized revision is not a safe downgrade.
       if (prior.note?.startsWith("requirements-document-") || prior.note?.startsWith("readonly-document-policy/")
-        || prior.note?.startsWith("organizer/") || prior.note?.startsWith("organizer-review/")) throw new RepositoryIsolationUnavailableError();
+        || prior.note?.startsWith("organizer/") || prior.note?.startsWith("organizer-review/")
+        || prior.note?.startsWith("builder-manager/") || prior.team === "builder" && prior.mode === "manager") throw new RepositoryIsolationUnavailableError();
       if (prior.binding !== undefined) {
         if (Buffer.byteLength(prior.binding) > MODE_CAPABILITY_MAX_BYTES) throw new RepositoryIsolationUnavailableError();
         assertRepositoryIsolationBindingAvailable(JSON.parse(prior.binding));

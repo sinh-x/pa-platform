@@ -13,6 +13,7 @@ import { assertMatchingRuntime, isPlainInteractiveMode, queryReadonlyDeploymentS
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bindBuilderManagerChild, BUILDER_MANAGER_START, prepareBuilderManagerLaunch, selectsBuilderManager } from "./builder-manager.js";
 import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, observedPiForegroundQuit, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
 import { environmentSecrets, PiRedactionAudit } from "./diagnostics.js";
@@ -629,6 +630,11 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (!request.ticketWorktree) throw error;
     return { status: "failed", team: request.team, mode: request.mode ?? null, reason: ticketWorktreeDiagnostic(error) };
   }
+  let managerLaunch: ReturnType<typeof prepareBuilderManagerLaunch> | undefined;
+  if (selectsBuilderManager(team.name, mode?.id)) {
+    try { managerLaunch = prepareBuilderManagerLaunch(request, adapter instanceof PiAdapter); }
+    catch (error) { return { status: "failed", team: request.team, mode: mode!.id, reason: (error as Error).message }; }
+  }
   // Only genuinely fresh, unpinned independent builder launches select the
   // advisory contract. Neither model prose nor an environment flag selects it.
   let advisoryLaunch = !plainInteractive && mode?.document_profile !== READONLY_DOCUMENT_PROFILE && !dependencies.autoLaunch && dependencies.retainedRuntimeFixture === undefined && team.name === "builder" && mode?.id === "orchestrator" && !team.deploy_modes?.some(entry => entry.id === "implement") && mode.require_ticket === true && Boolean(request.ticket) && !request.resume && !pinnedConfig && !inheritedAttempt;
@@ -973,7 +979,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       activityLogPath: paths.activityLogPath,
       environment: requestedEnvironment,
       timeoutSeconds: budget.seconds,
-      trustedExtensionPath: resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"),
+      ...(managerLaunch ? {} : { trustedExtensionPath: resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js") }),
       ...(rogueConfigRoot ? { skillsDir: join(rogueConfigRoot, "skills/global") } : pinnedConfigRoot ? { skillsDir: join(pinnedConfigRoot, "skills/global") } : {}),
       cwd: planningCwd,
       allowDirtyInheritedBorrow: Boolean(inheritedAttempt),
@@ -1079,6 +1085,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   let observedRuntimeFingerprint: ProcessFingerprint | undefined;
   let runtimeLaunchAttempted = false;
   let launchLifecycle: ReturnType<typeof beginPiLaunchLifecycle> | undefined;
+  let releaseManager: (() => boolean) | undefined;
   const finalizeActiveRepositoryAuthority = async (advanceParentAuthority: boolean): Promise<string | undefined> => {
     const failures: string[] = [];
     if (plan.treehouse && plan.ticket && plan.treehouse.authority !== "parented-implement") {
@@ -1207,6 +1214,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     // Only the original launcher can seal prepared -> no-start. A crossed
     // boundary is never no-start. The selected adapter alone can separately
     // record a reaped, undispatched gate; a terminal status cannot do either.
+    try { releaseManager?.(); } catch { /* The retained Manager generation remains available for native status/takeover. */ }
     try { launchLifecycle?.noStart(); }
     catch { appendActivity(createActivityEvent({ deployId: deploymentId, kind: "error", source: "pi", body: "Native launch evidence could not be sealed; process release remains unknown." }), env); }
     observe("registry-diagnostic", authoritative, env);
@@ -1247,7 +1255,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (!Number.isFinite(remaining) || remaining < 60) return completeFailure(workflowError().message);
     authorityTimeoutSeconds = Math.min(authorityTimeoutSeconds, remaining);
   }
-  emitStartedEvent({ deploymentId, startedAt, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, authorityTimeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: rogueConfig?.note ?? pinnedConfig?.manager ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
+  emitStartedEvent({ deploymentId, startedAt, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, authorityTimeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: managerLaunch ? BUILDER_MANAGER_START : rogueConfig?.note ?? pinnedConfig?.manager ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
     : plan.treehouse?.authority === "orchestrator" && !team.deploy_modes?.some((entry) => entry.id === "implement") ? structuredBaseline ? structuredLaunchNote(ORDINARY_NATIVE_EXECUTION_START, structuredBaseline.authority) : ORDINARY_NATIVE_EXECUTION_START : undefined) });
   let protectedValidationLaunch: PiProtectedValidationLaunch | undefined;
   if (isPiProtectedReviewRequest(request, plan)) {
@@ -1444,7 +1452,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       observedRuntimeFingerprint = readProcessFingerprint(pid);
       publishedPid = pid;
     };
-    const beforeRuntimeStart = rogueConfig || modeCapabilities || dependencies.autoLaunch || retainedResume || (plainInteractive && !request.background) ? (pid: number): void => {
+    const beforeRuntimeStart = managerLaunch || rogueConfig || modeCapabilities || dependencies.autoLaunch || retainedResume || (plainInteractive && !request.background) ? (pid: number): void => {
+      if (managerLaunch) releaseManager = bindBuilderManagerChild(managerLaunch, plan, deploymentId, sessionId, pid);
       if (rogueConfig) rogueConfig.materialize(deploymentId);
       // The adapter awaits preflight and may await a stopped native child after
       // the earlier check. Reauthenticate synchronously at admission, directly
@@ -1462,6 +1471,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       }
     } : undefined;
     const spawnOptions = { primerPath, deployId: deploymentId, ...(beforeRuntimeStart ? { beforeRuntimeStart } : {}), mode: request.background ? "background" : "foreground", model, logFile: resolve(deployDir, "pi.log"), env, sessionId, onPid: publishPid, ...(activeRepositoryLease ? { repositoryLease: activeRepositoryLease } : {}), ...(activeRepositoryBorrower ? { repositoryBorrower: activeRepositoryBorrower } : {}), executionPlan: plan } as const;
+    if (managerLaunch) (adapter as PiAdapter).registerBuilderManagerLaunch(deploymentId);
     if (protectedValidationLaunch) {
       (adapter as PiAdapter).registerProtectedValidationLaunch(protectedValidationLaunch);
     }
