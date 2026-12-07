@@ -48,12 +48,17 @@ try {
   rmSync(join(root,'debug.ts'));
   put('guide.txt','Overview\n'+Array.from({length:280},(_,i)=>'Review line '+(i+1)+'\n').join('')+middle+'Fixture path /home/example/demo\n');
   const branchTip = commit('Remove temporary logging and document filters');
+  const ancestorTree = git('rev-parse', `${ancestor}^{tree}`), finalTree = git('rev-parse', `${branchTip}^{tree}`);
+  let late = ancestor;
+  for (let i = 1; i <= 21; i++) late = git('commit-tree', i === 21 ? finalTree : ancestorTree, '-p', late, '-m', `Review history step ${i}`);
+  const historyBranch = 'feature/paged-history';
+  git('update-ref', `refs/heads/${historyBranch}`, late);
   put('export.ts', 'Unstaged fixture line\n');
   const ticketRead = (project, id) => readDashboardTicket(project, id, store);
   const identity = (project, id) => readDashboardTicketIdentity(project, id, store);
   const link = (name = branch, fields = {}) => ({ repo: project, branch: name, state: 'materialized', headSha: ancestor, ...fields });
   for (const [id, linkedBranches] of [[ticket, [link()]], ['EX-43', [link(), link(other)]], ['EX-44', []],
-    ['EX-45', [link(branch, { state: 'planned' }), link(other, { repo: 'foreign' })]]]) {
+    ['EX-45', [link(branch, { state: 'planned' }), link(other, { repo: 'foreign' })]], ['EX-46', [link(historyBranch)]]]) {
     writeFileSync(join(store, id + '.json'), JSON.stringify({ id, project, status: 'implementing', title: 'Export filters',
       summary: 'Preserve filters in exports.', description: 'Summary persists across tabs.', linkedBranches, blockedBy: [] }));
   }
@@ -127,8 +132,9 @@ try {
     }
   };
   const noOverflow = () => evalIn('document.documentElement.clientWidth===document.documentElement.scrollWidth');
-  const facts = selector => evalIn(`(() => {const n=document.querySelector(${JSON.stringify(selector)});return [...n.querySelectorAll('.ticket-facts dd,[data-branch-counts],.branch-commit-list strong,[data-diff-file]>summary')].map(row=>row.textContent);})()`);
+  const facts = selector => evalIn(`(() => {const n=document.querySelector(${JSON.stringify(selector)});return [...n.querySelectorAll('.ticket-facts dd,[data-branch-counts],.branch-commit-select option,[data-diff-file]>summary')].map(row=>row.textContent);})()`);
   const files = () => evalIn(`Array.from(document.querySelectorAll('[data-diff-file]'),row=>row.dataset.diffFile)`);
+  const chooseCommit = oid => evalIn(`(() => {const select=document.querySelector('.branch-commit-select');select.value=${JSON.stringify(oid)};select.dispatchEvent(new Event('change'));})()`);
   const pressNamed = text => evalIn(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(text)}).click()`);
   const screenshot = async () => digest(Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   const shownSummary = () => awaitJs('default Ticket Summary', `document.querySelector('#ticket-tab-0')?.getAttribute('aria-selected')==='true' && !document.querySelector('#ticket-tabpanel-0').hidden && document.querySelector('#ticket-tabpanel-0').innerText.includes('Preserve filters')`);
@@ -164,6 +170,9 @@ try {
     assert.match(await evalIn('document.querySelector(".branch-patch").textContent'), /\+return applyFilters[\s\S]*<em>Literal preview<\/em>/);
     assert.equal(await evalIn('document.querySelector(".branch-patch em")'), null);
     const worktreesImage = await screenshot();
+    await pressNamed('By commit'); await awaitJs('Worktrees commit dropdown', 'document.querySelector("dialog[open] .branch-commit-picker:not([hidden]) select")?.options.length===3');
+    await chooseCommit(branchTip); await awaitJs('Worktrees commit files', '!!document.querySelector(`dialog[open] [data-diff-file="guide.txt"]`)');
+    assert.deepEqual(await files(), ['debug.ts','guide.txt']);
     await key('Escape', 27);
     await awaitJs('Escape returns to original branch', '!document.querySelector("dialog").open && !!document.activeElement.dataset.worktreeBranch');
     assert.equal(await evalIn('scrollY'), scroll);
@@ -197,10 +206,13 @@ try {
     const directImage = await screenshot();
     await pressNamed('By commit'); await awaitJs('first commit file details', '!!document.querySelector(`[data-diff-file="debug.ts"]`)');
     assert.deepEqual(await files(), ['debug.ts','export.ts']);
-    assert.equal(await evalIn('document.querySelectorAll(".branch-commit-picker .branch-commit-choice").length'), 3);
-    assert.match(await evalIn('document.querySelector(".branch-commit-choice").innerText'), /Apply export filters[\s\S]*Fixture[\s\S]*\+3[\s\S]*−1/);
+    assert.equal(await evalIn('document.querySelectorAll(".branch-commit-picker .branch-commit-select option").length'), 3);
+    assert.equal(await evalIn('document.querySelector(".branch-commit-select").labels[0].firstChild.textContent'), 'Commit');
+    assert.match(await evalIn('document.querySelector(".branch-commit-select option:checked").textContent'), /Apply export filters/);
+    assert.match(await evalIn('document.querySelector(".branch-commit-details").innerText'), /Fixture[\s\S]*\+3[\s\S]*−1/);
+    assert.equal(await evalIn('!document.querySelector(".branch-commit-list, .branch-commit-choice")'), true);
     assert.equal(await evalIn('document.querySelector(".branch-commit-picker").nextElementSibling.classList.contains("branch-review-workspace")'), true);
-    await focus(`[data-commit="${branchTip}"]`); await key(' ',32);
+    await focus('.branch-commit-select'); await key('End',35);
     await awaitJs('selected third commit', 'document.querySelector(".branch-review-files h2").textContent.includes("Remove temporary logging")');
     await awaitJs('third commit files', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
     assert.deepEqual(await files(), ['debug.ts','guide.txt']);
@@ -211,7 +223,7 @@ try {
     await awaitJs('file-to-commit link', '!!document.querySelector(".branch-touches button")');
     await click('.branch-touches button');
     await awaitJs('file-to-commit jump', 'document.activeElement.closest("[data-diff-file]")?.dataset.diffFile==="export.ts"');
-    assert.equal(await evalIn(`document.querySelector('[data-commit="${first}"]').getAttribute('aria-pressed')`), 'true');
+    assert.equal(await evalIn('document.querySelector(".branch-commit-select").value'), first);
     await pressNamed('All file changes'); await click('[data-diff-file="guide.txt"] summary');
     await awaitJs('chunked preview', 'Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="Load more diff")');
     assert.doesNotMatch(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280|Fixture path/);
@@ -219,7 +231,7 @@ try {
     await awaitJs('paged literal diff rows', 'document.querySelector(`[data-diff-file="guide.txt"]`).textContent.includes("Fixture path /home/example/demo")');
     assert.match(await evalIn('document.querySelector(`[data-diff-file="guide.txt"]`).textContent'), /Review line 280/);
     assert.equal(await noOverflow(), true);
-    sections.push({ width, facts: rows, commitList: ['3 rows', 'keyboard selects exact files', 'file-to-commit jump'],
+    sections.push({ width, facts: rows, commitDropdown: ['3 options', 'keyboard selects exact files', 'file-to-commit jump'],
       treehouseReadsWhileOpeningAndClosing: 0, pagedLiteralDiff: true,
       screenshotSha256: { mockup: mockupImage, worktrees: worktreesImage, ticketSummary: summaryImage, worktreesTicket: ticketImage, board: boardImage, direct: directImage, byCommit: byCommitImage } });
   }
@@ -232,11 +244,22 @@ try {
         await new Promise(resolve=>{window.releaseOldCommit=resolve;});
       }return response;};})()`);
   await pressNamed('By commit'); await awaitJs('held commit file response', '!!window.releaseOldCommit');
-  await click(`[data-commit="${branchTip}"]`);
+  await chooseCommit(branchTip);
   await awaitJs('other commit files before old response releases', '!!document.querySelector(`[data-diff-file="guide.txt"]`)');
   assert.deepEqual(await files(), ['debug.ts','guide.txt']);
   await evalIn('window.releaseOldCommit();window.fetch=window.originalCommitFetch'); await delay(100);
   assert.deepEqual(await files(), ['debug.ts','guide.txt']);
+
+  // A commit from file history can be selected even when its page has not loaded.
+  // Loading the rest should keep that selection without duplicating the option.
+  await go(addr(server), `/${project}/tickets/EX-46`); await shownSummary(); await click(tab);
+  assert.equal(await comparison(pane), '21 ahead · 1 behind');
+  await click('[data-diff-file="export.ts"] summary'); await awaitJs('late commit link', '!!document.querySelector(".branch-touches button")');
+  await click('.branch-touches button'); await awaitJs('late commit selected', `document.querySelector('.branch-commit-select')?.value===${JSON.stringify(late)}`);
+  assert.match(await evalIn('document.querySelector(".branch-commit-select option:checked").textContent'), /outside loaded list/);
+  await pressNamed('Load more commits'); await awaitJs('late commit page loaded', '!document.querySelector(".branch-commit-select option:checked").textContent.includes("outside loaded list")');
+  assert.equal(await evalIn('document.querySelector(".branch-commit-select").value'), late);
+  assert.equal(await evalIn('document.querySelectorAll(".branch-commit-select option").length'), 21);
 
   // Unqualified links never read Git; multiple require choosing. Hold A after
   // the network response so even a browser ignoring abort cannot publish it.
@@ -278,7 +301,7 @@ try {
   assert.equal(await comparison(pane), '3 ahead · 1 behind');
   assert.equal(digest(readFileSync(statePath)), digest(state));
   console.log(JSON.stringify({ mockupSha256: digest(mockup), chrome: (await call('Browser.getVersion')).product, sections,
-    recovery: ['A delayed commit file response cannot block or replace a newer selection', 'No Git reads for unqualified links or a multiple-branch tab before selection', 'Delayed A cannot replace B or reopen the comparison after dismissal', 'Missing ref is not zero; exact retry recovers'],
+    recovery: ['Loading more commits preserves an already selected commit without duplicating it', 'A delayed commit file response cannot block or replace a newer selection', 'No Git reads for unqualified links or a multiple-branch tab before selection', 'Delayed A cannot replace B or reopen the comparison after dismissal', 'Missing ref is not zero; exact retry recovers'],
     limitations: ['Built listener with synthetic provider, not installed PPA/Treehouse', 'Automated comparison and keyboard checks, not independent review or human UAT'] }));
 } finally {
   ws?.close();

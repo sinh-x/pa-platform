@@ -331,13 +331,14 @@ touched that exact path; select one to jump into its commit diff. This is path
 history, not line blame or rename tracking. A change later reverted can appear
 in the commit list without appearing in the net file view.
 
-**By commit** lists commits above the file viewer, oldest to newest, with the
-subject, short SHA, author, date, changed file count and text line totals when
-available. Binary files do not contribute text line counts. Select a row to see
-only that commit's changed files. Merge commits are compared with their first
-parent; root commits are compared with the empty tree. The file tree filters
-loaded file names without replacing the diff scope. Use **Load more commits**
-or **Load more files** to continue a longer list.
+In **By commit**, use the **Commit** dropdown to choose a commit by short SHA
+and subject, oldest to newest. The selected commit's author, date, changed file
+count, and text line totals appear below the dropdown when available. Binary
+files do not contribute text line counts. The file viewer shows only that
+commit's changes. Merge commits are compared with their first parent; root
+commits are compared with the empty tree. The file tree filters loaded file
+names without replacing the diff scope. Use **Load more commits** or **Load
+more files** to continue a longer list.
 
 Open a file for numbered unified diff rows. **Load more diff** adds rows to the
 same observation. Invalid UTF-8, malformed hunks, and unsupported display controls
@@ -414,8 +415,9 @@ commit, and include an unstaged or staged edit. Repeat at wide and narrow widths
    In each, check that Ticket Summary opens first with the ticket's original data.
    Switch tabs and compare the facts to step 1. Verify that a ticket with multiple
    eligible links waits for selection and a planned link does not open a read.
-3. In **By commit**, verify the list above the files, metadata and line totals.
-   Select a commit and confirm that unrelated files are absent. Switch to **All
+3. In **By commit**, verify the dropdown above the files and the selected
+   commit's metadata and line totals. Select a commit and confirm that unrelated
+   files are absent. Switch to **All
    file changes**, expand a net file and follow one of its commit links. If the
    fixture includes a reverted debug file, it should only appear in commit diffs.
 4. Expand a text file containing markup and a synthetic URL, and a binary file.

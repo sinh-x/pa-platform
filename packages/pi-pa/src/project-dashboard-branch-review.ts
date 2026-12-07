@@ -6,16 +6,18 @@ function branchReview(host,scope,result,controller,wanted){
  const modes=node('div',undefined,'row branch-review-modes');modes.setAttribute('role','group');modes.setAttribute('aria-label','Change grouping');
  const allButton=button('All file changes',()=>showMode('all')), commitButton=button('By commit',()=>showMode('commit'));
  modes.append(allButton,commitButton);
- const commitPanel=section('Commits on this branch'), commitList=node('ul',undefined,'ticket-list branch-commit-list'), moreCommits=node('div');
+ const commitPanel=section('Commits on this branch'), commitLabel=node('label','Commit','branch-commit-label'), commitSelect=node('select',undefined,'branch-commit-select');
+ const selectedDetails=node('div',undefined,'branch-commit-details'), moreCommits=node('div');
  const commitNotice=node('p',undefined,'muted');commitNotice.setAttribute('role','status');
- commitPanel.classList.add('branch-commit-picker');commitPanel.append(node('p','Select a commit to see just its files below. Oldest to newest.','muted'),commitList,moreCommits,commitNotice);
+ commitLabel.append(commitSelect);
+ commitPanel.classList.add('branch-commit-picker');commitPanel.append(commitLabel,selectedDetails,moreCommits,commitNotice);
  const workspace=node('div',undefined,'branch-review-workspace');root.append(modes,commitPanel,workspace);host.append(root);
  let mode='all', selected=null, viewController, queue=Promise.resolve(), nextCommit=data.commitsNext, commitsIncomplete=data.commitsIncomplete;
  let catalog=[...data.commits];
  let filePages={rows:[...data.files],next:data.filesNext,incomplete:data.filesIncomplete};
  let commitListPending=false;
  const labels={A:'Added',D:'Deleted',M:'Modified',T:'Type changed'};
- const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',invalid:'This diff contains invalid text or format.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.'};
+ const patchLabel={binary:'Binary file. No text diff.',limited:'This file exceeds the bounded Git read budget.',invalid:'This diff contains invalid text or format.',withheld:'This diff could not be shown after content screening.',unsupported:'Diff preview is not supported for this change.',metadata:'File metadata changed; there is no line diff.'};
  const message=(result,fallback)=>branchReason[result?.reason||result?.error]||fallback;
  function read(view,{offset=0,file,commit=null,signal=controller.signal}={}){
   const query=new URLSearchParams(scope);query.set('observation',result.observation);query.set('view',view);
@@ -38,12 +40,14 @@ function branchReview(host,scope,result,controller,wanted){
  function flags(){
   allButton.setAttribute('aria-pressed',String(mode==='all'));commitButton.setAttribute('aria-pressed',String(mode==='commit'));
   commitPanel.hidden=mode!=='commit';
-  for(const b of commitList.querySelectorAll('button[data-commit]'))b.setAttribute('aria-pressed',String(b.dataset.commit===selected?.oid));
  }
- function commitRow(c,pinned=false){
-  const item=node('li'), control=button(undefined,()=>selectCommit(c));control.className='branch-commit-choice';control.dataset.commit=c.oid;
-  const info=node('span'), meta=node('span',undefined,'branch-commit-meta');
-  info.append(node('strong',c.subject??'Commit subject unavailable'),meta);
+ function commitOption(c,pinned=false){
+  const option=node('option',c.id+' · '+(c.subject??'Commit subject unavailable')+(pinned?' (outside loaded list)':''));
+  option.value=c.oid;return option;
+ }
+ function showSelectedCommit(c,pinned){
+  selectedDetails.replaceChildren();selectedDetails.hidden=!c;if(!c)return;
+  const meta=node('span',undefined,'branch-commit-meta');
   meta.append(node('code',c.id),node('span',[c.author??'Author unavailable',c.date ? stamp(c.date):null,
    !pinned&&c.files!==null ? c.files+(c.files===1?' file':' files'):null,pinned?'Outside the loaded list':null].filter(Boolean).join(' · ')));
   const stats=node('span',undefined,'branch-commit-stats');
@@ -54,15 +58,22 @@ function branchReview(host,scope,result,controller,wanted){
    stats.append(add,del,node('span',c.added+' lines added, '+c.deleted+' lines deleted','sr-only'));
    if(c.binary)stats.append(node('span',c.binary+' binary','muted'));
   }
-  control.append(info,stats);item.append(control);return item;
+  selectedDetails.append(meta,stats);
  }
  function renderCommits(){
-  const focused=document.activeElement?.dataset.commit;
-  commitList.replaceChildren(...catalog.map(c=>commitRow(c)));
-  if(selected&&!catalog.some(c=>c.oid===selected.oid))commitList.append(commitRow(selected,true));
-  if(focused)[...commitList.querySelectorAll('[data-commit]')].find(b=>b.dataset.commit===focused)?.focus({preventScroll:true});
+  const found=selected&&catalog.find(c=>c.oid===selected.oid), pinned=Boolean(selected&&!found);
+  if(found)selected=found;
+  commitSelect.replaceChildren(...catalog.map(c=>commitOption(c)));
+  if(pinned)commitSelect.append(commitOption(selected,true));
+  commitSelect.disabled=commitSelect.options.length===0;
+  if(commitSelect.disabled){const blank=node('option','No commits available');blank.value='';commitSelect.append(blank);}
+  commitSelect.value=selected?.oid??'';
+  showSelectedCommit(selected,pinned);
   moreCommits.replaceChildren();
-  commitNotice.textContent=!data.ahead?'No branch-only commits.':commitsIncomplete?'Some commit metadata could not be shown.':'';
+  commitNotice.textContent=!data.ahead?'No branch-only commits.':[
+   nextCommit!==null?catalog.length+' of '+data.ahead+' commits loaded.':'',
+   commitsIncomplete?'Some commit metadata could not be shown.':''
+  ].filter(Boolean).join(' ');
   if(nextCommit!==null){
    const load=button('Load more commits',async()=>{
     if(commitListPending)return;
@@ -71,14 +82,17 @@ function branchReview(host,scope,result,controller,wanted){
     if(!wanted())return;
     if(page?.state!=='commits'){load.disabled=false;commitNotice.textContent=message(page,'More commits are unavailable. Retry to continue.');return;}
     const restoreFocus=document.activeElement===load||document.activeElement===document.body;
-    const first=page.commits[0]?.oid;
     catalog.push(...page.commits);nextCommit=page.next;commitsIncomplete||=page.incomplete;renderCommits();
-    if(restoreFocus&&mode==='commit')[...commitList.querySelectorAll('[data-commit]')].find(b=>b.dataset.commit===first)?.focus();
+    if(restoreFocus&&mode==='commit')commitSelect.focus({preventScroll:true});
    });
    load.disabled=commitListPending;moreCommits.append(load);
   }
   flags();
  }
+ commitSelect.onchange=()=>{
+  const commit=catalog.find(c=>c.oid===commitSelect.value);
+  if(commit&&commit.oid!==selected?.oid)selectCommit(commit);
+ };
  function showMode(next){
   if(next===mode)return;
   if(next==='commit'&&catalog.length){selectCommit(selected??catalog[0]);return;}
@@ -210,6 +224,7 @@ function branchReview(host,scope,result,controller,wanted){
   return details;
  }
  function diffRow(row){
+  if(row.kind==='withheld')return node('p','One hunk withheld by content screening.','branch-patch-notice');
   if(row.kind==='invalid'||row.kind==='limited')return node('p',row.kind==='invalid'?'One hunk contains invalid text or format.':'One hunk exceeded the line size limit.','branch-patch-notice');
   if(row.kind==='hunk'||row.kind==='note')return node('p',row.text,row.kind==='hunk'?'branch-hunk':'branch-patch-notice');
   const n=node('div',undefined,'branch-diff-row '+row.kind);
@@ -223,10 +238,12 @@ function branchReview(host,scope,result,controller,wanted){
 export const BRANCH_REVIEW_CSS = `
 .branch-review{min-width:0;margin:8px 0}.branch-review-modes{margin-bottom:8px}
 .branch-review-modes [aria-pressed=true]{background:#dff1ef;border-color:var(--teal);font-weight:700}
-.branch-commit-list{margin-bottom:7px}.branch-commit-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 10px;width:100%;text-align:left;border-color:transparent}
-.branch-commit-choice[aria-pressed=true]{background:#e6f3f5;box-shadow:inset 3px 0 var(--teal)}
-.branch-commit-choice strong{display:block;overflow-wrap:anywhere}.branch-commit-meta,.branch-commit-stats{display:flex;flex-wrap:wrap;gap:4px 8px;color:var(--muted);font-size:.85em}
-.branch-commit-stats{justify-content:end;font-weight:700;white-space:nowrap}.branch-insertions{color:#176138}.branch-deletions{color:#9c302a}
+.branch-commit-label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center;max-width:56rem;font-weight:650}
+.branch-commit-select{width:100%;max-width:100%;min-width:0;padding:5px 8px;font:inherit;font-weight:400;color:var(--navy);background:white;border:1px solid #a4b5c4;border-radius:6px}
+.branch-commit-select:focus-visible{outline:3px solid #168b96;outline-offset:3px}
+.branch-commit-details:not([hidden]),.branch-commit-meta,.branch-commit-stats{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px}
+.branch-commit-meta,.branch-commit-stats{color:var(--muted);font-size:.85em}
+.branch-commit-stats{font-weight:700;white-space:nowrap}.branch-insertions{color:#176138}.branch-deletions{color:#9c302a}
 .branch-review-workspace{display:grid;grid-template-columns:minmax(145px,220px) minmax(0,1fr);gap:10px;align-items:start}
 .branch-review-tree label{display:grid;gap:4px}.branch-review-tree input{min-width:0;width:100%;font:inherit;border:1px solid #a4b5c4;border-radius:5px;padding:4px 6px}
 .branch-review-tree nav{max-height:44rem;overflow:auto}.branch-review-tree nav>details{padding-top:4px}.branch-review-files{min-width:0}
