@@ -4,8 +4,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { findSensitiveMatch, isCanonicalTicketId, loadDashboardRepositoryEntries, loadSensitivePatterns,
   parseReviewEvidenceJson, readDashboardConfig, readDashboardProjects, readDashboardTicketIdentity,
-  readReviewEvidenceFile, screenSessionObjective, type DashboardObservation } from "@pa-platform/pa-core";
-import { isDashboardBranchName } from "./project-dashboard-branch-details.js";
+  readReviewEvidenceFile, screenDashboardBranchName, screenSessionObjective, type DashboardObservation } from "@pa-platform/pa-core";
 
 const MAX_STATE_BYTES = 1024 * 1024;
 const MAX_PROVIDER_BYTES = 128 * 1024;
@@ -98,7 +97,7 @@ export function worktreesReader(options: {
           return result.state === "available" && result.preview === part;
         }) ? input : null;
       };
-      const branch = (input: unknown) => isDashboardBranchName(input) ? screen(input, /^[A-Za-z0-9_.\/-]+$/) : null;
+      const branch = (input: unknown) => screenDashboardBranchName(input, patterns) ? input : null;
       if (!live()) throw new Unavailable("provider-timeout");
       const raw = record(parseReviewEvidenceJson(await provider(root), "treehouse-dashboard", MAX_PROVIDER_BYTES));
       if (!live()) throw new Unavailable("provider-timeout");

@@ -79,7 +79,7 @@ function comparison(host,project,branch,ticket,current){
      const signal=AbortSignal.any([item.signal,controller.signal]);
      const live=()=>wanted()&&details.open&&request===item&&!signal.aborted;
      const message=node('p','Reading committed diff…','muted');message.setAttribute('role','status');preview.replaceChildren(message);
-     const query=new URLSearchParams(scope);query.set('observation',result.observation);query.set('file',String(file.index));
+     const query=new URLSearchParams(scope);query.set('view','patch');query.set('observation',result.observation);query.set('file',String(file.index));
      patchQueue=patchQueue.then(async()=>{
       if(!live())return;
       let response;
@@ -87,7 +87,8 @@ function comparison(host,project,branch,ticket,current){
       if(!live())return;
       const matched=response?.state==='patch'&&response.observation===result.observation&&response.file===file.index;
       if(matched&&response.patch.state==='available'){
-       const pre=node('pre',response.patch.text,'branch-patch');pre.tabIndex=0;pre.setAttribute('aria-label','Committed diff for '+file.path);preview.replaceChildren(pre);return;
+       const text=response.patch.rows.map(row=>(({add:'+',delete:'-',context:' '})[row.kind]||'')+(row.text??(row.kind==='withheld'?'Hunk withheld by screening.':'Hunk exceeded the line limit.'))).join('\n');
+       const pre=node('pre',text,'branch-patch');pre.tabIndex=0;pre.setAttribute('aria-label','Committed diff for '+file.path);preview.replaceChildren(pre);return;
       }
       const patchLabel={binary:'Binary file. No text diff.',limited:'Diff exceeds the preview limit.',withheld:'Diff withheld by content screening.',unsupported:'Diff preview is not supported for this change.'};
       message.textContent=matched?(patchLabel[response.patch.state]||'Diff unavailable.'):(branchReason[response?.reason||response?.error]||'Diff unavailable. Close and reopen the file to retry.');

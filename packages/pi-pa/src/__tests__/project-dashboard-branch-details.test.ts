@@ -55,20 +55,21 @@ test("compares exact, divergent committed tips and shares facts with a revalidat
   assert.notEqual(a.observation, b.observation);
   assert.deepEqual([a.data.ahead, a.data.behind, a.data.base, a.data.baseSource, a.data.baseId, a.data.head, a.data.ancestor],
     [2, 1, "origin/develop", "origin-tracking", short(f.base), short(f.head), short(f.common)]);
-  assert.deepEqual(a.data.commits.map(row => row.subject), ["Cover filtered exports", "Add export filter"]);
+  assert.deepEqual(a.data.commits.map(row => row.subject), ["Add export filter", "Cover filtered exports"]);
+  assert.deepEqual(a.data.commits.map(row => [row.author, row.files, row.added, row.deleted]), [["Fixture", 1, 1, 1], ["Fixture", 1, 1, 0]]);
   assert.deepEqual(a.data.files.map(row => row.path), ["export.txt", "filters.txt"]);
-  const patch = { observation: a.observation, file: a.data.files[0]!.index };
-  const p = await f.compare({ patch });
+  const read = { view: "patch" as const, observation: a.observation, file: a.data.files[0]!.index, offset: 0 };
+  const p = await f.compare({ read });
   assert.ok(p.state === "patch" && p.patch.state === "available", JSON.stringify(p));
-  assert.match(p.patch.text, /\+<b>Literal change<\/b>/);
+  assert.ok(p.patch.rows.some(row => row.kind === "add" && row.text === "<b>Literal change</b>"));
   assert.doesNotMatch(JSON.stringify([a, b, p]), /Unstaged|Staged change|base\.txt|example\.invalid|branch-details-/);
   assert.deepEqual(snapshot(), before);
-  for (const params of [{ ticket: id, patch }, { patch: { ...patch, file: 39 } }]) {
+  for (const params of [{ ticket: id, read }, { read: { ...read, file: 39 } }]) {
     const r = await f.compare(params);
     assert.ok(r.state === "unavailable" && r.reason === "observation-changed");
   }
   f.git("update-ref", `refs/heads/${branch}`, f.common);
-  const stale = await f.compare({ patch });
+  const stale = await f.compare({ read });
   assert.ok(stale.state === "unavailable" && stale.reason === "observation-changed");
   f.git("update-ref", `refs/heads/${branch}`, f.head);
   assert.equal(data(await f.compare()).data.head, short(f.head));
@@ -122,6 +123,7 @@ test("withholds full candidates; binary, invalid encoding, size and unsupported 
   f.put("binary.bin", Buffer.from([0, 1, 2, 3]));
   f.put("encoding.txt", Buffer.from([0xff, 0x0a]));
   f.put("huge.txt", "long file row\n".repeat(3000));
+  f.put("over-budget.txt", "long file row\n".repeat(180000));
   f.put("ordinary.txt", "safe example\n");
   f.put("screened.txt", "ordinary example\n".repeat(300) + "restricted note\n");
   f.put("private.txt", "Location /home/example/private\n");
@@ -134,12 +136,21 @@ test("withholds full candidates; binary, invalid encoding, size and unsupported 
   const patch = async (path: string, state: string) => {
     const file = summary.data.files.find(row => row.path === path);
     assert.ok(file);
-    const response = await f.compare({ patch: { observation: summary.observation, file: file.index } });
+    const read = { view: "patch" as const, observation: summary.observation, file: file.index, offset: 0 };
+    const response = await f.compare({ read });
     assert.ok(response.state === "patch" && response.patch.state === state, JSON.stringify(response));
-    assert.equal(Object.hasOwn(response.patch, "text"), state === "available");
+    assert.equal(Object.hasOwn(response.patch, "rows"), state === "available");
+    if (path === "huge.txt" && response.patch.state === "available") {
+      const offset = response.patch.next;
+      assert.ok(offset !== null);
+      const continuation = await f.compare({ read: { ...read, offset } });
+      assert.ok(continuation.state === "patch" && continuation.patch.state === "available");
+      const last = response.patch.rows.at(-1), first = continuation.patch.rows[0];
+      assert.ok(last?.kind === "add" && first?.kind === "add" && first.new === last.new! + 1);
+    }
   };
   for (const [file, state] of [["ordinary.txt", "available"], ["binary.bin", "binary"], ["encoding.txt", "withheld"],
-    ["screened.txt", "withheld"], ["private.txt", "withheld"], ["huge.txt", "limited"], ["pointer", "unsupported"]] as const) await patch(file, state);
+    ["screened.txt", "withheld"], ["private.txt", "withheld"], ["huge.txt", "available"], ["over-budget.txt", "limited"], ["pointer", "unsupported"]] as const) await patch(file, state);
 });
 
 test("bounded rows preserve counts; changed ticket, registration and refs fail rechecks", async t => {
@@ -149,8 +160,14 @@ test("bounded rows preserve counts; changed ticket, registration and refs fail r
   f.commit("Many fixture files");
   for (let n = 0; n < 21; n++) f.git("commit", "--allow-empty", "-m", "Another fixture commit");
   const limited = data(await f.compare());
-  assert.equal(limited.state, "partial");
+  assert.equal(limited.state, "complete");
   assert.deepEqual([limited.data.files.length, limited.data.commits.length, limited.data.ahead], [40, 20, 24]);
+  const observation = limited.observation;
+  const commits = await f.compare({ read: { view: "commits", observation, offset: limited.data.commitsNext! } });
+  const files = await f.compare({ read: { view: "files", observation, offset: limited.data.filesNext! } });
+  assert.ok(commits.state === "commits" && files.state === "files");
+  assert.deepEqual([commits.commits.length, commits.next, files.page.rows.length, files.page.next], [4, null, 4, null]);
+  assert.equal(new Set([...limited.data.commits, ...commits.commits].map(c => c.oid)).size, 24);
   let calls = 0;
   const changed = branchDetailsReader({ repositories: () => { if (++calls === 2) delete f.entries[project]; return f.entries; }, patterns: f.patterns });
   const stale = await changed({ project, branch }, () => true);
@@ -169,10 +186,61 @@ test("bounded rows preserve counts; changed ticket, registration and refs fail r
   assert.ok(result.state === "unavailable", JSON.stringify(result));
 });
 
+test("exact commit diffs retain reverted files, and net file history links only touching branch commits", async t => {
+  const f = fixture(t);
+  f.git("reset", "--hard", f.head);
+  f.put("temporary.txt", "Tracing example\n");
+  f.put("export.txt", "<b>Updated literal</b>\n");
+  const add = f.commit("Add temporary tracing");
+  rmSync(join(f.root, "temporary.txt"));
+  const revert = f.commit("Remove temporary tracing");
+  const summary = data(await f.compare()), observation = summary.observation;
+  assert.equal(summary.data.files.some(row => row.path === "temporary.txt"), false);
+  const select = (commit: string) => f.compare({ read: { view: "files", observation, commit, offset: 0 } });
+  const a = await select(add), b = await select(revert);
+  assert.ok(a.state === "files" && b.state === "files");
+  assert.deepEqual(a.page.rows.map(row => [row.path, row.change]), [["export.txt", "M"], ["temporary.txt", "A"]]);
+  assert.deepEqual(b.page.rows.map(row => [row.path, row.change]), [["temporary.txt", "D"]]);
+  const patch = await f.compare({ read: { view: "patch", observation, commit: revert, file: b.page.rows[0]!.index, offset: 0 } });
+  assert.ok(patch.state === "patch" && patch.patch.state === "available" && patch.patch.rows.some(row => row.kind === "delete" && row.text === "Tracing example"));
+  const history = await f.compare({ read: { view: "touches", observation, file: summary.data.files[0]!.index, offset: 0 } });
+  assert.ok(history.state === "touches", JSON.stringify(history));
+  assert.deepEqual(history.commits.map(row => row.subject), ["Add temporary tracing", "Add export filter"]);
+  for (const invalid of [f.base, f.common, "9".repeat(40)]) {
+    const result = await select(invalid);
+    assert.ok(result.state === "unavailable" && result.reason === "observation-changed");
+  }
+  const named = "feature/PAP-393-dashboard-branch-details";
+  f.git("branch", named); f.saveTicket([{ ...f.link, branch: named }]);
+  const actual = data(await f.compare({ branch: named, ticket: id }));
+  assert.equal(actual.data.head, short(revert));
+});
+
+test("merge commit details are first-parent diffs and a merged root compares against the empty tree", async t => {
+  const f = fixture(t);
+  const tree = f.git("rev-parse", `${f.head}^{tree}`);
+  const root = f.git("commit-tree", tree, "-m", "Independent root");
+  const merge = f.git("commit-tree", tree, "-p", f.base, "-p", root, "-m", "Merge independent tree");
+  f.git("update-ref", `refs/heads/${branch}`, merge);
+  const observation = data(await f.compare()).observation;
+  const first = await f.compare({ read: { view: "files", observation, offset: 0, commit: merge } });
+  const empty = await f.compare({ read: { view: "files", observation, offset: 0, commit: root } });
+  assert.ok(first.state === "files" && empty.state === "files", JSON.stringify([first, empty]));
+  assert.deepEqual(first.page.rows.map(row => [row.path, row.change]), [["base.txt", "D"], ["export.txt", "M"], ["filters.txt", "A"]]);
+  assert.deepEqual(empty.page.rows.map(row => [row.path, row.change]), [["export.txt", "A"], ["filters.txt", "A"]]);
+  const patch = await f.compare({ read: { view: "patch", observation, offset: 0, file: 0, commit: root } });
+  assert.ok(patch.state === "patch" && patch.patch.state === "available", JSON.stringify(patch));
+  assert.ok(patch.patch.rows.some(row => row.kind === "add" && row.text === "<b>Literal change</b>"));
+});
+
 test("strict filter grammar has no paths, refs-as-revisions, or extra Git options", () => {
   const query = "project=widget-lab&branch=feature%2Fexport-filters";
   assert.deepEqual(parseBranchSelection(query), { project, branch });
-  for (const suffix of ["&branch=develop", "&file=0", "&root=%2Ftmp", "&ticket=demo-1", "&branch=", `&observation=${"a".repeat(64)}&file=40`]) {
+  const observation = "a".repeat(64), next = `&observation=${observation}`;
+  assert.deepEqual(parseBranchSelection(query + next + "&view=patch&file=40&offset=301"),
+    { project, branch, read: { observation, view: "patch", file: 40, offset: 301 } });
+  for (const suffix of ["&branch=develop", "&file=0", "&root=%2Ftmp", "&ticket=demo-1", "&branch=", next + "&file=40",
+    next + "&view=files&commit=HEAD", next + "&view=touches&file=0&commit=" + "b".repeat(40), next + "&view=files&offset=0001"]) {
     assert.equal(parseBranchSelection(query + suffix), null);
   }
   for (const value of ["feature/export-filters", "..", "feature%2F..", "--help", "develop%5E", "main.lock", "HEAD", "main~1"]) {
