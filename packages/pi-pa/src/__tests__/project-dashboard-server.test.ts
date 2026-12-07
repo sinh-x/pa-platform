@@ -124,3 +124,41 @@ test("only a guarded exact Worktrees POST can invoke status; holds its slot unti
   assert.deepEqual([sample.data.presence, sample.data.rows], ["absent", []]);
   assert.equal(calls, 2);
 });
+
+test("branch comparisons use the guarded read transport and never invoke Worktrees status", async t => {
+  let calls = 0, providerCalls = 0;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const server = await startSessionDashboard({ port: 0,
+    worktrees: async () => { providerCalls++; throw new Error(); },
+    branchDetails: async (selection, current) => {
+      ++calls;
+      assert.deepEqual(selection, { project: "docs", branch: "feature/export", ticket: "DEMO-1" });
+      assert.ok(current()); entered.resolve(); await release.promise;
+      return { state: "unavailable", reason: "branch-missing", capture: { startedAt: "before", endedAt: "after" } };
+    },
+  });
+  t.after(async () => { release.resolve(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const url = `${base}/v2/project-branch?project=docs&branch=feature%2Fexport&ticket=DEMO-1`;
+  const headers = { "X-PPA-Sessions": "1" };
+  assert.equal((await fetch(url)).status, 403);
+  assert.equal((await fetch(url, { headers: { ...headers, Origin: "http://elsewhere.invalid" } })).status, 403);
+  assert.equal((await fetch(url, { headers: { ...headers, Cookie: "a=b" } })).status, 400);
+  assert.equal((await fetch(url, { method: "POST", headers })).status, 405);
+  assert.equal((await fetch(url + "&root=%2Ftmp", { headers })).status, 400);
+  const patch = `${url}&view=patch&observation=${"a".repeat(64)}&file=0`;
+  assert.equal((await fetch(patch + "&raw=true", { headers })).status, 400);
+  assert.equal((await fetch(patch + "&commit=HEAD", { headers })).status, 400);
+  assert.equal(calls, 0);
+  const pending = fetch(url, { headers }); await entered.promise;
+  assert.equal((await fetch(url, { headers })).status, 503);
+  const script = await fetch(`${base}/projects.js`);
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /function branchReview\(/);
+  release.resolve();
+  const response = await pending;
+  assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { state: "unavailable", reason: "branch-missing", capture: { startedAt: "before", endedAt: "after" } });
+  assert.deepEqual([calls, providerCalls], [1, 0]);
+});

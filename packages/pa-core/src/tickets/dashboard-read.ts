@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDashboardProjectKey, readDashboardConfig, type DashboardObservation } from "../dashboard-projects.js";
+import { isDashboardProjectKey, readDashboardConfig, screenDashboardBranchName, type DashboardObservation } from "../dashboard-projects.js";
 import { getTicketsDir } from "../paths.js";
 import { OBJECTIVE_TEXT_LIMIT, screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
 import { findSensitiveMatch, loadSensitivePatterns, type SensitivePatternSet } from "../sensitive-patterns.js";
@@ -130,7 +130,7 @@ const estimate = (value: unknown) => oneOf(value, ["XS", "S", "M", "L", "XL"]);
 function branchLabel(value: unknown, patterns: SensitivePatternSet | undefined): string | null {
   // Only a simple ref or an established branch category, never arbitrary path fragments.
   if (typeof value !== "string" || !/^(?:(?:feature|hotfix|release|fix)\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)) return null;
-  return assignee(value, patterns);
+  return patterns && screenDashboardBranchName(value, patterns) ? value : null;
 }
 function detailFields(raw: Record<string, unknown>, card: DashboardTicketCard, patterns: SensitivePatternSet | undefined) {
   const prose = (value: unknown) => text(value, patterns);

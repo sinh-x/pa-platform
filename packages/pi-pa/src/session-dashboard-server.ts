@@ -7,6 +7,7 @@ import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "./session-dashb
 import { parseSessionsArgs } from "./session-cli.js";
 import { projectDashboardData, PROJECT_DATA_ROUTES, PROJECT_WORKTREES_ROUTE, type ProjectDashboardReaders } from "./project-dashboard-data.js";
 import { worktreesReader } from "./project-dashboard-worktrees.js";
+import { branchDetailsReader, parseBranchSelection, PROJECT_BRANCH_ROUTE } from "./project-dashboard-branch-details.js";
 import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
 import type { SessionFilters } from "./session-inventory.js";
 
@@ -20,6 +21,7 @@ export interface DashboardServerOptions {
   assets?: DashboardAssets;
   projectReaders?: ProjectDashboardReaders;
   worktrees?: ReturnType<typeof worktreesReader>;
+  branchDetails?: ReturnType<typeof branchDetailsReader>;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -62,9 +64,10 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const assets = options.assets ?? { html: DASHBOARD_HTML, script: DASHBOARD_SCRIPT, css: DASHBOARD_CSS };
   const projectData = projectDashboardData(options.projectReaders);
   const worktrees = options.worktrees ?? worktreesReader();
+  const branchDetails = options.branchDetails ?? branchDetailsReader();
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
-  let active = false, worktreesActive = false;
+  let active = false, worktreesActive = false, branchActive = false;
   const server = createServer({ maxHeaderSize: DASHBOARD_LIMITS.headerBytes, headersTimeout: headerMs, requestTimeout: headerMs, keepAliveTimeout: 1 });
   server.maxHeadersCount = 0;
   server.maxRequestsPerSocket = 1;
@@ -107,8 +110,8 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (request.method !== (worktreesRoute ? "POST" : "GET")) { reject(405, "method"); return; }
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
-    const projectRoute = PROJECT_DATA_ROUTES.has(path);
-    if (!worktreesRoute && !projectRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE;
+    if (!worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(200, assets.html, "text/html; charset=utf-8");
@@ -141,6 +144,21 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
           send(notRegistered ? 404 : 200, body);
         } catch { reject(503, "capture-unavailable"); }
         finally { worktreesActive = false; }
+      })();
+      return;
+    }
+    if (branchRoute) {
+      const selection = parseBranchSelection(query);
+      if (!selection) { reject(400, "filters"); return; }
+      if (branchActive) { reject(503, "busy"); return; }
+      branchActive = true;
+      void (async () => {
+        try {
+          const body = JSON.stringify(await branchDetails(selection, current));
+          if (Buffer.byteLength(body) > 128 * 1024) { reject(503, "response-limit"); return; }
+          send(200, body);
+        } catch { reject(503, "capture-unavailable"); }
+        finally { branchActive = false; }
       })();
       return;
     }

@@ -760,6 +760,22 @@ test("PAP-388 ticket details stay inside the existing local dashboard operation"
   assert.equal(dashboard.delegationBinding, null);
 });
 
+test("PAP-393 branch comparison adds no CLI or native form and does not mask Worktrees effects", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
+  for (const name of ["project-dashboard-branch-details", "project-dashboard-diff-hunks", "project-dashboard-branch-review", "project-dashboard-branch-view", "project-dashboard-worktrees"])
+    assert.ok(Object.hasOwn(manifest.sources, `packages/pi-pa/src/${name}.ts`), `untracked branch dashboard source: ${name}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.deepEqual(dashboard.nativeForms, []);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.equal(dashboard.nativeBinding, null);
+  assert.equal(dashboard.delegationBinding, null);
+  assert.match(dashboard.reason, /guarded GET.*screened committed patches.*cannot fetch/);
+  assert.match(dashboard.reason, /Worktrees status POST may reconcile existing Treehouse pool metadata/);
+});
+
 test("PAP-372 boot module tracks the dashboard listener without adding interaction forms", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   assert.ok(Object.hasOwn(manifest.sources, "nix/ppa-session-dashboard.nix"));

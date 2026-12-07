@@ -306,6 +306,65 @@ development references are metadata only, not file links or live Git state.
 Associated sessions are a separately timed, coverage-labelled observation matched
 on both project and ticket. No ticket fields or session state can be edited here.
 
+## Compare a branch (PAP-393)
+
+In **Worktrees**, select a named branch to open **Branch Details**. Detached and
+unknown branches are not links. The ticket link is separate: it opens **Ticket
+Summary**, as do board cards and direct ticket URLs. Switch to **Branch Details**
+in the ticket to compare a materialized linked branch from the same project. One
+verified choice opens automatically; choose explicitly when multiple branches
+are shown or link coverage is limited. Planned and foreign links are not choices.
+
+Both views show the observed branch and base tips, ahead/behind counts,
+branch-only commits, and changed files since the unique common ancestor. The
+base is the configured develop branch, configured main (or `main`) if develop
+is explicitly disabled, or the local `origin/HEAD` target (otherwise `develop`)
+if develop is not configured. The reader prefers the exact `origin` tracking
+ref; an absent tracking ref can fall back to the local head of the same name.
+The view labels the fallback. Tracking refs are local evidence, not a remote
+freshness claim. Equal tips mean no committed differences; counts and file
+changes do not determine whether a branch was merged or a ticket is complete.
+
+**All file changes** is the default. It shows a net diff per file from the
+common ancestor to the branch tip. Open a file to see which branch-only commits
+touched that exact path; select one to jump into its commit diff. This is path
+history, not line blame or rename tracking. A change later reverted can appear
+in the commit list without appearing in the net file view.
+
+In **By commit**, use the **Commit** dropdown to choose a commit by short SHA
+and subject, newest to oldest. The most recent commit is selected initially.
+The selected commit's author, date, changed file count, and text line totals
+appear below the dropdown when available. Binary
+files do not contribute text line counts. The file viewer shows only that
+commit's changes. Merge commits are compared with their first parent; root
+commits are compared with the empty tree. The file tree filters loaded file
+names without replacing the diff scope. Use **Load more commits** or **Load
+more files** to continue a longer list.
+
+Open a file for numbered unified diff rows. **Load more diff** adds rows to the
+same observation. A file can have readable hunks with individual hunks withheld;
+if the text cannot be qualified as independent hunks, the entire diff stays
+withheld. Binary, unsupported, metadata-only and bounded-read states are separate.
+If the ref or ticket association changes, refresh the same comparison; a missing
+ref, incomplete history or non-unique common ancestor is not zero.
+Uncommitted and staged changes are excluded. Dismissing the Worktrees pane
+returns to its link and does not start a new Treehouse observation. Comparing,
+retrying, switching tabs and expanding diffs do not fetch, switch a checkout,
+edit files or modify worktree or lease state.
+
+The guarded GET at `/v2/project-branch` accepts an exact registered project and
+screened local branch name, plus the exact ticket when opened from Ticket Details.
+Continuation reads use an observation token with an exact branch-only commit
+selector or file index, not a caller path or Git revision expression. The listener
+bounds work to one branch request at a time with a best-effort eight-second Git
+read window, and rechecks repository, tips, screening and ticket identity before
+publishing. Pages contain up to 20 commits or 40 file rows. Each committed Git
+patch is read within a 2 MiB input budget, with numbered diff pages of at most
+260 rows and 32 KiB of row data. A hunk with a line over 4 KiB is not displayed.
+The server checks complete bounded hunks and the retained content together before
+publishing a page. This conservative screening can withhold benign text and cannot
+guarantee detection of every secret. Do not forward or publish the local listener.
+
 ## Scope exclusions and qualification
 
 No start/stop/focus/attach, pane input, browser launch, deployment reconciliation,
@@ -341,6 +400,41 @@ when replacing the revision from another tab or reloading. Repeat at a narrow
 width; compare card age with Created and Age since creation in the detail. Check
 that a different project cannot show the ticket and that missing session evidence
 does not hide its facts. Record the candidate, viewport and UTC age reference.
+
+### Branch comparison acceptance walkthrough (PAP-393)
+
+On the exact installed candidate and an isolated registered Git fixture, use a
+named worktree with a verified same-project ticket. Give the branch two commits
+and two changed files beyond a common ancestor, give the base one independent
+commit, and include an unstaged or staged edit. Repeat at wide and narrow widths.
+
+1. Use the keyboard to open Branch Details from the worktree branch. Confirm the
+   base provenance, **2 ahead · 1 behind**, the two branch-only subjects and the
+   two changed files. No base-only or dirty file should appear. Close the pane
+   with Escape, then repeat with Close; record the returned focus and scroll.
+2. Use the separate worktree ticket link, a board card and the direct ticket URL.
+   In each, check that Ticket Summary opens first with the ticket's original data.
+   Switch tabs and compare the facts to step 1. Verify that a ticket with multiple
+   eligible links waits for selection and a planned link does not open a read.
+3. In **By commit**, verify the dropdown above the files and the selected
+   commit's metadata and line totals. Select a commit and confirm that unrelated
+   files are absent. Switch to **All
+   file changes**, expand a net file and follow one of its commit links. If the
+   fixture includes a reverted debug file, it should only appear in commit diffs.
+4. Expand a safe file and one expected to contain a withheld hunk or binary
+   content. Try **Load more diff** on a long text file. Confirm that admitted
+   text is literal and unavailable content does not remove other admitted hunks
+   or the summary. With the fixture operator, remove the local branch ref, retry,
+   and confirm that missing is not clean; restore the ref and retry.
+5. Record commit, installed build, fixture, viewport, observer, and an actual
+   disposition for each step. Keep human UAT and independent review separate.
+
+For automated source-build reproduction, run
+`scripts/dev/project-branch-browser-fixture.mjs` with an absolute Chrome binary
+and the confirmed interactive diff-review mockup mounted read-only in a disposable browser
+namespace. The runner uses the real built listener and disposable Git/ticket
+state with a synthetic Treehouse provider projection. Its screenshots and network
+counts do not qualify the installed wrapper or provider.
 
 Use synthetic evidence only. A screenshot or automated browser run does not
 record these operator results.
