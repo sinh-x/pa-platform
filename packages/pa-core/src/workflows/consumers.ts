@@ -2,9 +2,9 @@ import { join } from "node:path";
 import { getAiUsageDir } from "../paths.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
 import { RegistryWorkflowJournal } from "../registry/workflows.js";
-import { digest, reject, type PackagePermission, type ReviewBundle } from "./contracts.js";
+import { reject, type PackagePermission, type ReviewBundle } from "./contracts.js";
 import { replayWorkflow, requireDecision, type WorkflowState } from "./service.js";
-import { readWorkflowEvidence } from "./evidence.js";
+import { readCanonicalWorkflowReport, readWorkflowEvidence } from "./evidence.js";
 import { requireWorkflowResources } from "./resources.js";
 
 export interface StructuredTaskBaseline {
@@ -36,6 +36,7 @@ export function structuredTaskBaseline(journal: RegistryWorkflowJournal, runId: 
     authority: Object.freeze({ runId, decisionId, subjectSha256: state.subjectSha256 }) });
 }
 export function readCanonicalWorkflowArtifact(ref: string): Uint8Array {
+  if (ref.startsWith("report-html:")) return readCanonicalWorkflowReport(ref);
   if (!/^(requirements|uat):agent-teams\/requirements\/artifacts\/[A-Za-z0-9_./-]+\.md$/.test(ref)) reject("WORKFLOW_SOURCE");
   const relative = ref.slice(ref.indexOf(":") + 1);
   if (relative.split("/").some(p => !p || p === "." || p === "..")) reject("WORKFLOW_SOURCE");

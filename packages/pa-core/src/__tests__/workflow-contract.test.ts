@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { digest, JsonWorkflowError, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_RECORD_BYTES, parseReviewBundle, strictJson } from "../workflows/contracts.js";
 import { evaluatePredicate, parseWorkflowDefinition } from "../workflows/definition.js";
-import { OPERATIONS } from "../workflows/operations.js";
+import { OPERATIONS, workflowBundleSchema } from "../workflows/operations.js";
+import { readWorkflowReport } from "../workflows/evidence.js";
 import type { WorkflowDefinition, WorkflowStep } from "../workflows/contracts.js";
 import { loadSelectedWorkflows, selectNewWorkflow, type SelectedConfigReader } from "../workflows/selected.js";
 import { bundle, bytes, decisionStep, definition } from "./workflow-fixtures.js";
@@ -82,6 +83,29 @@ test("immutable package grammar separates fresh/amendment, binds matrix and clos
   const amendment = { ...b, handoff: { ...b.handoff, type: "amendment", branchAction: "reuse", featureSha: "c".repeat(40) } };
   assert.equal(parseReviewBundle(bytes(amendment)).handoff.type, "amendment");
   for (const bad of [{ ...b, handoff: { ...b.handoff, featureSha: "c".repeat(40) } }, { ...b, requestedPermissions: ["remote.push"] }, { ...b, scope: { ...b.scope, files: ["../outside"] } }, { ...b, scope: { ...b.scope, checks: [{ matrixSource: b.matrix.ref, matrixSha256: "b".repeat(64), commandId: "check" }] } }]) assert.throws(() => parseReviewBundle(bytes(bad)), JsonWorkflowError);
+});
+test("report-bound workflow and subject versions are explicit, not interchangeable", () => {
+  const d = definition();
+  d.steps[0]!.inputs[0] = { name: "package", source: "context", field: "bundleWithReport", schemaVersion: "pa-review-bundle/v2" };
+  assert.equal(workflowBundleSchema(parseWorkflowDefinition(bytes(d))), "pa-review-bundle/v2");
+  d.steps.push(decisionStep("legacy", 2));
+  assert.throws(() => parseWorkflowDefinition(bytes(d)), JsonWorkflowError);
+  const html = Buffer.from("<!doctype html><html><title>Fixture</title></html>");
+  const report = { schemaVersion: "pa-workflow-evidence-ref/v1", version: "r001", ref: "report-html:deployments/d-abc123/artifacts/reports/final.html", sha256: digest(html) };
+  const legacy = bundle(), subject = parseReviewBundle(bytes({ ...legacy, schemaVersion: "pa-review-bundle/v2", report }));
+  assert.deepEqual(readWorkflowReport(subject, () => html), Uint8Array.from(html));
+  assert.throws(() => parseReviewBundle(bytes({ ...legacy, report })), JsonWorkflowError);
+  assert.throws(() => parseReviewBundle(bytes({ ...legacy, schemaVersion: "pa-review-bundle/v2" })), JsonWorkflowError);
+  assert.throws(() => parseReviewBundle(bytes(subject), "pa-review-bundle/v1"), JsonWorkflowError);
+  const sentinel = "opaque-source-detail";
+  assert.throws(() => readWorkflowReport(subject, () => { throw new Error(`\u001b[31m${sentinel}\nCondition: fabricated`); }), (error: unknown) => {
+    assert.ok(error instanceof JsonWorkflowError);
+    assert.equal(error.gateId, "review-report-bytes");
+    assert.ok(error.message.length <= 2000);
+    assert.doesNotMatch(error.message, /opaque-source-detail|\u001b/);
+    assert.deepEqual(Array.from(error.message.matchAll(/^(Condition|Source|Reason|Correction|Resume Action):/gm), match => match[1]), ["Condition", "Source", "Reason", "Correction", "Resume Action"]);
+    return true;
+  });
 });
 test("selected source is pinned, missing/disabled prevents new runs and incompatible never falls back", () => {
   const raw = bytes(definition());

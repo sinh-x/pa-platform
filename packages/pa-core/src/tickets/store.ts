@@ -5,7 +5,7 @@ import { commentFail, TicketCommentError } from "./comment-admission.js";
 import { assertTicketAdminCandidate, validateTicketAdminFields, ticketAdminFail, type TicketAdminFields } from "./admin-service.js";
 import { TicketHandoffError, handoffKey, handoffFail, parseTicketHandoffChange, handoffCandidate, readHandoffIntent, handoffIntents, publishHandoffIntent, handoffAudit, handoffAuditComplete, type TicketHandoffChange, type TicketHandoffHooks } from "./handoff-intent.js";
 import { statusFail, statusKey, statusVersion, statusCandidate, statusIntents, readStatusIntent, publishStatusIntent, statusAudit, statusAuditComplete, TICKET_STATUSES, type TicketStatusHooks, type TicketStatusIntent } from "./status-intent.js";
-import { assertOrdinaryTicketIntegrity, assertTicketAdminOwner, withTicketRegistryCustody } from "./status-service.js";
+import { assertOrdinaryTicketIntegrity, assertTicketAdminOwner, assertWorkflowQueueTicketOwner, withTicketRegistryCustody } from "./status-service.js";
 import { TicketPlanningIntentError, ticketPlanningVersion, validatePlanningPatch, validPlanningDigest, assertPlanningScope, planningKey, readPlanningIntent, planningIntents, publishPlanningIntent, planningAudit, planningAuditComplete, type TicketPlanningPatch, type TicketPlanningHooks } from "./planning-intent.js";
 import { AdvisoryFiles } from "../operations/files.js";
 import { AUTO_DRAFT_APPEND_ACTOR, AutoDraftTicketAppendError, parseAutoDraftTicketAppend, autoDraftTicketVersion, autoDraftAppendKey, assertAutoDraftAppendScope, autoDraftAppendCandidate, readAutoDraftAppendIntent, autoDraftAppendIntents, autoDraftAppendAudit, autoDraftAppendAuditComplete, type AutoDraftAppendIntent, type AutoDraftTicketAppendHooks } from "./auto-draft-append.js";
@@ -23,6 +23,7 @@ import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "./types.js";
 import { isCanonicalTicketId, matchAssignee } from "./validate.js";
 import { parseModeCapabilityBinding } from "../mode-capabilities.js";
 import { queryDeploymentStatus } from "../registry/index.js";
+import type { EffectIntent } from "../workflows/service.js";
 import type { AddDocRefInput, AddLinkedBranchInput, AddLinkedCommitInput, AuditEntry, Comment, CounterStore, CreateTicketInput, DocRef, LinkedBranch, LinkedCommit, SubTicket, Ticket, TicketListFilters, TicketStatus, UpdateTicketInput } from "./types.js";
 
 const VALID_STATUSES = new Set<TicketStatus>([...ACTIVE_STATUSES, ...TERMINAL_STATUSES]);
@@ -926,19 +927,28 @@ export class TicketStore {
     return this.updateWithLinkedHeadExpectation(id, { add_linked_branch: { repo: expected.repo, branch: expected.branch, linkedBy: actor } }, actor, this.context, expected);
   }
 
-  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false, lifecycleAudit?: "cancel" | "archive" | "unarchive", casAudit?: CasAuditScope): Ticket {
+  /** Internal paired-publication owner only. The general update surface never
+   * passes a workflow intent, and this writer cannot accept arbitrary fields. */
+  advancePublishedWorkflowQueue(id: string, currentStatus: TicketStatus, intent: EffectIntent, authorize: () => void): Ticket {
+    const patch = { ...(currentStatus === "pending-implementation" ? {} : { status: "pending-implementation" as const }), assignee: "builder/team-manager" };
+    return this.updateWithLinkedHeadExpectation(id, patch, "workflow/tickets", this.context, undefined, authorize, undefined, false, undefined, undefined, intent);
+  }
+
+  private updateWithLinkedHeadExpectation(id: string, input: UpdateTicketInput, actor: string, context: TicketMutationContext, expected?: TicketLinkedHeadExpectation, assertCurrent?: () => void, assertCandidate?: (ticket: Ticket) => void, ordinary = false, lifecycleAudit?: "cancel" | "archive" | "unarchive", casAudit?: CasAuditScope, ownQueueIntent?: EffectIntent): Ticket {
     if (Object.prototype.hasOwnProperty.call(input, "linkedBranches")) {
       throw new Error("Direct linkedBranches replacement is not allowed. Correction: use add_linked_branch so repository and Git evidence are authenticated.");
     }
     const principal = trustedMutationPrincipals.get(context);
-    const guarded = input.status !== undefined && principal !== undefined;
+    const guarded = (input.status !== undefined || ownQueueIntent !== undefined) && principal !== undefined;
     const check = () => {
       assertCurrent?.();
-      if (!ordinary) assertLifecycleOwnership(input.status, context);
+      if (!ordinary) assertLifecycleOwnership(ownQueueIntent ? "pending-implementation" : input.status, context);
       if (guarded) {
         const ticket = this.get(id);
         if (!ticket) throw new Error(`Ticket not found: ${id}`);
-        assertTicketAdminOwner(this, ticket.id, { deploymentId: principal.deploymentId ?? "", repoKey: ticket.project });
+        const caller = { deploymentId: principal.deploymentId ?? "", repoKey: ticket.project };
+        if (ownQueueIntent) assertWorkflowQueueTicketOwner(this, ticket.id, caller, ownQueueIntent);
+        else assertTicketAdminOwner(this, ticket.id, caller);
         this.assertHandoffSettled(ticket.id);
       }
     };

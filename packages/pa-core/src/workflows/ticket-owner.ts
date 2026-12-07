@@ -3,6 +3,7 @@ import { TicketPairPublication, type TicketPublicationPair } from "../tickets/pa
 import type { TicketStore } from "../tickets/store.js";
 import type { RegistryWorkflowJournal } from "../registry/workflows.js";
 import { digest, parseReviewBundle, reject, type EvidenceRef, type PackagePermission } from "./contracts.js";
+import { readCanonicalWorkflowReport, readWorkflowReport } from "./evidence.js";
 import { replayWorkflow, requireDecision, workflowCoordinator, coordinatorOperationAllowed, type EffectIntent, type WorkflowCaller, type WorkflowEffectOwner, type WorkflowHost } from "./service.js";
 
 /** Closed compatibility inventory for the current native owners. These v1
@@ -22,6 +23,7 @@ export function workflowCommentCompatible(state: ReturnType<typeof replayWorkflo
 /** Concrete adapters to the existing ticket mutex/audit/lifecycle owner. No default registration or enablement. */
 export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, store: TicketStore, artifactRoot: string, authenticate: () => WorkflowCaller, continues?: WorkflowHost["continues"]): ReadonlyMap<string, WorkflowEffectOwner> {
   const publication = new TicketPairPublication(store, artifactRoot);
+  const checkReport = (state: ReturnType<typeof replayWorkflow>) => readWorkflowReport(state.subject, ref => readCanonicalWorkflowReport(ref.ref, artifactRoot));
   const pair = (intent: EffectIntent): TicketPublicationPair => {
     const state = replayWorkflow(journal, intent.runId);
     if (intent.subjectSha256 !== state.subjectSha256 || intent.owner !== "tickets") reject("WORKFLOW_AUTHORITY");
@@ -54,6 +56,7 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
       || caller.team !== "requirements" || caller.mode !== "analyze" || intent.owner !== "tickets" || intent.subjectSha256 !== state.subjectSha256
       || !step || step.operation.id !== operation || (pending && !state.pending.some(i => isDeepStrictEqual(i, intent)))) reject("WORKFLOW_AUTHORITY");
     requireDecision(state, intent.decisionId, [permission]);
+    checkReport(state);
   };
   const evidence = (intent: EffectIntent, operation: string): EvidenceRef[] => {
     const p = pair(intent);
@@ -69,7 +72,9 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
       if (observed === "conflict" || observed === "unknown") return { state: observed };
       if (operation === "ticket.queue" && observed !== "complete") return { state: "unknown" };
       const proven = operation === "publication.pair" ? observed === "complete" : publication.queued(p);
-      return proven ? { state: "proven", outcome: "completed", evidence: evidence(intent, operation) } : { state: "absent" };
+      if (!proven) return { state: "absent" };
+      checkReport(replayWorkflow(journal, intent.runId));
+      return { state: "proven", outcome: "completed", evidence: evidence(intent, operation) };
     };
     owners.set(operation, {
       admit: (caller, subject, intent) => {
@@ -82,10 +87,11 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
       execute: async intent => {
         const p = pair(intent), authorize = () => authority(intent, permission, operation);
         authorize();
-        if (operation === "publication.pair") publication.publish(p, authorize); else publication.queue(p, authorize);
+        if (operation === "publication.pair") publication.publish(p, authorize); else publication.queue(p, intent, authorize);
         return observe(intent);
       },
       verify: (intent, result) => {
+        checkReport(replayWorkflow(journal, intent.runId));
         const p = pair(intent);
         return result.state === "proven" && result.outcome === "completed" && isDeepStrictEqual(result.evidence, evidence(intent, operation))
           && (operation === "publication.pair" ? publication.observe(p) === "complete" : publication.queued(p));

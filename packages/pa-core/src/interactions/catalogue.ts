@@ -221,7 +221,8 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ]),
   ...family("template", "selected canonical templates", [
     ["list", ["template list"], "read", "native"], ["show", ["template show --version"], "read", "native"],
-    ["render", ["template render --version"], "read", "native"], ["validate", ["template validate --version"], "read", "native"],
+    ["render", ["template render --version"], "read", "native", { reason: "Renders unsigned drafts only, including a report-bound v2 review bundle where selected. It opens no report and grants no approval, publication or queue authority." }],
+    ["validate", ["template validate --version"], "read", "native", { reason: "Checks the exact unsigned candidate against its selected template. A v2 report reference is structural input here, not verified report bytes or approval." }],
   ]),
   ...family("operation", "admitted factual operation executor", [
     ["capabilities", ["operation capabilities"], "read", "native"],
@@ -343,8 +344,10 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     "Reopens one named private release JSON file in the current deployment and compares its expected digest under the same ownership, mode and content checks. Returns metadata only and creates no files or directories."),
   // Native-only operations are not invented CLI subcommands. Exact profile and
   // journal semantics remain with these source handlers; no binding is inferred.
-  ...["admit", "revise", "request-step", "reconcile"].map(action => nativeEntry(`workflow.native.${action}`, "pa_workflow", action, "write", `${pi}pi-extension/workflow.ts`, "selected workflow journal")),
-  ...["capture", "recover", "adopt", "revoke"].map(action => nativeEntry(`decision.native.${action}`, "pa_decision", action, "write", `${pi}pi-extension/workflow.ts`, "native foreground decision")),
+  ...["admit", "revise", "request-step", "reconcile"].map(action => nativeEntry(`workflow.native.${action}`, "pa_workflow", action, "write", `${pi}pi-extension/workflow.ts`, "selected workflow journal",
+    action === "request-step" || action === "reconcile" ? "The selected workflow owner verifies exact permission and report bytes when required. Publication and queueing are separate effects; only the native queue owner may use its exact pending intent under custody checks. Generic ticket administration remains blocked by unsettled effects." : undefined)),
+  ...["capture", "recover", "adopt", "revoke"].map(action => nativeEntry(`decision.native.${action}`, "pa_decision", action, "write", `${pi}pi-extension/workflow.ts`, "native foreground decision",
+    action === "capture" || action === "recover" ? "Native foreground consent binds the exact selected subject. Report-bound v2 verifies the HTML and both exports; retained v1 decisions keep their original scope. This does not publish or queue." : undefined)),
   ...["capabilities", "status", "discover", "context", "show", "read", "compare", "branch-inspect", "check"].map(action => nativeEntry(`document.native.${action}`, "pa_document", action, "read", `${pi}pi-extension/document-tool.ts`, "versioned document session",
     action === "check" ? "Structural source validation only; no snapshot or approval is persisted. New own-deployment artifact intake requires the selected policy document.package owner and exact authenticated deployment; all members are checked before reading. Retained frozen-source continuation is separate; no repository write or publication grant follows." : undefined)),
   ...["ticket-create", "draft", "freeze", "present", "capture", "revoke", "confirm", "confirm-revoke", "publish", "queue"].map(action => nativeEntry(`document.native.${action}`, "pa_document", action, "write", `${pi}pi-extension/document-tool.ts`, "versioned document package and decision",

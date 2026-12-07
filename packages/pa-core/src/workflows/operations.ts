@@ -1,4 +1,4 @@
-import type { Effect, PackagePermission, StepKind } from "./contracts.js";
+import { REVIEW_BUNDLE_V1, REVIEW_BUNDLE_V2, type Effect, type PackagePermission, type StepKind, type WorkflowDefinition } from "./contracts.js";
 
 /** Vocabulary only. These declarations never register an executable owner or grant a capability. */
 export interface OperationContract {
@@ -19,6 +19,9 @@ export function operationContract(id: string, version: string): OperationContrac
 /** Supported context is closed, with exact schemas; no JSONPath, scripts or arbitrary caller fields. */
 export const CONTEXT_FIELDS: Readonly<Record<string, string>> = Object.freeze({
   "repository.key": "pa-string/v1", ticket: "pa-string/v1", "route.team": "pa-string/v1", "route.mode": "pa-string/v1",
-  "handoff.type": "pa-string/v1", runtime: "pa-string/v1", bundle: "pa-review-bundle/v1",
+  "handoff.type": "pa-string/v1", runtime: "pa-string/v1", bundle: REVIEW_BUNDLE_V1, bundleWithReport: REVIEW_BUNDLE_V2,
 });
-export const PREDICATE_FIELDS = Object.freeze(Object.keys(CONTEXT_FIELDS).filter(field => field !== "bundle"));
+export const PREDICATE_FIELDS = Object.freeze(Object.keys(CONTEXT_FIELDS).filter(field => CONTEXT_FIELDS[field] === "pa-string/v1"));
+export function workflowBundleSchema(definition: WorkflowDefinition) {
+  return definition.steps.some(step => step.inputs.some(input => input.schemaVersion === REVIEW_BUNDLE_V2)) ? REVIEW_BUNDLE_V2 : REVIEW_BUNDLE_V1;
+}

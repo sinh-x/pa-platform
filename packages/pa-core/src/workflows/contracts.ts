@@ -45,8 +45,11 @@ export interface WorkflowBinding {
 export interface EvidenceRef {
   schemaVersion: "pa-workflow-evidence-ref/v1"; ref: string; version: string; sha256: string;
 }
-export interface ReviewBundle {
-  schemaVersion: "pa-review-bundle/v1"; subjectId: string; revision: number;
+export const REVIEW_BUNDLE_V1 = "pa-review-bundle/v1" as const;
+export const REVIEW_BUNDLE_V2 = "pa-review-bundle/v2" as const;
+export type ReviewBundleSchema = typeof REVIEW_BUNDLE_V1 | typeof REVIEW_BUNDLE_V2;
+export interface ReviewBundleFields {
+  subjectId: string; revision: number;
   requirements: EvidenceRef; uat: EvidenceRef; matrix: EvidenceRef;
   repository: { key: string; root: string }; ticket: string; route: { team: string; mode: string };
   handoff: { type: "fresh"; baseSha: string; branch: string; branchAction: "create" }
@@ -55,6 +58,15 @@ export interface ReviewBundle {
   scope: { requirements: string[]; acceptanceCriteria: string[]; files: string[]; directories: string[]; newPaths: string[]; checks: CommandReference[]; excludedEffects: string[] };
   requestedPermissions: PackagePermission[];
   organizer?: OrganizerPlan;
+}
+export type ReviewBundle = ReviewBundleFields & ({ schemaVersion: typeof REVIEW_BUNDLE_V1; report?: never }
+  | { schemaVersion: typeof REVIEW_BUNDLE_V2; report: EvidenceRef });
+export function reviewBundleTemplateId(schema: ReviewBundleSchema) {
+  return schema === REVIEW_BUNDLE_V2 ? "review-bundle-v2" as const : "review-bundle" as const;
+}
+export function workflowReportPath(ref: string): string {
+  if (!/^report-html:deployments\/d-[a-f0-9]{6}\/artifacts\/reports\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/){0,5}[A-Za-z0-9][A-Za-z0-9._-]*\.html$/.test(ref) || ref.length > 600) reject();
+  return ref.slice("report-html:".length);
 }
 export interface CommandReference { matrixSource: string; matrixSha256: string; commandId: string }
 export type WorkflowTemplateCause = "TEMPLATE_PAIR" | "TEMPLATE_CAPABILITY" | "TEMPLATE_CONSUMER_REQUIRED" | "TEMPLATE_CONTEXT" | "TEMPLATE_VERSION" | "TEMPLATE_DIGEST" | "TEMPLATE_IO" | "TEMPLATE_PATH" | "TEMPLATE_INVENTORY" | "TEMPLATE_SELECTOR" | "TEMPLATE_REJECTED";
@@ -143,9 +155,14 @@ function inputText(value: unknown, field: WorkflowInputField, pattern: RegExp): 
 function inputRevision(value: unknown): number {
   try { return integer(value); } catch { throw new WorkflowInputError("revision"); }
 }
-export function parseReviewBundle(input: Uint8Array): ReviewBundle {
-  const r = object(strictJson(input), ["schemaVersion", "subjectId", "revision", "requirements", "uat", "matrix", "repository", "ticket", "route", "handoff", "workflow", "scope", "requestedPermissions"], ["organizer"]);
-  literal(r.schemaVersion, "pa-review-bundle/v1");
+export function parseReviewBundle(input: Uint8Array, expectedSchema?: ReviewBundleSchema): ReviewBundle {
+  const value = strictJson(input) as Row | null;
+  const schema = oneOf(value?.schemaVersion, [REVIEW_BUNDLE_V1, REVIEW_BUNDLE_V2]);
+  if (expectedSchema !== undefined && schema !== expectedSchema) reject();
+  const r = object(value, ["schemaVersion", "subjectId", "revision", "requirements", "uat", "matrix", "repository", "ticket", "route", "handoff", "workflow", "scope", "requestedPermissions",
+    ...(schema === REVIEW_BUNDLE_V2 ? ["report"] : [])], ["organizer"]);
+  const report = schema === REVIEW_BUNDLE_V2 ? evidenceRef(r.report) : undefined;
+  if (report) workflowReportPath(report.ref);
   const repository = object(r.repository, ["key", "root"]); const route = object(r.route, ["team", "mode"]);
   const h = r.handoff as Row; const fresh = h?.type === "fresh";
   object(h, fresh ? ["type", "baseSha", "branch", "branchAction"] : ["type", "baseSha", "branch", "featureSha", "branchAction"]);
@@ -174,7 +191,8 @@ export function parseReviewBundle(input: Uint8Array): ReviewBundle {
   if (organizer && (!requestedPermissions.includes("source.edit-scoped") || !requestedPermissions.includes("git.commit-local")
     || !requestedPermissions.includes("check.execute-scoped") || (organizer.repairCap > 0 && !requestedPermissions.includes("repair.same-scope")))) reject();
   return {
-    schemaVersion: "pa-review-bundle/v1", subjectId: inputText(r.subjectId, "subjectId", ID), revision: inputRevision(r.revision),
+    ...(report ? { schemaVersion: REVIEW_BUNDLE_V2, report } : { schemaVersion: REVIEW_BUNDLE_V1 }),
+    subjectId: inputText(r.subjectId, "subjectId", ID), revision: inputRevision(r.revision),
     requirements, uat, matrix,
     repository: { key: inputText(repository.key, "repository.key", ID), root }, ticket, route: { team: text(route.team, ID), mode: text(route.mode, ID) }, handoff,
     workflow: { id: inputText(w.id, "workflow.id", ID), version: inputText(w.version, "workflow.version", ID), sha256: inputText(w.sha256, "workflow.sha256", SHA256) },

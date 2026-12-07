@@ -615,6 +615,26 @@ test("PAP-384 only inventories the redacted PPA workspace check and help", () =>
   }
 });
 
+test("PAP-394 keeps report-bound drafting unsigned and workflow effects native-only", () => {
+  for (const action of ["render", "validate"]) {
+    const row = operation(`template.${action}`);
+    assert.deepEqual(row.cliForms, [`template ${action} --version`]);
+    assert.equal(row.effectClass, "read");
+    assert.match(row.reason, /unsigned/);
+    assert.deepEqual(row.nativeForms, []);
+    assert.equal(row.nativeBinding, null);
+  }
+  for (const id of ["workflow.native.request-step", "workflow.native.reconcile", "decision.native.capture", "decision.native.recover"]) {
+    const row = operation(id);
+    assert.deepEqual(row.cliForms, []);
+    assert.equal(row.effectClass, "write");
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.delegationBinding, null);
+  }
+  assert.match(operation("workflow.native.reconcile").reason, /exact pending intent.*Generic ticket administration remains blocked/);
+  assert.match(operation("decision.native.capture").reason, /does not publish or queue/);
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";
