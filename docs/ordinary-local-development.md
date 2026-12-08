@@ -9,12 +9,16 @@ starting at `2acdc1fd59a799dd5ce611727c3949144b475e63` (package 0.1.149).
 For disposable test environments, focused serial source checks, bounded timing
 output and current qualification limits, see [local regression](local-regression.md).
 
-Per the operator's explicit CI scope decision, PR CI runs `corepack pnpm test:code`
-without installing Nix, entering a Nix shell or building a Nix package. The
+Per the operator's explicit CI scope decision, hosted PR CI never installs Nix,
+enters a Nix shell or builds a Nix package. The
 separate Nix packaging workflow is triggered only manually or on release `main`
 pushes, never by PRs or integration `develop` pushes. Typecheck,
-TypeScript build, code tests, paired source validation and completion checks remain
-in CI. Core tests run serially so the existing 500 ms dashboard p95 assertion is
+TypeScript build, paired source validation and completion checks remain
+in CI on every lane. The code suite follows the target branch: `develop`
+integration runs the selected fast suite, while the release lane (PR or push to
+`main`) runs the full `corepack pnpm test:code` inventory — see
+[CI test lanes](fast-ci-gate.md). Core tests run serially so the existing 500 ms
+dashboard p95 assertion is
 not measured against other concurrent test files; its threshold is unchanged.
 
 The shared code runner prints explicit inventories of deferred manual integration

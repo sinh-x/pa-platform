@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { renderSummary, stages } from './summarize-ci.mjs';
 
@@ -13,6 +16,17 @@ const steps = Object.fromEntries(job.steps.filter(s => s.id).map(s => [s.id, s])
 const evaluate = (value, github) => value.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => String(Function('github', `return (${expression});`)(github)));
 const context = (event, pr, run, head = 'current-head') => ({ workflow: 'CI', event_name: event, event: { pull_request: pr ? { number: pr, head: { sha: head } } : { head: {} } }, run_id: run, sha: 'event-sha' });
 const admitted = (event, branch, type) => workflow.on[event]?.branches.includes(branch) && (!workflow.on[event].types || workflow.on[event].types.includes(type));
+
+// Exercise the real selector script instead of restating its policy in the test.
+const select = (event, { base = '', ref = '' } = {}) => {
+  const output = join(mkdtempSync(join(tmpdir(), 'ci-lane-')), 'output');
+  const result = spawnSync('bash', [new URL('scripts/dev/select-ci-suite.sh', root).pathname], {
+    encoding: 'utf8', env: { PATH: process.env.PATH, EVENT_NAME: event, BASE_REF: base, REF_NAME: ref, GITHUB_OUTPUT: output },
+  });
+  let suite = null;
+  try { suite = readFileSync(output, 'utf8').trim().replace(/^suite=/, ''); } catch {}
+  return { status: result.status, suite, output: `${result.stdout}${result.stderr}` };
+};
 
 test('event admission removes duplicate feature pushes, never omits a PR check by draft, fork or paths', () => {
   assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'push']);
@@ -46,18 +60,56 @@ test('only duplicate runs of the exact PR head share a key; stale reruns cannot 
   assert.equal(cancels(context('push', undefined, 100)), false);
 });
 
+test('develop integration selects the fast suite; release main selects the full code inventory', () => {
+  assert.equal(steps.lane.run, 'bash scripts/dev/select-ci-suite.sh');
+  // The selector is a repository file: it must run after checkout, and before
+  // expensive or infrastructure work, or it exits 127 in an empty workspace.
+  const laneIndex = job.steps.indexOf(steps.lane);
+  assert.equal(job.steps[laneIndex - 1], steps.checkout, 'lane selection needs the checked-out selector script');
+  assert.equal(job.steps[0], steps.checkout);
+  assert.ok(laneIndex < job.steps.indexOf(steps['fish-provision']), 'lane selection must precede infrastructure provisioning');
+  assert.ok(laneIndex < job.steps.indexOf(steps['code-tests']) && laneIndex < job.steps.indexOf(steps['fast-tests']));
+  assert.equal(steps.lane.env.EVENT_NAME, '${{ github.event_name }}');
+  assert.equal(steps.lane.env.BASE_REF, '${{ github.event.pull_request.base.ref }}');
+  assert.equal(steps.lane.env.REF_NAME, '${{ github.ref_name }}');
+  assert.deepEqual(
+    [['pull_request', { base: 'develop' }], ['push', { ref: 'develop' }], ['pull_request', { base: 'main' }], ['push', { ref: 'main' }]].map(([event, event_context]) => select(event, event_context).suite),
+    ['fast', 'fast', 'full', 'full'],
+  );
+  for (const [event, event_context] of [['pull_request', { base: 'feature/x' }], ['push', { ref: 'feature/x' }], ['pull_request', {}], ['push', {}], ['workflow_dispatch', {}], ['', {}]]) {
+    const result = select(event, event_context);
+    assert.equal(result.status, 1, `${event || '<unset>'} ${JSON.stringify(event_context)} must fail closed`);
+    assert.doesNotMatch(result.output, /suite=(fast|full)/);
+  }
+  assert.equal(steps['fast-tests'].run, 'pnpm run test:develop-fast');
+  assert.equal(steps['fast-tests'].if, "steps.lane.outputs.suite == 'fast'");
+  assert.equal(steps['code-tests'].run, 'pnpm run test:code');
+  assert.equal(steps['code-tests'].if, "steps.lane.outputs.suite == 'full'");
+  assert.equal(steps['fast-tests']['timeout-minutes'], 25);
+  assert.equal(steps['code-tests']['timeout-minutes'], 60, 'the release lane keeps the full-inventory budget');
+  assert.equal(steps['lane-inventory'].run, 'node scripts/dev/ci-fast-lane.mjs inventory');
+  assert.equal(steps['lane-inventory'].if, "steps.lane.outputs.suite == 'fast'");
+  assert.equal(steps['lane-inventory'].env.CI_SUITE, '${{ steps.lane.outputs.suite }}');
+  const ids = job.steps.filter(step => step.id).map(step => step.id);
+  assert.ok(ids.indexOf('build') < ids.indexOf('fast-tests'), 'the fast suite starts only after shared checks');
+  assert.equal(ids.includes('code-tests') && ids.includes('fast-tests'), true, 'both lanes stay in the single required job');
+});
+
 test('all required checks have finite budgets, stable identity and no success-forcing skips', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['test', 'fast-shadow']);
+  assert.deepEqual(Object.keys(workflow.jobs), ['test'], 'one job owns the stable required-check context');
   assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.equal(job['timeout-minutes'], 90);
   for (const step of job.steps) {
     assert.ok(step['timeout-minutes'] > 0 && step['timeout-minutes'] <= 60);
     assert.equal(step['continue-on-error'], undefined);
-    if (step.id !== 'manual-boundary' && step.name !== 'Summarize exact check delivery') assert.equal(step.if, undefined);
+    if (!['manual-boundary', 'lane-inventory', 'fast-tests', 'code-tests'].includes(step.id) && step !== job.steps.at(-1)) assert.equal(step.if, undefined, `lane-conditional step must be a test lane: ${step.id}`);
   }
+  for (const step of [steps['fast-tests'], steps['code-tests'], steps['lane-inventory']]) assert.match(step.if, /^steps\.lane\.outputs\.suite == '(fast|full)'$/);
   assert.equal(steps['manual-boundary'].if, 'always()');
+  assert.equal(steps['manual-boundary'].env.CI_SUITE, '${{ steps.lane.outputs.suite }}');
   assert.equal(job.steps.at(-1).if, 'always()');
   assert.equal(job.steps.at(-1).env.CI_STEPS, '${{ toJSON(steps) }}');
+  assert.equal(job.steps.at(-1).env.CI_SUITE, '${{ steps.lane.outputs.suite }}');
   assert.equal(job.steps.at(-1).env.CI_HEAD_SHA, '${{ github.event.pull_request.head.sha || github.sha }}');
   assert.equal(job.steps.at(-1).env.CI_BASE_SHA, '${{ github.event.pull_request.base.sha }}');
   assert.deepEqual(stages.map(([id]) => id), job.steps.filter(step => step.id).map(step => step.id));
@@ -66,48 +118,71 @@ test('all required checks have finite budgets, stable identity and no success-fo
   assert.ok(job.steps.indexOf(steps['fish-provision']) < job.steps.indexOf(steps['code-tests']));
   for (const [id, command] of Object.entries({
     dependencies: 'pnpm install --frozen-lockfile', typecheck: 'pnpm run typecheck', build: 'pnpm run build',
-    'code-tests': 'pnpm run test:code', 'pairing-fixtures': 'pnpm run test:paired-gate', 'fish-timing': 'pnpm run completions:timing',
+    'pairing-fixtures': 'pnpm run test:paired-gate', 'fish-timing': 'pnpm run completions:timing',
   })) assert.equal(steps[id].run, command);
   assert.match(steps['generated-completions'].run, /pnpm run completions\ngit diff --exit-code -- completions\/ppa.fish/);
   assert.match(steps['fish-syntax'].run, /completions\/ppa.fish/);
   assert.match(steps['fish-syntax'].run, /fish --no-execute/);
   assert.equal(steps.node.with.cache, 'pnpm'); assert.equal(steps.node.with['node-version'], '22');
+  assert.deepEqual(readdirSync(new URL('scripts/dev/fixtures/', root)).filter(name => name.startsWith('pap360')), [], 'retired shadow fixtures stay retired');
 });
 
-test('pairing and completion checks run after build and before the long code suite', () => {
+test('pairing and completion checks run after build and before either test lane', () => {
   const ids = job.steps.filter(step => step.id).map(step => step.id);
-  assert.deepEqual(ids.slice(ids.indexOf('build'), ids.indexOf('code-tests') + 1), [
-    'build', 'pairing-fixtures', 'generated-completions', 'fish-syntax', 'fish-timing', 'code-tests',
+  assert.deepEqual(ids.slice(ids.indexOf('build'), ids.indexOf('fast-tests') + 1), [
+    'build', 'pairing-fixtures', 'generated-completions', 'fish-syntax', 'fish-timing', 'lane-inventory', 'fast-tests',
   ]);
+  assert.deepEqual(ids.slice(ids.indexOf('fast-tests')), ['fast-tests', 'code-tests', 'manual-boundary']);
+});
+
+test('manual boundary text is lane-specific and never claims the unrun suite', () => {
+  const run = steps['manual-boundary'].run;
+  assert.match(run, /case "\$\{CI_SUITE\}" in/);
+  assert.match(run, /This release lane \(main\) ran the full code inventory/);
+  assert.match(run, /This develop integration lane ran the selected fast suite only/);
+  assert.match(run, /Deferred entries run on the release lane/);
+  assert.match(run, /Required code suite was not selected/);
+  assert.match(run, /Operator-local configuration pairing remains a separate check/);
+  assert.doesNotMatch(run, /All 16 native[\s\S]{0,200}This develop integration lane/);
 });
 
 test('report preserves failure, skipped and cancelled outcomes and cannot certify missing checks', () => {
-  const summary = renderSummary({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', CI_HEAD_SHA: 'head', CI_BASE_SHA: 'base', GITHUB_SHA: 'merge', CI_JOB_STATUS: 'failure' }, {
+  const summary = renderSummary({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', CI_HEAD_SHA: 'head', CI_BASE_SHA: 'base', GITHUB_SHA: 'merge', CI_JOB_STATUS: 'failure', CI_SUITE: 'full' }, {
     checkout: { outcome: 'success' }, 'fish-provision': { outcome: 'failure', conclusion: 'success' },
     'fish-syntax': { outcome: 'skipped' }, 'fish-timing': { outcome: 'cancelled' },
   }, 'checkout');
   assert.match(summary, /Head SHA: head; base SHA: base/);
   assert.match(summary, /merge; checked-out SHA: checkout/);
   assert.match(summary, /attempt: 2/);
+  assert.match(summary, /Required code suite for this event: release \(full code inventory\)/);
   assert.match(summary, /Pinned fish provisioning \| Infrastructure \| failure/);
   assert.match(summary, /Actual fish syntax \| Source\/completions \| skipped/);
   assert.match(summary, /Actual fish timing \| Source\/completions \| cancelled/);
-  assert.match(summary, /Code-only tests \| Source \| unverified/);
+  assert.match(summary, /Full code inventory \(release lane\) \| Source \| unverified/);
+  assert.match(summary, /Fast code tests \(develop integration lane\) \| Source \| unverified/);
   assert.match(summary, /not full local.*human-UAT qualification/);
   const hostile = renderSummary({ CI_HEAD_SHA: 'head\n| injected | `code`' }, {}, 'sha');
   assert.doesNotMatch(hostile, /\n\| injected|`code`/);
+  assert.match(hostile, /Required code suite for this event: unverified/);
 });
 
-test('an early completion failure does not verify the unrun code suite', () => {
+test('an unselected lane or an early failure does not verify the unrun suite', () => {
+  const develop = renderSummary({ CI_JOB_STATUS: 'success', CI_SUITE: 'fast' }, {
+    'fast-tests': { outcome: 'success' }, 'code-tests': { outcome: 'skipped' }, 'lane-inventory': { outcome: 'success' },
+  }, 'checkout');
+  assert.match(develop, /Required code suite for this event: develop integration \(selected fast suite\)/);
+  assert.match(develop, /Full code inventory \(release lane\) \| Source \| skipped/);
+  assert.doesNotMatch(develop, /Full code inventory \(release lane\) \| Source \| success/);
+  assert.match(develop, /never as a pass/);
   for (const outcome of ['unverified', 'skipped']) {
-    const summary = renderSummary({ CI_JOB_STATUS: 'failure' }, {
+    const summary = renderSummary({ CI_JOB_STATUS: 'failure', CI_SUITE: 'fast' }, {
       'pairing-fixtures': { outcome: 'success' }, 'fish-timing': { outcome: 'failure' },
-      ...(outcome === 'skipped' ? { 'code-tests': { outcome } } : {}),
+      ...(outcome === 'skipped' ? { 'fast-tests': { outcome } } : {}),
     }, 'checkout');
     assert.match(summary, /Job state before summary: failure/);
     assert.match(summary, /\| Actual fish timing \| Source\/completions \| failure \|/);
-    assert.ok(summary.includes(`| Code-only tests | Source | ${outcome} |`));
-    assert.doesNotMatch(summary, /\| Code-only tests \| Source \| success \|/);
+    assert.ok(summary.includes(`| Fast code tests (develop integration lane) | Source | ${outcome} |`));
+    assert.doesNotMatch(summary, /\| Fast code tests \(develop integration lane\) \| Source \| success \|/);
   }
 });
 

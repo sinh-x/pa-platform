@@ -1,4 +1,6 @@
-// Advisory evidence only. Candidate-controlled code cannot issue merge/release authority.
+// Opening-state coverage accounting for the develop fast lane. Advisory only:
+// named step outcomes remain the check authority, and no inventory grants merge,
+// release, ticket closeout or human-acceptance authority.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
@@ -6,21 +8,13 @@ import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDevelopFastPlan } from './run_develop_fast.mjs';
 import { discoverTests, manualIntegration } from './run_code_tests.mjs';
-import { stages } from './summarize-ci.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const safe = value => String(value || 'unavailable').replace(/[^a-zA-Z0-9_./:@+ -]/g, '?').slice(0, 300);
-const outcome = value => ['success', 'failure', 'skipped', 'cancelled'].includes(value) ? value : 'unverified';
-export const shadowStages = Object.freeze([
-  ...stages.filter(([id]) => !['code-tests', 'manual-boundary'].includes(id)),
-  ['shadow-inventory', 'Exact selected/deferred/manual inventory', 'Accounting'],
-  ['fast-tests', 'Selected commands only (inspect skips)', 'Partial source'],
-  stages.find(([id]) => id === 'manual-boundary'),
-]);
 
-// No allowlist or active policy: even a completely successful shadow run grants nothing.
-export const shadowPolicy = Object.freeze({ revision: 1, mode: 'shadow-only', fastMergePaths: Object.freeze([]) });
+// Separate lanes, not a reduced replacement for release coverage.
+export const lanePolicy = Object.freeze({ revision: 1, develop: 'fast-selected', main: 'full-inventory' });
 
 export function accountInventory(code, selected, manual) {
   for (const list of [code, selected, Object.keys(manual)]) {
@@ -31,7 +25,7 @@ export function accountInventory(code, selected, manual) {
   for (const path of selected) if (!all.has(path)) throw new Error('Selected entry outside code inventory');
   for (const path of Object.keys(manual)) if (all.has(path)) throw new Error('Manual/code overlap');
   return [
-    ...code.map(path => ({ path, disposition: chosen.has(path) ? 'selected' : 'deferred', owner: 'CI maintainer', route: chosen.has(path) ? 'test:develop-fast' : 'CI/test: test:code on this exact candidate (still required before merge)' })),
+    ...code.map(path => ({ path, disposition: chosen.has(path) ? 'selected' : 'deferred', owner: 'CI maintainer', route: chosen.has(path) ? 'test:develop-fast' : 'release-lane CI/test: test:code (or local corepack pnpm test:code)' })),
     ...Object.entries(manual).map(([path, reason]) => ({ path, disposition: 'manual', owner: 'Ticket qualification owner', route: 'test in supported immutable toolchain; applicable installed/selected-host gates', reason })),
   ].sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -43,15 +37,14 @@ function scriptTests(folder) {
   }).sort();
 }
 
-export function createShadowInventory() {
+export function createLaneInventory() {
   const { inventories } = createDevelopFastPlan();
   const entries = [];
   for (const [name, inventory] of Object.entries(inventories)) {
     entries.push(...accountInventory([...inventory.selected, ...inventory.deferred], inventory.selected, manualIntegration[name])
       .map(entry => ({ ...entry, path: `packages/${name}/${entry.path}` })));
   }
-  const shared = [];
-  shared.push(...scriptTests(resolve(root, 'packages/pi-pa/scripts')));
+  const shared = [...scriptTests(resolve(root, 'packages/pi-pa/scripts'))];
   const drivers = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts['test:drivers:run'];
   if (!/^node --test(?: scripts\/dev\/[a-zA-Z0-9_.-]+\.test\.mjs)+$/.test(drivers)) throw new Error('Unaccounted root driver command');
   shared.push(...drivers.split(' ').slice(2));
@@ -59,20 +52,15 @@ export function createShadowInventory() {
   const paths = entries.map(entry => entry.path);
   if (new Set(paths).size !== paths.length) throw new Error('Overlapping inventory scopes');
   return {
-    schemaVersion: 1, policy: shadowPolicy,
-    // All entries are planned work, never claims of passed cases or zero skips.
+    schemaVersion: 1, policy: lanePolicy,
+    // Every entry is planned work, never a claim of passed cases or zero skips.
     entries: entries.sort((a, b) => a.path.localeCompare(b.path)).map(entry => ({ ...entry, sha256: hash(readFileSync(resolve(root, entry.path))) })),
     inputs: ['.github/workflows/ci.yml', 'pnpm-lock.yaml', 'package.json',
-      'scripts/dev/run_develop_fast.mjs', 'scripts/dev/run_code_tests.mjs', 'scripts/dev/ci-fast-shadow.mjs',
+      'scripts/dev/run_develop_fast.mjs', 'scripts/dev/run_code_tests.mjs', 'scripts/dev/ci-fast-lane.mjs',
+      'scripts/dev/select-ci-suite.sh',
       ...['pa-core', 'pi-pa'].map(name => `packages/${name}/package.json`)]
       .map(path => ({ path, sha256: hash(readFileSync(resolve(root, path))) })),
   };
-}
-
-export function verifyInventoryDigest(inventory, expected) {
-  const digest = hash(JSON.stringify(inventory));
-  if (!/^[0-9a-f]{64}$/.test(expected || '') || digest !== expected) throw new Error('Inventory missing or changed');
-  return digest;
 }
 
 export function validateIdentity(env, git) {
@@ -96,44 +84,35 @@ export function validateIdentity(env, git) {
   };
 }
 
-export function renderShadowSummary(env, steps) {
-  const complete = shadowStages.every(([id]) => steps[id]?.outcome === 'success');
+export function renderLaneInventory(env, inventory) {
+  const digest = hash(JSON.stringify(inventory));
+  const count = disposition => inventory.entries.filter(entry => entry.disposition === disposition).length;
   return [
-    '## Fast shadow — not a merge gate', '',
-    complete ? 'Selected commands completed; inspect test logs for individual skips. Full coverage remains required.' : 'Shadow checks are incomplete or non-successful; unrun work remains unverified.',
-    'This candidate-controlled reading view cannot authorize merge, release, ticket closeout or human acceptance. No fast merge paths are enabled.',
-    `Repository: ${safe(env.GITHUB_REPOSITORY)}; event: ${safe(env.GITHUB_EVENT_NAME)}; run: ${safe(env.GITHUB_RUN_ID)}; attempt: ${safe(env.GITHUB_RUN_ATTEMPT)}.`,
+    '## Develop fast lane — coverage inventory (not results)', '',
+    `Selected: ${count('selected')}; deferred to the release lane: ${count('deferred')}; manual integration: ${count('manual')}.`,
+    'Planned commands only. Individual suite skips stay in the named test step log; a green step is not proof of zero skips.',
+    `Required code suite: ${safe(env.CI_SUITE)}; repository: ${safe(env.GITHUB_REPOSITORY)}; event: ${safe(env.GITHUB_EVENT_NAME)}; run: ${safe(env.GITHUB_RUN_ID)}; attempt: ${safe(env.GITHUB_RUN_ATTEMPT)}.`,
     `Head: ${safe(env.CI_HEAD_SHA)}; base: ${safe(env.CI_BASE_SHA)}; event SHA: ${safe(env.GITHUB_SHA)}.`,
-    `Job state before summary: ${safe(env.CI_JOB_STATUS)}.`, '',
-    '| Stage | Category | Actual step outcome |', '| --- | --- | --- |',
-    ...shadowStages.map(([id, label, category]) => `| ${label} | ${category} | ${outcome(steps[id]?.outcome)} |`), '',
-    'Missing, failed, skipped, neutral, cancelled or timed-out work is not verified. A zero-exit process is not proof of zero skipped test cases. No shadow run qualifies the proposed active policy.',
-    'Deferred source entries still run in CI / test on this exact candidate before merge; manual/installed/selected-host, independent review and human UAT remain separate. See docs/fast-ci-gate.md.', '',
+    `Inventory SHA-256: ${digest}`, '',
+    'Deferred and manual entries are not passes. They are owed on the release lane (pull request or push to main), on the local full gate and on the applicable installed/selected-host/independent-review/human-UAT routes. See docs/fast-ci-gate.md.', '',
+    '```json', JSON.stringify(inventory, null, 2), '```', '',
   ].join('\n');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const mode = process.argv[2];
-    if (process.argv.length !== 3 || !['inventory', 'summary'].includes(mode)) throw new Error('Unsupported mode');
+    if (process.argv.length !== 3 || process.argv[2] !== 'inventory') throw new Error('Unsupported mode');
     const env = process.env;
+    if (env.CI_SUITE !== 'fast') throw new Error('Inventory belongs to the fast develop lane');
     const emit = text => env.GITHUB_STEP_SUMMARY ? appendFileSync(env.GITHUB_STEP_SUMMARY, text) : process.stdout.write(text);
-    if (mode === 'summary') emit(renderShadowSummary(env, JSON.parse(env.CI_STEPS || '{}')));
     const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     const identity = validateIdentity(env, { checkout: git(['rev-parse', 'HEAD']), tree: git(['rev-parse', 'HEAD^{tree}']), parents: git(['show', '-s', '--format=%P', 'HEAD']).split(' ') });
     if (git(['status', '--porcelain', '--untracked-files=normal'])) throw new Error('Checkout changed');
-    const inventory = createShadowInventory();
-    const digest = hash(JSON.stringify(inventory));
-    if (mode === 'inventory') {
-      if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `inventory-sha256=${digest}\n`);
-      emit(`## Planned shadow inventory (not results)\n\nExact identity: ${JSON.stringify(identity)}\n\nInventory SHA-256: ${digest}\n\n\`\`\`json\n${JSON.stringify(inventory, null, 2)}\n\`\`\`\n`);
-    } else {
-      verifyInventoryDigest(inventory, env.CI_INVENTORY_SHA256);
-      emit(`\nInventory unchanged at close: ${digest}. Checkout tree: ${identity.tree}.\n`);
-    }
+    const inventory = createLaneInventory();
+    emit(`Exact identity: ${JSON.stringify(identity)}\n\n${renderLaneInventory(env, inventory)}`);
   } catch {
     // Do not copy arbitrary exception text or paths into public guidance.
-    console.error('Shadow evidence could not be verified. This run cannot qualify the fast lane; keep CI / test as the merge requirement. Inspect the inventory, checkout identity and named step outcomes before owner reconciliation.');
+    console.error('Fast-lane inventory could not be verified. Keep the named step outcomes as the check record and inspect the lane selection, checkout identity and inventory inputs.');
     process.exitCode = 1;
   }
 }

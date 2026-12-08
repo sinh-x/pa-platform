@@ -1,4 +1,4 @@
-// Opt-in prototype. The full code runner and hosted workflow remain authoritative.
+// Selected develop-integration lane. The full code runner owns release/main coverage.
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -52,9 +52,9 @@ export async function runDevelopFast(args, { run = runIsolated, log = console.lo
     return 1;
   }
   const { inventories, stages } = createDevelopFastPlan();
-  log('Develop-fast prototype: selected source checks only; not full CI or release qualification.');
+  log('Develop fast lane: selected source checks only; not full release qualification.');
   for (const [name, { selected, deferred, manual }] of Object.entries(inventories)) {
-    log(`${name}: ${selected.length} selected; ${deferred.length} deferred to full code tests; ${manual.length} manual integration (not run).`);
+    log(`${name}: ${selected.length} selected; ${deferred.length} deferred to the release lane; ${manual.length} manual integration (not run).`);
     for (const path of selected) log(`  ${path}`);
   }
   log(`Stages: ${stages.map(({ label }) => label).join('; ')}.`);
@@ -79,7 +79,7 @@ export async function runDevelopFast(args, { run = runIsolated, log = console.lo
     }
     log(`${label} completed in ${((performance.now() - start) / 1000).toFixed(1)}s.`);
   }
-  log('Selected stages completed. See test output for skips; deferred checks remain unverified.');
+  log('Selected stages completed. See test output for skips; deferred checks remain unverified until the release lane or the local full gate runs them.');
   return 0;
 }
 

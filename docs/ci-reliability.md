@@ -64,22 +64,29 @@ duplicate runs of the same head and merge candidate share a cancellation group.
 A stale merge ref for the same head also remains isolated. Different revisions
 remain independent so manually rerunning a stale head cannot cancel the current
 head's only check. Integration/release pushes use unique run IDs so every
-integration commit is checked without cancelling another event's only check. No path filters, draft exclusions, job-level conditional skips,
-`continue-on-error` or source-test parallelization weaken coverage. Keep job ID
-`test` stable for required-check configuration. PAP-360 adds a distinct advisory
-`fast-shadow` job using shared YAML steps, not a replacement required check;
-[fast CI gate](fast-ci-gate.md) defines its empty eligibility policy, inventories
-and unqualified cutover prerequisites. Retain serial code suites and
-unchanged timing thresholds; moving provisioning earlier avoids wasting a full
-source run on an unavailable package source.
+integration commit is checked without cancelling another event's only check. No
+path filters, draft exclusions, job-level conditional skips, `continue-on-error`
+or source-test parallelization weaken coverage. Keep job ID `test` stable for
+required-check configuration. The single `test` job selects a lane from the
+event: `develop` integration (PR base or push to `develop`) runs the selected
+fast suite, while the release lane (PR base or push to `main`) keeps the full
+code inventory. [CI test lanes](fast-ci-gate.md) owns the matrix, the
+deferred-coverage obligations and the retained risks. Lane selection lives in
+`scripts/dev/select-ci-suite.sh` and fails closed on any other event or branch;
+no path filter, label or candidate marker can weaken it. Retain serial code
+suites and unchanged timing thresholds; moving provisioning earlier avoids
+wasting a full source run on an unavailable package source.
 
-Every check keeps a named step and finite budget. Code tests have 60 minutes
-within a 90-minute job: the growing current suite exceeded a 25-minute local
+Every check keeps a named step and finite budget. The develop-integration fast
+suite has 25 minutes; the release full inventory keeps 60 minutes, within a
+90-minute job: the growing current suite exceeded a 25-minute local
 caller budget, so the historical 15-minute incident timing is not a current
 upper bound. No partial or timed-out suite is a pass. An always-run summary
-records event/run attempt/head/base/checkout identity and each step's actual
-outcome. A skipped/cancelled/missing check remains unverified, not passed. Setup
-failures and source-check failures are separate rows; a source failure is not
+records event/run attempt/head/base/checkout identity, the required lane and each
+step's actual outcome. A skipped/cancelled/missing check remains unverified, not
+passed; the lane this event did not select is reported as skipped or unverified,
+never as a pass. Setup failures and source-check failures are separate rows; a
+source failure is not
 necessarily a proven defect until diagnosed. No environment dump, credentials,
 private endpoints or test-output artifacts are added.
 
@@ -107,9 +114,12 @@ this source-CI repair. `version-bump.yml` retains merged-PR-to-develop admission
 serialized execution, exact PR/merge-SHA rerun marker and deterministic four-file
 version edits. It is not a release or tag workflow.
 
-Retain typecheck, build, all code-only suites, repository-owned pairing/config-first
-fixtures, generated-completion diff, actual fish syntax for all three completion
-files and completion timing. The code runner's printed manual integration
+Retain typecheck, build, the full code inventory on the release lane, the
+selected fast suite on develop integration, repository-owned pairing/config-first
+fixtures, the `ppa` generated-completion diff, actual fish syntax for that
+completion and completion timing. A green develop-integration lane is not full code
+coverage; the deferred entries are owed on the release lane and by the local full
+gate. The code runner's printed manual integration
 inventory and portable/native split remain unchanged. Full `corepack pnpm test`,
 exact operator-local `verify:paired-config -- --require-origin-develop` and
 `test:paired`, immutable sandbox, installed smoke, selected-host qualification,
@@ -123,7 +133,9 @@ owners, credentials, runtime provenance or installed selections.
 ## Merge policy and infrastructure exceptions
 
 Require a successful `CI` / `test` check for the exact current PR merge candidate,
-not a green push for the same branch or a historical head. Review event, head/base,
+not a green push for the same branch or a historical head. That check must have
+completed the lane its event selects: the selected fast suite for a develop PR,
+the full code inventory for a `main` PR. Review event, head/base,
 checked-out SHA, run attempt and every required step outcome. A required check that
 is queued, conflicted, cancelled, missing or skipped is not merge-ready. Do not
 use skip-CI trailers, path filters or `continue-on-error` to manufacture success.
