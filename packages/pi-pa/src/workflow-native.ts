@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { lstatSync, readFileSync } from "node:fs";
 import { readPiProcessIdentity } from "./process-identity.js";
 import { isDeepStrictEqual } from "node:util";
-import { getDeployPaths, readProcessFingerprint, queryDeploymentStatus, getDeploymentEvents, getDeploymentsByTicketId, workflowCoordinator, coordinatorAdoptionEligible, coordinatorAdoptionPurpose, assertAnalystHandoff, isAnalystWorkflowCaller, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, JsonWorkflowError, MAX_WORKFLOW_RECORD_BYTES, workflowDigest, type ReadonlyDocumentBinding, type WorkflowCaller, type WorkflowState, type WorkflowHost } from "@pa-platform/pa-core";
+import { getDeployPaths, readProcessFingerprint, queryDeploymentStatus, getDeploymentEvents, getDeploymentsByTicketId, workflowCoordinator, coordinatorAdoptionEligible, coordinatorAdoptionPurpose, analystExportPaths, assertAnalystHandoff, isAnalystWorkflowCaller, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, JsonWorkflowError, MAX_WORKFLOW_RECORD_BYTES, workflowDigest, type ReadonlyDocumentBinding, type WorkflowCaller, type WorkflowState, type WorkflowHost } from "@pa-platform/pa-core";
 import { authenticatePiDocumentCaller } from "./document-session.js";
 import { assertPiDocumentContinuation } from "./workflow-document.js";
 import { authenticatePiPreparationCaller, type PiPreparationContext } from "./pi-extension/prepared-workflow.js";
@@ -148,6 +148,7 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
     if (context.mode !== "tui" || !context.ui?.select) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "native-foreground", "operator");
     if (signal?.aborted) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "cancelled-native-request", "operator");
     const before = authenticate(), subject = request.subject;
+    const exports = isAnalystWorkflowCaller(before) ? analystExportPaths(subject) : undefined;
     const recovering = request.action === "recover", adopting = request.action === "adopt";
     if (adopting && (!request.succession || !isDeepStrictEqual(request.succession.current, before))) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "coordinator-binding", "coordinator-owner");
     const raw = JSON.stringify(request, null, 2);
@@ -180,7 +181,8 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
         "Review the final Analyst HTML, Requirements, and UAT Plan before deciding. Pi lists their exact identities here; it does not display the HTML.",
         `Final Analyst HTML: ${subject.report.version}`, subject.report.ref, "HTML SHA256:", subject.report.sha256,
       ] : []),
-      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`, subject[kind].ref,
+      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`,
+        ...(exports && kind !== "matrix" ? ["Read the staged export:", exports[kind], "Publication target:"] : []), subject[kind].ref,
         ...(subject.report ? ["SHA256:", subject[kind].sha256] : [])]),
       "Exact document/check hashes are bound by the subject SHA256; full bindings are available in technical details.",
       ...identifiers("Requirements", subject.scope.requirements), ...identifiers("Acceptance criteria", subject.scope.acceptanceCriteria),

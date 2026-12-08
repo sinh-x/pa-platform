@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { TicketPairPublication, type TicketPublicationPair } from "../tickets/paired-publication.js";
 import type { TicketStore } from "../tickets/store.js";
 import type { RegistryWorkflowJournal } from "../registry/workflows.js";
-import { digest, parseReviewBundle, reject, type EvidenceRef, type PackagePermission } from "./contracts.js";
+import { digest, parseReviewBundle, reject, type EvidenceRef, type PackagePermission, type ReviewBundle } from "./contracts.js";
+import { assertAnalystHandoff, isAnalystWorkflowCaller } from "./analyst-handoff.js";
 import { readCanonicalWorkflowReport, readWorkflowReport } from "./evidence.js";
 import { replayWorkflow, requireDecision, workflowCoordinator, coordinatorOperationAllowed, type EffectIntent, type WorkflowCaller, type WorkflowEffectOwner, type WorkflowHost } from "./service.js";
 
@@ -21,7 +22,7 @@ export function workflowCommentCompatible(state: ReturnType<typeof replayWorkflo
 }
 
 /** Concrete adapters to the existing ticket mutex/audit/lifecycle owner. No default registration or enablement. */
-export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, store: TicketStore, artifactRoot: string, authenticate: () => WorkflowCaller, continues?: WorkflowHost["continues"]): ReadonlyMap<string, WorkflowEffectOwner> {
+export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, store: TicketStore, artifactRoot: string, authenticate: () => WorkflowCaller, continues?: WorkflowHost["continues"], assertAnalystSources?: (subject: ReviewBundle) => void): ReadonlyMap<string, WorkflowEffectOwner> {
   const publication = new TicketPairPublication(store, artifactRoot);
   const checkReport = (state: ReturnType<typeof replayWorkflow>) => readWorkflowReport(state.subject, ref => readCanonicalWorkflowReport(ref.ref, artifactRoot));
   const pair = (intent: EffectIntent): TicketPublicationPair => {
@@ -30,7 +31,8 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
     const subject = state.subject;
     // Publication and queue only; a typed Organizer package does not activate
     // a Builder mode and cannot be consumed by the legacy source owners.
-    if (subject.route.team !== "builder" || (subject.route.mode !== "orchestrator" && !(subject.route.mode === "organizer" && subject.organizer))) reject("WORKFLOW_CAPABILITY");
+    if (isAnalystWorkflowCaller(state.caller)) assertAnalystHandoff(state.definition, subject);
+    else if (subject.route.team !== "builder" || (subject.route.mode !== "orchestrator" && !(subject.route.mode === "organizer" && subject.organizer))) reject("WORKFLOW_CAPABILITY");
     const member = (ref: EvidenceRef) => ({ path: ref.ref.slice(ref.ref.indexOf(":") + 1), sha256: ref.sha256, raw: journal.snapshot(ref.sha256) });
     const result: TicketPublicationPair = { ticket: subject.ticket, project: subject.repository.key, requirements: member(subject.requirements), uat: member(subject.uat) };
     const publications = state.definition.steps.filter(step => step.operation.id === "publication.pair");
@@ -52,11 +54,18 @@ export function createTicketWorkflowOwners(journal: RegistryWorkflowJournal, sto
     const state = replayWorkflow(journal, intent.runId), caller = authenticate();
     if ((state.coordinatorQueueOnly && operation !== "ticket.queue") || !coordinatorOperationAllowed(state, operation)) reject("WORKFLOW_AUTHORITY");
     const step = state.definition.steps.find(s => s.id === intent.stepId);
-    if ((!isDeepStrictEqual(caller, workflowCoordinator(state)) && !continues?.(workflowCoordinator(state), caller)) || caller.repoKey !== state.subject.repository.key || caller.repoRoot !== state.subject.repository.root || caller.ticket !== state.subject.ticket
-      || caller.team !== "requirements" || caller.mode !== "analyze" || intent.owner !== "tickets" || intent.subjectSha256 !== state.subjectSha256
+    const analyst = isAnalystWorkflowCaller(state.caller), coordinator = workflowCoordinator(state);
+    if (caller.team !== coordinator.team || caller.mode !== coordinator.mode
+      || (!isDeepStrictEqual(caller, coordinator) && !continues?.(coordinator, caller)) || caller.repoKey !== state.subject.repository.key || caller.repoRoot !== state.subject.repository.root || caller.ticket !== state.subject.ticket
+      || (analyst ? !isAnalystWorkflowCaller(caller) : caller.team !== "requirements" || caller.mode !== "analyze")
+      || intent.owner !== "tickets" || intent.subjectSha256 !== state.subjectSha256
       || !step || step.operation.id !== operation || (pending && !state.pending.some(i => isDeepStrictEqual(i, intent)))) reject("WORKFLOW_AUTHORITY");
     requireDecision(state, intent.decisionId, [permission]);
-    checkReport(state);
+    if (analyst) {
+      assertAnalystHandoff(state.definition, state.subject);
+      if (!assertAnalystSources) reject("WORKFLOW_CAPABILITY");
+      assertAnalystSources(state.subject);
+    } else checkReport(state);
   };
   const evidence = (intent: EffectIntent, operation: string): EvidenceRef[] => {
     const p = pair(intent);

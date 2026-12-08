@@ -5,7 +5,7 @@ export { OrganizerBudgetError, OrganizerRunBudget } from "./organizer-budget.js"
 export type { OrganizerBudgetBinding, OrganizerBudgetCommand, OrganizerBudgetState, OrganizerCheckedCandidate, OrganizerRepairProposal, OrganizerReviewEvidence } from "./organizer-budget.js";
 export { parseWorkflowDefinition, evaluatePredicate } from "./definition.js";
 export { OPERATIONS, operationContract } from "./operations.js";
-export { assertAnalystHandoff, isAnalystWorkflowCaller } from "./analyst-handoff.js";
+export { analystExportPaths, assertAnalystHandoff, isAnalystWorkflowCaller } from "./analyst-handoff.js";
 export { loadSelectedWorkflows, selectNewWorkflow } from "./selected.js";
 export type { WorkflowSelection, SelectedWorkflow } from "./selected.js";
 export { preflightWorkflow, unavailableWorkflowObservations } from "./preflight.js";

@@ -1,5 +1,14 @@
-import { JsonWorkflowError, REVIEW_BUNDLE_V2, type ReviewBundle, type WorkflowDefinition } from "./contracts.js";
+import { JsonWorkflowError, REVIEW_BUNDLE_V2, workflowReportPath, type ReviewBundle, type WorkflowDefinition } from "./contracts.js";
 import { operationContract, workflowBundleSchema } from "./operations.js";
+
+/** Derive staging from an already parsed subject. The adapter separately
+ * authenticates the producer and reads these exact paths under its root. */
+export function analystExportPaths(subject: ReviewBundle) {
+  if (!subject.report) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "analyst-v2-handoff-contract", "config-runtime-owner");
+  const producer = workflowReportPath(subject.report.ref).split("/")[1]!;
+  const directory = `deployments/${producer}/artifacts/exports/${subject.ticket}/${subject.subjectId}/r${String(subject.revision).padStart(3, "0")}`;
+  return { producer, requirements: `${directory}/requirements.md`, uat: `${directory}/uat.md` };
+}
 
 /** A closed adapter contract, not a new operation or permission grant. */
 export function isAnalystWorkflowCaller(caller: { team: string; mode: string }): boolean {

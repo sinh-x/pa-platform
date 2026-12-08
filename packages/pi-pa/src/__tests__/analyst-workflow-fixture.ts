@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { appendRegistryEvent, closeDb, loadSelectedWorkflows, loadTeamConfig, READONLY_DOCUMENT_SESSION, selectModeCapabilities, workflowDigest, type ReviewBundle, type WorkflowDefinition } from "@pa-platform/pa-core";
+import { analystExportPaths, appendRegistryEvent, closeDb, loadSelectedWorkflows, loadTeamConfig, READONLY_DOCUMENT_SESSION, selectModeCapabilities, workflowDigest, type ReviewBundle, type WorkflowDefinition } from "@pa-platform/pa-core";
 import { committedConfigFixture } from "../../../pa-core/src/__tests__/committed-config-fixture.js";
 import { ticketOwnerFixture } from "../../../pa-core/src/__tests__/workflow-ticket-owner-fixture.js";
 import { bytes, fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
@@ -68,5 +68,10 @@ function configure(f: ReturnType<typeof ticketOwnerFixture>, config: ReturnType<
   const ticketPath = join(f.root, "tickets", `${ticket}.json`);
   const canonical = (ref: string) => join(f.root, ref.slice(ref.indexOf(":") + 1));
   mkdirSync(dirname(canonical(bundle.requirements.ref)), { recursive: true });
-  return { ...f, bundle, config, configRevision, binding, repo, checkout, git, id, dir, ticket, ticketPath, launch, context, views, admit, producer, reportPath, html, write, canonical, requirements, uat, ticketBytes: () => readFileSync(ticketPath) };
+  const stage = (subject = bundle) => {
+    const paths = analystExportPaths(subject), req = join(f.root, paths.requirements), uatPath = join(f.root, paths.uat);
+    write(reportPath, html); write(req, requirements); write(uatPath, uat);
+    return { req, uat: uatPath };
+  };
+  return { ...f, bundle, config, configRevision, binding, repo, checkout, git, id, dir, ticket, ticketPath, launch, context, views, admit, producer, reportPath, html, write, canonical, requirements, uat, stage, ticketBytes: () => readFileSync(ticketPath) };
 }
