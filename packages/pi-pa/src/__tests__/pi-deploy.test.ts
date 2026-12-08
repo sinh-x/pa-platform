@@ -10,10 +10,10 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { acquireRepositoryMutationLease, advanceParentAuthoritySnapshot, appendRegistryEvent, captureRepositoryGitSnapshot, claimReviewAuthorization, closeDb, composeRuntimeHooks, createAgentApiApp, finalizeRepositoryMutationBorrower, getDb, getDeployPaths, getDeploymentEvents, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, publishRepositoryDirtyBorrowApproval, queryDeploymentStatus, queryDeploymentStatuses, queryReviewAuthorizationClaims, readActivityEvents, readProcessFingerprint, registerRepositoryMutationBorrower, releaseRepositoryMutationLease, repositoryGitSnapshotsEqual, repositoryMutationBorrowerPath, repositoryMutationLeasePath, runCoreCommand, transferRepositoryMutationBorrower, TicketStore, type RepositoryMutationLease, type RepositoryMutationBorrower, type RepositoryDirtyBorrowApproval, type RuntimeAdapter, type SpawnOpts, type SpawnResult } from "@pa-platform/pa-core";
+import { acquireRepositoryMutationLease, advanceParentAuthoritySnapshot, appendRegistryEvent, captureRepositoryGitSnapshot, claimReviewAuthorization, closeDb, createAgentApiApp, finalizeRepositoryMutationBorrower, getDb, getDeployPaths, getDeploymentEvents, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, publishRepositoryDirtyBorrowApproval, queryDeploymentStatus, queryDeploymentStatuses, queryReviewAuthorizationClaims, readActivityEvents, readProcessFingerprint, registerRepositoryMutationBorrower, releaseRepositoryMutationLease, repositoryGitSnapshotsEqual, repositoryMutationBorrowerPath, repositoryMutationLeasePath, runCoreCommand, transferRepositoryMutationBorrower, TicketStore, type RepositoryMutationLease, type RepositoryMutationBorrower, type RepositoryDirtyBorrowApproval, type RuntimeAdapter, type SpawnOpts, type SpawnResult } from "@pa-platform/pa-core";
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, PI_SUPERVISOR_FILE, buildPiBackgroundArgs, readPiBackgroundConfig, readPiRepositoryHandoff, redactPiProtectedReviewPrimer, writePiSupervisorOwnership, type PiBackgroundConfig } from "../adapter.js";
 import { runPiBackgroundRunner } from "../background-runner.js";
-import { authenticateTicketWorktreeSelection, createPiHooks, deployWithPi, piSessionCommand, selectPiReviewCandidateBeforePlanning, reservePiReviewCandidate, rereadPiReviewCandidate, withPiReviewCandidateReservation, type PiDeployDependencies, type PiReviewCandidateOperation } from "../deploy.js";
+import { authenticateTicketWorktreeSelection, createPiHooks, deployWithPi, selectPiReviewCandidateBeforePlanning, reservePiReviewCandidate, rereadPiReviewCandidate, withPiReviewCandidateReservation, type PiDeployDependencies, type PiReviewCandidateOperation } from "../deploy.js";
 import { finalizeRepositoryReview, repositoryReviewReservationPath, resolveExecutionPlan, type RepositoryReviewFinalEvidence } from "@pa-platform/pa-core";
 import { TREEHOUSE_TIMEOUT_MS, MAX_TREEHOUSE_JSON_BYTES } from "../treehouse.js";
 import { TreehouseClient } from "./treehouse-fixture.js";
@@ -22,7 +22,6 @@ import { PI_VALIDATION_HANDOFF_FILE, type PiProtectedValidationLaunch } from "..
 import { extractMatrixAuthority } from "../matrix-compatibility.js";
 import { NIXOS_BASELINE_VERSION, NIXOS_APPROVAL_VERSION, NIXOS_TOOLS, nixosTupleDigest, type NixosBaseline, type NixosLaunchTuple } from "../nixos-prerequisites.js";
 import { authorizePiReviewSelection, piMatrixAttemptStatePath, readPiMatrixStartedEvent, writePiMatrixStartedEvent, withPiReviewCandidateAtMatrixBoundary } from "../validation-launch.js";
-import { deployWithOpencode } from "../../../opencode-pa/src/deploy.js";
 import { resolvePiRuntimeConfig } from "../runtime-normalization.js";
 import { RogueOneConfig, RogueOneConfigError, SecurityPolicyError } from "@pa-platform/pa-core";
 import { PiNativeExecutionAdapter } from "../execution-native.js";
@@ -921,7 +920,7 @@ test("Pi rejects opaque unsupported resume files before allocation, hooks or pre
     const history = getDeploymentEvents(id);
     const result = await deployWithPi({ team: "requirements", mode: "consult", resume: id }, adapter);
     assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-    assert.match(result.reason ?? "", /unsupported runtime/);
+    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
     assert.doesNotMatch(result.reason ?? "", /\buse ['`]?\S+ deploy --resume/);
     assert.equal(effects, 0);
     assert.deepEqual(readFileSync(path), original);
@@ -949,13 +948,13 @@ test("early inherited resume rejection preserves the bounded admission diagnosti
 test("retained adapter rejects invalid selection and opaque recorded runtime before effects", async () => {
   const supplied: unknown = JSON.parse(process.env["PA_RETIRED_RUNTIME_CASES"] ?? "[]");
   assert.ok(Array.isArray(supplied) && supplied.every((value) => typeof value === "string" && value !== "pi" && value !== "opencode"));
-  for (const runtime of ["unsupported-synthetic", ...supplied]) await withPiEnv(async (root) => {
+  for (const runtime of ["unsupported-synthetic", "opencode", "claudecode", ...supplied]) await withPiEnv(async (root) => {
     let effects = 0;
     const adapter = stubAdapter({ preflight: async () => { effects++; }, onInstall: () => { effects++; }, onSpawn: () => { effects++; }, onResume: () => { effects++; }, onDescribe: () => { effects++; } });
     for (const [request, selected] of [[{ team: "requirements", runtime }, adapter], [{ team: "requirements" }, { ...adapter, name: runtime }]] as const) {
       const result = await deployWithPi(request as never, selected as RuntimeAdapter);
       assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-      assert.match(result.reason ?? "", /unsupported runtime/);
+      assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
     }
     const id = "d-abcdef"; const dir = join(root, "deployments", id);
     mkdirSync(dir, { recursive: true });
@@ -964,7 +963,7 @@ test("retained adapter rejects invalid selection and opaque recorded runtime bef
     const before = getDeploymentEvents(id);
     const result = await deployWithPi({ team: "requirements", resume: id }, adapter);
     assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-    assert.match(result.reason ?? "", /unsupported runtime/);
+    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
     assert.doesNotMatch(result.reason ?? "", /\buse ['`]?\S+ deploy --resume/);
     assert.equal(effects, 0); assert.deepEqual(getDeploymentEvents(id), before);
     closeDb();
@@ -1240,9 +1239,6 @@ for (const original of ["valid", "legacy", "tampered", "identity-tampered"] as c
           assert.match(result.reason ?? "", blocked);
           const preflight = await createPiHooks(adapter, dependencies).deployPreflight?.(request);
           assert.match(preflight?.reason ?? "", blocked);
-          const opa = await deployWithOpencode(request, { ...adapter, name: "opencode", sessionFileName: "session-id-opencode.txt" });
-          assert.equal(opa.status, "failed"); assert.equal(opa.deploymentId, undefined);
-          assert.match(opa.reason ?? "", blocked);
           assert.equal(configReads, 0, "no current-team or retained workflow config fallback");
         } finally { read.mock.restore(); syncBuiltinESMExports(); }
         // The core CLI has a separate static team-selection read before this
@@ -2119,7 +2115,7 @@ test("failed readiness with an unverified live transferred runner retains blocki
 
         const unrelated = acquireRepositoryMutationLease({
           canonicalRepoKey: "pa-platform", canonicalRepoRoot: repo, deploymentId: "d-unrelated",
-          deploymentDirectory: join(root, "deployments", "d-unrelated"), runtime: "opencode", team: "builder", mode: "implement", force: true,
+          deploymentDirectory: join(root, "deployments", "d-unrelated"), runtime: "pi", team: "builder", mode: "implement", force: true,
         });
         assert.equal(unrelated.status, "rejected");
       });
@@ -2626,72 +2622,7 @@ test("consumed dirty approval cannot authorize borrower drift introduced during 
   });
 });
 
-test("REST-selected Pi defaults dirty builders to rejection before spawn without ownership", async () => {
-  await withPiEnv(async (root) => {
-    const repo = join(root, "repo");
-    writeFileSync(join(repo, "dirty-rest.txt"), "dirty\n");
-    let spawns = 0;
-    const adapter = stubAdapter({ onSpawn: () => { spawns += 1; } });
-    const { app } = createAgentApiApp({ hooks: composeRuntimeHooks({}, createPiHooks(adapter)) });
-    const response = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", mode: "implement", runtime: "pi" }),
-    });
-    assert.equal(response.status, 202);
-    const body = await response.json() as { status: string; reason?: string };
-    assert.equal(body.status, "failed");
-    assert.match(body.reason ?? "", /state=dirty-background/);
-    assert.ok((body.reason ?? "").length <= 2_000);
-    assert.equal(spawns, 0);
-    assert.equal(inspectRepositoryMutationLease(repo).state, "absent");
-  });
-});
 
-test("REST-selected Pi rejects malformed controls before hooks, spawn, sessions, or lease lifecycle", async () => {
-  await withPiEnv(async (root) => {
-    const repo = join(root, "repo");
-    const leasePath = repositoryMutationLeasePath(repo);
-    const sentinel = "malformed lease evidence must remain byte-identical\n";
-    let deployHookCalls = 0;
-    let spawns = 0;
-    const adapter = stubAdapter({ onSpawn: () => { spawns += 1; } });
-    const actualHooks = createPiHooks(adapter);
-    const piHooks = {
-      ...actualHooks,
-      deploy: (...args: Parameters<NonNullable<typeof actualHooks.deploy>>) => {
-        deployHookCalls += 1;
-        return actualHooks.deploy!(...args);
-      },
-    };
-    const api = createAgentApiApp({ hooks: composeRuntimeHooks({}, piHooks) });
-
-    for (const force of [false, true]) {
-      if (force) writeFileSync(leasePath, sentinel, { mode: 0o600 });
-      for (const flag of ["listModes", "validate"] as const) {
-        for (const value of ["true", 1, null, [], {}] as const) {
-          const response = await api.app.request("/api/deploy", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ team: "builder", mode: "implement", runtime: "pi", force, [flag]: value }),
-          });
-          assert.equal(response.status, 400);
-          const body = await response.json() as { error: string; code: string };
-          assert.deepEqual(body, { error: `${flag} must be a boolean`, code: "BAD_REQUEST" });
-          assert.ok(body.error.length <= 2_000);
-          if (force) assert.equal(readFileSync(leasePath, "utf8"), sentinel);
-          else assert.equal(existsSync(leasePath), false);
-        }
-      }
-    }
-
-    assert.equal(deployHookCalls, 0);
-    assert.equal(spawns, 0);
-    assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
-    assert.equal(readdirSync(join(repo, ".git")).some((name) => name.includes("pa-repository-mutation.lease.json.quarantine.")), false);
-    api.cleanup();
-  });
-});
 
 test("PPA background launcher requires authenticated supervisor handoff and releases failed handoffs", async () => {
   await withPiEnv(async (root) => {
@@ -2714,7 +2645,7 @@ test("PPA background launcher requires authenticated supervisor handoff and rele
   });
 });
 
-test("50 mixed PPA and OPA same-root builder contenders produce exactly one owner and one spawn", async () => {
+test("50 PPA same-root builder contenders produce exactly one owner and one spawn", async () => {
   await withPiEnv(async (root) => {
     const repo = join(root, "repo");
     let releaseFirst!: () => void;
@@ -2725,24 +2656,22 @@ test("50 mixed PPA and OPA same-root builder contenders produce exactly one owne
     while (spawns === 0) await nextTick();
     assert.equal(inspectRepositoryMutationLease(repo).state, "live");
 
-    const rejectedAdapter = (runtime: "pi" | "opencode"): RuntimeAdapter => ({
+    const rejectedAdapter = (runtime: "pi"): RuntimeAdapter => ({
       name: runtime,
-      defaultModel: runtime === "pi" ? "" : "stub/model",
-      sessionFileName: runtime === "pi" ? "session-id-pi.txt" : "session-id-opencode.txt",
+      defaultModel: "",
+      sessionFileName: "session-id-pi.txt",
       installHooks() {},
       spawn() { spawns += 1; return { exitCode: 0 }; },
       resume() { spawns += 1; return { exitCode: 0 }; },
       extractActivity() { return []; },
       describeTools() { return { runtime, markdown: "stub" }; },
     });
-    const contenders = Array.from({ length: 49 }, (_, index) => index % 2 === 0
-      ? deployWithPi({ team: "builder", mode: "implement" }, rejectedAdapter("pi"))
-      : deployWithOpencode({ team: "builder", mode: "implement" }, rejectedAdapter("opencode")));
+    const contenders = Array.from({ length: 49 }, () => deployWithPi({ team: "builder", mode: "implement" }, rejectedAdapter("pi")));
     const outcomes = await Promise.all(contenders);
     assert.equal(outcomes.every((outcome) => outcome.status === "failed"), true);
-    for (const [index, outcome] of outcomes.entries()) {
-      assert.match(outcome.reason ?? "", index % 2 === 0 ? /live or unreconciled legacy ownership blocks takeover/ : /state=live/);
-      if (index % 2 === 0) {
+    for (const outcome of outcomes) {
+      assert.match(outcome.reason ?? "", /live or unreconciled legacy ownership blocks takeover/);
+      {
         assert.match(outcome.reason ?? "", /Condition:.*Source:.*Reason:.*Correction:.*Resume Action:/s);
         assert.equal((outcome.reason ?? "").includes(repo), false);
       }
@@ -2756,7 +2685,7 @@ test("50 mixed PPA and OPA same-root builder contenders produce exactly one owne
   });
 });
 
-test("one live inherited child excludes 50 sibling and unrelated PPA/OPA spawns, then the next authenticated child enters", async () => {
+test("one live inherited child excludes 50 sibling and unrelated PPA spawns, then the next authenticated child enters", async () => {
   await withPiEnv(async (root) => {
     const repo = join(root, "repo");
     git(["checkout", "-b", "feature/PAP-191-sibling-test"], repo);
@@ -2789,19 +2718,17 @@ test("one live inherited child excludes 50 sibling and unrelated PPA/OPA spawns,
       while (spawns === 0) await nextTick();
       assert.equal(inspectRepositoryMutationBorrower(repo).state, "live");
 
-      const rejectedAdapter = (runtime: "pi" | "opencode"): RuntimeAdapter => ({
+      const rejectedAdapter = (runtime: "pi"): RuntimeAdapter => ({
         name: runtime,
-        defaultModel: runtime === "pi" ? "" : "stub/model",
-        sessionFileName: runtime === "pi" ? "session-id-pi.txt" : "session-id-opencode.txt",
+        defaultModel: "",
+        sessionFileName: "session-id-pi.txt",
         installHooks() {},
         spawn() { spawns += 1; return { exitCode: 0 }; },
         resume() { spawns += 1; return { exitCode: 0 }; },
         extractActivity() { return []; },
         describeTools() { return { runtime, markdown: "stub" }; },
       });
-      const contenders = Array.from({ length: 50 }, (_, index) => index % 2 === 0
-        ? deployWithPi({ team: "builder", mode: "implement", ticket: "PAP-191", background: true, timeout: 60 }, rejectedAdapter("pi"))
-        : deployWithOpencode({ team: "builder", mode: "implement" }, rejectedAdapter("opencode")));
+      const contenders = Array.from({ length: 50 }, () => deployWithPi({ team: "builder", mode: "implement", ticket: "PAP-191", background: true, timeout: 60 }, rejectedAdapter("pi")));
       const outcomes = await Promise.all(contenders);
       assert.equal(outcomes.every((outcome) => outcome.status === "failed"), true);
       assert.equal(spawns, 1);
@@ -2853,9 +2780,9 @@ test("abnormal parent exit retains live and stale-unreconciled borrower exclusio
       assert.equal(inspectRepositoryMutationBorrower(repo).state, "live");
 
       let spawns = 0;
-      const adapterFor = (runtime: "pi" | "opencode"): RuntimeAdapter => ({
-        name: runtime, defaultModel: runtime === "pi" ? "" : "stub/model",
-        sessionFileName: runtime === "pi" ? "session-id-pi.txt" : "session-id-opencode.txt",
+      const adapterFor = (runtime: "pi"): RuntimeAdapter => ({
+        name: runtime, defaultModel: "",
+        sessionFileName: "session-id-pi.txt",
         allocateSessionId: () => "authoritative-session-id",
         installHooks() {}, spawn(opts) { spawns += 1; return { sessionId: opts.sessionId, exitCode: 0, metadata: { sessionId: opts.sessionId } }; }, resume(opts) { spawns += 1; return { sessionId: opts.sessionId, exitCode: 0, metadata: { sessionId: opts.sessionId } }; },
         extractActivity() { return []; }, describeTools() { return { runtime, markdown: "stub" }; },
@@ -2864,11 +2791,8 @@ test("abnormal parent exit retains live and stale-unreconciled borrower exclusio
       const borrowerBytes = readFileSync(repositoryMutationBorrowerPath(repo));
       for (const force of [false, true]) {
         const ppa = await deployWithPi({ team: "builder", mode: "implement", force }, adapterFor("pi"));
-        const opa = await deployWithOpencode({ team: "builder", mode: "implement", force }, adapterFor("opencode"));
         assert.equal(ppa.status, "failed");
-        assert.equal(opa.status, "failed");
         assert.match(ppa.reason ?? "", /live or unreconciled legacy ownership blocks takeover/);
-        assert.match(opa.reason ?? "", /live borrower/);
         assert.deepEqual(readFileSync(repositoryMutationLeasePath(repo)), ownerBytes);
         assert.deepEqual(readFileSync(repositoryMutationBorrowerPath(repo)), borrowerBytes);
       }
@@ -2890,37 +2814,6 @@ test("abnormal parent exit retains live and stale-unreconciled borrower exclusio
   });
 });
 
-test("PPA and OPA builders hold different canonical repositories independently", async () => {
-  await withPiEnv(async (root) => {
-    const firstRepo = join(root, "repo");
-    const secondRepo = join(root, "repo-two");
-    initializeGitRepo(secondRepo);
-    writeFileSync(join(root, "config", "repos.yaml"), `repos:\n  first:\n    path: ${firstRepo}\n  second:\n    path: ${secondRepo}\n`);
-    let resolvePi!: () => void;
-    let resolveOpa!: () => void;
-    let spawns = 0;
-    const piAdapter = stubAdapter({
-      onSpawn: () => { spawns += 1; },
-      result: (sessionId) => new Promise<SpawnResult>((resolve) => { resolvePi = () => resolve({ sessionId, exitCode: 0, metadata: { sessionId } }); }),
-    });
-    const opaBase: RuntimeAdapter = {
-      name: "opencode", defaultModel: "stub/model", sessionFileName: "session-id-opencode.txt", installHooks() {},
-      spawn() { spawns += 1; return new Promise<SpawnResult>((resolve) => { resolveOpa = () => resolve({ exitCode: 0 }); }); },
-      resume() { return { exitCode: 0 }; }, extractActivity() { return []; }, describeTools() { return { runtime: "opencode", markdown: "stub" }; },
-    };
-    const piRun = deployWithPi({ team: "builder", mode: "implement", repo: "first" }, piAdapter);
-    const opaRun = deployWithOpencode({ team: "builder", mode: "implement", repo: "second" }, opaBase);
-    while (spawns < 2) await nextTick();
-    assert.equal(inspectRepositoryMutationLease(firstRepo).state, "live");
-    assert.equal(inspectRepositoryMutationLease(secondRepo).state, "live");
-    resolvePi();
-    resolveOpa();
-    const outcomes = await Promise.all([piRun, opaRun]);
-    assert.equal(outcomes.every((outcome) => outcome.status === "success"), true);
-    assert.equal(inspectRepositoryMutationLease(firstRepo).state, "absent");
-    assert.equal(inspectRepositoryMutationLease(secondRepo).state, "absent");
-  });
-});
 
 async function withSelectionAliasFixture(holder: "owner" | "borrower" | "absent", callback: (fixture: {
   root: string; canonical: string; selected: string; dependencies: PiDeployDependencies;
@@ -5108,10 +5001,6 @@ test("Pi successful results still require both authoritative session IDs", async
   }
 });
 
-test("Pi Agent API session commands normalize OpenAI identifiers", () => {
-  const command = piSessionCommand({ model: "openai/gpt-5.6-luna", prompt: "work", sessionId: "session", env: { PA_PROVIDER: "openai" }, session: { id: "unused", model: "", status: "running", startedAt: "", deploymentId: "", runtime: "pi" } });
-  assert.deepEqual(command.args, ["--print", "--mode", "json", "--session-id", "session", "--model", "gpt-5.6-luna", "--provider", "openai-codex", "work"]);
-});
 
 test("managed Pi deployment keeps provider, model, and ticket identity aligned", async () => {
   await withPiEnv(async () => {

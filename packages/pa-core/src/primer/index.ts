@@ -536,24 +536,12 @@ function renderActiveBulletins(runtime: RuntimeName, document = false): string {
     "## Active Bulletins",
     "Use pa_bulletin with action=list before discovery. Respect actual blocking bulletins for this team or all teams; do not bypass a safety boundary.",
   ].join("\n");
-  switch (runtime) {
-    case "opencode":
-      return [
-        "## Active Bulletins",
-        "Before starting work, run `opa bulletin list`.",
-        "If any active bulletin blocks this team or all teams, stop immediately and report the blocking bulletin. Do not continue until it is resolved.",
-        "If there are no blocking bulletins, proceed with the startup priority and ticket-alignment checks.",
-      ].join("\n");
-    case "pi":
-      return [
-        "## Active Bulletins",
-        "Before starting work, run `ppa bulletin list`.",
-        "If any active bulletin blocks this team or all teams, stop immediately and report the blocking bulletin. Do not continue until it is resolved.",
-        "If there are no blocking bulletins, proceed with the startup priority and ticket-alignment checks.",
-      ].join("\n");
-    default:
-      return "";
-  }
+  return [
+    "## Active Bulletins",
+    "Before starting work, run `ppa bulletin list`.",
+    "If any active bulletin blocks this team or all teams, stop immediately and report the blocking bulletin. Do not continue until it is resolved.",
+    "If there are no blocking bulletins, proceed with the startup priority and ticket-alignment checks.",
+  ].join("\n");
 }
 
 const PROCEDURE_CATALOG: ReadonlyArray<readonly [string, string]> = [
@@ -699,46 +687,25 @@ function renderDeploymentInstructions(teamConfig: TeamConfig, mode: DeployMode |
   ].join("\n");
   if (isPlainInteractiveMode(mode)) return [
     "## Deployment Instructions",
-    `Use only tools exposed in the current ${runtime === "pi" ? "Pi" : "OpenCode"} session. Follow the selected team instructions for task policy.`,
+    "Use only tools exposed in the current Pi session. Follow the selected team instructions for task policy.",
     ...(runtime === "pi" && teamConfig.name === "analyst" && mode?.id === "analyze" ? [
       "Analyst execution is instruction-only: runtime confinement and repository-write prevention are not established. This is not a read-only sandbox; instructions can fail. PAP-338 retains future technical read-only support.",
       "Do not edit product, repository, configuration or test files; do not implement, commit or perform source/Git writes, switch roles to implement, or launch implementation. Refuse requests to edit and commit, including self-improvement requests. Read and analyze instead, following the selected ordered Analyst workflow and asking the operator when input is required.",
       "Use offered ordinary file tools only for authorized current-producer analysis/report artifacts outside repositories. Preserve deliberate tool omissions and privacy/sensitive-command denials; do not enable tools or substitute a writer. Native ticket, decision, log and publication records stay with their existing authenticated owners. Report actual blockers and next owner/action; tool availability grants no repository-write authority.",
     ] : []),
   ].join("\n");
-  const executionStyle = mode?.solo === true ? "solo"
-    : mode?.solo === false ? "team"
-    : (mode?.agents?.length ?? teamConfig.agents.length) <= 1 ? "solo" : "team";
   const implementReportOnly = teamConfig.name === "builder" && mode?.id === "implement";
   const lifecycleInstruction = implementReportOnly
     ? "For builder/implement ticket work, status updates are prohibited. Report completion through the ticket comment and persistent artifact output; status transitions belong to the parent flow or orchestrator."
     : "For ticket work, keep lifecycle updates on the ticket: claim when starting, comment on meaningful progress, attach persistent doc_refs before handoff, and advance status only after required artifacts exist.";
-  if (runtime === "pi") {
-    return [
-      "## Deployment Instructions",
-      "Use `ppa` for PA platform workflow commands. Use `pa-core serve` for Agent API server lifecycle. Use only tools exposed in the current Pi session.",
-      lifecycleInstruction,
-      "Save session logs under `sessions/YYYY/MM/agent-team/` and finalize registry state with `ppa registry complete` or `ppa registry update` when the run finishes.",
-      "In a foreground Pi deployment, `ppa registry complete` safely stages the completion payload while the registry remains `running`; publication is deferred until the Pi session exits. Continue working or exit with Pi's existing `/quit`, Ctrl-C, EOF, or terminal-close controls — no additional PA shutdown command is required. Background Pi completion remains immediate.",
-      "On verification failure or abort, stop, keep the ticket in its current work state, add failure tags/comments, and report the exact command or condition that failed.",
-    ].join("\n");
-  }
-  const lines = [
+  return [
     "## Deployment Instructions",
-    "Use `opa` for PA platform workflow commands. Use `pa-core serve` for Agent API server lifecycle. Use only tools exposed in the current opencode session.",
-    "Start by checking active bulletins, then verify ticket/objective alignment before changing files or producing artifacts.",
+    "Use `ppa` for PA platform workflow commands. Use `ppa serve` for Agent API server lifecycle. Use only tools exposed in the current Pi session.",
     lifecycleInstruction,
-    "Save session logs under `sessions/YYYY/MM/agent-team/` and finalize registry state with `opa registry complete` or `opa registry update` when the run finishes.",
+    "Save session logs under `sessions/YYYY/MM/agent-team/` and finalize registry state with `ppa registry complete` or `ppa registry update` when the run finishes.",
+    "In a foreground Pi deployment, `ppa registry complete` safely stages the completion payload while the registry remains `running`; publication is deferred until the Pi session exits. Continue working or exit with Pi's existing `/quit`, Ctrl-C, EOF, or terminal-close controls — no additional PA shutdown command is required. Background Pi completion remains immediate.",
     "On verification failure or abort, stop, keep the ticket in its current work state, add failure tags/comments, and report the exact command or condition that failed.",
-  ];
-  lines.push("For semantic briefing-style requests (for example: startup context refresh or get up to date), render `opa semantic briefing <query>` output with evidence links, then ask exactly one confirmation question before deeper analysis or mutation.");
-  if (teamConfig.name === "requirements") {
-    lines.push("For requirements workflows, treat structured ticket and deployment records as authoritative over semantic similarity.");
-  }
-  if (executionStyle === "team") {
-    lines.push("This is a team-mode deployment: coordinate through opencode-exposed tools only, and keep ticket comments as the durable handoff channel.");
-  }
-  return lines.join("\n");
+  ].join("\n");
 }
 
 const PA_CLI_SUBCOMMANDS = [
@@ -770,28 +737,11 @@ const LEGACY_ENV_COMMAND_PREFIX_RE = new RegExp(`(^|[\\s\`'"(=:{])(?:unset\\s+[A
 const LEGACY_ENV_PROSE_LINE_RE = /^\s*(?:unset\s+[A-Z_][A-Z0-9_]*|[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+))\s*(?:&&\s*)?(?:[a-z][a-z0-9-]*)\s+(?:deploy|status|registry|ticket|board|bulletin)\b.*(?:\n|$)/gm;
 const EXTERNAL_AGENT_SKILLS_PATH_RE = /(?:~|\/home\/[^\s"`<>]+)\/\.[a-z][\w-]*\/skills/g;
 const RUNTIME_ADAPTER: Readonly<Record<RuntimeName, string>> = {
-  opencode: "opa",
   pi: "ppa",
 };
 
 function adaptContentForRuntime(content: string, runtime: RuntimeName): string {
   const adapted = content.replaceAll("<runtime-adapter>", RUNTIME_ADAPTER[runtime]);
-  if (runtime === "opencode") {
-    return adapted
-      .replace(LEGACY_ENV_COMMAND_PREFIX_RE, "$1")
-      .replace(PA_CLI_COMMAND_RE, "$1opa")
-      .replace(LEGACY_ENV_PROSE_LINE_RE, "")
-      .replace(/`pa` CLI/g, "`opa` CLI")
-      .replace(/\bPA CLI\b/g, "OPA CLI")
-      .replace(/\bpa CLI\b/g, "opa CLI")
-      .replace(/\bpa commands\b/g, "opa commands")
-      .replace(/\bpa command\b/g, "opa command")
-      .replace(EXTERNAL_AGENT_SKILLS_PATH_RE, "packaged pa-platform skills")
-      .replace(/\bAskUserQuestion\b/g, "direct user question")
-      .replace(/\bTeamCreate\b/g, "team coordination capability")
-      .replace(/\bSendMessage\b/g, "durable ticket-comment handoff")
-      .replace(/\bScheduleWakeup\b/g, "scheduled deployment capability");
-  }
   if (runtime === "pi") {
     return adapted
       .replace(LEGACY_ENV_COMMAND_PREFIX_RE, "$1")
@@ -905,22 +855,12 @@ function renderSizeSignal(primerBody: string, modeId: string | undefined, select
 }
 
 function defaultToolReference(runtime: RuntimeName): string {
-  if (runtime === "opencode") {
-    return [
-      "Runtime: opencode via `opa`.",
-      "Use `opa` for PA platform deployment and workflow commands; it invokes the updated pa-core command set and avoids the legacy `pa` binary.",
-      "Use `pa-core serve` for Agent API server lifecycle; `opa` is the default deployment adapter, not the server owner.",
-      "Use opencode tools exposed in the current session.",
-      "Task-style delegation is only available when exposed by the current opencode session.",
-      "Do not assume unsupported runtime-specific operational tools exist.",
-    ].join("\n");
-  }
   if (runtime === "pi") {
     return [
       "Runtime: Pi via `ppa`.",
       "Use `ppa` for PA platform deployment and workflow commands; it invokes the shared pa-core command set with the canonical `pi` runtime.",
-      "Use `pa-core serve` for Agent API server lifecycle; `ppa` is a deployment adapter, not the server owner.",
-      "Pi deployments use the Pi CLI and retain OpenCode as the default API runtime when no runtime is selected.",
+      "Use `ppa serve` for shared Agent API services.",
+      "Use the PPA CLI for deployment and resume; the Agent API does not start deployments.",
       TEMPLATE_TOOL_REFERENCE,
     ].join("\n");
   }
@@ -992,7 +932,7 @@ export type PaEnvKey = (typeof PA_ENV_KEYS)[number] | "PA_ROGUE_ONE" | "PA_MAX_R
  * Returns the empty string when no env vars are supplied so the block stays
  * unchanged for adapters that opt out (kept for back-compat). Each key line is
  * `  KEY: value` (empty string when the key is absent), matching the existing
- * opencode-pa format byte-for-byte.
+ * original shared format byte-for-byte.
  */
 export function renderEnvVarsBlock(envVars: Partial<Record<PaEnvKey, string>> | undefined): string {
   if (!envVars) return "";

@@ -1,14 +1,14 @@
 import { Hono } from "hono";
-import { assertDeployResumeMode, DeployModeSelectionError, RogueOneConfigError, isRogueOneTeam, deployPlanningBudgetDiagnostic, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
-import type { CoreExecutionHooks as AgentApiHooks, DeployRequest } from "../../deploy/index.js";
+import { RogueOneConfigError, isRogueOneTeam, parseDeployPlanningSeconds, validateDeployRequestFields } from "../../deploy/index.js";
+import { apiExecutionBlocker } from "../../deploy/runtime-config.js";
+import type { DeployRequest } from "../../deploy/index.js";
 import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
-import type { SessionManager } from "../ws/session-hub.js";
 
 export interface DeployControlAuthorization {
   isOperatorAuthorized(authorization: string | undefined, claimedDeploymentId: string | undefined): boolean;
 }
 
-export function deployControlRoutes(hooks: AgentApiHooks = {}, sessionManager?: SessionManager, authorization?: DeployControlAuthorization): Hono {
+export function deployControlRoutes(authorization?: DeployControlAuthorization): Hono {
   const app = new Hono();
 
   app.post("/api/deploy", async (c) => {
@@ -23,41 +23,18 @@ export function deployControlRoutes(hooks: AgentApiHooks = {}, sessionManager?: 
     try {
       const controlResponse = resolveControlOnlyResponse(parsed.request);
       if (controlResponse) return c.json(controlResponse, 202);
-      const request = parsed.request;
-      const team = loadTeamConfig(request.team);
-      resolveDeployMode(team, request.mode);
-      assertDeployResumeMode(team, request.resume);
-      const selectedRuntime = request.runtime ?? "opencode";
-      const deployRequest = { ...request, background: request.background ?? true };
-      const selectedHooks = hooks.runtimeHooks?.[selectedRuntime];
-      if (!selectedHooks) return c.json({ error: `No adapter registered for runtime ${selectedRuntime}`, code: "NOT_IMPLEMENTED" }, 501);
-      if (!selectedHooks.deploy) return c.json({ error: `No adapter registered for runtime ${selectedRuntime}`, code: "NOT_IMPLEMENTED" }, 501);
-      const result = await selectedHooks.deploy(deployRequest);
-      if (result.invalidPlanningBudget) return c.json({ error: result.reason ?? deployPlanningBudgetDiagnostic("request"), code: "BAD_REQUEST" }, 400);
-      const response = toPhoneDeployResponse({ team: deployRequest.team, mode: deployRequest.mode ?? null, ...result });
-      // PAP-131 FR2: register deploy session with SessionManager on success/pending.
-      // Best-effort — a missing deploymentId or at-capacity hub must not fail the deploy.
-      if (sessionManager && result.deploymentId && result.status !== "failed") {
-        const model = deployRequest.teamModel;
-         sessionManager.register(result.deploymentId, model, selectedRuntime);
+      if (parsed.request.runtime !== "pi") {
+        return c.json({ error: apiExecutionBlocker("Deployment not started", undefined), code: "BAD_REQUEST" }, 400);
       }
-      return c.json(response, 202);
+      return c.json({ error: apiExecutionBlocker("Deployment not started", "pi"), code: "NOT_IMPLEMENTED" }, 501);
     } catch (error) {
       // PAP-042 AC2 phone contract: always 202 with structured failed JSON — never 500, never throws
-      return c.json({ status: "failed", reason: boundedControlDiagnostic(error), team: parsed.request.team, mode: error instanceof DeployModeSelectionError ? null : parsed.request.mode ?? null }, 202);
+      return c.json({ status: "failed", reason: boundedControlDiagnostic(error), team: parsed.request.team, mode: parsed.request.mode ?? null }, 202);
     }
   });
 
-  app.post("/api/self-update", async (c) => {
-    if (!hooks.selfUpdate) return c.json({ error: "Self-update execution requires an adapter hook", code: "NOT_IMPLEMENTED" }, 501);
-    const result = await hooks.selfUpdate();
-    return c.json(result, 202);
-  });
-
-  app.get("/api/self-update/status", async (c) => {
-    if (!hooks.getSelfUpdateStatus) return c.json({ error: "Self-update status requires an adapter hook", code: "NOT_IMPLEMENTED" }, 501);
-    return c.json(await hooks.getSelfUpdateStatus());
-  });
+  app.post("/api/self-update", c => c.json({ error: "Self-update not started: PPA does not update itself through the Agent API.", code: "NOT_IMPLEMENTED" }, 501));
+  app.get("/api/self-update/status", c => c.json({ error: "Self-update status is unavailable in PPA.", code: "NOT_IMPLEMENTED" }, 501));
 
   return app;
 }
@@ -122,14 +99,4 @@ function resolveControlOnlyResponse(request: DeployRequest): Record<string, unkn
 function boundedControlDiagnostic(error: unknown): string {
   const value = error instanceof Error ? error.message : String(error);
   return value.length <= 2_000 ? value : `${value.slice(0, 1_997)}...`;
-}
-
-function toPhoneDeployResponse(response: Record<string, unknown>): Record<string, unknown> {
-  const deploymentId = stringValue(response["deploymentId"]) ?? stringValue(response["deployment_id"]) ?? stringValue(response["deploy_id"]);
-  const { deploymentId: _deploymentId, deploy_id: _deployId, ...rest } = response;
-  return deploymentId ? { ...rest, deployment_id: deploymentId } : rest;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }

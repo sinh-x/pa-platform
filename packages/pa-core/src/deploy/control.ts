@@ -3,11 +3,10 @@ import type { ApiRuntimeName, AutonomyLevel, DeploymentStatus, DeployMode, TeamC
 import { isRogueOneTeam } from "./rogue-one.js";
 import { selectRogueOneMode } from "./rogue-one-config.js";
 import { queryReadonlyOrdinaryResume, queryReadonlyDeploymentStatus } from "../registry/index.js";
-import { assertSupportedRuntime } from "./runtime-config.js";
+import { apiExecutionBlocker } from "./runtime-config.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { assertNoSensitiveMatch } from "../sensitive-patterns.js";
 import { MAX_REVIEW_OBJECTIVE_BYTES } from "../validation/review-contract.js";
-import type { SessionCommandBuilder, SessionEventNormalizer } from "../agent-api/ws/session-hub.js";
 import type { DeploymentInvocationChannel } from "./rogue-one.js";
 
 import { deployPlanningBudgetDiagnostic, isDeployPlanningSeconds } from "./planning-budget.js";
@@ -116,43 +115,12 @@ export interface DeployHookResult {
   invalidPlanningBudget?: true;
 }
 
-export interface SelfUpdateStatusResult {
-  status: "idle" | "building" | "success" | "error";
-  startedAt: string | null;
-  completedAt: string | null;
-  log: string[];
-}
-
-export interface SelfUpdateStartResult extends SelfUpdateStatusResult {
-  status: "building" | "success" | "error";
-}
-
 export interface CoreExecutionHooks {
   /** Read-only helper authentication only; never consumed by mutation commands. */
   readonly readOnlyHelperContext?: ReadOnlyHelperCapability;
-  /** Observational adapter gate before CLI repository authentication/state initialization. */
+  /** Observational Pi gate before CLI repository authentication/state initialization. */
   deployPreflight?(request: DeployRequest): Promise<{ reason: string } | undefined> | { reason: string } | undefined;
   deploy?(request: DeployRequest, diagnostics?: DeployDiagnostics): Promise<DeployHookResult> | DeployHookResult;
-  serve?(action: "start" | "stop" | "restart" | "status"): Promise<{ status: string; message?: string }> | { status: string; message?: string };
-  selfUpdate?(): Promise<SelfUpdateStartResult> | SelfUpdateStartResult;
-  getSelfUpdateStatus?(): Promise<SelfUpdateStatusResult> | SelfUpdateStatusResult;
-  /**
-   * Optional activity-event normalizer injected by the runtime adapter
-   * (e.g. opencodeJsonToActivityEvent from @pa-platform/opencode-pa).
-   * When provided, the Agent API session hub uses it to normalize raw
-   * opencode JSONL output into structured ActivityEvents streamed over
-   * the /ws/session WebSocket endpoint.
-   */
-  sessionNormalizer?: SessionEventNormalizer;
-  sessionCommand?: SessionCommandBuilder;
-  sessionPreflight?(): Promise<void> | void;
-  runtimeHooks?: Partial<Record<ApiRuntimeName, CoreExecutionHooks>>;
-}
-
-export function composeRuntimeHooks(opencode: CoreExecutionHooks, pi: CoreExecutionHooks, cliDeployRuntime: ApiRuntimeName = "opencode"): CoreExecutionHooks {
-  assertSupportedRuntime(cliDeployRuntime);
-  const cliDeployHooks = cliDeployRuntime === "pi" ? pi : opencode;
-  return { ...opencode, readOnlyHelperContext: cliDeployHooks.readOnlyHelperContext, deploy: cliDeployHooks.deploy, deployPreflight: cliDeployHooks.deployPreflight, runtimeHooks: { opencode, pi } };
 }
 
 export interface SanitizeResult {
@@ -202,7 +170,7 @@ export function validateDeployRequestFields(body: Record<string, unknown>, optio
   const validate = booleanField(body, "validate");
 
   if (!team?.trim()) return { error: "team is required" };
-  if (Object.prototype.hasOwnProperty.call(body, "runtime") && (runtime === undefined || !runtime.trim() || (runtime !== "opencode" && runtime !== "pi"))) return { error: "runtime must be opencode or pi" };
+  if (Object.hasOwn(body, "runtime") && runtime !== "pi") return { error: apiExecutionBlocker("Deployment not started", body.runtime) };
   if (!isSafeIdentifier(team)) return { error: "Invalid team name" };
   if (Object.prototype.hasOwnProperty.call(body, "mode") && (mode === undefined || !isSafeIdentifier(mode))) {
     return { error: new DeployModeSelectionError("explicit request").message };

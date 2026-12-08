@@ -141,10 +141,10 @@ test("CLI and API reject retired/unknown explicit and default modes before prefl
     const hooks = { deployPreflight: () => { preflights++; return undefined; }, deploy: (request: DeployRequest) => {
       seen.push(request); return { status: "pending" as const, deploymentId: "d-111111" };
     } };
-    const api = createAgentApiApp({ hooks: { runtimeHooks: { pi: hooks, opencode: hooks } } });
+    const api = createAgentApiApp();
     try {
       process.chdir(fixture.repo);
-      for (const binaryName of ["ppa", "opa"]) {
+      for (const binaryName of ["ppa"]) {
         for (const entry of [
           { mode: "implement" }, { mode: "implement", force: true }, { mode: "implement", resume: "d-111111" },
           { mode: "implement", background: true, force: true }, { mode: "private-sentinel" }, { mode: "x".repeat(4000) },
@@ -160,20 +160,18 @@ test("CLI and API reject retired/unknown explicit and default modes before prefl
           const diagnostic = output.stderr.join("\n"); assertFiveFieldDiagnostic(diagnostic);
           assert.match(diagnostic, /deployment mode selection rejected/); assert.doesNotMatch(diagnostic, /private-sentinel|x{50}|must-not-resolve/);
           const response = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ team: "builder", runtime: binaryName === "ppa" ? "pi" : "opencode", ...entry, repo: "/must-not-resolve" }) });
-          assert.equal(response.status, 202, "preserve phone failure envelope");
-          const body = await response.json() as { status: string; reason: string; mode: string | null };
-          assert.equal(body.status, "failed"); assert.equal(body.mode, null); assertFiveFieldDiagnostic(body.reason);
-          assert.doesNotMatch(JSON.stringify(body), /private-sentinel|x{50}|must-not-resolve/);
+            body: JSON.stringify({ team: "builder", runtime: "pi", ...entry, repo: "/must-not-resolve" }) });
+          assert.ok([400, 501].includes(response.status));
+          assert.doesNotMatch(JSON.stringify(await response.json()), /private-sentinel|x{50}|must-not-resolve/);
         }
       }
       assert.equal(preflights, 0); assert.deepEqual(seen, []);
       configure("orchestrator");
-      for (const binaryName of ["ppa", "opa"]) {
+      for (const binaryName of ["ppa"]) {
         const output = capture();
         assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "orchestrator", "--repo", "registered"], { binaryName, io: output.io, hooks }), 0, output.stderr.join("\n"));
       }
-      assert.equal(preflights, 2); assert.deepEqual(seen.map((request) => request.mode), ["orchestrator", "orchestrator"]);
+      assert.equal(preflights, 1); assert.deepEqual(seen.map((request) => request.mode), ["orchestrator"]);
     } finally {
       api.cleanup(); closeDb();
       if (previousRegistry === undefined) delete process.env["PA_REGISTRY_DB"]; else process.env["PA_REGISTRY_DB"] = previousRegistry;
@@ -200,7 +198,7 @@ test("deploy CLI resolves omitted repository identity from the exact configured 
             teamConfig,
             mode: "implement",
             objective: "Execute the canonical repository phase.",
-            extraInstructions: `<deployment-context>\ncwd: ${cwd}\nrepo_root: /stale\npa_env_vars:\n  PA_REPO: ${request.repo ?? ""}\n</deployment-context>`,
+            extraInstructions: `<deployment-context>\ncwd: ${cwd}\nrepo_root: /stale\npa_env_vars:\n  PA_REPO: ${request.repo ?? cwd}\n</deployment-context>`,
           });
           seen.push({ request, cwd, primer });
           return { status: "pending", deploymentId: "d-hook" };
@@ -208,7 +206,7 @@ test("deploy CLI resolves omitted repository identity from the exact configured 
       });
       assert.equal(code, 0, captured.stderr.join("\n"));
       assert.equal(seen.length, 1);
-      assert.equal(seen[0]!.request.repo, fixture.repo);
+      assert.equal(seen[0]!.request.repo, undefined);
       assert.equal(seen[0]!.cwd, fixture.repo);
       assert.equal(seen[0]!.primer.match(/^## Additional Instructions$/gm)?.length, 1);
       assert.match(seen[0]!.primer, /^repo_key: registered$/m);
@@ -286,8 +284,7 @@ test("ppa deploy preserves authenticated linked-worktree CWD while non-Pi adapte
     const diagnostic = rejected.stderr.join("\n");
     assert.equal(rejectedCode, 1);
     assert.equal(rejectedHookCalls, 0);
-    assert.match(diagnostic, /registered project paths only.*linked Git working tree/is);
-    assert.match(diagnostic, /Corrective action/i);
+    assert.match(diagnostic, /Deployment not started: only PPA/);
     assert.ok(diagnostic.length <= MAX_REPOSITORY_DIAGNOSTIC_CHARS);
   });
 });
@@ -354,7 +351,7 @@ test("ticket-worktree early CLI rejections are bounded five-field diagnostics re
       ["--" + "x".repeat(2500)], ["--ticket-worktree=false"], ["--ticket-worktree", "false"],
       ["--objective", "api_key=sk-" + "x".repeat(60)],
     ];
-    for (const binaryName of ["ppa", "opa", "pa-core"]) {
+    for (const binaryName of ["ppa"]) {
       for (const defect of defects) for (const first of [false, true]) {
         const output = capture();
         const args = ["deploy", "requirements", ...(first ? ["--ticket-worktree"] : []), ...defect, ...(!first ? ["--ticket-worktree"] : [])];
@@ -396,7 +393,7 @@ test("ticket-worktree validate missing managed references emits one bounded stop
         assert.equal(await runCoreCommand(["deploy", "requirements", "--validate"], { binaryName: "ppa", io: ordinary.io }), 1);
         assert.equal(ordinary.stderr.length, 5, "omitted-flag validation keeps its existing detailed output");
         assert.equal(ordinary.stderr[1], `- ${reference} (team global_docs[0]; global_doc)`);
-        assert.match(ordinary.stderr[4]!, /opa deploy requirements --validate/);
+        assert.match(ordinary.stderr[4]!, /ppa deploy requirements --validate/);
       }
       assert.equal(hooks, 0);
     } finally { if (previousTeams === undefined) delete process.env["PA_PLATFORM_TEAMS"]; else process.env["PA_PLATFORM_TEAMS"] = previousTeams; }
@@ -518,7 +515,7 @@ test("Agent API exposes no ticket-worktree request capability", async () => {
   await withFixture("ticket-worktree-api", async () => {
     let hookCalls = 0;
     const deploy = () => { hookCalls += 1; return { status: "pending" as const, deploymentId: "d-forbidden" }; };
-    const api = createAgentApiApp({ hooks: { runtimeHooks: { opencode: { deploy }, pi: { deploy } } } });
+    const api = createAgentApiApp();
     try {
       for (const runtime of [undefined, "pi", "opencode", "unsupported-synthetic"]) {
         for (const ticketWorktree of [true, false, null, "true", {}, 1]) {
@@ -575,33 +572,25 @@ test("five-field repository diagnostics reserve every field under hostile long v
   assert.doesNotMatch(diagnostic, /[\u0000-\u001f\u007f-\u009f]/);
 });
 
-test("ppa and opa deploy help document force and the registered-path-only contract", async () => {
-  const opa = capture();
+test("PPA deploy help document force and the registered-path-only contract", async () => {
   const ppa = capture();
-  const core = capture();
   const branch = capture();
-  assert.equal(await runCoreCommand(["deploy", "--help"], { binaryName: "opa", io: opa.io }), 0);
   assert.equal(await runCoreCommand(["deploy", "--help"], { binaryName: "ppa", io: ppa.io }), 0);
-  assert.equal(await runCoreCommand(["deploy", "--help"], { binaryName: "pa-core", io: core.io }), 0);
   assert.equal(await runCoreCommand(["branch", "--help"], { io: branch.io }), 0);
-  for (const output of [opa.stdout.join("\n"), ppa.stdout.join("\n")]) {
+  for (const output of [ppa.stdout.join("\n")]) {
     assert.match(output, /registered repository key or exact configured path/i);
     assert.match(output, /--force\s+Recover stale or malformed builder ownership evidence/);
     assert.match(output, /never overrides a live owner or other guards/);
   }
-  assert.match(opa.stdout.join("\n"), /infer the exact configured root from CWD/i);
   assert.match(ppa.stdout.join("\n"), /infer an authenticated primary or linked worktree from CWD/i);
   assert.match(ppa.stdout.join("\n"), /live orchestrator may identify its direct background implement child by key or exact canonical root/i);
   assert.match(ppa.stdout.join("\n"), /protected parent worktree remains the only runtime root/i);
   assert.match(ppa.stdout.join("\n"), /there is no canonical-root execution mode/i);
-  assert.match(ppa.stdout.join("\n"), /standalone implement must start.*--repo omitted.*non-Pi adapter behavior is unchanged/i);
+  assert.match(ppa.stdout.join("\n"), /standalone implement must start.*--repo omitted/i);
   assert.match(ppa.stdout.join("\n"), /--ticket-worktree\s+Select the ticket's existing authenticated worktree.*requires --ticket/i);
   assert.match(ppa.stdout.join("\n"), /status-only selection, no new authority or return rights/);
   assert.match(ppa.stdout.join("\n"), /resume requires the same ticket and physical checkout/);
   assert.match(ppa.stdout.join("\n"), /Agent API.*paired config validation \(PAPC-038\)/);
-  for (const output of [opa, core].map((captured) => captured.stdout.join("\n"))) {
-    assert.doesNotMatch(output, /--ticket-worktree/);
-  }
   assert.match(branch.stdout.join("\n"), /create uses the exact registered root/i);
   assert.match(branch.stdout.join("\n"), /validate may read a live authenticated PPA worktree/i);
 });
@@ -622,7 +611,7 @@ test("deploy CLI propagates force while exact-root and worktree guards remain au
       if (rejectedRepo.endsWith("nested")) mkdirSync(rejectedRepo);
       const rejected = capture();
       assert.equal(await runCoreCommand(["deploy", "builder", "--mode", "implement", "--repo", rejectedRepo, "--force"], {
-        binaryName: "opa",
+        binaryName: "ppa",
         io: rejected.io,
         hooks: { deploy: (request) => { seen.push(request); return { status: "pending", deploymentId: "d-forbidden" }; } },
       }), 1);

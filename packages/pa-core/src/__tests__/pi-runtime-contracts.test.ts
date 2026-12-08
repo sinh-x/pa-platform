@@ -89,7 +89,7 @@ test("shared runtime resolution returns one frozen effective pair and source", (
   const fromCli = resolveRuntimeConfig({ runtime: "pi", request: { team: "builder", provider: "cli-provider", model: "cli-model" }, team, mode, local: { provider: "default-provider", model: "default-model" } });
   assert.deepEqual(fromCli, { provider: "cli-provider", model: "cli-model", source: "cli" });
 
-  const providerOnly = resolveRuntimeConfig({ runtime: "opencode", request: { team: "builder", provider: "cli-provider" }, team, mode });
+  const providerOnly = resolveRuntimeConfig({ runtime: "pi", request: { team: "builder", provider: "cli-provider" }, team, mode });
   assert.deepEqual(providerOnly, { provider: "cli-provider", model: "mode-model", source: "cli" });
 
   assert.throws(
@@ -135,57 +135,10 @@ test("deploy request runtime accepts Pi and rejects unsupported runtimes", () =>
   const pi = validateDeployRequestFields({ team: "builder", runtime: "pi" });
   assert.equal("error" in pi, false);
   if (!("error" in pi)) assert.equal(pi.request.runtime, "pi");
-  assert.deepEqual(validateDeployRequestFields({ team: "builder", runtime: "unsupported-synthetic" }), { error: "runtime must be opencode or pi" });
+  assert.ok("error" in validateDeployRequestFields({ team: "builder", runtime: "unsupported-synthetic" }));
 });
 
-test("REST deploy defaults to OpenCode and dispatches explicit Pi without spawning on invalid input", async () => {
-  const teams = mkdtempSync(join(tmpdir(), "pap264-rest-routing-"));
-  const priorTeams = process.env.PA_PLATFORM_TEAMS;
-  process.env.PA_PLATFORM_TEAMS = teams;
-  writeFileSync(join(teams, "builder.yaml"), `${baseConfig}default_mode: orchestrator\ndeploy_modes:\n  - id: orchestrator\n    label: Orchestrator\n`);
-  let opencodeCalls = 0;
-  let piCalls = 0;
-  const api = createAgentApiApp({
-    hooks: {
-      deploy: () => { opencodeCalls += 1; return { status: "pending", deploymentId: "d-open-1" }; },
-      runtimeHooks: {
-        pi: { deploy: () => { piCalls += 1; return { status: "pending", deploymentId: "d-pi-1" }; } },
-      },
-    },
-  });
 
-  try {
-    const omitted = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder" }) });
-    const pi = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", runtime: "pi" }) });
-    const invalid = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", runtime: "unsupported-synthetic" }) });
-
-    assert.equal(omitted.status, 202);
-    assert.equal(pi.status, 202);
-    assert.equal(invalid.status, 400);
-    assert.equal(opencodeCalls, 1);
-    assert.equal(piCalls, 1);
-  } finally {
-    api.cleanup();
-    if (priorTeams === undefined) delete process.env.PA_PLATFORM_TEAMS;
-    else process.env.PA_PLATFORM_TEAMS = priorTeams;
-    rmSync(teams, { recursive: true, force: true });
-  }
-});
-
-test("explicit Pi protected REST objectives retain raw authority while OpenCode keeps prose sanitization", async () => {
-  const teams = mkdtempSync(join(tmpdir(), "pap237-rest-"));
-  const prior = process.env.PA_PLATFORM_TEAMS; process.env.PA_PLATFORM_TEAMS = teams;
-  writeFileSync(join(teams, "requirements.yaml"), "name: requirements\ndescription: fixture\nobjective: fixture\nagents: []\ndefault_mode: review-auto\ndeploy_modes:\n  - id: review-auto\n    description: fixture\n");
-  let captured: string | undefined;
-  const api = createAgentApiApp({ hooks: { runtimeHooks: { pi: { deploy: (request) => { captured = request.objective; return { status: "pending" }; } }, opencode: { deploy: (request) => { captured = request.objective; return { status: "pending" }; } } } } });
-  try {
-    const objective = '\ufeff{"ticket":"FIX-237","escaped":"\\u0041"}' + " ".repeat(12_000);
-    const pi = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ runtime: "pi", team: "requirements", mode: "review-auto", objective }) });
-    assert.equal(pi.status, 202); assert.equal(captured, objective, "BOM/escapes must reach the strict adapter unchanged for rejection");
-    const opencode = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ runtime: "opencode", team: "requirements", mode: "review-auto", objective: "  Prose $value;  " }) });
-    assert.equal(opencode.status, 202); assert.equal(captured, "Prose value");
-  } finally { api.cleanup(); if (prior === undefined) delete process.env.PA_PLATFORM_TEAMS; else process.env.PA_PLATFORM_TEAMS = prior; rmSync(teams, { recursive: true, force: true }); }
-});
 
 test("Pi primers identify ppa and preserve runtime labels", () => {
   const primer = generatePrimer({

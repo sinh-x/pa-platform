@@ -44,7 +44,7 @@ function options(root: string, runtime: RuntimeName, bare: boolean, deploymentId
   };
 }
 
-for (const runtime of ["pi", "opencode"] as const) {
+for (const runtime of ["pi"] as const) {
   for (const bare of [false, true]) {
     test(`${runtime} ${bare ? "bare" : "normal"} composition delivers current-deployment administrative routing without changing CWD or omitted resources`, () => fixture(root => {
       const input = options(root, runtime, bare);
@@ -91,7 +91,7 @@ for (const runtime of ["pi", "opencode"] as const) {
 }
 
 test("legacy path-safe ticket labels remain naming hints without changing ticket admission", () => fixture(root => {
-  for (const runtime of ["pi", "opencode"] as const) for (const bare of [false, true]) {
+  for (const runtime of ["pi"] as const) for (const bare of [false, true]) {
     const input = options(root, runtime, bare);
     input.templateVars!.TICKET_ID = "PAP-TEST";
     const primer = generatePrimer(input);

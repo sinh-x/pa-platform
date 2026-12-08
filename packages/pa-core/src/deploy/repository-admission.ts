@@ -3795,6 +3795,5 @@ function shellCommand(parts: readonly string[]): string {
 
 function runtimeBinary(runtime: RuntimeName): string {
   assertSupportedRuntime(runtime);
-  if (runtime === "pi") return "ppa";
-  return "opa";
+  return "ppa";
 }

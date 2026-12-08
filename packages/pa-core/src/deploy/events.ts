@@ -5,7 +5,7 @@ import { assertSupportedRuntime } from "./runtime-config.js";
 import type { DeploymentInvocationChannel } from "./rogue-one.js";
 import type { DeploymentCorrelationEvidence } from "./correlation.js";
 
-export const OPA_WRAPPER_FALLBACK_SUMMARY = "Automated fallback: opa wrapper wrote this partial registry marker after OpenCode exited without an agent completion marker.";
+export const TERMINAL_FALLBACK_SUMMARY = "Deployment ended without an agent completion marker. PPA recorded a partial outcome.";
 
 /** Selection-only launches project branch evidence only; never builder bindings. */
 export type DeploymentCorrelationOpts = DeploymentCorrelationEvidence;
@@ -209,7 +209,7 @@ export function ensureTerminalRegistryMarker(opts: EnsureTerminalRegistryMarkerO
     deploymentId: opts.deploymentId,
     team: opts.team,
     status: "partial",
-    summary: opts.summary ?? OPA_WRAPPER_FALLBACK_SUMMARY,
+    summary: opts.summary ?? TERMINAL_FALLBACK_SUMMARY,
     fallback: true,
   });
   return { wroteFallback: true };

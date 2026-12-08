@@ -2,26 +2,46 @@ import type { DeployRequest } from "./control.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import type { DeployMode, ModelName, ProviderName, RuntimeName, RuntimeOverrides, TeamConfig } from "../types.js";
 
-/** Validate untyped internal callers as well as public request parsers. Never infer a runtime. */
-export function assertSupportedRuntime(runtime: unknown): asserts runtime is RuntimeName {
-  if (runtime !== "pi" && runtime !== "opencode") throw new Error(formatBoundedFiveFieldDiagnostic({
-    condition: "unsupported runtime selection",
-    source: "active runtime admission",
-    reason: "runtime must be opencode or pi; historical runtime metadata is read-only",
-    correction: "select a supported runtime explicitly; do not convert or rewrite historical sessions",
-    resumeAction: "start a new supported deployment, or resume only its matching retained-runtime session",
-  }));
+const RETIRED_RUNTIMES = new Set<unknown>(["opencode", "claudecode", "droid", "opa", "cpa", "dpa"]);
+
+type RuntimeBlockerHeadline = "Deployment not started" | "Session not started" | "Session not resumed" | "Session not registered";
+
+function runtimeBlocker(headline: RuntimeBlockerHeadline, source: string, reason: string, resumeAction: string): string {
+  const header = `${headline}: ${reason}.\n`;
+  return header + formatBoundedFiveFieldDiagnostic({
+    condition: `${headline}; no runtime process was started`, source, reason,
+    correction: "Ask the platform operator to review the supported PPA CLI route (impact: none; actor: requesting user; no approval to ask; prerequisite: retain the original request and any existing record)",
+    resumeAction,
+  }, 2000 - header.length);
 }
 
-/** An explicit selection or historical session must never fall back to another adapter. */
+export function apiExecutionBlocker(headline: RuntimeBlockerHeadline, runtime: unknown): string {
+  const reason = runtime === "pi" ? "the Agent API has no qualified Pi execution route"
+    : RETIRED_RUNTIMES.has(runtime) ? "the requested runtime is retired"
+    : runtime === undefined ? "the former implicit runtime is no longer available" : "the runtime selection is invalid";
+  return runtimeBlocker(headline, "Agent API runtime boundary", reason,
+    "Do not retry execution through the API; separately request an eligible PPA CLI action, which will run admission checks again");
+}
+
+/** Validate untyped internal callers as well as public request parsers. Never infer a runtime. */
+export function assertSupportedRuntime(runtime: unknown): asserts runtime is RuntimeName {
+  if (runtime === "pi") return;
+  throw new Error(runtimeBlocker("Deployment not started", "Active runtime admission",
+    RETIRED_RUNTIMES.has(runtime) ? "the configured runtime is retired" : "only an explicit Pi runtime is supported",
+    "Retry only with a supported Pi configuration; admission will be checked again"));
+}
+
 export function assertMatchingRuntime(runtime: unknown, expected: RuntimeName): void {
+  assertSupportedRuntime(expected);
   assertSupportedRuntime(runtime);
-  if (runtime !== expected) throw new Error(formatBoundedFiveFieldDiagnostic({
-    condition: "runtime mismatch", source: "selected adapter and session admission",
-    reason: "the explicit runtime or historical session does not match the selected adapter",
-    correction: "use the matching retained runtime; preserve the historical record unchanged",
-    resumeAction: "resume through the matching retained adapter or start a new deployment explicitly",
-  }));
+}
+
+/** A recorded retired or unknown runtime cannot be turned into Pi by a request. */
+export function assertPiResumeRuntime(runtime: unknown): void {
+  if (runtime === "pi") return;
+  throw new Error(runtimeBlocker("Session not resumed", "Retained runtime identity check",
+    RETIRED_RUNTIMES.has(runtime) ? "this session belongs to a retired runtime" : "the retained session is not verified as Pi",
+    "Preserve the record unchanged; only an eligible session recorded as Pi can continue, subject to admission checks"));
 }
 
 export type RuntimeConfigSource = "cli" | "mode" | "default" | "fallback";

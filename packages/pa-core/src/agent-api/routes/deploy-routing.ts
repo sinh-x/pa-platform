@@ -16,8 +16,8 @@ export function deployRoutingRoutes(): Hono {
   app.get("/api/deploy-routing", (c) => {
     const config = loadConfig();
     const teams: DeployRoutingTeam[] = listTeamConfigs().flatMap((team) => {
-      const defaultProvider = config.defaults?.opencode?.provider ?? config.provider_defaults?.default_provider ?? null;
-      const defaultModel = config.defaults?.opencode?.model ?? config.provider_defaults?.default_model ?? team.model ?? null;
+      const defaultProvider = config.defaults?.pi?.provider ?? config.provider_defaults?.default_provider ?? null;
+      const defaultModel = config.defaults?.pi?.model ?? config.provider_defaults?.default_model ?? team.model ?? null;
       const modes = team.deploy_modes
         .filter((mode) => mode.phone_visible !== false && mode.mode_type !== "interactive")
         .map((mode) => ({ id: mode.id, label: mode.label, modeType: mode.mode_type ?? null }));

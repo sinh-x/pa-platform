@@ -69,7 +69,7 @@ test("native draft/reasoning names cannot enter generic deployment through expli
         return true;
       });
     }
-    for (const runtime of ["pi", "opencode"] as const) {
+    for (const runtime of ["pi"] as const) {
       assert.throws(() => resolveExecutionPlan({ request: { team: "requirements", mode: id, force: true, background: true },
         teamConfig: config, mode, runtime, deploymentId: "d-111111", deploymentDir: "/must-not-write",
         activityLogPath: "/must-not-write/activity.jsonl", environment: {}, timeoutSeconds: 60,
@@ -167,7 +167,7 @@ test("PAP-318 profile plans derive read-only semantics independently of public n
     assert.throws(() => resolveExecutionPlan({ ...options, cwd: fixture.linked }));
     assert.throws(() => resolveExecutionPlan({ ...options, environment: { PA_TEAM: "requirements", PA_MODE: "analyze" } }));
     assert.throws(() => resolveExecutionPlan({ ...options, modeCapabilityBinding: undefined }));
-    assert.throws(() => resolveExecutionPlan({ ...options, runtime: "opencode" }));
+    assert.throws(() => resolveExecutionPlan({ ...options, runtime: "opencode" as never }));
     for (const name of ["analyst", "evidence-lab", "builder", "requirements"]) {
       assert.throws(() => resolveExecutionPlan({ ...options, teamConfig: { ...teamConfig, name }, mode: undefined, modeCapabilityBinding: undefined,
         request: { team: name }, environment: {} }), /CAPABILITY_PROFILE/, `missing mode must not create a generic ${name} route`);
@@ -279,7 +279,7 @@ test("execution plans preserve user objective authority and repository-keyed gui
       request: { team: "builder", mode: "implement", objective: "operator override" },
       teamConfig,
       mode,
-      runtime: "opencode",
+      runtime: "pi",
       deploymentId: "d-guides",
       deploymentDir: fixture.root,
       activityLogPath: join(fixture.root, "activity.jsonl"),
@@ -357,8 +357,8 @@ test("Pi plans authenticate omitted linked-worktree CWD while explicit and non-P
           request: { team: "builder", mode: "implement" },
           teamConfig: team(),
           mode: team().deploy_modes?.[0],
-          runtime: "opencode",
-          deploymentId: "d-opencode",
+          runtime: "opencode" as never,
+          deploymentId: "d-retired",
           deploymentDir: fixture.root,
           activityLogPath: join(fixture.root, "activity.jsonl"),
           environment: {},
@@ -553,7 +553,7 @@ test("other teams retain non-locking planning behavior without Git status inspec
       request: { team: "maintenance", mode: "fix", background: true, force: true },
       teamConfig: maintenance,
       mode: maintenance.deploy_modes?.[0],
-      runtime: "opencode",
+      runtime: "pi",
       deploymentId: "d-maintenance",
       deploymentDir: join(fixture.root, "d-maintenance"),
       activityLogPath: join(fixture.root, "d-maintenance", "activity.jsonl"),
@@ -578,7 +578,7 @@ test("dirty foreground builders retain immutable evidence while dirty background
         request: { team: "builder", mode: "implement", force: true },
         teamConfig,
         mode: teamConfig.deploy_modes?.[0],
-        runtime: "opencode",
+        runtime: "pi",
         deploymentId: "d-foreground",
         deploymentDir: join(fixture.root, "d-foreground"),
         activityLogPath: join(fixture.root, "d-foreground", "activity.jsonl"),

@@ -8,7 +8,7 @@ export function advisoryStartFromEvents(events: readonly RegistryEvent[]): Regis
   const starts = events.filter(event => event.event === "started");
   const start = starts[0];
   if (starts.length !== 1 || !start || start.note !== ADVISORY_RUNTIME_VERSION || start.resumed_from_deployment_id || start.parent_deployment_id || start.rogue_one
-    || !["pi", "opencode"].includes(start.runtime ?? "") || start.binary !== (start.runtime === "pi" ? "ppa" : "opa")
+    || start.runtime !== "pi" || start.binary !== "ppa"
     || !start.repo || !start.repo_root || !start.worktree_root || start.repo !== start.worktree_root) return null;
   return start;
 }

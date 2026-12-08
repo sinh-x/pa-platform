@@ -1,9 +1,9 @@
 // Ported from PA types.ts at frozen PA source on 2026-04-26; runtime adapter fields are additive for pa-platform.
 
 /** Active execution only; persisted runtime metadata is deliberately opaque. */
-export type RuntimeName = "opencode" | "pi";
+export type RuntimeName = "pi";
 export type HistoricalRuntimeName = string;
-export type ApiRuntimeName = "opencode" | "pi";
+export type ApiRuntimeName = "pi";
 export type DeploymentInvocationChannel = "cli" | "agent-api";
 export type ProviderName = string;
 export type ModelName = string;
@@ -295,7 +295,7 @@ export interface PlatformConfig {
   provider_defaults?: ProviderDefaults;
   defaults?: {
     runtime?: RuntimeName;
-    opencode?: { provider?: string; model?: string };
+    pi?: { provider?: string; model?: string };
   };
 }
 

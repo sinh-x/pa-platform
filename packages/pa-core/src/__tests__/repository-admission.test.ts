@@ -421,7 +421,7 @@ test("admission captures authoritative post-plan status inside ownership critica
       canonicalRepoRoot: root,
       deploymentId: "d-foreground-drift",
       deploymentDirectory: join(root, "foreground"),
-      runtime: "opencode",
+      runtime: "pi",
       mode: "implement",
       launchMode: "foreground",
       team: "builder",
@@ -454,7 +454,7 @@ test("admission captures authoritative post-plan status inside ownership critica
   }
 });
 
-test("50 simultaneous cross-process ppa/opa contenders yield exactly one owner while different roots remain independent", async () => {
+test("50 simultaneous cross-process PPA contenders yield exactly one owner while different roots remain independent", async () => {
   const root = fixture("concurrency");
   const otherRoot = fixture("independent");
   const moduleUrl = new URL("../deploy/repository-admission.ts", import.meta.url).href;
@@ -467,7 +467,7 @@ test("50 simultaneous cross-process ppa/opa contenders yield exactly one owner w
       canonicalRepoRoot: root,
       deploymentId: "d-contender-" + index,
       deploymentDirectory: root + "/deployment-" + index,
-      runtime: index % 2 === 0 ? "pi" : "opencode",
+      runtime: "pi",
       mode: "implement",
       ownershipToken: "contender-" + index,
       gitSnapshot: ${JSON.stringify(snapshot)},
@@ -671,10 +671,12 @@ test("retained OPA manual quarantine uses the mutex and a unique no-clobber dest
   const owner = fingerprint(43701);
   try {
     assert.equal(acquireRepositoryMutationLease({ canonicalRepoKey: "fixture", canonicalRepoRoot: root, deploymentId: "d-opa", deploymentDirectory: join(root, "deployment"),
-      runtime: "opencode", mode: "implement", pid: owner.pid, processFingerprint: owner, ownershipToken: "stale-owner", gitSnapshot: snapshot, dependencies: dependencies(owner) }).status, "acquired");
+      runtime: "pi", mode: "implement", pid: owner.pid, processFingerprint: owner, ownershipToken: "stale-owner", gitSnapshot: snapshot, dependencies: dependencies(owner) }).status, "acquired");
+    const leasePath = repositoryMutationLeasePath(root);
+    const previous = JSON.parse(readFileSync(leasePath, "utf8"));
+    writeFileSync(leasePath, JSON.stringify({ ...previous, runtime: "opencode", binary: "opa" }));
     const inspection = inspectRepositoryMutationLease(root, dependencies());
     assert.ok(inspection.evidenceIdentity);
-    const leasePath = repositoryMutationLeasePath(root);
     const collision = `${leasePath}.quarantine.2026-09-05T13-00-00-000Z.manual-token`;
     writeFileSync(collision, "preserve existing quarantine\n");
     const result = quarantineRepositoryMutationLease({

@@ -13,7 +13,7 @@ export type OperationRequest = { action: "capabilities" } | { action: "run"; com
 /** Native-only port. Never populated from model JSON, environment grants or a
  * caller-supplied result. Implementations reuse repository and evidence owners. */
 export interface AdvisoryOperationHost {
-  runtime: "pi" | "opencode";
+  runtime: "pi";
   cwd: string;
   evidence: NativeExecutionEvidence;
   privateValues: readonly string[];
@@ -45,7 +45,7 @@ function base(id: string, kind: string, source: string, inputSha256: string | nu
 export function operationFailure(code: string, capability: "available" | "unavailable" = "available"): OperationResult {
   return parseOperationResult(serializeOperationResult({ ...base(`op-${randomUUID()}`, "operation.invocation", "runtime:operation", null), completion: "error", capability, findings: [finding(code, "The requested operation could not be invoked. No passing result or protected effect is inferred.", "runtime-owner")] }));
 }
-export function operationCapabilities(runtime: "pi" | "opencode", managed: boolean): OperationResult {
+export function operationCapabilities(runtime: "pi", managed: boolean): OperationResult {
   const value = { runtimeContract: ADVISORY_RUNTIME_VERSION, resultContract: OPERATION_RESULT_VERSION, runtime,
     capabilities: [{ id: "check.run", cli: true, native: runtime === "pi", available: managed, prerequisite: "authenticated native advisory session and nonconflicting writer" },
       { id: "template", cli: runtime === "pi", native: runtime === "pi", available: runtime === "pi", prerequisite: "exact optional selected template pair" }], policyOwner: "PAPC-074", acceptance: "not-certified" };
@@ -88,13 +88,13 @@ export async function executeAdvisoryFile(host: AdvisoryOperationHost, kind: "wr
   }
 }
 
-export async function executeOperation(rawRequest: string, runtime: "pi" | "opencode", host: AdvisoryOperationHost | null, signal?: AbortSignal): Promise<OperationResult> {
+export async function executeOperation(rawRequest: string, runtime: "pi", host: AdvisoryOperationHost | null, signal?: AbortSignal): Promise<OperationResult> {
   let request: OperationRequest;
   try { request = parseOperationRequest(rawRequest); } catch { return operationFailure("OPERATION_INPUT_INVALID"); }
   if (request.action === "capabilities") return operationCapabilities(runtime, host !== null);
   if (!host || host.runtime !== runtime) return operationFailure("OPERATION_SESSION_UNAVAILABLE", "unavailable");
   const id = `op-${randomUUID()}`, source = `checkout:${host.cwd}`, r = base(id, "check.run", source, workflowDigest(request.command));
-  const decision = evaluateSafetyPolicy({ kind: "shell", value: request.command }, { cwd: host.cwd, trashExecutable: runtime === "pi" ? "ppa" : "opa" });
+  const decision = evaluateSafetyPolicy({ kind: "shell", value: request.command }, { cwd: host.cwd, trashExecutable: "ppa" });
   if (!decision.allowed) return parseOperationResult(serializeOperationResult({ ...r, enforcement: "denied", outcome: "skipped", findings: [finding(`SAFETY_${decision.code.replaceAll("-", "_").toUpperCase()}`, "Protected operation denied before execution.", "security-owner")] }));
   if (signal?.aborted) return parseOperationResult(serializeOperationResult({ ...r, completion: "cancelled", outcome: "skipped", findings: [finding("OPERATION_CANCELLED", "Cancellation observed before execution.")] }));
   // This is a security effect classification, not a command catalogue: all

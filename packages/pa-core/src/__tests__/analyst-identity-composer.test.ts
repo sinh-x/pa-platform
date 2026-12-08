@@ -4,7 +4,7 @@ import { parseTeamYamlContent } from "../yaml-parser.js";
 import { generatePrimer } from "../primer/index.js";
 
 const staged = parseTeamYamlContent(`name: analyst\nobjective: Ordinary source-only objective.\nagents: []\ndefault_mode: analyze\ndeploy_modes:\n - {id: analyze, label: Analyze}\n - {id: investigate, label: Investigate}\n - {id: research, label: Research}\n`);
-for (const runtime of ["pi", "opencode"] as const) for (const mode of ["analyze", "investigate", "research"]) {
+for (const runtime of ["pi"] as const) for (const mode of ["analyze", "investigate", "research"]) {
   test(`PAP-316 ordinary unselected Analyst ${runtime}/${mode} composes source/report text without native authority`, () => {
     const primer = generatePrimer({ runtime, teamConfig: staged, mode });
     assert.match(primer, /Ordinary source-only objective/);

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
-import { appendRegistryEvent, closeDb, getDeployPaths, composeRuntimeHooks, createAgentApiApp, parseModeCapabilityBinding, runCoreCommand } from "@pa-platform/pa-core";
+import { appendRegistryEvent, closeDb, getDeployPaths, parseModeCapabilityBinding, runCoreCommand } from "@pa-platform/pa-core";
 import { buildPiBackgroundArgs, inspectPiToolProtocol, meetsMinimum, normalizePiEvent, PiAdapter, projectPiActivity, readPiBackgroundConfig, writePiSupervisorOwnership } from "../adapter.js";
 import { detectPiRedactionMatches, PiRedactionAudit, StreamingPiRedactionAuditor, type PiRedactionAuditRecord } from "../diagnostics.js";
 import { writePiTerminalStatus } from "../terminal-status.js";
@@ -800,47 +800,6 @@ test("managed Pi enforces Treehouse execution environment parity before prefligh
   assert.equal(spawns, 1);
 });
 
-test("ppa deploy selects Pi while omitted-runtime Agent API deploys remain on OpenCode", async () => {
-  const fixtureRoot = mkdtempSync(join(tmpdir(), "pi-runtime-selection-"));
-  const previousConfig = process.env["PA_PLATFORM_CONFIG"];
-  const previousTeams = process.env["PA_PLATFORM_TEAMS"];
-  const repoRoot = join(fixtureRoot, "repository");
-  mkdirSync(repoRoot);
-  execFileSync("git", ["init", "-b", "develop"], { cwd: repoRoot, stdio: "ignore" });
-  process.env["PA_PLATFORM_CONFIG"] = fixtureRoot;
-  const teams = join(fixtureRoot, "teams"); mkdirSync(teams);
-  process.env["PA_PLATFORM_TEAMS"] = teams;
-  writeFileSync(join(teams, "builder.yaml"), "name: builder\ndescription: Runtime selection fixture\nobjective: Select runtime\nagents: []\ndefault_mode: orchestrator\ndeploy_modes:\n  - id: orchestrator\n    label: Orchestrator\n");
-  writeFileSync(join(fixtureRoot, "repos.yaml"), `repos:\n  pa-platform:\n    path: ${repoRoot}\n`);
-  try {
-    let opencodeCalls = 0;
-    let piCalls = 0;
-    const hooks = composeRuntimeHooks(
-      { deploy: () => { opencodeCalls++; return { status: "pending", deploymentId: "d-open01" }; } },
-      { deploy: () => { piCalls++; return { status: "pending", deploymentId: "d-pi0001" }; } }, "pi",
-    );
-
-    const cliCode = await runCoreCommand(["deploy", "builder", "--repo", "pa-platform"], { hooks, io: { stdout: () => {}, stderr: () => {} }, binaryName: "ppa" });
-    assert.equal(cliCode, 0);
-    assert.equal(piCalls, 1);
-    assert.equal(opencodeCalls, 0);
-
-    const api = createAgentApiApp({ hooks });
-    const omitted = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", repo: "pa-platform" }) });
-    const explicitPi = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", repo: "pa-platform", runtime: "pi" }) });
-    assert.equal(omitted.status, 202);
-    assert.equal(explicitPi.status, 202);
-    assert.equal(opencodeCalls, 1);
-    assert.equal(piCalls, 2);
-    api.cleanup();
-  } finally {
-    if (previousConfig === undefined) delete process.env["PA_PLATFORM_CONFIG"];
-    else process.env["PA_PLATFORM_CONFIG"] = previousConfig;
-    if (previousTeams === undefined) delete process.env["PA_PLATFORM_TEAMS"];
-    else process.env["PA_PLATFORM_TEAMS"] = previousTeams;
-    rmSync(fixtureRoot, { recursive: true, force: true });
-  }
-});
 
 test("normalizes additive, malformed, preserved, and bounded Pi events", () => {
   const event = normalizePiEvent({ type: "tool_result", content: "token=synthetic-value", extra: true }, "d-aaaaaa");

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { openArtifactDirectory, readArtifactFile } from "./manifest.js";
 import { artifactDiagnostic, assertArtifactAbsolutePath, assertArtifactEnvironment } from "./policy.js";
 
-export type ReviewAdapter = "pi" | "opencode";
+export type ReviewAdapter = "pi";
 export interface ReviewContext {
   adapter: ReviewAdapter; deployment: string; root: string; ownerPid: number; ownerBirth: string;
 }
@@ -31,10 +31,10 @@ export function processBirth(pid: number): string | undefined {
   } catch { return undefined; }
 }
 
-function deploymentOwner(deployment: string, adapter: ReviewAdapter, dir: string, value: string | undefined): number {
+function deploymentOwner(deployment: string, dir: string, value: string | undefined): number {
   let owner = Number(value);
   if (value === "background") {
-    const name = adapter === "pi" ? "pi-supervisor.json" : "background-supervisor.json";
+    const name = "pi-supervisor.json";
     try {
       const row = JSON.parse(readArtifactFile(join(dir, name), 65_536, "ARTIFACT_OWNER_CONFLICT").toString()) as Record<string, unknown>;
       if (row["deploymentId"] !== deployment || row["state"] !== "active" || row["ready"] !== true) throw new Error();
@@ -60,13 +60,13 @@ export function reviewContext(env: NodeJS.ProcessEnv = process.env): ReviewConte
   const adapter = env["PA_ARTIFACT_ADAPTER"];
   const deployment = env["PA_DEPLOYMENT_ID"];
   const dir = env["PA_DEPLOYMENT_DIR"];
-  if (!(adapter === "pi" || adapter === "opencode")
+  if (adapter !== "pi"
       || !deployment || !/^d-[a-f0-9]{6,32}$/.test(deployment) || !dir) throw artifactDiagnostic("ARTIFACT_OWNER_CONFLICT");
   assertArtifactAbsolutePath(dir);
   const fd = openArtifactDirectory(dir, "ARTIFACT_OWNER_CONFLICT");
   try { if (fstatSync(fd).uid !== process.getuid?.()) throw artifactDiagnostic("ARTIFACT_OWNER_CONFLICT"); }
   finally { closeSync(fd); }
-  const ownerPid = deploymentOwner(deployment, adapter, dir, env["PA_ARTIFACT_OWNER_PID"]);
+  const ownerPid = deploymentOwner(deployment, dir, env["PA_ARTIFACT_OWNER_PID"]);
   const ownerBirth = processBirth(ownerPid);
   if (!ownerBirth) throw artifactDiagnostic("ARTIFACT_OWNER_CONFLICT");
   return { adapter, deployment, root: join(dir, "artifact-review-v1"), ownerPid, ownerBirth };

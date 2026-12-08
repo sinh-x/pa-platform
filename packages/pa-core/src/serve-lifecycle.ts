@@ -3,7 +3,6 @@ import { createServer } from "node:net";
 import { existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { serve } from "@hono/node-server";
-import type { CoreExecutionHooks } from "./deploy/index.js";
 import { createAgentApiApp } from "./agent-api/index.js";
 import { isLocalReviewBind, localReviewBridgeFailure } from "./agent-api/routes/local-review.js";
 import { getDataDir, getLogsDir } from "./paths.js";
@@ -28,14 +27,7 @@ export interface ServeLifecycleOptions {
   force: boolean;
   /** Server-owner opt-in only; never inferred from deployment/config state. */
   localReview?: boolean;
-  /**
-   * When true, dev mode is active for the serve process. Propagated through
-   * `createAgentApiApp` to the `SessionManager` so binary resolution consults
-   * the `PA_OPENCODE_BINARY` env var. See FR1/FR6.
-   */
-  devMode?: boolean;
   io: ServeLifecycleIo;
-  hooks?: CoreExecutionHooks;
   executable?: string;
   script?: string;
   env?: NodeJS.ProcessEnv;
@@ -107,15 +99,15 @@ async function serveStartCommand(opts: ServeLifecycleOptions): Promise<number> {
   if (existingPidInfo !== null) {
     if (isProcessAlive(existingPidInfo.pid)) {
       if (!opts.force) {
-        opts.io.stderr(`Port ${existingPidInfo.port} already in use (PID ${existingPidInfo.pid}). Use \`pa-core serve stop\` or \`pa-core serve --force\`.`);
+        opts.io.stderr(`Port ${existingPidInfo.port} already in use (PID ${existingPidInfo.pid}). Use \`ppa serve stop\` or \`ppa serve --force\`.`);
         return 1;
       }
-      opts.io.stdout(`[pa-core serve] Killing existing instance (PID ${existingPidInfo.pid})...`);
+      opts.io.stdout(`[ppa serve] Killing existing instance (PID ${existingPidInfo.pid})...`);
       await killProcess(existingPidInfo.pid);
       removeServePidFile();
-      opts.io.stdout("[pa-core serve] Existing instance stopped.");
+      opts.io.stdout("[ppa serve] Existing instance stopped.");
     } else {
-      opts.io.stdout(`[pa-core serve] Stale PID file found (PID ${existingPidInfo.pid} is dead). Cleaning up.`);
+      opts.io.stdout(`[ppa serve] Stale PID file found (PID ${existingPidInfo.pid} is dead). Cleaning up.`);
       removeServePidFile();
     }
   } else {
@@ -128,7 +120,7 @@ async function serveStartCommand(opts: ServeLifecycleOptions): Promise<number> {
   }
 
   writeServePidFile(process.pid, opts.port);
-  if (opts.background) opts.io.stdout(`[pa-core serve] Background mode - PID ${process.pid} written to ${getServePidFilePath()}`);
+  if (opts.background) opts.io.stdout(`[ppa serve] Background mode - PID ${process.pid} written to ${getServePidFilePath()}`);
 
   const cleanupPid = () => removeServePidFile();
   process.once("SIGTERM", () => {
@@ -141,10 +133,10 @@ async function serveStartCommand(opts: ServeLifecycleOptions): Promise<number> {
   });
   process.once("exit", cleanupPid);
 
-  const api = createAgentApiApp({ enableCors: opts.cors, hooks: opts.hooks, enableLiveUpdates: true, devMode: opts.devMode === true, enableLocalReview: opts.localReview === true });
-  opts.io.stdout(`[pa-core serve] Starting agent API on http://${opts.host}:${opts.port}`);
+  const api = createAgentApiApp({ enableCors: opts.cors, enableLiveUpdates: true, enableLocalReview: opts.localReview === true });
+  opts.io.stdout(`[ppa serve] Starting agent API on http://${opts.host}:${opts.port}`);
   const server = serve({ fetch: api.app.fetch, createServer: api.createServer, port: opts.port, hostname: opts.host }, (info) => {
-    opts.io.stdout(`[pa-core serve] Listening on http://${info.address}:${info.port}`);
+    opts.io.stdout(`[ppa serve] Listening on http://${info.address}:${info.port}`);
   });
   api.injectWebSocket(server);
   process.once("exit", () => api.cleanup());
@@ -154,7 +146,7 @@ async function serveStartCommand(opts: ServeLifecycleOptions): Promise<number> {
 async function startBackgroundProcess(opts: ServeLifecycleOptions): Promise<number> {
   const script = opts.script ?? process.argv[1];
   if (!script) {
-    opts.io.stderr("Cannot start pa-core serve in background: executable script path is unavailable.");
+    opts.io.stderr("Cannot start ppa serve in background: executable script path is unavailable.");
     return 1;
   }
   const logFile = getServeLogFilePath();
@@ -163,7 +155,6 @@ async function startBackgroundProcess(opts: ServeLifecycleOptions): Promise<numb
   const args = ["serve", "--port", String(opts.port), "--host", opts.host, "--background"];
   if (opts.cors) args.push("--cors");
   if (opts.force) args.push("--force");
-  if (opts.devMode) args.push("--dev");
   if (opts.localReview) args.push("--local-review");
   const child = spawn(opts.executable ?? process.execPath, [script, ...args], {
     detached: true,
@@ -171,7 +162,7 @@ async function startBackgroundProcess(opts: ServeLifecycleOptions): Promise<numb
     env: { ...process.env, ...opts.env, [PA_CORE_SERVE_FORKED_ENV]: "1" },
   });
   child.unref();
-  opts.io.stdout(`[pa-core serve] Started in background (PID ${child.pid ?? "unknown"}). Log: ${logFile}`);
+  opts.io.stdout(`[ppa serve] Started in background (PID ${child.pid ?? "unknown"}). Log: ${logFile}`);
   return 0;
 }
 
@@ -186,7 +177,7 @@ async function serveStopCommand(io: ServeLifecycleIo): Promise<number> {
     removeServePidFile();
     return 0;
   }
-  io.stdout(`Stopping pa-core serve (PID ${pidInfo.pid})...`);
+  io.stdout(`Stopping ppa serve (PID ${pidInfo.pid})...`);
   await killProcess(pidInfo.pid);
   removeServePidFile();
   io.stdout("Server stopped.");

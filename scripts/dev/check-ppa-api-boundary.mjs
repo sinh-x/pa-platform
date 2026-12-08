@@ -27,7 +27,9 @@ try {
   const { port } = listener.address();
   await new Promise((res, rej) => listener.close(err => err ? rej(err) : res()));
   const base = `http://127.0.0.1:${port}`;
-  child = spawn(resolve(binary), ['serve', '--host', '127.0.0.1', '--port', String(port)], {
+  const entry = resolve(binary);
+  const [executable, ...prefix] = entry.endsWith('.js') ? [process.execPath, entry] : [entry];
+  child = spawn(executable, [...prefix, 'serve', '--host', '127.0.0.1', '--port', String(port)], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       HOME: root, PATH: `${pathTrap}:${process.env.PATH}`, PPA_PATH_TRAP: marker, NO_COLOR: '1',
@@ -55,8 +57,17 @@ try {
   const result = await deploy({ team: 'probe', runtime: 'pi', background: true });
   assert.equal(result.status, 501);
   assert.equal((await result.json()).code, 'NOT_IMPLEMENTED');
-  for (const message of [{ type: 'start', prompt: 'fixture', runtime: 'pi' },
-    { type: 'resume', prompt: 'fixture', runtime: 'pi', sessionId: 'unknown' }]) {
+  for (const runtime of [undefined, 'opencode', null, 'untrusted-\u001bselector']) {
+    const rejected = await deploy({ team: 'probe', runtime, force: true });
+    assert.equal(rejected.status, 400);
+    assert.match((await rejected.json()).error, /^Deployment not started:/);
+  }
+  for (const message of [
+    { type: 'start', prompt: 'fixture', runtime: 'pi' },
+    { type: 'start', prompt: 'fixture' },
+    { type: 'resume', prompt: 'fixture', runtime: 'opencode', sessionId: 'unknown' },
+    { type: 'resume', prompt: 'fixture', runtime: 'pi', sessionId: 'unknown' },
+  ]) {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/session`);
     const response = new Promise((res, rej) => {
       ws.addEventListener('message', event => res(JSON.parse(event.data)), { once: true });
@@ -68,14 +79,19 @@ try {
       const event = await Promise.race([response, new Promise((_, rej) => ws.addEventListener('close', () => rej(new Error('WebSocket closed before reply')), { once: true }))]);
       assert.equal(event.type, 'error');
       assert.equal(event.sessionId, undefined);
+      assert.match(event.message, /^Session not (started|resumed):/);
+      assert.ok(event.message.length <= 2000);
+      for (const label of ['Condition', 'Source', 'Reason', 'Correction', 'Resume Action']) {
+        assert.equal(event.message.split(`${label}:`).length, 2);
+      }
     } finally { clearTimeout(timer); ws.close(); }
   }
   const sessions = await fetch(`${base}/api/sessions`, { signal: AbortSignal.timeout(2000) });
   assert.equal(sessions.status, 200);
   assert.deepEqual(await sessions.json(), []);
   assert.ok(!(await readdir(root)).includes('path-pi-started'));
-  const executable = process.platform === 'linux' ? await readlink(`/proc/${child.pid}/exe`) : 'not observed';
-  console.log(JSON.stringify({ ppa: resolve(binary), serverExecutable: executable, health: 200, listModes: 202,
+  const serverExecutable = process.platform === 'linux' ? await readlink(`/proc/${child.pid}/exe`) : 'not observed';
+  console.log(JSON.stringify({ ppa: entry, serverExecutable, health: 200, listModes: 202,
     protected: 403, explicitPiDeploy: result.status, piSessionStartAndResume: 'rejected', registeredSessions: 0, pathTrapCalled: false }));
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {

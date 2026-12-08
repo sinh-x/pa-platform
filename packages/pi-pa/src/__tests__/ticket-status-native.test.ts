@@ -72,14 +72,6 @@ test("local PPA uses CAS without a deployment owner; retained native and OPA kee
       assert.match(diagnostic, /reused ID; identity and release are unproven/);
       assert.ok(diagnostic.includes(`Registry deployment: ${otherId}`));
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(diagnostic.split(`${label}:`).length, 2);
-      const beforeDeployment = store.readAudit();
-      // OPA was not included in the local PPA change.
-      const opaCli = fileURLToPath(new URL("../../../opencode-pa/src/cli.ts", import.meta.url));
-      const blockedOpa = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, opaCli, "ticket", "update", ticket.id, "--status", "done"], { cwd: repo, env: process.env, encoding: "utf8" });
-      assert.equal(blockedOpa.status, 1); assert.equal(blockedOpa.stdout, "");
-      assert.equal(blockedOpa.stderr.trim(), diagnostic);
-      assert.equal(store.get(ticket.id)!.status, "requirement-review");
-      assert.deepEqual(store.readAudit(), beforeDeployment);
       const allowedLocal = spawnSync(process.execPath, [`--import=${import.meta.resolve("tsx")}`, cli, "ticket", "update", ticket.id, "--status", "done"], { cwd: repo, env: process.env, encoding: "utf8" });
       assert.equal(allowedLocal.status, 0, allowedLocal.stderr); assert.equal(allowedLocal.stderr, "");
       assert.equal(allowedLocal.stdout.trim(), `Updated ${ticket.id}: done`);

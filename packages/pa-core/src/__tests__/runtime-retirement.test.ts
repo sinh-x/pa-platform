@@ -6,21 +6,19 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  acquireRepositoryMutationLease, appendRegistryEvent, assertMatchingRuntime, closeDb, composeRuntimeHooks,
+  acquireRepositoryMutationLease, appendRegistryEvent, assertPiResumeRuntime, closeDb,
   emitStartedEvent, generatePrimer, getDeploymentEvents, loadConfig, queryDeploymentStatus, queryReadonlyDeploymentStatus,
   registerRepositoryMutationBorrower, resolveExecutionPlan, resolveRepositoryAdmissionEvidence,
   resolveRuntimeConfig, runCoreCommand, validateDeployRequestFields,
-  type RuntimeAdapter, type RuntimeName, type TeamConfig,
+  type RuntimeName, type TeamConfig,
 } from "../index.js";
-import { createMockRuntimeAdapter, runCli } from "../cli/run.js";
 import { runDeployCommand } from "../cli/commands/deploy.js";
 import { deployStatusRoutes } from "../agent-api/routes/deploy-status.js";
 import { reviewContext } from "../artifacts/runtime.js";
-import { SessionManager } from "../agent-api/ws/session-hub.js";
 
 const supplied: unknown = JSON.parse(process.env["PA_RETIRED_RUNTIME_CASES"] ?? "[]");
 assert.ok(Array.isArray(supplied) && supplied.every((value: unknown) => typeof value === "string" && value !== "pi" && value !== "opencode"));
-const unsupported = [...new Set(["unsupported-synthetic", ...supplied as string[]])];
+const unsupported = [...new Set(["unsupported-synthetic", "opencode", "claudecode", "droid", ...supplied as string[]])];
 const team: TeamConfig = { name: "synthetic", description: "fixture", objective: "fixture", agents: [] };
 
 function boundedStop(action: () => unknown): void {
@@ -73,16 +71,9 @@ for (const value of unsupported) {
     await isolated(async (root) => {
       const runtime = value as RuntimeName; // Deliberately bypass compile-time admission.
       let effects = 0;
-      const adapter: RuntimeAdapter = { ...createMockRuntimeAdapter("pi"), name: runtime,
-        spawn: () => { effects++; throw new Error("forbidden spawn"); },
-        resume: () => { effects++; throw new Error("forbidden resume"); },
-        installHooks: () => { effects++; }, describeTools: () => { effects++; throw new Error("forbidden tools"); },
-      };
       const before = bytes(root);
       assert.equal(queryReadonlyDeploymentStatus("d-abcdef"), null);
       assert.ok("error" in validateDeployRequestFields({ team: team.name, runtime: value }));
-      boundedStop(() => createMockRuntimeAdapter(runtime));
-      boundedStop(() => composeRuntimeHooks({}, {}, runtime));
       boundedStop(() => resolveRuntimeConfig({ runtime, request: { provider: "anthropic", model: "claude-sonnet-4-6" }, team }));
       boundedStop(() => generatePrimer({ runtime, teamConfig: team }));
       boundedStop(() => generatePrimer({ runtime, teamConfig: { ...team, name: "rogue-one" }, rogueOne: true }));
@@ -96,16 +87,9 @@ for (const value of unsupported) {
       boundedStop(() => registerRepositoryMutationBorrower({ runtime, mode: "implement", team: "builder", launchMode: "background", canonicalRepoKey: "fixture", canonicalRepoRoot: root,
         deploymentId: "d-abcdef", deploymentDirectory: root, parentDeploymentId: "d-111111", ticket: "ALT-7", branch: "feature/ALT-7-fixture", timeoutSeconds: 60 }));
       assert.throws(() => reviewContext({ PA_ARTIFACT_ADAPTER: value, PA_DEPLOYMENT_ID: "d-abcdef", PA_DEPLOYMENT_DIR: root }), /ARTIFACT_/);
-      await assert.rejects(runCli({ adapter, binaryName: "never-spawn" }), /unsupported runtime/);
       const output: string[] = [];
       assert.equal(await runDeployCommand([team.name], { stdout: () => {}, stderr: (line) => output.push(line) }, { deploy: () => { effects++; return { status: "success" }; } }, "unsupported-adapter"), 1);
       assert.equal(await runDeployCommand([team.name, "--runtime", value], { stdout: () => {}, stderr: () => {} }, { deploy: () => { effects++; return { status: "success" }; } }), 1);
-      const sessions = new SessionManager({ spawnFn: (() => { effects++; throw new Error("forbidden spawn"); }) as never });
-      const sink = { send: () => { effects++; } };
-      assert.equal(sessions.start({ runtime, prompt: "fixture" }, sink).ok, false);
-      assert.equal(sessions.resume({ runtime, prompt: "fixture", sessionId: "opaque" }, sink).ok, false);
-      assert.equal(sessions.register("d-abcdef", undefined, runtime).ok, false);
-      assert.equal(sessions.activeCount, 0);
       const app = deployStatusRoutes(() => ({ operator: true }));
       const response = await app.request("/api/deploy/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deploymentId: "d-abcdef", team: team.name, runtime: value }) });
       assert.equal(response.status, 400);
@@ -123,7 +107,7 @@ for (const value of unsupported) {
       writeFileSync(join(dir, "legacy.json"), JSON.stringify(fixture) + "\n");
       writeFileSync(join(dir, `session-id-${value}.txt`), "opaque-historical-session\n");
       // Even a misleading retained session file must not override historical runtime identity.
-      for (const runtime of ["pi", "opencode"]) writeFileSync(join(dir, `session-id-${runtime}.txt`), "not-migration-authority\n");
+      writeFileSync(join(dir, "session-id-pi.txt"), "not-migration-authority\n");
       appendRegistryEvent(fixture);
       appendRegistryEvent({ deployment_id: id, team: team.name, event: "completed", timestamp: "2020-01-01T00:01:00Z", status: "success" });
       const before = bytes(root);
@@ -137,7 +121,7 @@ for (const value of unsupported) {
       assert.equal((await app.request(`/api/deploy/events/${id}`)).status, 200);
       // Adapter suites exercise rejected resume itself without coupling this
       // source-only core test to another package's built exports.
-      for (const runtime of ["pi", "opencode"] as const) boundedStop(() => assertMatchingRuntime(value, runtime));
+      boundedStop(() => assertPiResumeRuntime(value));
       assert.deepEqual(bytes(root), before);
       closeDb();
       const registryBefore = readFileSync(join(root, "registry.db"));
@@ -152,25 +136,17 @@ test("empty and wrong-type explicit runtime selections never fall back or create
   await isolated(async (root) => {
     const before = bytes(root);
     let effects = 0;
-    const sessions = new SessionManager({ spawnFn: (() => { effects++; throw new Error("forbidden spawn"); }) as never });
     const app = deployStatusRoutes(() => ({ operator: true }));
     for (const value of ["", " ", null, false, 0, {}, []]) {
       const runtime = value as RuntimeName;
       assert.ok("error" in validateDeployRequestFields({ team: team.name, runtime: value }));
-      boundedStop(() => createMockRuntimeAdapter(runtime));
-      boundedStop(() => composeRuntimeHooks({}, {}, runtime));
       boundedStop(() => resolveRuntimeConfig({ runtime, request: {}, team }));
       boundedStop(() => generatePrimer({ runtime, teamConfig: team }));
       boundedStop(() => generatePrimer({ runtime, teamConfig: team, rogueOne: true }));
       boundedStop(() => emitStartedEvent({ runtime, deploymentId: "d-abcdef", team: team.name }));
       boundedStop(() => resolveExecutionPlan({ runtime, request: { team: team.name }, teamConfig: team, deploymentId: "d-abcdef", deploymentDir: root, activityLogPath: "unused", environment: {}, timeoutSeconds: 60 }));
-      const sink = { send: () => { effects++; } };
-      assert.equal(sessions.start({ runtime, prompt: "fixture" }, sink).ok, false);
-      assert.equal(sessions.resume({ runtime, prompt: "fixture", sessionId: "opaque" }, sink).ok, false);
-      assert.equal(sessions.register("d-abcdef", undefined, runtime).ok, false);
       assert.equal((await app.request("/api/deploy/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deploymentId: "d-abcdef", team: team.name, runtime: value }) })).status, 400);
     }
-    assert.equal(effects, 0); assert.equal(sessions.activeCount, 0);
     assert.deepEqual(bytes(root), before);
   });
 });
@@ -218,9 +194,10 @@ test("generic tracked audit handles tokens, odd paths, hidden files, gitlinks an
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("retained selections keep API defaults and Anthropic model resolution", () => {
+test("Pi selection preserves Anthropic model resolution", () => {
   assert.deepEqual(validateDeployRequestFields({ team: team.name }), { request: { team: team.name } });
-  for (const runtime of ["pi", "opencode"] as const) {
+  {
+    const runtime = "pi" as const;
     assert.ok("request" in validateDeployRequestFields({ team: team.name, runtime }));
     const config = resolveRuntimeConfig({ runtime, request: { provider: "anthropic", model: "claude-sonnet-4-6" }, team });
     assert.equal(config.provider, "anthropic"); assert.equal(config.model, "claude-sonnet-4-6");

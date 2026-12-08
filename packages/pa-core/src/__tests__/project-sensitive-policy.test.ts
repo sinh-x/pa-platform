@@ -172,7 +172,7 @@ test("foreground CLI cancel preserves state; confirm shows canonical root and fu
   assert.equal(await runCoreCommand(["sensitive-policy", "replace", project.key, removed.version, "duplicate-json", duplicateJson], opts), 1);
   assert.deepEqual(authority.inspect(project.key), removed);
   assert.equal(await runCoreCommand(["sensitive-policy", "replace", "--yes"], opts), 1);
-  assert.equal(await runCoreCommand(args, { ...opts, binaryName: "opa" }), 1);
+  assert.equal(await runCoreCommand(args, { ...opts, binaryName: "ppa" }), 1);
 }));
 
 test("lost publication acknowledgement retains one original effect and inspects before replay", t => fixture(({ authority }) => {

@@ -121,7 +121,7 @@ export function assertRepositoryIsolationIngressAvailable(sources: readonly (Nod
 /** Shared safe I/O for the runtime-specific session reader owners. No following
  * links (including parent aliases), special files or multiply linked evidence. */
 export function readRecordedRuntimeSession(deploymentId: string, fileName: string): string {
-  if (!/^d-[a-f0-9]{6}$/.test(deploymentId) || !/^session-id-(pi|opencode)\.txt$/.test(fileName)) throw new RepositoryIsolationUnavailableError();
+  if (!/^d-[a-f0-9]{6}$/.test(deploymentId) || fileName !== "session-id-pi.txt") throw new RepositoryIsolationUnavailableError();
   const dir = getDeployPaths(deploymentId).deployDir, path = resolve(dir, fileName);
   const directory = lstatSync(dir);
   if (realpathSync(dir) !== resolve(dir) || !directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o022) !== 0) throw new RepositoryIsolationUnavailableError();

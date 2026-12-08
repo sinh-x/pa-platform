@@ -9,8 +9,7 @@ import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { serve } from "@hono/node-server";
 import { appendActivityEvent, appendEvaluatorResult, appendRegistryEvent, BulletinStore, closeDb, createActivityEvent, createAgentApiApp, getDeploymentEvents, hub, queryDeploymentStatus, startWatchers, TicketStore, WsHub } from "../index.js";
-import type { DeployRequest, WsClient, WsEvent } from "../index.js";
-import { PA_OPENCODE_BINARY_ENV } from "../agent-api/ws/session-hub.js";
+import type { WsClient, WsEvent } from "../index.js";
 import { getDeployPaths } from "../deploy/paths.js";
 import { getDb } from "../registry/index.js";
 
@@ -56,7 +55,7 @@ async function withApiEnv(fn: (root: string) => Promise<void>): Promise<void> {
   mkdirSync(config, { recursive: true });
   mkdirSync(teams, { recursive: true });
   mkdirSync(repo, { recursive: true });
-  writeFileSync(join(config, "config.yaml"), `defaults:\n  runtime: opencode\n  opencode:\n    provider: openai\n    model: gpt-5.5\nprovider_defaults:\n  providers:\n    minimax:\n      models:\n        opus: minimax-coding-plan/MiniMax-M2.7\n    openai:\n      models:\n        opus: openai/gpt-5.5\n`);
+  writeFileSync(join(config, "config.yaml"), `defaults:\n  runtime: pi\n  pi:\n    provider: openai\n    model: gpt-5.5\nprovider_defaults:\n  providers:\n    minimax:\n      models:\n        opus: minimax-coding-plan/MiniMax-M2.7\n    openai:\n      models:\n        opus: openai/gpt-5.5\n`);
   writeFileSync(join(config, "repos.yaml"), `repos:\n  pa-platform:\n    path: ${repo}\n    description: Test repo\n    prefix: PAP\n`);
   writeFileSync(join(teams, "builder.yaml"), `name: builder\ndescription: Builder\ndefault_mode: plan\ntimeout: 600\nobjective: Build\nagents:\n  - name: implementer\n    role: Writes code\n    model: opus\ndeploy_modes:\n  - id: plan\n    label: Plan\n    mode_type: work\n    provider: minimax\n    model: opus\n    timeout: 900\n  - id: hidden\n    label: Hidden\n    mode_type: work\n    phone_visible: false\n  - id: chat\n    label: Chat\n    mode_type: interactive\n`);
   const previous = process.env;
@@ -737,154 +736,16 @@ test("agent API deployment ticket association rejects malformed, unauthorized, a
   });
 });
 
-test("agent API exposes deploy control hooks and deployment status events", async () => {
+
+
+
+
+test("agent API listModes and validate are control-only across force variants", async () => {
   await withApiEnv(async () => {
-    const missingHooks = createAgentApiApp();
-    const missingDeploy = await missingHooks.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder" }) });
-    assert.equal(missingDeploy.status, 501);
-    assert.equal((await missingDeploy.json() as { code: string }).code, "NOT_IMPLEMENTED");
-    assert.equal((await missingHooks.app.request("/api/self-update", { method: "POST" })).status, 501);
-    assert.equal((await missingHooks.app.request("/api/self-update/status")).status, 501);
+    const api = createAgentApiApp();
 
-    const { app } = createAgentApiApp({
-      hooks: {
-        deploy: (request) => ({ status: "pending", team: request.team, mode: request.mode ?? null, deploymentId: "d-hook" }),
-        selfUpdate: () => ({ status: "building", startedAt: "2026-04-26T00:00:00.000Z", completedAt: null, log: [] }),
-        getSelfUpdateStatus: () => ({ status: "building", startedAt: "2026-04-26T00:00:00.000Z", completedAt: null, log: ["running"] }),
-      },
-      ticketMutationAuth: { operatorCredential: "operator-credential" },
-    });
-    const deploy = await app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", mode: "plan", objective: "Ship route", repo: "pa-platform", ticket: "PAP-001", timeout: 120 }) });
-    assert.equal(deploy.status, 202);
-    assert.deepEqual(await deploy.json(), { team: "builder", mode: "plan", status: "pending", deployment_id: "d-hook" });
-    assert.equal((await app.request("/api/self-update", { method: "POST" })).status, 202);
-    assert.deepEqual(await (await app.request("/api/self-update/status")).json(), { status: "building", startedAt: "2026-04-26T00:00:00.000Z", completedAt: null, log: ["running"] });
-
-    const failing = createAgentApiApp({ hooks: { deploy: () => { throw new Error("adapter unavailable"); } } });
-    const failedDeploy = await failing.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", mode: "plan" }) });
-    assert.equal(failedDeploy.status, 202);
-    assert.deepEqual(await failedDeploy.json(), { status: "failed", reason: "adapter unavailable", team: "builder", mode: "plan" });
-
-    const started = await app.request("/api/deploy/start", { method: "POST", headers: { "content-type": "application/json", Authorization: "Bearer operator-credential" }, body: JSON.stringify({ deploymentId: "d-57a705", team: "builder", runtime: "opencode" }) });
-    assert.equal(started.status, 200);
-    const status = await app.request("/api/deploy/status/d-57a705");
-    assert.equal(status.status, 200);
-    assert.equal((await status.json() as { status: { deploy_id: string; status: string } }).status.deploy_id, "d-57a705");
-    assert.equal((await app.request("/api/deploy/events/d-57a705")).status, 200);
-  });
-});
-
-test("agent API deploy validates requests and routes through deploy hook without serve hook", async () => {
-  await withApiEnv(async () => {
-    const received: unknown[] = [];
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: (request) => {
-        received.push(request);
-        return { status: "pending", deploymentId: "d-default-adapter" };
-      },
-    } });
-
-    const valid = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", mode: "plan", objective: "Ship route", repo: "pa-platform", ticket: "PAP-001", provider: "openai", teamModel: "gpt-5.5", timeout: 120 }),
-    });
-    assert.equal(valid.status, 202);
-    assert.deepEqual(await valid.json(), { team: "builder", mode: "plan", status: "pending", deployment_id: "d-default-adapter" });
-    assert.deepEqual(received, [{
-      team: "builder",
-      mode: "plan",
-      objective: "Ship route",
-      repo: "pa-platform",
-      ticket: "PAP-001",
-      timeout: 120,
-      provider: "openai",
-      teamModel: "gpt-5.5",
-      background: true,
-    }]);
-
-    const invalid = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "../builder" }),
-    });
-    assert.equal(invalid.status, 400);
-    assert.deepEqual(await invalid.json(), { error: "Invalid team name", code: "BAD_REQUEST" });
-    assert.equal(received.length, 1);
-  });
-});
-
-test("agent API deploy forwards exact planning overrides and leaves config fallback to the selected adapter", async () => {
-  await withApiEnv(async () => {
-    const received: (number | undefined)[] = [];
-    const { app } = createAgentApiApp({ hooks: { deploy(request) {
-      received.push(request.timeout);
-      return { status: "pending", deploymentId: "d-default-adapter" };
-    } } });
-    for (const input of [{}, { timeout: 1 }, { timeout: 86400 }, { timeout: Number.MAX_SAFE_INTEGER }]) {
-      const result = await app.request("/api/deploy", { method: "POST", body: JSON.stringify({ team: "builder", ...input }) });
-      assert.equal(result.status, 202);
-    }
-    for (const timeout of [null, "86400", 0, -1, 1.2, 9007199254740992]) {
-      const result = await app.request("/api/deploy", { method: "POST", body: JSON.stringify({ team: "builder", timeout }) });
-      assert.equal(result.status, 400);
-      assert.equal((await result.json()).code, "BAD_REQUEST");
-    }
-    assert.deepEqual(received, [undefined, 1, 86400, Number.MAX_SAFE_INTEGER]);
-  });
-});
-
-test("agent API deploy accepts and propagates boolean force and rejects non-boolean force", async () => {
-  await withApiEnv(async () => {
-    const received: DeployRequest[] = [];
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: (request) => {
-        received.push(request);
-        return { status: "pending", deploymentId: "d-force-api" };
-      },
-    } });
-
-    for (const force of [true, false]) {
-      const response = await app.request("/api/deploy", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ team: "builder", mode: "plan", timeout: 120, force }),
-      });
-      assert.equal(response.status, 202);
-    }
-    assert.deepEqual(received, [
-      { team: "builder", mode: "plan", timeout: 120, background: true, force: true },
-      { team: "builder", mode: "plan", timeout: 120, background: true, force: false },
-    ]);
-
-    for (const force of ["true", 1, null, {}]) {
-      const response = await app.request("/api/deploy", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ team: "builder", force }),
-      });
-      assert.equal(response.status, 400);
-      assert.deepEqual(await response.json(), { error: "force must be a boolean", code: "BAD_REQUEST" });
-    }
-    assert.equal(received.length, 2);
-  });
-});
-
-test("agent API listModes and validate are control-only for both runtimes and force variants", async () => {
-  await withApiEnv(async () => {
-    let deployHookCalls = 0;
-    const deploy = () => {
-      deployHookCalls += 1;
-      return { status: "pending" as const, deploymentId: "d-must-not-run" };
-    };
-    const api = createAgentApiApp({ hooks: {
-      runtimeHooks: {
-        opencode: { deploy },
-        pi: { deploy },
-      },
-    } });
-
-    for (const runtime of ["opencode", "pi"] as const) {
+    {
+      const runtime = "pi";
       for (const force of [false, true]) {
         for (const flag of ["listModes", "validate"] as const) {
           const response = await api.app.request("/api/deploy", {
@@ -908,27 +769,17 @@ test("agent API listModes and validate are control-only for both runtimes and fo
     assert.equal(both.status, 202);
     assert.equal((await both.json() as { status: string }).status, "success");
     assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
-    assert.equal(deployHookCalls, 0, "control-only REST requests must not enter any runtime or ownership lifecycle hook");
     api.cleanup();
   });
 });
 
 test("agent API rejects malformed control fields before runtime hooks and session registration", async () => {
   await withApiEnv(async () => {
-    let deployHookCalls = 0;
-    const deploy = () => {
-      deployHookCalls += 1;
-      return { status: "pending" as const, deploymentId: "d-malformed-control" };
-    };
-    const api = createAgentApiApp({ hooks: {
-      runtimeHooks: {
-        opencode: { deploy },
-        pi: { deploy },
-      },
-    } });
+    const api = createAgentApiApp();
     const malformedValues: readonly unknown[] = ["true", 1, null, [], {}];
 
-    for (const runtime of ["opencode", "pi"] as const) {
+    {
+      const runtime = "pi";
       for (const force of [false, true]) {
         for (const flag of ["listModes", "validate"] as const) {
           for (const value of malformedValues) {
@@ -947,26 +798,20 @@ test("agent API rejects malformed control fields before runtime hooks and sessio
       }
     }
 
-    assert.equal(deployHookCalls, 0, "malformed controls must reject before runtime hook lookup or execution");
     assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
     api.cleanup();
   });
 });
 
-test("rogue-one Agent API deploy requires configured operator identity for OpenCode and Pi", async () => {
+test("rogue-one Agent API deploy requires configured operator identity before rejecting Pi execution", async () => {
   await withApiEnv(async (root) => {
     writeFileSync(join(root, "teams", "rogue-one.yaml"), "name: rogue-one\ndescription: Fixture\nobjective: Fixture\nagents: []\n");
-    const received: DeployRequest[] = [];
-    const deploy = (request: DeployRequest) => {
-      received.push(request);
-      return { status: "pending" as const, team: request.team, mode: "rogue-one", deploymentId: `d-rogue-${received.length}` };
-    };
     const api = createAgentApiApp({
       ticketMutationAuth: { operatorCredential: "operator-credential" },
-      hooks: { runtimeHooks: { opencode: { deploy }, pi: { deploy } } },
     });
 
-    for (const runtime of ["opencode", "pi"] as const) {
+    {
+      const runtime = "pi";
       for (const authorization of [undefined, "Bearer wrong-credential"]) {
         const rejected = await api.app.request("/api/deploy", {
           method: "POST",
@@ -987,16 +832,13 @@ test("rogue-one Agent API deploy requires configured operator identity for OpenC
       assert.match(unsupported.reason, /Only foreground PPA CLI is supported/);
     }
 
-    assert.equal(received.length, 0, "authentication cannot substitute for a qualified full-retention consumer");
-    assert.equal(JSON.stringify(received).includes("operator-credential"), false);
     api.cleanup();
   });
 });
 
 test("agent API blocks sensitive objective content before hooks with force false or true", async () => {
   await withApiEnv(async () => {
-    let calls = 0;
-    const { app } = createAgentApiApp({ hooks: { deploy: () => { calls += 1; return { status: "pending", deploymentId: "d-sensitive-hook" }; } } });
+    const { app } = createAgentApiApp();
     const secret = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
     for (const force of [false, true]) {
       const response = await app.request("/api/deploy", {
@@ -1010,134 +852,14 @@ test("agent API blocks sensitive objective content before hooks with force false
       assert.equal(body.includes(secret), false);
       assert.equal(body.includes("PRIVATE KEY"), false);
     }
-    assert.equal(calls, 0);
   });
 });
 
-test("agent API force cannot bypass runtime validation", async () => {
-  await withApiEnv(async () => {
-    let calls = 0;
-    const { app } = createAgentApiApp({ hooks: { deploy: () => { calls += 1; return { status: "pending", deploymentId: "d-invalid-runtime" }; } } });
-    const response = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", runtime: "unsupported-synthetic", force: true }),
-    });
-    assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: "runtime must be opencode or pi", code: "BAD_REQUEST" });
-    assert.equal(calls, 0);
-  });
-});
 
-test("agent API deploy accepts dotted repository keys and exact paths containing spaces", async () => {
-  await withApiEnv(async () => {
-    const received: string[] = [];
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: (request) => {
-        received.push(request.repo ?? "");
-        return { status: "pending", deploymentId: "d-repo-spec" };
-      },
-    } });
-    for (const repo of ["registered.repo", "/tmp/registered repo"]) {
-      const response = await app.request("/api/deploy", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ team: "builder", repo }),
-      });
-      assert.equal(response.status, 202);
-    }
-    assert.deepEqual(received, ["registered.repo", "/tmp/registered repo"]);
-  });
-});
 
-test("agent API deploy routes deepseek provider and model through deploy hook", async () => {
-  await withApiEnv(async () => {
-    const received: unknown[] = [];
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: (request) => {
-        received.push(request);
-        return { status: "pending", deploymentId: "d-deepseek-test" };
-      },
-    } });
 
-    const deepseek = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", mode: "plan", objective: "Ship route", repo: "pa-platform", ticket: "PAP-001", provider: "deepseek", teamModel: "deepseek/deepseek-v4-pro", timeout: 120 }),
-    });
-    assert.equal(deepseek.status, 202);
-    assert.deepEqual(await deepseek.json(), { team: "builder", mode: "plan", status: "pending", deployment_id: "d-deepseek-test" });
-    assert.deepEqual(received, [{
-      team: "builder",
-      mode: "plan",
-      objective: "Ship route",
-      repo: "pa-platform",
-      ticket: "PAP-001",
-      timeout: 120,
-      provider: "deepseek",
-      teamModel: "deepseek/deepseek-v4-pro",
-      background: true,
-    }]);
-  });
-});
 
-test("agent API defaults deploy requests to background mode when omitted", async () => {
-  await withApiEnv(async () => {
-    const received: unknown[] = [];
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: (request) => {
-        received.push(request);
-        return { status: "pending", deploymentId: "d-fg-fallback" };
-      },
-    } });
 
-    const response = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", mode: "plan", timeout: 120 }),
-    });
-
-    assert.equal(response.status, 202);
-    assert.deepEqual(await response.json(), { team: "builder", mode: "plan", status: "pending", deployment_id: "d-fg-fallback" });
-    assert.deepEqual(received, [{ team: "builder", mode: "plan", timeout: 120, background: true }]);
-  });
-});
-
-test("agent API /api/deploy registers deploy session with SessionManager on success (PAP-131 FR2/AC1)", async () => {
-  await withApiEnv(async () => {
-    const { app } = createAgentApiApp({ hooks: {
-      deploy: () => ({ status: "pending", deploymentId: "d-deploy-register" }),
-    } });
-
-    const deploy = await app.request("/api/deploy", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ team: "builder", mode: "plan", objective: "Ship route", repo: "pa-platform", ticket: "PAP-001", teamModel: "ollama-cloud/glm-5.2", timeout: 120 }),
-    });
-    assert.equal(deploy.status, 202);
-    assert.deepEqual(await deploy.json(), { team: "builder", mode: "plan", status: "pending", deployment_id: "d-deploy-register" });
-
-    const sessions = await app.request("/api/sessions");
-    assert.equal(sessions.status, 200);
-    const list = await sessions.json() as { id: string; deploymentId: string; model: string; status: string }[];
-    const deploySession = list.find((s) => s.deploymentId === "d-deploy-register");
-    assert.ok(deploySession, "deploy session must appear in GET /api/sessions");
-    assert.equal(deploySession?.model, "ollama-cloud/glm-5.2");
-    assert.equal(deploySession?.status, "running");
-  });
-});
-
-test("agent API /api/deploy does not register session on failed deploy (PAP-131 FR2)", async () => {
-  await withApiEnv(async () => {
-    const failing = createAgentApiApp({ hooks: { deploy: () => { throw new Error("adapter unavailable"); } } });
-    const failedDeploy = await failing.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", mode: "plan" }) });
-    assert.equal(failedDeploy.status, 202);
-
-    const sessions = await failing.app.request("/api/sessions");
-    const list = await sessions.json() as unknown[];
-    assert.equal(list.length, 0, "no session should be registered for a failed deploy");
-  });
-});
 
 test("agent API exposes /ws and broadcasts typed events to connected clients", async () => {
   await withApiEnv(async () => {
@@ -1503,35 +1225,7 @@ test("agent API PATCH ticket validates and projects planned/materialized linked-
   });
 });
 
-// ---- Phase 2: /ws/session integration tests ----
 
-class FakeOpencodeChild extends EventEmitter {
-  readonly pid = 43001;
-  readonly stdout = new EventEmitter();
-  readonly stderr = new EventEmitter();
-  killed = false;
-  exitCode: number | null = null;
-  killSignal?: string;
-  kill(signal?: string): boolean {
-    this.killed = true;
-    this.killSignal = signal;
-    return true;
-  }
-}
-
-function createSessionSpawnSpy(): { fn: typeof import("node:child_process").spawn; children: FakeOpencodeChild[]; commands: string[]; args: string[][] } {
-  const list: FakeOpencodeChild[] = [];
-  const commands: string[] = [];
-  const args: string[][] = [];
-  const fn = ((cmd: string, commandArgs: string[], _opts: unknown): FakeOpencodeChild => {
-    commands.push(cmd);
-    args.push(commandArgs);
-    const child = new FakeOpencodeChild();
-    list.push(child);
-    return child as unknown as import("node:child_process").ChildProcess;
-  }) as unknown as typeof import("node:child_process").spawn;
-  return { fn, children: list, commands, args };
-}
 
 interface SessionWsMessage {
   type: string;
@@ -1569,263 +1263,15 @@ async function recvSessionMessages(ws: WebSocket, count: number, timeoutMs = 150
   });
 }
 
-for (const runtime of ["opencode", "pi"] as const) for (const protectedRole of [true, false]) test(`/ws/session ${runtime} checks isolation before preflight, with writer twin: ${protectedRole}`, async () => {
-  await withApiEnv(async () => {
-    const originalTeam = process.env.PA_TEAM, originalMode = process.env.PA_MODE;
-    process.env.PA_TEAM = protectedRole ? "analyst" : "builder"; process.env.PA_MODE = "implement";
-    const { fn, children } = createSessionSpawnSpy(); let probes = 0;
-    const api = createAgentApiApp({ sessionSpawnFn: fn, hooks: { runtimeHooks: { [runtime]: { sessionPreflight: () => { probes++; } } } } });
-    let server: Server | undefined, ws: WebSocket | undefined;
-    try {
-      server = await new Promise<Server>(resolveListen => { const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening)); api.injectWebSocket(listening); });
-      ws = openSessionWs((server.address() as { port: number }).port);
-      await new Promise<void>((resolveOpen, rejectOpen) => { ws!.addEventListener("open", () => resolveOpen(), { once: true }); ws!.addEventListener("error", () => rejectOpen(Error("ws connect failed")), { once: true }); });
-      ws.send(JSON.stringify({ type: "start", runtime, prompt: "fixture" }));
-      const response = (await recvSessionMessages(ws, 1))[0]!;
-      if (protectedRole) { assert.equal(response.type, "error"); assert.match(response.message!, /REPOSITORY_ISOLATION_UNAVAILABLE/); assert.equal(probes, 0); assert.equal(children.length, 0); }
-      else { assert.equal(response.type, "session-id"); assert.equal(probes, 1); assert.equal(children.length, 1); const ended = recvSessionMessages(ws, 1); children[0]!.emit("close", 0); await ended; }
-      const before = probes;
-      if (!protectedRole) {
-        appendRegistryEvent({ deployment_id: "d-334abc", team: "analyst", runtime, event: "started", timestamp: new Date().toISOString() });
-        ws.send(JSON.stringify({ type: "start", runtime, deploymentId: "d-334abc", prompt: "fixture" }));
-        assert.match((await recvSessionMessages(ws, 1))[0]?.message ?? "", /REPOSITORY_ISOLATION_UNAVAILABLE/);
-        assert.equal(probes, before, "supplied protected native identity must not reach preflight");
-      }
-      ws.send(JSON.stringify({ type: "resume", runtime, sessionId: "unknown-native-origin", prompt: "continue" }));
-      assert.match((await recvSessionMessages(ws, 1))[0]?.message ?? "", /REPOSITORY_ISOLATION_UNAVAILABLE/);
-      assert.equal(probes, before, "unknown native origin must not reach preflight");
-    } finally {
-      ws?.close(); api.cleanup();
-      if (server) await new Promise<void>(resolveClose => server!.close(() => resolveClose()));
-      if (originalTeam === undefined) delete process.env.PA_TEAM; else process.env.PA_TEAM = originalTeam;
-      if (originalMode === undefined) delete process.env.PA_MODE; else process.env.PA_MODE = originalMode;
-    }
-  });
-});
 
-test("/ws/session accepts start message and streams JSONL events back over the WebSocket", async () => {
-  await withApiEnv(async () => {
-    const { fn, children } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const ws = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws.addEventListener("open", () => resolveOpen(), { once: true });
-        ws.addEventListener("error", (e) => rejectOpen(new Error(`ws connect failed: ${String(e)}`)), { once: true });
-      });
 
-      ws.send(JSON.stringify({ type: "start", prompt: "Hello", model: "openai/gpt-5.5" }));
-      const messages = await recvSessionMessages(ws, 1);
-      assert.equal(messages[0]?.type, "session-id");
-      const sessionId = messages[0]?.sessionId;
-      assert.ok(typeof sessionId === "string" && sessionId.length > 0);
 
-      // Emit JSONL lines from the spawned opencode process.
-      const child = children[0]!;
-      child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "text", text: "Hi there" }) + "\n"));
-      child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "thinking", thinking: "reasoning" }) + "\n"));
-      child.emit("close", 0);
 
-      const streamed = await recvSessionMessages(ws, 3);
-      const types = streamed.map((m) => m.type);
-      assert.equal(types[0], "event");
-      assert.equal(types[1], "event");
-      assert.equal(types[2], "end");
-      const firstData = streamed[0]?.data as Record<string, unknown>;
-      assert.equal(firstData?.kind, "text");
-      assert.equal(firstData?.deployId, `session-${sessionId}`);
-      const endData = streamed[2]?.data as Record<string, unknown>;
-      assert.equal(endData?.exitCode, 0);
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-    assert.equal(children.length, 1);
-  });
-});
 
-for (const runtime of ["opencode", "pi"] as const) test(`/ws/session resumes ${runtime} from a proven launch-bound or recorded managed origin`, async () => {
-  await withApiEnv(async () => {
-    const deploymentId = "d-334abc";
-    let sessionId = "managed-opencode-session", probes = 0;
-    if (runtime === "opencode") {
-      appendRegistryEvent({ deployment_id: deploymentId, team: "builder", runtime, event: "started", timestamp: new Date().toISOString() });
-      const dir = getDeployPaths(deploymentId).deployDir;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "session-id-opencode.txt"), sessionId, { mode: 0o600 });
-    }
-    const { fn, children, args } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn, hooks: { runtimeHooks: { [runtime]: { sessionPreflight: () => { probes++; } } } } });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const ws = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws.addEventListener("open", () => resolveOpen(), { once: true });
-        ws.addEventListener("error", () => rejectOpen(new Error("ws connect failed")), { once: true });
-      });
-
-      ws.send(JSON.stringify(runtime === "pi" ? { type: "start", runtime, prompt: "original" } : { type: "resume", runtime, deploymentId, sessionId, prompt: "original" }));
-      const initial = (await recvSessionMessages(ws, 1))[0]!;
-      assert.equal(initial.type, "session-id");
-      if (runtime === "pi") sessionId = initial.sessionId!;
-      const completed = recvSessionMessages(ws, 1);
-      children[0]!.emit("close", 0);
-      await completed;
-      ws.send(JSON.stringify({ type: "resume", runtime, sessionId, prompt: "continue" }));
-      const messages = await recvSessionMessages(ws, 1);
-      assert.equal(messages[0]?.type, "session-id");
-      assert.ok(typeof messages[0]?.sessionId === "string");
-
-      const child = children[1]!;
-      child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "text", text: "resumed" }) + "\n"));
-      child.emit("close", 0);
-      await recvSessionMessages(ws, 2);
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-    assert.equal(children.length, 2);
-    assert.equal(probes, 2);
-    assert.equal(args[1]![args[1]!.indexOf(runtime === "pi" ? "--session-id" : "--session") + 1], sessionId);
-  });
-});
-
-for (const runtime of ["opencode", "pi"] as const) for (const output of ["id", "regex"] as const) {
-  test(`/ws/session ${runtime} rejects stdout ${output} replay before preflight, allocation, spawn or lifecycle logging`, async () => {
-    await withApiEnv(async root => {
-      const deploymentId = "d-334abc", sessionId = "old-protected-session";
-      appendRegistryEvent({ deployment_id: deploymentId, team: "analyst", runtime, event: "started", timestamp: new Date().toISOString() });
-      const dir = getDeployPaths(deploymentId).deployDir;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `session-id-${runtime}.txt`), sessionId, { mode: 0o600 });
-      closeDb();
-      const { fn, children } = createSessionSpawnSpy();
-      let probes = 0, commands = 0;
-      const api = createAgentApiApp({ sessionSpawnFn: fn, hooks: { runtimeHooks: { [runtime]: {
-        sessionPreflight: () => { probes++; },
-        sessionCommand: ({ session, prompt }) => { commands++; return { binary: runtime, args: runtime === "pi" ? ["--session-id", session.id, prompt] : ["run", prompt] }; },
-        sessionNormalizer: (raw, deployId) => createActivityEvent({ deployId, kind: "text", source: runtime, body: JSON.stringify(raw) }),
-      } } } });
-      const snapshot = () => readdirSync(root, { recursive: true, withFileTypes: true }).map(entry => {
-        const path = join(entry.parentPath, entry.name);
-        return { path, content: entry.isFile() ? readFileSync(path) : null };
-      });
-      let server: Server | undefined, ws: WebSocket | undefined;
-      try {
-        server = await new Promise<Server>(resolveListen => { const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening)); api.injectWebSocket(listening); });
-        ws = openSessionWs((server.address() as { port: number }).port);
-        await new Promise<void>((resolveOpen, rejectOpen) => { ws!.addEventListener("open", () => resolveOpen(), { once: true }); ws!.addEventListener("error", () => rejectOpen(Error("ws connect failed")), { once: true }); });
-        ws.send(JSON.stringify({ type: "start", runtime, prompt: "ordinary fresh session" }));
-        assert.equal((await recvSessionMessages(ws, 1))[0]?.type, "session-id");
-        const text = output === "id" ? JSON.stringify({ id: sessionId }) + "\n" : JSON.stringify({ text: `session: ${sessionId}` }) + '\n{"text":"tail"}\n';
-        const streamed = recvSessionMessages(ws, output === "id" ? 2 : 3);
-        children[0]!.stdout.emit("data", Buffer.from(text));
-        children[0]!.emit("close", 0);
-        assert.ok(JSON.stringify(await streamed).includes(sessionId), "native hints remain observable, not authoritative");
-        const before = snapshot();
-        ws.send(JSON.stringify({ type: "resume", runtime, sessionId, prompt: "continue" }));
-        const rejected = (await recvSessionMessages(ws, 1))[0]!;
-        assert.equal(rejected.type, "error");
-        assert.match(rejected.message!, /^Execution not started: repository-isolation scope is unavailable\./);
-        assert.match(rejected.message!, /REPOSITORY_ISOLATION_UNAVAILABLE/);
-        assert.equal(probes, 1);
-        assert.equal(commands, 1);
-        assert.equal(children.length, 1);
-        assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
-        assert.deepEqual(snapshot(), before, "no lifecycle writes or deployment allocation on replay rejection");
-        ws.send(JSON.stringify({ type: "start", runtime, prompt: "ordinary fresh session" }));
-        const next = (await recvSessionMessages(ws, 1))[0]!;
-        assert.equal(next.type, "session-id");
-        assert.equal(next.sessionId?.split("-").at(-1), "2", "replay rejection must not allocate a session id");
-      } finally {
-        ws?.close(); api.cleanup();
-        if (server) await new Promise<void>(resolveClose => server!.close(() => resolveClose()));
-      }
-    });
-  });
-}
-
-test("/ws/session auto-terminates the opencode process when the WebSocket disconnects", async () => {
-  await withApiEnv(async () => {
-    const { fn, children } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const ws = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws.addEventListener("open", () => resolveOpen(), { once: true });
-        ws.addEventListener("error", () => rejectOpen(new Error("ws connect failed")), { once: true });
-      });
-
-      ws.send(JSON.stringify({ type: "start", prompt: "Hello" }));
-      await recvSessionMessages(ws, 1);
-
-      ws.close();
-      await waitFor(() => (children[0]?.killed ? true : undefined), 1500);
-      assert.equal(children[0]?.killed, true);
-      assert.equal(children[0]?.killSignal, "SIGTERM");
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-  });
-});
-
-test("/ws/session stop message terminates the session and emits an end event", async () => {
-  await withApiEnv(async () => {
-    const { fn, children } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const ws = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws.addEventListener("open", () => resolveOpen(), { once: true });
-        ws.addEventListener("error", () => rejectOpen(new Error("ws connect failed")), { once: true });
-      });
-
-      ws.send(JSON.stringify({ type: "start", prompt: "Hello" }));
-      await recvSessionMessages(ws, 1);
-      ws.send(JSON.stringify({ type: "stop" }));
-      const messages = await recvSessionMessages(ws, 1);
-      assert.equal(messages[0]?.type, "end");
-      const data = messages[0]?.data as Record<string, unknown>;
-      assert.equal(data?.reason, "stopped");
-      assert.equal(children[0]?.killed, true);
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-  });
-});
 
 test("/ws/session rejects invalid JSON and unknown message types with error events", async () => {
   await withApiEnv(async () => {
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
+      const api = createAgentApiApp();
     let server: Server | undefined;
     try {
       server = await new Promise<Server>((resolveListen) => {
@@ -1858,8 +1304,7 @@ test("/ws/session rejects invalid JSON and unknown message types with error even
 
 test("/ws/session rejects start with missing prompt and resume with missing fields", async () => {
   await withApiEnv(async () => {
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
+      const api = createAgentApiApp();
     let server: Server | undefined;
     try {
       server = await new Promise<Server>((resolveListen) => {
@@ -1888,51 +1333,10 @@ test("/ws/session rejects start with missing prompt and resume with missing fiel
   });
 });
 
-test("/ws/session respects PA_MAX_SESSIONS and emits a max-sessions error event when full", async () => {
-  await withApiEnv(async () => {
-    const previous = process.env["PA_MAX_SESSIONS"];
-    process.env["PA_MAX_SESSIONS"] = "1";
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const ws1 = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws1.addEventListener("open", () => resolveOpen(), { once: true });
-        ws1.addEventListener("error", () => rejectOpen(new Error("ws1 connect failed")), { once: true });
-      });
-      ws1.send(JSON.stringify({ type: "start", prompt: "first" }));
-      await recvSessionMessages(ws1, 1);
-
-      const ws2 = await openSessionWs(port);
-      await new Promise<void>((resolveOpen, rejectOpen) => {
-        ws2.addEventListener("open", () => resolveOpen(), { once: true });
-        ws2.addEventListener("error", () => rejectOpen(new Error("ws2 connect failed")), { once: true });
-      });
-      ws2.send(JSON.stringify({ type: "start", prompt: "second" }));
-      const messages = await recvSessionMessages(ws2, 1);
-      assert.equal(messages[0]?.type, "error");
-      assert.match(messages[0]?.message ?? "", /Max sessions reached/);
-      ws1.close();
-      ws2.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-      if (previous === undefined) delete process.env["PA_MAX_SESSIONS"];
-      else process.env["PA_MAX_SESSIONS"] = previous;
-    }
-  });
-});
 
 test("existing /ws endpoint is unaffected by /ws/session addition", async () => {
   await withApiEnv(async () => {
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ enableLiveUpdates: true, sessionSpawnFn: fn });
+      const api = createAgentApiApp({ enableLiveUpdates: true });
     let server: Server | undefined;
     try {
       server = await new Promise<Server>((resolveListen) => {
@@ -1974,68 +1378,10 @@ async function startSessionViaWs(port: number, prompt = "Hello"): Promise<{ ws: 
   return { ws, sessionId: sessionId as string };
 }
 
-function readSseStream(response: Response): Promise<string[]> {
-  // Returns collected SSE event payload strings. Resolves as soon as an "end"
-  // event is observed, or after a short timeout if the stream never ends.
-  return new Promise<string[]>(async (resolve, reject) => {
-    if (!response.body) {
-      reject(new Error("No response body"));
-      return;
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const events: string[] = [];
-    let sawEnd = false;
-    const timeout = setTimeout(() => {
-      reader.cancel().catch(() => undefined);
-      resolve(events);
-    }, 1500);
-    const finish = (): void => {
-      clearTimeout(timeout);
-      reader.cancel().catch(() => undefined);
-      resolve(events);
-    };
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx: number;
-        while ((idx = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          for (const line of block.split("\n")) {
-            if (line.startsWith("data: ")) {
-              const payload = line.slice(6);
-              events.push(payload);
-              try {
-                const msg = JSON.parse(payload) as { type?: string };
-                if (msg.type === "end") sawEnd = true;
-              } catch {
-                // ignore non-JSON
-              }
-            }
-          }
-        }
-        if (sawEnd) {
-          finish();
-          return;
-        }
-      }
-      clearTimeout(timeout);
-      resolve(events);
-    } catch (e) {
-      clearTimeout(timeout);
-      reject(e);
-    }
-  });
-}
 
 test("GET /api/sessions returns an empty array when no sessions are active", async () => {
   await withApiEnv(async () => {
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
+      const api = createAgentApiApp();
     try {
       const res = await api.app.request("/api/sessions");
       assert.equal(res.status, 200);
@@ -2046,63 +1392,7 @@ test("GET /api/sessions returns an empty array when no sessions are active", asy
   });
 });
 
-test("GET /api/sessions returns active session after WebSocket start", async () => {
-  await withApiEnv(async () => {
-    const { fn } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const { ws, sessionId } = await startSessionViaWs(port);
 
-      const res = await api.app.request("/api/sessions");
-      assert.equal(res.status, 200);
-      const sessions = (await res.json()) as Array<Record<string, unknown>>;
-      assert.equal(sessions.length, 1);
-      assert.equal(sessions[0]?.id, sessionId);
-      assert.equal(sessions[0]?.status, "running");
-      assert.ok(typeof sessions[0]?.model === "string");
-      assert.ok(typeof sessions[0]?.startedAt === "string");
-      assert.ok(typeof sessions[0]?.deploymentId === "string");
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-  });
-});
-
-test("POST /api/sessions/:id/stop terminates and removes the session", async () => {
-  await withApiEnv(async () => {
-    const { fn, children } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const { ws, sessionId } = await startSessionViaWs(port);
-
-      const stopRes = await api.app.request(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, { method: "POST" });
-      assert.equal(stopRes.status, 200);
-      assert.deepEqual(await stopRes.json(), { status: "stopped" });
-      assert.equal(children[0]?.killed, true);
-
-      const listRes = await api.app.request("/api/sessions");
-      assert.deepEqual(await listRes.json(), []);
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-  });
-});
 
 test("POST /api/sessions/:id/stop returns 404 for unknown session", async () => {
   await withApiEnv(async () => {
@@ -2119,55 +1409,6 @@ test("POST /api/sessions/:id/stop returns 404 for unknown session", async () => 
   });
 });
 
-test("GET /api/sessions/:id/stream serves SSE with session events", async () => {
-  await withApiEnv(async () => {
-    const { fn, children } = createSessionSpawnSpy();
-    const api = createAgentApiApp({ sessionSpawnFn: fn });
-    let server: Server | undefined;
-    try {
-      server = await new Promise<Server>((resolveListen) => {
-        const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-        api.injectWebSocket(listening);
-      });
-      const port = (server.address() as { port: number }).port;
-      const { ws, sessionId } = await startSessionViaWs(port);
-
-      // Start consuming the SSE stream before emitting events.
-      const abortController = new AbortController();
-      const streamRes = await fetch(`http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(sessionId)}/stream`, {
-        headers: { Accept: "text/event-stream" },
-        signal: abortController.signal,
-      });
-      assert.equal(streamRes.status, 200);
-      assert.equal(streamRes.headers.get("content-type"), "text/event-stream");
-
-      const eventsPromise = readSseStream(streamRes);
-
-      // Emit JSONL lines from the spawned opencode process.
-      const child = children[0]!;
-      child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "text", text: "streamed via SSE" }) + "\n"));
-      child.emit("close", 0);
-
-      const events = await eventsPromise;
-      // Expect at least a "ready" event and an "event" event.
-      const parsed = events.map((e) => JSON.parse(e) as SessionWsMessage);
-      assert.ok(parsed.some((m) => m.type === "ready" && m.sessionId === sessionId), "missing ready event");
-      assert.ok(parsed.some((m) => m.type === "event"), "missing event");
-      assert.ok(parsed.some((m) => m.type === "end"), "missing end event");
-      // Ensure the SSE connection is closed so server.close() can complete.
-      abortController.abort();
-      ws.close();
-    } finally {
-      api.cleanup();
-      if (server) {
-        // Force-close lingering SSE/HTTP connections before closing the server,
-        // otherwise server.close() waits forever for the open SSE stream.
-        server.closeAllConnections?.();
-        await new Promise<void>((r) => server!.close(() => r()));
-      }
-    }
-  });
-});
 
 test("GET /api/sessions/:id/stream returns 404 for unknown session", async () => {
   await withApiEnv(async () => {
@@ -2396,117 +1637,6 @@ test("GET /api/sessions/:id/stream returns 404 with distinct message for deploy 
     } finally {
       api.cleanup();
       if (server) await new Promise<void>((r) => server!.close(() => r()));
-    }
-  });
-});
-
-// ---- Phase 3: dev mode propagation through agent-api → SessionManager (FR6) ----
-//
-// These tests verify that `devMode` on `AgentApiOptions` threads through to the
-// `SessionManager` so that binary resolution consults `PA_OPENCODE_BINARY` only
-// in dev mode (FR3) and falls back to `"opencode"` in production (FR4/NFR1).
-// The /ws/session WebSocket endpoint is the observable seam: the spawn command
-// captured by the injected `sessionSpawnFn` reflects the resolved binary path.
-
-test("createAgentApiApp devMode:true propagates to SessionManager — /ws/session start spawns PA_OPENCODE_BINARY (FR3/FR6/AC1)", async () => {
-  await withApiEnv(async () => {
-    const previous = process.env[PA_OPENCODE_BINARY_ENV];
-    process.env[PA_OPENCODE_BINARY_ENV] = "/dev/bin/opencode";
-    try {
-      const { fn, commands } = createSessionSpawnSpy();
-      const api = createAgentApiApp({ devMode: true, sessionSpawnFn: fn });
-      let server: Server | undefined;
-      try {
-        server = await new Promise<Server>((resolveListen) => {
-          const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-          api.injectWebSocket(listening);
-        });
-        const port = (server.address() as { port: number }).port;
-        const ws = await openSessionWs(port);
-        await new Promise<void>((resolveOpen, rejectOpen) => {
-          ws.addEventListener("open", () => resolveOpen(), { once: true });
-          ws.addEventListener("error", (e) => rejectOpen(new Error(`ws connect failed: ${String(e)}`)), { once: true });
-        });
-        ws.send(JSON.stringify({ type: "start", prompt: "Hello" }));
-        await recvSessionMessages(ws, 1);
-        ws.close();
-      } finally {
-        api.cleanup();
-        if (server) await new Promise<void>((r) => server!.close(() => r()));
-      }
-      // The spawn spy captures the resolved binary path as the first arg.
-      assert.equal(commands[0], "/dev/bin/opencode");
-    } finally {
-      if (previous === undefined) delete process.env[PA_OPENCODE_BINARY_ENV];
-      else process.env[PA_OPENCODE_BINARY_ENV] = previous;
-    }
-  });
-});
-
-test("createAgentApiApp devMode:false ignores PA_OPENCODE_BINARY — /ws/session start spawns 'opencode' (FR4/NFR1 production no-regression)", async () => {
-  await withApiEnv(async () => {
-    const previous = process.env[PA_OPENCODE_BINARY_ENV];
-    process.env[PA_OPENCODE_BINARY_ENV] = "/should/be/ignored/opencode";
-    try {
-      const { fn, commands } = createSessionSpawnSpy();
-      const api = createAgentApiApp({ devMode: false, sessionSpawnFn: fn });
-      let server: Server | undefined;
-      try {
-        server = await new Promise<Server>((resolveListen) => {
-          const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-          api.injectWebSocket(listening);
-        });
-        const port = (server.address() as { port: number }).port;
-        const ws = await openSessionWs(port);
-        await new Promise<void>((resolveOpen, rejectOpen) => {
-          ws.addEventListener("open", () => resolveOpen(), { once: true });
-          ws.addEventListener("error", (e) => rejectOpen(new Error(`ws connect failed: ${String(e)}`)), { once: true });
-        });
-        ws.send(JSON.stringify({ type: "start", prompt: "Hello" }));
-        await recvSessionMessages(ws, 1);
-        ws.close();
-      } finally {
-        api.cleanup();
-        if (server) await new Promise<void>((r) => server!.close(() => r()));
-      }
-      assert.equal(commands[0], "opencode");
-    } finally {
-      if (previous === undefined) delete process.env[PA_OPENCODE_BINARY_ENV];
-      else process.env[PA_OPENCODE_BINARY_ENV] = previous;
-    }
-  });
-});
-
-test("createAgentApiApp without devMode defaults to production — /ws/session start spawns 'opencode' (FR4 default)", async () => {
-  await withApiEnv(async () => {
-    const previous = process.env[PA_OPENCODE_BINARY_ENV];
-    process.env[PA_OPENCODE_BINARY_ENV] = "/should/be/ignored/opencode";
-    try {
-      const { fn, commands } = createSessionSpawnSpy();
-      const api = createAgentApiApp({ sessionSpawnFn: fn });
-      let server: Server | undefined;
-      try {
-        server = await new Promise<Server>((resolveListen) => {
-          const listening = serve({ fetch: api.app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolveListen(listening));
-          api.injectWebSocket(listening);
-        });
-        const port = (server.address() as { port: number }).port;
-        const ws = await openSessionWs(port);
-        await new Promise<void>((resolveOpen, rejectOpen) => {
-          ws.addEventListener("open", () => resolveOpen(), { once: true });
-          ws.addEventListener("error", (e) => rejectOpen(new Error(`ws connect failed: ${String(e)}`)), { once: true });
-        });
-        ws.send(JSON.stringify({ type: "start", prompt: "Hello" }));
-        await recvSessionMessages(ws, 1);
-        ws.close();
-      } finally {
-        api.cleanup();
-        if (server) await new Promise<void>((r) => server!.close(() => r()));
-      }
-      assert.equal(commands[0], "opencode");
-    } finally {
-      if (previous === undefined) delete process.env[PA_OPENCODE_BINARY_ENV];
-      else process.env[PA_OPENCODE_BINARY_ENV] = previous;
     }
   });
 });

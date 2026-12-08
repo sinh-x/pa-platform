@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { appendRegistryEvent, closeDb, emitPidEvent, emitStartedEvent, getDeploymentEvents, queryDeploymentStatus } from "../index.js";
-import { ensureTerminalRegistryMarker, OPA_WRAPPER_FALLBACK_SUMMARY } from "../deploy/events.js";
+import { ensureTerminalRegistryMarker, TERMINAL_FALLBACK_SUMMARY } from "../deploy/events.js";
 
 function withTempRegistry(fn: () => void): void {
   const root = mkdtempSync(join(tmpdir(), "pa-core-deploy-events-"));
@@ -50,7 +50,7 @@ test("ensureTerminalRegistryMarker writes fallback completed event when terminal
     assert.equal(fallbackEvent?.event, "completed");
     assert.equal(fallbackEvent?.status, "partial");
     assert.equal(fallbackEvent?.fallback, true);
-    assert.equal(fallbackEvent?.summary, OPA_WRAPPER_FALLBACK_SUMMARY);
+    assert.equal(fallbackEvent?.summary, TERMINAL_FALLBACK_SUMMARY);
   });
 });
 

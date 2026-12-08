@@ -11,7 +11,7 @@ import type { AdvisoryOperationHost } from "./service.js";
 /** Environment supplies locators ONLY. Current native registry, physical Git
  * identity, live runtime ancestry, lease and capacity must independently agree.
  * Unmarked/retained/ambiguous sessions are never upgraded. */
-export function resolveAdvisoryOperationHost(runtime: "pi" | "opencode", cwd = process.cwd()): AdvisoryOperationHost | null {
+export function resolveAdvisoryOperationHost(runtime: "pi", cwd = process.cwd()): AdvisoryOperationHost | null {
   const id = process.env.PA_DEPLOYMENT_ID;
   if (!id) return null;
   const start = readAdvisoryStart(id);

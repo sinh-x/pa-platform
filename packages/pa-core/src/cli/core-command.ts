@@ -68,15 +68,14 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
       printHelp(io, opts.binaryName ?? defaultBinaryName());
       return 0;
     }
-    if (command === "operation" && (opts.binaryName === "ppa" || opts.binaryName === "opa")) {
-      const runtime = opts.binaryName === "ppa" ? "pi" : "opencode";
+    if (command === "operation" && opts.binaryName === "ppa") {
       let host = opts.operationHost ?? null;
-      try { if (opts.operationHost === undefined) host = resolveAdvisoryOperationHost(runtime); } catch { /* unavailable locally, never fallback authority */ }
-      return runOperationCommand(rest, io, runtime, host);
+      try { if (opts.operationHost === undefined) host = resolveAdvisoryOperationHost("pi"); } catch { /* unavailable locally, never fallback authority */ }
+      return runOperationCommand(rest, io, "pi", host);
     }
     if (command === "template" && opts.binaryName === "ppa") return runTemplateCommand(rest, io, opts.templateHost);
     if (command === "artifact") return runArtifactCommand(rest, io);
-    if (command === "repo-setup" && opts.binaryName !== "opa") return runRepoSetupOperatorCommand(rest, io, opts.repoOperatorHost);
+    if (command === "repo-setup") return runRepoSetupOperatorCommand(rest, io, opts.repoOperatorHost);
     if (command === "sensitive-policy" && opts.binaryName === "ppa") return runSensitivePolicyCommand(rest, io, opts.sensitivePolicyHost);
     if (command === "repos") return runReposCommand(rest, io);
     if (command === "repository") return runRepositoryCommand(rest, io, opts.hooks?.readOnlyHelperContext);
@@ -90,9 +89,9 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     });
     // Programmatic callers have no adapter identity unless they supply one. argv[1]
     // is only a display label (and may be a test or embedding application).
-    if (command === "deploy") return runDeployCommand(rest, io, opts.hooks ?? {}, opts.binaryName ?? "pa-core");
+    if (command === "deploy") return runDeployCommand(rest, io, opts.hooks ?? {}, opts.binaryName ?? "ppa");
     if (command === "evaluate") return runEvaluateCommand(rest, io, opts.hooks ?? {});
-    if (command === "serve" || command === "stop" || command === "restart" || command === "serve-status") return runServeCommand(command, rest, io, opts.hooks ?? {});
+    if (command === "serve" || command === "stop" || command === "restart" || command === "serve-status") return runServeCommand(command, rest, io);
     if (command === "schedule") return runScheduleCommand(rest, io);
     if (command === "remove-timer") return runRemoveTimerCommand(rest, io);
     if (command === "board") return runBoardCommand(rest, io, opts.hooks?.readOnlyHelperContext);
@@ -120,7 +119,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout(`Usage: ${binaryName} <command> [options]`);
   io.stdout("");
   io.stdout("Commands:");
-  if (binaryName === "ppa" || binaryName === "opa") io.stdout("  operation           Factual capabilities/checks; explicit pa-operation-result/v1 format");
+  if (binaryName === "ppa") io.stdout("  operation           Factual capabilities/checks; explicit pa-operation-result/v1 format");
   if (binaryName === "ppa") {
     io.stdout("  template            Selected canonical templates (unsigned, read-only)");
     io.stdout("  sensitive-policy    Operator-managed project rules (foundation; effects unavailable)");
@@ -150,7 +149,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  semantic            Semantic briefing");
   io.stdout("  repos               List registered repositories");
   io.stdout("  repository          Inspect or safely quarantine repository ownership evidence");
-  if (binaryName !== "opa") io.stdout("  repo-setup          Operator-only catalogue approval and credential lifecycle");
+  io.stdout("  repo-setup          Operator-only catalogue approval and credential lifecycle");
   io.stdout("");
   io.stdout("Run '<command> --help' for detailed usage of a specific command.");
 }

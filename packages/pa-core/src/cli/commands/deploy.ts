@@ -71,7 +71,7 @@ export function printDeployModes(team: string, io: Required<CliIo>): number {
   return 0;
 }
 
-export function validateDeployConfig(team: string, io: Required<CliIo>, binaryName = "opa", ticketWorktree = false): number {
+export function validateDeployConfig(team: string, io: Required<CliIo>, binaryName = "ppa", ticketWorktree = false): number {
   const config = loadTeamConfig(team);
   const missingReferences = validateTeamSkillReferences().filter((reference) => reference.team === config.name);
   if (missingReferences.length > 0) {
@@ -90,7 +90,7 @@ export function validateDeployConfig(team: string, io: Required<CliIo>, binaryNa
       io.stderr(`  attempted: ${reference.resolvedPath}`);
       io.stderr(`  team config: ${reference.teamConfigPath}`);
     }
-    io.stderr(`Fix the missing path(s) or the team references, then rerun: opa deploy ${config.name} --validate`);
+    io.stderr(`Fix the missing path(s) or the team references, then rerun: ppa deploy ${config.name} --validate`);
     return 1;
   }
   const modes = config.deploy_modes ?? [];
@@ -100,7 +100,7 @@ export function validateDeployConfig(team: string, io: Required<CliIo>, binaryNa
   io.stdout(`Agents: ${config.agents.length}`);
   io.stdout(`Modes: ${modes.length}`);
   io.stdout(`Provider/model pairs: valid (${configuredPairs} configured, ${defaultPairs} adapter-default)`);
-  io.stdout(`When both fields are absent, ${deployHelpProfile(binaryName).defaultDescription}`);
+  io.stdout(`When both fields are absent, ${deployHelpProfile.defaultDescription}`);
   return 0;
 }
 
@@ -111,25 +111,15 @@ interface DeployHelpProfile {
   defaultDescription: string;
 }
 
-function deployHelpProfile(binaryName: string): DeployHelpProfile {
-  if (binaryName === "ppa") {
-    return {
-      runtime: "Pi",
-      providerDescription: "Pi provider (`openai` or `openai-codex`; default command value: `openai-codex`)",
-      modelDescription: "Pi model (default command value: `gpt-6.1-sol`; flat config uses `openai/gpt-6.1-sol`)",
-      defaultDescription: "PPA uses OpenAI Sol (`openai-codex` / `gpt-6.1-sol`)",
-    };
-  }
-  return {
-    runtime: "OpenCode",
-    providerDescription: "Model provider (`minimax`, `openai`, `deepseek`, `ollama-cloud`, `opencode-go`; default: `ollama-cloud`)",
-    modelDescription: "Override default model",
-    defaultDescription: "OPA uses its provider-specific default (normally `ollama-cloud` / `ollama-cloud/deepseek-v4-pro`)",
-  };
-}
+const deployHelpProfile: DeployHelpProfile = {
+  runtime: "Pi",
+  providerDescription: "Pi provider (for example, `openai` or `openai-codex`; default: `openai-codex`)",
+  modelDescription: "Pi model (default: `gpt-6.1-sol`; flat config: `openai/gpt-6.1-sol`)",
+  defaultDescription: "PPA uses OpenAI Sol (`openai-codex` / `gpt-6.1-sol`)",
+};
 
-export function printDeployHelp(io: Required<CliIo>, binaryName = "opa"): void {
-  const profile = deployHelpProfile(binaryName);
+export function printDeployHelp(io: Required<CliIo>): void {
+  const profile = deployHelpProfile;
   io.stdout("Usage: deploy <team> [options]");
   io.stdout("");
   io.stdout("Mode flags:");
@@ -144,15 +134,13 @@ export function printDeployHelp(io: Required<CliIo>, binaryName = "opa"): void {
   io.stdout("  --objective-file <path>  Read objective from file");
   io.stdout("  --evaluate-deployment <id>  Generate evaluator primer objective for a completed deployment");
   io.stdout("  --repo <key|path>   Registered repository key or exact configured path");
-  if (binaryName === "ppa") {
+  {
     io.stdout("                      Omit to infer an authenticated primary or linked worktree from CWD");
     io.stdout("                      A live orchestrator may identify its direct background implement child by key or exact canonical root");
     io.stdout("                      That parented identifier never selects execution: the protected parent worktree remains the only runtime root");
-  } else {
-    io.stdout("                      Omit to infer the exact configured root from CWD");
   }
   io.stdout("  --ticket <id>       Associate deployment with a ticket");
-  if (binaryName === "ppa") {
+  {
     io.stdout("  --ticket-worktree   Select the ticket's existing authenticated worktree (non-builder; requires --ticket)");
     io.stdout("                     PPA CLI only, from canonical CWD; status-only selection, no new authority or return rights.");
     io.stdout("                     After normal interactive Pi exit, keep by default or confirm a guarded return of the exact lease.");
@@ -173,37 +161,35 @@ export function printDeployHelp(io: Required<CliIo>, binaryName = "opa"): void {
   io.stdout("  --agent-model <name>   Rejected; per-agent overrides are tracked by PAP-148");
   io.stdout(`  Defaults:              ${profile.defaultDescription}`);
   io.stdout("  Config:                deploy_modes[].provider and deploy_modes[].model must both be present or both absent");
-  if (binaryName === "ppa") {
+  {
     io.stdout("");
     io.stdout("Treehouse builder workflow:");
     io.stdout("  Canonical builder/orchestrator acquires or reuses the matching lease; an operator-prepared launch omits --repo from the exact leased CWD.");
     io.stdout("  Admission permits one live builder per repository/ticket and at most four live ticket builders per canonical repository.");
     io.stdout("  A direct background builder/implement may use the parent's registered key or exact canonical root and reuses only its authenticated parent checkout.");
     io.stdout("  Parented runtime CWD, PA_REPO, and PA_WORKTREE_ROOT remain the protected worktree; there is no canonical-root execution mode.");
-    io.stdout("  Standalone implement must start from the free matching leased checkout with --repo omitted; non-Pi adapter behavior is unchanged.");
+    io.stdout("  Standalone implement must start from the free matching leased checkout with --repo omitted.");
     io.stdout("  PA locks finalize automatically, but Treehouse return never does: require clean committed state, no live owner, exact identities, fresh interactive Sinh approval, a durable ticket comment, then one conditional non-force return.");
     io.stdout("  PPA does not merge, rebase, delete branches, force-return, prune, destroy, clean up Treehouse, or provide a filesystem sandbox.");
   }
   io.stdout("");
   io.stdout("Rogue-one:");
-  io.stdout(binaryName === "ppa"
-    ? "  Foreground ppa deploy rogue-one uses the selected PAPC mode and instructions while retaining its native admission exception; no bypass flag is used."
-    : "  Configured Rogue-One launch is available only through foreground PPA CLI; this adapter has no qualified full-retention consumer.");
+  io.stdout("  Foreground ppa deploy rogue-one uses the selected PAPC mode and instructions while retaining its native admission exception; no bypass flag is used.");
   io.stdout("  It bypasses PA ticket/Git/lease/workflow/review admission, not identity, sensitive-input, runtime, hook, host, tool, logging, or registry boundaries.");
 }
 
-export async function runDeployCommand(argv: string[], io: Required<CliIo>, hooks: CoreExecutionHooks, binaryName = "opa"): Promise<number> {
-  if (!["pa-core", "opa", "ppa"].includes(binaryName)) {
-    io.stderr(formatBoundedFiveFieldDiagnostic({
+export async function runDeployCommand(argv: string[], io: Required<CliIo>, hooks: CoreExecutionHooks, binaryName = "ppa"): Promise<number> {
+  if (binaryName !== "ppa") {
+    io.stderr("Deployment not started: only PPA can start deployments.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "unsupported deployment adapter", source: "CLI deploy admission",
-      reason: "only retained runtime adapters may execute deployments",
-      correction: "use ppa or opa explicitly; historical records remain read-only",
-      resumeAction: "start a supported deployment or resume its matching retained-runtime session",
+      reason: "only PPA may execute deployments",
+      correction: "ask the platform operator to review PPA CLI usage; impact: none; actor: requesting user; no approval to ask; prerequisite: preserve the original request",
+      resumeAction: "retry only through PPA, which will check admission again",
     }));
     return 1;
   }
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
-    printDeployHelp(io, binaryName);
+    printDeployHelp(io);
     return 0;
   }
   // Detect raw intent before parsing: earlier invalid fields/options must not
@@ -280,7 +266,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (isRogueOneTeam(team.name)) throw new DeployModeSelectionError("execution plan");
       const mode = resolveDeployMode(team, request.mode);
       plainInteractive = !request.ticketWorktree && isPlainInteractiveMode(mode);
-      const selection = repositoryIsolationSelection(team, mode, request, binaryName === "ppa" ? "pi" : "opencode");
+      const selection = repositoryIsolationSelection(team, mode, request, "pi");
       if (!request.dryRun || isReservedOrganizerRoute(selection)) {
         assertRepositoryIsolationAvailable(selection);
         assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);

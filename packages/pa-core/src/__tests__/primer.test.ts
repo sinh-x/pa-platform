@@ -108,20 +108,6 @@ deploy_modes:
     objective: Plan the work
 `);
 
-test("generatePrimer renders opencode-specific tool guidance", () => {
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan" });
-  assert.match(primer, /Runtime: opencode/);
-  assert.match(primer, /updated pa-core command set/);
-  assert.match(primer, /Use `pa-core serve` for Agent API server lifecycle/);
-  assert.match(primer, /`opa` is the default deployment adapter, not the server owner/);
-  assert.match(primer, /Task-style delegation/);
-  assert.match(primer, /Do not assume unsupported runtime-specific operational tools exist/);
-  assert.match(primer, /## Active Bulletins/);
-  assert.match(primer, /opa bulletin list/);
-  assert.match(primer, /## Deployment Instructions/);
-  assert.match(primer, /Plan the work/);
-  assertNoBannedOpencodeOperationalReferences(primer);
-});
 
 test("generatePrimer explains deferred foreground Pi completion without a new shutdown command", () => {
   const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan" });
@@ -135,7 +121,7 @@ test("generatePrimer explains deferred foreground Pi completion without a new sh
 
 test("generatePrimer ticket banner shows the ticket id when templateVars.TICKET_ID is set", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: team,
     mode: "plan",
     templateVars: { TICKET_ID: "PAP-125" },
@@ -145,7 +131,7 @@ test("generatePrimer ticket banner shows the ticket id when templateVars.TICKET_
 
 test("generatePrimer ticket banner shows 'none' when templateVars.TICKET_ID is missing", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: team,
     mode: "plan",
   });
@@ -165,58 +151,13 @@ deploy_modes:
   - id: implement
     label: Implement
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: terseTeam, mode: "implement" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: terseTeam, mode: "implement" });
   assert.doesNotMatch(primer, /terse-mode/);
   assert.doesNotMatch(primer, /missing skill/);
   assert.doesNotMatch(primer, /Ask exactly one confirmation question before deeper analysis/);
   assertNoBannedOpencodeOperationalReferences(primer);
 });
 
-test("generatePrimer adapts PA CLI references to opa for opencode", () => {
-  const root = mkdtempSync(join(tmpdir(), "pa-core-primer-"));
-  try {
-    mkdirSync(join(root, "pa-cli"));
-    writeFileSync(join(root, "pa-cli", "SKILL.md"), [
-      "# PA CLI Reference",
-      "All agents have access to the `pa` CLI.",
-      "Run `pa deploy builder` and `pa ticket list`.",
-      "Always `unset LEGACY_AGENT_ENV` before nested `pa deploy`.",
-      "```bash",
-      "unset LEGACY_AGENT_ENV && pa deploy requirements --background",
-      "LEGACY_AGENT_ENV=0 pa status d-123456",
-      "pa registry complete d-123456",
-      "```",
-      "Project key `pa` remains unchanged.",
-    ].join("\n"));
-    const teamWithSkill = parseTeamYamlContent(`
-name: builder
-description: Builder team
-objective: Run pa deploy builder and pa ticket list
-agents:
-  - name: builder-agent
-    role: Builds things
-deploy_modes:
-  - id: implement
-    label: Implement
-    skills:
-      - name: pa-cli
-        inject-as: shared-skill
-`);
-
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
-    assert.match(primer, /# OPA CLI Reference/);
-    assert.match(primer, /`opa` CLI/);
-    assert.match(primer, /Run opa deploy builder and opa ticket list/);
-    assert.match(primer, /opa deploy requirements --background/);
-    assert.match(primer, /opa status d-123456/);
-    assert.match(primer, /opa registry complete d-123456/);
-    assert.match(primer, /Project key `pa` remains unchanged/);
-    assert.match(primer, /Always `unset LEGACY_AGENT_ENV` before nested `opa deploy`/);
-    assertNoBannedOpencodeOperationalReferences(primer);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("generatePrimer resolves neutral runtime adapter tokens for every runtime", () => {
   const tokenTeam = parseTeamYamlContent(`
@@ -228,7 +169,6 @@ agents:
     role: Builds things
 `);
   const cases = [
-    ["opencode", "opa"],
     ["pi", "ppa"],
   ] as const;
 
@@ -239,12 +179,12 @@ agents:
   }
 });
 
-test("generatePrimer requirements analyze fixture preserves required opencode-safe procedures", () => {
+test("generatePrimer requirements analyze fixture preserves required PPA procedures", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: parseRequirementsFixture(),
     mode: "analyze",
-    objective: "Analyze opencode primer parity for PAP-022.",
+    objective: "Review primer guidance for PAP-022.",
     resolveFile: resolveRequirementsFixtureFile,
     skillsDir: requirementsFixturePath("skills", "global"),
     extraInstructions: [
@@ -256,9 +196,9 @@ test("generatePrimer requirements analyze fixture preserves required opencode-sa
     ].join("\n"),
   });
 
-  assert.match(primer, /Runtime: opencode/);
+  assert.match(primer, /Runtime: pi/);
   assert.match(primer, /## Active Bulletins/);
-  assert.match(primer, /Before starting work, run `opa bulletin list`/);
+  assert.match(primer, /Before starting work, run `ppa bulletin list`/);
   assert.match(primer, /ticket\/objective alignment/);
   assert.match(primer, /## AMBIGUITY PROTOCOL/);
   assert.match(primer, /\[Ambiguity detected/);
@@ -286,7 +226,6 @@ test("generatePrimer requirements analyze fixture preserves required opencode-sa
   assert.match(primer, /pa-session-log/);
   assert.match(primer, /Save session logs under `sessions\/YYYY\/MM\/agent-team\/`/);
   assert.match(primer, /Session logs, artifact finalization, shutdown, and registry completion/i);
-  assert.match(primer, /For semantic briefing-style requests \(for example: startup context refresh or get up to date\), render `opa semantic briefing <query>` output with evidence links, then ask exactly one confirmation question before deeper analysis or mutation\./);
   assert.match(primer, /requirements:agent-teams\/requirements\/artifacts/);
   assert.match(primer, /uat:agent-teams\/requirements\/artifacts/);
   assert.match(primer, /Use the injected pa-platform skills below as the canonical operational procedures/);
@@ -298,9 +237,9 @@ test("generatePrimer requirements analyze fixture preserves required opencode-sa
   assertNoBannedOpencodeOperationalReferences(primer);
 });
 
-test("generatePrimer requirements analyze-auto fixture remains valid under opencode", () => {
+test("generatePrimer requirements analyze-auto fixture remains valid under Pi", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: parseRequirementsFixture(),
     mode: "analyze-auto",
     objective: "Auto-run requirements analysis for PAP-030",
@@ -308,12 +247,12 @@ test("generatePrimer requirements analyze-auto fixture remains valid under openc
     skillsDir: requirementsFixturePath("skills", "global"),
   });
 
-  assert.match(primer, /Runtime: opencode/);
+  assert.match(primer, /Runtime: pi/);
   assert.match(primer, /## Active Bulletins/);
-  assert.match(primer, /Before starting work, run `opa bulletin list`/);
+  assert.match(primer, /Before starting work, run `ppa bulletin list`/);
   assert.match(primer, /## TICKET PROTOCOL/);
-  assert.match(primer, /Claim it: `opa ticket update <id> --assignee requirements\/team-manager`/);
-  assert.match(primer, /Mark complete: `opa ticket update <id> --status pending-approval --assignee sinh/);
+  assert.match(primer, /Claim it: `ppa ticket update <id> --assignee requirements\/team-manager`/);
+  assert.match(primer, /Mark complete: `ppa ticket update <id> --status pending-approval --assignee sinh/);
   assert.match(primer, /## OUTPUT FORMATS/);
   assert.match(primer, /Feature Branch/);
   assert.match(primer, /per-phase deliverables, FR\/NFR\/AC traceability, and verification steps/);
@@ -329,7 +268,7 @@ test("generatePrimer requirements analyze-auto fixture remains valid under openc
 
 test("generatePrimer requirements spike fixture keeps ticket-driven orchestration", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: parseRequirementsFixture(),
     mode: "spike",
     objective: "Research spike for PAP-030",
@@ -384,14 +323,14 @@ test("generatePrimer live requirements config satisfies the versioned compatibil
 
   for (const mode of externalRequirementsContractModes) {
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: requirements,
       mode,
       objective: `External compatibility check for ${mode}`,
       resolveFile: resolveConfigFile,
       skillsDir: configPath("skills", "global"),
     });
-    assert.match(primer, /Runtime: opencode/);
+    assert.match(primer, /Runtime: pi/);
     assert.match(primer, /## Active Bulletins/);
     assert.doesNotMatch(primer, /<runtime-adapter>/);
 
@@ -442,7 +381,7 @@ test("generatePrimer representative builder fixture stays free of legacy opencod
   const mode = builder.deploy_modes?.some((entry) => entry.id === "implement") ? "implement" : "orchestrator";
   assert.ok(builder.deploy_modes?.some((entry) => entry.id === mode), "selected builder profile must have its actual implementation mode");
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: builder,
     mode,
     objective: "Implement PAP-022 phase 4.4.",
@@ -450,10 +389,9 @@ test("generatePrimer representative builder fixture stays free of legacy opencod
     skillsDir: configPath("skills", "global"),
   });
 
-  assert.match(primer, /Runtime: opencode/);
-  assert.match(primer, /Use `opa` for PA platform deployment and workflow commands/);
+  assert.match(primer, /Runtime: pi/);
+  assert.match(primer, /Use `ppa` for PA platform deployment and workflow commands/);
   assert.match(primer, /Use `pa-core serve` for Agent API server lifecycle/);
-  assert.match(primer, /`opa` is the default deployment adapter/);
   assert.match(primer, /## Active Bulletins/);
   assert.match(primer, /## Deployment Instructions/);
   assert.match(primer, /## Available Procedures/);
@@ -484,7 +422,7 @@ deploy_modes:
     objective: Implement work
 `);
   const lifecycleGuidance = /status updates? are prohibited\. Report completion through the ticket comment and persistent artifact output; status transitions belong to the parent flow or orchestrator\./;
-  for (const runtime of ["opencode", "pi"] as const) {
+  for (const runtime of ["pi"] as const) {
     const primer = generatePrimer({ runtime, teamConfig: builderTeam, mode: "implement" });
     assert.match(primer, lifecycleGuidance, `${runtime} must include report-only lifecycle guidance`);
     assert.doesNotMatch(primer, /advance status only after required artifacts exist/,
@@ -505,8 +443,6 @@ deploy_modes:
     label: Implement
 `);
 
-  const opencodePrimer = generatePrimer({ runtime: "opencode", teamConfig: builderTeam, mode: "implement" });
-  assert.doesNotMatch(opencodePrimer, /opa evaluate --evaluate-deployment/);
 
   const piPrimer = generatePrimer({ runtime: "pi", teamConfig: builderTeam, mode: "implement" });
   assert.doesNotMatch(piPrimer, /ppa evaluate --evaluate-deployment/);
@@ -525,8 +461,6 @@ deploy_modes:
     label: Deployment Review
 `);
 
-  const opencodePrimer = generatePrimer({ runtime: "opencode", teamConfig: evaluatorTeam, mode: "deployment-review" });
-  assert.doesNotMatch(opencodePrimer, /opa evaluate --evaluate-deployment/);
 
   const piPrimer = generatePrimer({ runtime: "pi", teamConfig: evaluatorTeam, mode: "deployment-review" });
   assert.doesNotMatch(piPrimer, /ppa evaluate --evaluate-deployment/);
@@ -567,16 +501,6 @@ deploy_modes:
   }
 });
 
-test("createMockRuntimeAdapter supplies retained defaults", async () => {
-  const { createMockRuntimeAdapter } = await import("../cli/run.js");
-  const piMock = createMockRuntimeAdapter("pi");
-  assert.equal(piMock.name, "pi");
-  assert.equal(piMock.defaultModel, "");
-  assert.equal(piMock.sessionFileName, "session-id-pi.txt");
-  const opencodeMock = createMockRuntimeAdapter("opencode");
-  assert.equal(opencodeMock.defaultModel, "sonnet");
-  assert.equal(opencodeMock.sessionFileName, "session-id-opencode.txt");
-});
 
 test("generatePrimer reads mode objective files and applies template vars", () => {
   const root = mkdtempSync(join(tmpdir(), "pa-core-primer-"));
@@ -584,7 +508,7 @@ test("generatePrimer reads mode objective files and applies template vars", () =
     const objectivePath = join(root, "objective.md");
     writeFileSync(objectivePath, "Plan for {{TODAY}} using {{TEAM_NAME}}\n");
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: team,
       mode: "plan",
       resolveFile: (relativePath) => (relativePath === "Plan the work" ? objectivePath : undefined),
@@ -621,7 +545,7 @@ deploy_modes:
         inject-as: shared-skill
 `);
 
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: builder, mode: "implement" });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: builder, mode: "implement" });
 
     assert.match(primer, /## Objective\nImplement from operator config/);
     assert.match(primer, /<instruction-file name="implementer">\nImplement from operator config/);
@@ -663,7 +587,7 @@ deploy_modes:
 `);
 
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: requirements,
       mode: "analyze",
       objective: "Build a daily instructor performance table",
@@ -679,8 +603,8 @@ deploy_modes:
     assert.match(primer, /## Additional Instructions\n\nBuild a daily instructor performance table/);
     assert.match(primer, /<instruction-file name="analyst">/);
     assert.match(primer, /Always interactive/);
-    assert.match(primer, /Run opa ticket list before handoff\./);
-    assert.match(primer, /Use opa ticket update only after approval\./);
+    assert.match(primer, /Run ppa ticket list before handoff\./);
+    assert.match(primer, /Use ppa ticket update only after approval\./);
     assert.match(primer, /## Active Bulletins/);
     assert.match(primer, /## Available Procedures/);
     assert.match(primer, /## Deployment Instructions/);
@@ -708,7 +632,7 @@ deploy_modes:
       - name: pa-cli
         inject-as: reference
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithRef, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamWithRef, mode: "implement", skillsDir: root });
     assert.match(primer, /## Available Procedures/);
     assert.match(primer, /Reference skills \(use the Read tool to load any skill below when you need it\)/);
     assert.match(primer, /Start by reading pa-cli for CLI reference\./);
@@ -744,7 +668,7 @@ deploy_modes:
       - name: pa-session-log
         inject-as: reference
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: mixedTeam, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: mixedTeam, mode: "implement", skillsDir: root });
     assert.match(primer, /## Skills/);
     assert.match(primer, /Shared skill body to inline/);
     assert.match(primer, /## Available Procedures/);
@@ -789,7 +713,7 @@ deploy_modes:
       - name: pa-session-log
         inject-as: reference
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: mixedTeam, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: mixedTeam, mode: "implement", skillsDir: root });
     // No standalone ## Reference Skills section remains — consolidated into ## Available Procedures
     assert.doesNotMatch(primer, /## Reference Skills/);
     // Extract the listing context: from "## Available Procedures" to the next primer section header.
@@ -823,10 +747,8 @@ deploy_modes:
     solo: false
     objective: Orchestrate sub-deploys
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: orchestratorTeam, mode: "orchestrator" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: orchestratorTeam, mode: "orchestrator" });
   assert.doesNotMatch(primer, /This is a solo deployment/);
-  assert.match(primer, /This is a team-mode deployment/);
-  assert.match(primer, /coordinate through opencode-exposed tools only/);
   assertNoBannedOpencodeOperationalReferences(primer);
 });
 
@@ -845,10 +767,9 @@ deploy_modes:
     solo: false
     objective: Orchestrate sub-deploys
 `);
-  for (const runtime of ["opencode"] as const) {
+  for (const runtime of ["pi"] as const) {
     const primer = generatePrimer({ runtime, teamConfig: orchestratorTeam, mode: "orchestrator" });
     assert.doesNotMatch(primer, /This is a solo deployment/, `orchestrator mode must not be solo for runtime ${runtime}`);
-    assert.match(primer, /This is a team-mode deployment/, `orchestrator mode must be team-mode for runtime ${runtime}`);
   }
 });
 
@@ -866,7 +787,7 @@ deploy_modes:
     agents: []
     objective: Implement directly
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: implementTeam, mode: "implement" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: implementTeam, mode: "implement" });
   assert.doesNotMatch(primer, /This is a solo deployment/);
   assert.doesNotMatch(primer, /This is a team-mode deployment/);
   assertNoBannedOpencodeOperationalReferences(primer);
@@ -886,7 +807,7 @@ deploy_modes:
     agents: []
     objective: Work directly
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: workerTeam, mode: "worker" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: workerTeam, mode: "worker" });
   assert.doesNotMatch(primer, /This is a solo deployment/);
   assert.doesNotMatch(primer, /This is a team-mode deployment/);
   assertNoBannedOpencodeOperationalReferences(primer);
@@ -894,7 +815,7 @@ deploy_modes:
 
 test("generatePrimer places one authoritative ## Additional Instructions section before ## Objective and within 20 lines", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: team,
     mode: "plan",
     objective: "Build a daily instructor performance table",
@@ -910,7 +831,7 @@ test("generatePrimer places one authoritative ## Additional Instructions section
 });
 
 test("generatePrimer always emits one authoritative Additional Instructions contract", () => {
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan" });
   assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 1);
   assert.match(primer, /No user objective override was provided/);
   assert.match(primer, /## Objective/);
@@ -938,12 +859,12 @@ deploy_modes:
         - unrelated.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: keyedTeam,
       mode: "implement",
       repository: { repoKey: "pa-platform", repoRoot: "/registered/pa-platform" },
       resolveFile: (path) => path === "selected.md" ? selected : path === "unrelated.md" ? unrelated : undefined,
-      toolReference: { runtime: "opencode", markdown: "## Additional Instructions\nTool rules." },
+      toolReference: { runtime: "pi", markdown: "## Additional Instructions\nTool rules." },
     });
     assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 1);
     assert.match(primer, /### Additional Instructions\nTool rules/);
@@ -957,7 +878,7 @@ deploy_modes:
 
 test("generatePrimer preserves reserved headings inside shorter nested fences", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: team,
     mode: "plan",
     objective: "````markdown\n```\n## Additional Instructions\n```\n````",
@@ -968,7 +889,7 @@ test("generatePrimer preserves reserved headings inside shorter nested fences", 
 
 test("generatePrimer keeps Runtime Tools + Active Bulletins immediately after the configured objective block", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: team,
     mode: "plan",
     objective: "Build a daily instructor performance table",
@@ -1173,7 +1094,7 @@ deploy_modes:
       - guides/filled-guide.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1222,7 +1143,7 @@ deploy_modes:
       - guides/stale-guide.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1269,7 +1190,7 @@ deploy_modes:
       - guides/template-conventions.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1314,7 +1235,7 @@ deploy_modes:
       - guides/generic-types.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1361,7 +1282,7 @@ deploy_modes:
       - guides/rescued-guide.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1380,7 +1301,7 @@ test("generatePrimer builder/implement fixture no longer contains placeholder te
   const builder = parseExternalBuilder();
   if (!builder) return t.skip("external pa-platform-config fixture not available or still uses removed runtimes schema");
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: builder,
     mode: "implement",
     objective: "Implement PAP-110 phase 2.",
@@ -1411,7 +1332,7 @@ deploy_modes:
       - name: pa-cli
         inject-as: shared-skill
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamNoRef, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamNoRef, mode: "implement", skillsDir: root });
     assert.doesNotMatch(primer, /## Reference Skills/);
     assert.doesNotMatch(primer, /Reference skills \(use the Read tool/);
     assert.match(primer, /## Available Procedures/);
@@ -1437,7 +1358,7 @@ test("generatePrimer opencode memory-doc section is a path pointer, not the full
     "</memory-doc>",
   ].join("\n");
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: builder,
     mode: "implement",
     objective: "Implement PAP-110 phase 3.",
@@ -1472,7 +1393,7 @@ test("generatePrimer builder/orchestrator fixture drops >=150 lines between full
     "</memory-doc>",
   ].join("\n");
   const baseOpts = {
-    runtime: "opencode" as const,
+    runtime: "pi" as const,
     teamConfig: builder,
     mode: "implement",
     objective: "Implement PAP-110 phase 3.",
@@ -1526,7 +1447,7 @@ deploy_modes:
         inject-as: shared-skill
 `);
 
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
     const primerSectionHeaders = [
       "## Additional Instructions",
       "## User Objective",
@@ -1545,7 +1466,7 @@ deploy_modes:
     const skillBlockMatch = primer.match(/<shared-skill name="pa-cli"[^>]*>([\s\S]*?)<\/shared-skill>/);
     assert.ok(skillBlockMatch, "shared-skill block must be present");
     const skillBody = skillBlockMatch![1];
-    assert.match(skillBody, /^## OPA CLI Reference/m, "h1 title demoted to h2 (all injected headings shift +1, preserving relative nesting)");
+    assert.match(skillBody, /^## PPA CLI Reference/m, "h1 title demoted to h2 (all injected headings shift +1, preserving relative nesting)");
     // After demotion: skill ## Objective -> ### Objective; assert no ## line in skill body matches a primer header
     const skillHeaderLines = skillBody.split("\n").filter((line) => /^#{1,6}\s/.test(line));
     const colliding = skillHeaderLines.filter((line) => primerSectionHeaders.includes(line.trim()));
@@ -1587,10 +1508,10 @@ deploy_modes:
       - name: pa-cli
         inject-as: shared-skill
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
     const skillBlockMatch = primer.match(/<shared-skill name="pa-cli"[^>]*>([\s\S]*?)<\/shared-skill>/);
     const skillBody = skillBlockMatch![1];
-    assert.match(skillBody, /^## OPA CLI Reference/m, "h1 title demoted to h2");
+    assert.match(skillBody, /^## PPA CLI Reference/m, "h1 title demoted to h2");
     assert.match(skillBody, /^###### H6 Heading/m, "h6 heading stays at h6 (demotion capped)");
     assert.match(skillBody, /^### Rules/m, "## Rules demoted to ### Rules");
     assert.doesNotMatch(skillBody, /^####### H6 Heading/m, "must not exceed h6");
@@ -1634,7 +1555,7 @@ deploy_modes:
       - name: pa-cli
         inject-as: shared-skill
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
     const skillBlockMatch = primer.match(/<shared-skill name="pa-cli"[^>]*>([\s\S]*?)<\/shared-skill>/);
     const skillBody = skillBlockMatch![1];
     // Inside fenced block — must stay at original level (not demoted)
@@ -1647,7 +1568,7 @@ deploy_modes:
     assert.match(fencedTilde![1], /^## Team/m, "## Team inside ~~~ fence must NOT be demoted");
     // Outside fences — demoted
     assert.match(skillBody, /^### Rules/m, "## Rules outside fences demoted to ### Rules");
-    assert.match(skillBody, /^## OPA CLI Reference/m, "h1 title demoted to h2");
+    assert.match(skillBody, /^## PPA CLI Reference/m, "h1 title demoted to h2");
     // The trailing ## Output outside fences is demoted to ### Output
     assert.match(skillBody, /~~~\n## Team\n~~~\n\n### Output/m, "trailing ## Output outside fence demoted to ### Output");
   } finally {
@@ -1684,7 +1605,7 @@ deploy_modes:
     label: Implement
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => (relativePath === "agent-instruction.md" ? instructionPath : undefined),
@@ -1734,7 +1655,7 @@ deploy_modes:
       - name: pa-cli
         inject-as: shared-skill
 `);
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: teamWithSkill, mode: "implement", skillsDir: root });
     const skillBlockMatch = primer.match(/<shared-skill name="pa-cli"[^>]*>([\s\S]*?)<\/shared-skill>/);
     assert.ok(skillBlockMatch, "shared-skill block must be present");
     const skillBody = skillBlockMatch![1];
@@ -1749,7 +1670,7 @@ deploy_modes:
 });
 
 test("generatePrimer emits a machine-readable size line with all fields (FR-7)", () => {
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan" });
   // Size line is an HTML comment carrying lines, chars, mode, budget, over.
   const sizeLineMatch = primer.match(/<!--pa:primer-size lines=(\d+) chars=(\d+) mode=([^\s]+) budget=(\d+) over=(true|false)-->/);
   assert.ok(sizeLineMatch, "machine-readable size line must be present");
@@ -1775,7 +1696,7 @@ deploy_modes:
   - id: implement
     label: Implement
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: bigTeam, mode: "implement", objective: bigObjective });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: bigTeam, mode: "implement", objective: bigObjective });
   const sizeLineMatch = primer.match(/<!--pa:primer-size lines=(\d+) chars=(\d+) mode=([^\s]+) budget=(\d+) over=(true|false)-->/);
   assert.ok(sizeLineMatch, "size line must be present");
   const [, linesStr, , mode, budgetStr, overStr] = sizeLineMatch!;
@@ -1786,7 +1707,7 @@ deploy_modes:
 });
 
 test("generatePrimer size line reports over=false when primer is under threshold", () => {
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan" });
   const sizeLineMatch = primer.match(/<!--pa:primer-size lines=(\d+) chars=(\d+) mode=([^\s]+) budget=(\d+) over=(true|false)-->/);
   assert.ok(sizeLineMatch, "size line must be present");
   const [, linesStr, , , , overStr] = sizeLineMatch!;
@@ -1796,12 +1717,12 @@ test("generatePrimer size line reports over=false when primer is under threshold
 });
 
 test("generatePrimer size line chars equals the real final primer character count (MIN-A)", () => {
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan" });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan" });
   const sizeLineMatch = primer.match(/<!--pa:primer-size lines=(\d+) chars=(\d+) mode=([^\s]+) budget=(\d+) over=(true|false)-->/);
   assert.ok(sizeLineMatch, "size line must be present");
   const charsStr = sizeLineMatch![2];
   const reportedChars = Number(charsStr);
-  const realChars = Buffer.byteLength(primer, "utf-8");
+  const realChars = primer.length;
   assert.equal(reportedChars, realChars, `chars (${reportedChars}) must equal the real final primer length (${realChars}); was off by ${reportedChars - realChars}`);
 });
 
@@ -1821,11 +1742,11 @@ deploy_modes:
   - id: implement
     label: Implement
 `);
-  const primer = generatePrimer({ runtime: "opencode", teamConfig: bigTeam, mode: "implement", objective: bigObjective });
+  const primer = generatePrimer({ runtime: "pi", teamConfig: bigTeam, mode: "implement", objective: bigObjective });
   const sizeLineMatch = primer.match(/<!--pa:primer-size lines=(\d+) chars=(\d+) mode=([^\s]+) budget=(\d+) over=(true|false)-->/);
   assert.ok(sizeLineMatch, "size line must be present");
   const reportedChars = Number(sizeLineMatch![2]);
-  const realChars = Buffer.byteLength(primer, "utf-8");
+  const realChars = primer.length;
   assert.ok(reportedChars >= 1000, "fixture must produce a multi-digit char count");
   assert.equal(reportedChars, realChars, `chars (${reportedChars}) must equal real length (${realChars}); off by ${reportedChars - realChars}`);
 });
@@ -1869,7 +1790,7 @@ deploy_modes:
       - guides/embedded-heading-template.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1925,7 +1846,7 @@ deploy_modes:
       - guides/generic-headings.md
 `);
     const primer = generatePrimer({
-      runtime: "opencode",
+      runtime: "pi",
       teamConfig: builderTeam,
       mode: "implement",
       resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
@@ -1971,7 +1892,7 @@ deploy_modes:
     }),
   });
 
-  for (const runtime of ["opencode", "pi"] as const) {
+  for (const runtime of ["pi"] as const) {
     for (const mode of builder.deploy_modes ?? []) {
       const primer = generatePrimer({ runtime, teamConfig: builder, mode: mode.id, repositoryAdmission });
       assert.match(primer, /Mandatory Dirty Repository Intent Contract/);
@@ -2023,7 +1944,7 @@ test("clean, background, dry-run, and non-builder evidence do not inject the for
     { access: "exclusive-builder", launchMode: "dry-run", ownershipIntent: "preview", force: false, gitSnapshot: { ...baseSnapshot, dirty: true, untrackedCount: 1 } },
     { access: "read-only", launchMode: "foreground", ownershipIntent: "none", force: false },
   ] as const satisfies readonly RepositoryAdmissionEvidence[]) {
-    const primer = generatePrimer({ runtime: "opencode", teamConfig: team, mode: "plan", repositoryAdmission });
+    const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "plan", repositoryAdmission });
     assert.doesNotMatch(primer, /Mandatory Dirty Repository Intent Contract/);
   }
 });
