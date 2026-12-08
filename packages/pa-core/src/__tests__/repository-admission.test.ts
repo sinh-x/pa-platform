@@ -1175,7 +1175,6 @@ test("borrow rejection matrix fails closed with bounded redacted diagnostics and
     { name: "parent", patch: { parentDeploymentId: "d-unrelated" } },
     { name: "repository", patch: { canonicalRepoKey: "unrelated" } },
     { name: "child", patch: { deploymentId: "d-parent" } },
-    { name: "runtime", patch: { runtime: "opencode" as const } },
     { name: "team", patch: { team: "requirements" } },
     { name: "mode", patch: { mode: "orchestrator" } },
     { name: "launch", patch: { launchMode: "foreground" as const } },
@@ -1238,9 +1237,8 @@ test("borrow rejection matrix fails closed with bounded redacted diagnostics and
   }
 });
 
-test("forbidden parent runtime/mode and stale parent fingerprints reject before borrower publication", () => {
+test("forbidden parent mode and stale parent fingerprints reject before borrower publication", () => {
   for (const parentCase of [
-    { name: "runtime", runtime: "opencode" as const, mode: "orchestrator", parentLive: true },
     { name: "mode", runtime: "pi" as const, mode: "implement", parentLive: true },
     { name: "stale", runtime: "pi" as const, mode: "orchestrator", parentLive: false },
   ]) {

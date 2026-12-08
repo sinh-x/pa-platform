@@ -122,7 +122,7 @@ test("rogue-one primer preserves the bare objective, context, tools, and audit e
   }
 });
 
-for (const runtime of ["pi", "opencode"] as const) {
+for (const runtime of ["pi"] as const) {
   test(`${runtime}: bare Rogue-One loads only the common guide allowlist, once, without opt-in`, () => {
     withRegisteredRepo((root, repo) => {
       const fixtures = new Map([

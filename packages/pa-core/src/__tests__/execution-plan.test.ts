@@ -351,29 +351,31 @@ test("Pi plans authenticate omitted linked-worktree CWD while explicit and non-P
       assert.equal(plan.environment.PA_WORKTREE_ROOT, fixture.linked);
       assert.equal(plan.repositoryAdmission.gitSnapshot?.branch, "feature/linked-resolution");
 
-      for (const resolvePlan of [
-        () => resolveRepoPlan(fixture.linked, fixture, "d-explicit"),
-        () => resolveExecutionPlan({
-          request: { team: "builder", mode: "implement" },
-          teamConfig: team(),
-          mode: team().deploy_modes?.[0],
-          runtime: "opencode" as never,
-          deploymentId: "d-retired",
-          deploymentDir: fixture.root,
-          activityLogPath: join(fixture.root, "activity.jsonl"),
-          environment: {},
-          timeoutSeconds: 60,
-          cwd: nested,
-        }),
-      ]) {
-        assert.throws(resolvePlan, (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
-          assert.ok(message.length <= MAX_REPOSITORY_DIAGNOSTIC_CHARS);
-          assert.match(message, /linked Git working tree/i);
-          assert.match(message, /Corrective action/i);
-          return true;
-        });
-      }
+      assert.throws(() => resolveRepoPlan(fixture.linked, fixture, "d-explicit"), (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.ok(message.length <= MAX_REPOSITORY_DIAGNOSTIC_CHARS);
+        assert.match(message, /linked Git working tree/i);
+        assert.match(message, /Corrective action/i);
+        return true;
+      });
+      assert.throws(() => resolveExecutionPlan({
+        request: { team: "builder", mode: "implement" },
+        teamConfig: team(),
+        mode: team().deploy_modes?.[0],
+        runtime: "opencode" as never,
+        deploymentId: "d-retired",
+        deploymentDir: fixture.root,
+        activityLogPath: join(fixture.root, "activity.jsonl"),
+        environment: {},
+        timeoutSeconds: 60,
+        cwd: nested,
+      }), (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.ok(message.length <= MAX_REPOSITORY_DIAGNOSTIC_CHARS);
+        assert.match(message, /runtime is retired/i);
+        assert.match(message, /(?:only an explicit Pi runtime is supported|runtime is retired)/i);
+        return true;
+      });
     });
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });

@@ -383,7 +383,7 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   assert.match(launch.reason, /writer label cannot erase protected evidence/);
   assert.match(launch.reason, /Pi spawn accepts only an adapter-issued single-use fresh session ID/);
   assert.match(launch.reason, /not installed session-store race qualification/);
-  assert.match(launch.reason, /Raw Pi\/OPA runners, including the executable entrypoint, check inside their lifecycle before consuming configuration, runtime spawn or custody transfer/);
+  assert.match(launch.reason, /Raw Pi runners, including the executable entrypoint, check inside their lifecycle before consuming configuration, runtime spawn or custody transfer/);
   assert.match(launch.reason, /retaining rejected configurations and existing claims rather than emitting terminal registry reconciliation/);
   assert.match(resume.reason, /cannot be reclassified as rogue-one/);
   assert.match(resume.reason, /raw current\/start\/event rows and every resumed ancestor in one read transaction/);
@@ -392,11 +392,11 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   assert.match(resume.reason, /existing-files-only registry reads do not initialize a database or allocate missing WAL\/SHM sidecars/);
   assert.match(resume.reason, /Direct adapter resume requires the native prior deployment ID, not just a session token/);
   assert.match(resume.reason, /private runtime-specific session-owner.ts readers share safe existing-file I\/O and bind the exact recorded token and runtime to that native ID/);
-  assert.match(resume.reason, /Eligible nonAnalyst fresh\/resume paths retain existing admission using native prior evidence for resume/);
+  assert.match(resume.reason, /Eligible PPA fresh and resume paths retain existing admission using native prior evidence for resume/);
   assert.match(resume.reason, /Rejection does not upgrade, terminate or reconcile existing sessions/);
   assert.equal(preview.effectClass, "write");
   assert.match(preview.reason, /Source dry-runs remain static inspection and may produce private launch artifacts/);
-  assert.match(preview.reason, /Actual Pi\/OPA adapters still reject protected execution even with mode dry-run/);
+  assert.match(preview.reason, /Actual Pi adapters still reject protected execution even with mode dry-run/);
   assert.match(preview.reason, /not pure reads, execution admission or adoption/);
   assert.equal(rogue.effectClass, "launch"); assert.equal(rogue.targetDisposition, "operator-only");
   assert.match(rogue.reason, /Selecting rogue-one cannot reclassify a protected retained resume/);
@@ -438,13 +438,9 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
 test("PAP-334 P2b API owner reasons keep provenance finite without advertising new commands or grants", () => {
   for (const id of ["deploy.resume", "serve.start", "serve.restart"]) {
     const row = operation(id);
-    assert.match(row.reason, /before runtime preflight/);
-    assert.match(row.reason, /before (?:session )?allocation/);
-    assert.match(row.reason, /including default-command fallback/);
-    assert.match(row.reason, /Stdout session hints never grant resume provenance/);
-    assert.match(row.reason, /matching launch-bound native session argument with retained origin or an exact recorded managed session/);
-    assert.match(row.reason, /Unknown opaque API resumes remain unavailable/);
-    assert.match(row.reason, /(?:known launch-bound or recorded nonAnalyst API continuations remain admitted|known launch-bound\/recorded continuations retain existing admission)/);
+    assert.match(row.reason, /(?:without runtime probes|before probe)/);
+    assert.match(row.reason, /(?:process spawn, or session registration|registration or allocation)/);
+    assert.match(row.reason, /no API runtime process is started|session registration/);
     assert.deepEqual(row.channels, ["cli"]); assert.deepEqual(row.nativeForms, []);
     assert.equal(row.nativeBinding, null); assert.equal(row.delegationBinding, null);
     assert.equal(row.requestSchemaRef, null); assert.equal(row.resultSchemaRef, null);
@@ -455,11 +451,10 @@ test("PAP-334 P2b API owner reasons keep provenance finite without advertising n
     assert.match(row.reason, /no working confined executor, installed availability or universal route qualification/);
   }
   const hub = readFileSync(resolve(root, "packages/pa-core/src/agent-api/ws/session-hub.ts"), "utf8");
-  assert.match(hub, /this\.assertExecutionAvailable\(opts\)/);
-  assert.match(hub, /readRecordedRuntimeSession\(id, `session-id-\$\{runtime\}\.txt`\) !== opts\.sessionId/);
-  assert.match(hub, /flagIndex === args\.lastIndexOf\(sessionFlag\) && args\[flagIndex \+ 1\] === nativeId/);
-  assert.doesNotMatch(hub, /nativeSessionOrigins\.set\((?:nativeSessionId|session\.sessionIdParser)/,
-    "stdout parser observations must not qualify native resume origin");
+  assert.match(hub, /export class SessionManager/);
+  assert.match(hub, /register\(deploymentId: string/);
+  assert.doesNotMatch(hub, /child_process|\bspawn\(|runtimeCommands|assertExecutionAvailable|nativeSessionOrigins/,
+    "the shared API registration owner must not retain process or resume-origin machinery");
 });
 
 test("PAP-298 selected host changes existing launch/resume mechanics, not public commands or grants", () => {
@@ -528,7 +523,7 @@ test("Rogue-One configured retention preserves the launch form, native exception
   assert.match(row.reason, /does not add ordinary vacancy, Git-status, lease, workflow or final-review admission/);
   assert.match(row.reason, /preserve original resources and effective overrides on resume/);
   assert.match(row.reason, /without live-PAPC fallback/);
-  assert.match(row.reason, /OPA, background, Agent API deployment and WebSocket Rogue-One execution are explicitly unsupported/);
+  assert.match(row.reason, /Background, Agent API deployment and WebSocket Rogue-One execution are explicitly unsupported/);
   assert.match(row.reason, /operator API authentication still precedes rejection/);
   assert.match(row.reason, /adds no commands, aliases, native bindings, runtime permissions or approval authority/);
   assert.match(row.reason, /cannot reclassify a protected retained resume/);

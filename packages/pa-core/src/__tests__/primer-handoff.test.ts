@@ -65,10 +65,10 @@ for (const profile of ["pa-document-package/v1", "pa-document-workspace/v2", "pa
   });
 }
 
-test("OPA, workflow and omitted-document routes do not acquire policy completion or capability context", () => {
+test("workflow and omitted-document routes do not acquire policy completion or capability context", () => {
   const f = fixture();
   try {
-    for (const options of [{ ...f.options, runtime: "pi" as const }, { ...f.options, requirementsDocument: false },
+    for (const options of [{ ...f.options, requirementsDocument: false },
       { ...f.options, workflow: { runId: "wf-fixture", workflowId: "fixture", version: "v1", sha256: "a".repeat(64), configRevision: "b".repeat(40), nextOwner: "none", nextAction: "inspect" } }]) {
       const primer = generatePrimer(options);
       assert.doesNotMatch(primer, /pa:selected-completion|Complete selected completion body/);

@@ -201,13 +201,13 @@ test("outer End reports non-OK/malformed confirmations and remains retryable whi
   }
 });
 
-test("both retained adapters provide only shared artifact lifecycle metadata including background persistence", () => {
+test("the Pi adapter provides only shared artifact lifecycle metadata including background persistence", () => {
   const root = new URL("../../../../", import.meta.url);
-  for (const adapter of ["pi-pa", "opencode-pa"]) {
+  {
+    const adapter = "pi-pa";
     const source = readFileSync(new URL(`${adapter}/src/adapter.ts`, root), "utf8");
     assert.match(source, /PA_ARTIFACT_ADAPTER/);
     assert.match(source, /PA_ARTIFACT_OWNER_PID/);
     assert.match(source, /opts\.mode === "background" \? "background" : String\(process\.pid\)/);
-    if (adapter !== "pi-pa") assert.doesNotMatch(source, /axiRuntimeEnvironment/);
   }
 });
