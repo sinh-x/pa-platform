@@ -552,17 +552,20 @@ function selectPiTeamConfig(request: DeployRequest) {
     const team = rogueConfig?.team ?? loadTeamConfig(request.team);
     return { team, mode: resolveDeployMode(team, rogueConfig?.mode.id ?? request.mode), pinned: null, plainInteractive: false, rogueConfig };
   }
-  let configured: TeamConfig | undefined;
+  let configured: TeamConfig | undefined, plainMode: ReturnType<typeof resolveDeployMode>;
   try {
     configured = loadTeamConfig(request.team);
     if (isRogueOneTeam(configured.name)) throw new RogueOneConfigError("contract");
     const mode = resolveDeployMode(configured, request.mode);
-    if (!request.ticketWorktree && isPlainInteractiveMode(mode)) return { team: configured, mode, pinned: null, plainInteractive: true, rogueConfig: undefined };
+    if (!request.ticketWorktree && isPlainInteractiveMode(mode)) plainMode = mode;
   } catch {
     // Legacy continuation can still select its retained configuration if the
     // current configuration is missing or no longer has the requested mode.
   }
-  const pinned = pinnedPiWorkflowConfig(request);
+  if (configured && plainMode && (configured.name !== "builder" || plainMode.id !== "manager" || !request.ticket))
+    return { team: configured, mode: plainMode, pinned: null, plainInteractive: true, rogueConfig: undefined };
+  const pinned = pinnedPiWorkflowConfig(plainMode ? { ...request, mode: plainMode.id } : request);
+  if (configured && plainMode && !pinned?.manager) return { team: configured, mode: plainMode, pinned: null, plainInteractive: true, rogueConfig: undefined };
   const team = pinned?.team ?? configured ?? loadTeamConfig(request.team);
   if (isRogueOneTeam(team.name)) throw new RogueOneConfigError("contract");
   return { team, mode: resolveDeployMode(team, request.mode), pinned, plainInteractive: false, rogueConfig: undefined };
@@ -616,6 +619,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     // not discard its immutable binding or restore name-based writer privileges.
     if (team.deploy_modes?.some(entry => entry.document_profile === READONLY_DOCUMENT_PROFILE)
       && mode?.document_profile !== READONLY_DOCUMENT_PROFILE) throw new ModeCapabilityError("CAPABILITY_PROFILE");
+    if (pinnedConfig?.manager && (request.resume || request.background || request.force || inheritedAttempt || request.ticketWorktree || process.env.PA_DEPLOYMENT_ID))
+      throw new ModeCapabilityError("CAPABILITY_PROFILE");
     assertDeployResumeMode(team, request.resume, request.ticketWorktree ? undefined : mode);
   } catch (error) {
     if (error instanceof RogueOneConfigError || error instanceof ModeCapabilityError || error instanceof RepositoryIsolationUnavailableError) return { status: "failed", team: request.team, mode: request.mode ?? null, reason: error.message };
@@ -975,9 +980,16 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       ...(treehouseEvidence ? { treehouse: treehouseEvidence } : {}),
       ...(selectedTicketWorktree ? { ticketWorktreeSelection: selectedTicketWorktree.evidence } : {}),
       ...(modeCapabilities ? { modeCapabilityBinding: modeCapabilities.binding } : {}),
+      ...(pinnedConfig?.manager ? { analystManagerObservation: true as const } : {}),
       ...(reviewCheckout ? { reviewCheckout } : {}),
     });
     assertPiExecutionRootAgreement(plan, plan.environment as Record<string, string>);
+    if (pinnedConfig?.manager) {
+      const { subject } = pinnedConfig.reread();
+      if (plan.team !== "builder" || plan.mode !== "manager" || plan.ticket !== subject.ticket
+        || plan.repoKey !== subject.repository.key || plan.repoRoot !== subject.repository.root || plan.worktreeRoot !== plan.repoRoot || plan.repositoryCwd !== plan.repoRoot
+        || plan.treehouse || plan.repositoryAdmission.slot || plan.repositoryAdmission.ownershipIntent !== "none") throw new ModeCapabilityError("CAPABILITY_BINDING");
+    }
     if (activeReviewReservation) withPiReviewCandidateReservation(activeReviewReservation, () => undefined, reviewSelectionDependencies);
   } catch (error) {
     let cleanupFailure: string | undefined;
@@ -1026,7 +1038,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   }
   const writePrimer = (currentPlan: ExecutionPlan, protectedAuthorizationId = staticReviewAuthorizationId): void => {
     const analystWorkflow = publicAnalyst && ["workflow.request", "decision.request"].every(id => modeCapabilities?.binding.policy.allow.includes(id));
-    const retained = !plainInteractive && !currentPlan.rogue_one && currentPlan.ticket && (structuredBaseline || ((currentPlan.team === "requirements" || analystWorkflow) && currentPlan.mode === "analyze")) ? readTicketWorkflow(currentPlan.ticket) : null;
+    const retained = pinnedConfig?.manager ? pinnedConfig.reread() : !plainInteractive && !currentPlan.rogue_one && currentPlan.ticket && (structuredBaseline || ((currentPlan.team === "requirements" || analystWorkflow) && currentPlan.mode === "analyze")) ? readTicketWorkflow(currentPlan.ticket) : null;
     const pinned = publicAnalyst && (retained?.caller.team !== "analyst" || retained.caller.mode !== "analyze") ? null : retained;
     // Current Analyst launches under its own immutable capability policy. A
     // fresh same-role session uses native adoption; its workflow inputs (not
@@ -1237,7 +1249,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (!Number.isFinite(remaining) || remaining < 60) return completeFailure(workflowError().message);
     authorityTimeoutSeconds = Math.min(authorityTimeoutSeconds, remaining);
   }
-  emitStartedEvent({ deploymentId, startedAt, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, authorityTimeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: rogueConfig?.note ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
+  emitStartedEvent({ deploymentId, startedAt, team: team.name, mode: plan.mode, modeCapabilityBinding: plan.modeCapabilityBinding ? JSON.stringify(plan.modeCapabilityBinding) : undefined, ticketWorktreeSelection: plan.ticketWorktreeSelection ? JSON.stringify(plan.ticketWorktreeSelection) : undefined, ...deploymentCorrelation(plan), primer: `deployments/${deploymentId}/primer.md`, agents: plan.rogue_one ? team.agents.filter(agent => !mode?.agents || mode.agents.includes(agent.name)).map(agent => agent.name) : readonlyProfile ? mode?.agents ?? team.agents.map(agent => agent.name) : team.agents.map((agent) => agent.name), models: model ? { team: model } : {}, ticketId: plan.ticket, objective: plan.objective, provider, repo: plan.repositoryCwd, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot, repositorySlot: plan.repositoryAdmission.slot, runtime: "pi", binary: "ppa", resumedFromDeploymentId: request.resume, effectiveTimeoutSeconds: plan.timeoutSeconds, authorityTimeoutSeconds, rogueOne: plan.rogue_one, invocationChannel: plan.invocation_channel, note: rogueConfig?.note ?? pinnedConfig?.manager ?? (documentLaunch ? documentSessionVersion(mode?.document_profile) : advisoryLaunch ? ADVISORY_RUNTIME_VERSION : preparedBuilderAdmission ? `prepared-native-consumption/v1:${preparedBuilderAdmission.correlationSha256}`
     : plan.treehouse?.authority === "orchestrator" && !team.deploy_modes?.some((entry) => entry.id === "implement") ? structuredBaseline ? structuredLaunchNote(ORDINARY_NATIVE_EXECUTION_START, structuredBaseline.authority) : ORDINARY_NATIVE_EXECUTION_START : undefined) });
   let protectedValidationLaunch: PiProtectedValidationLaunch | undefined;
   if (isPiProtectedReviewRequest(request, plan)) {

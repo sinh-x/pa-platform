@@ -125,6 +125,8 @@ export interface ResolveExecutionPlanOptions {
   ticketWorktreeSelection?: TicketWorktreeSelectionEvidence;
   modeCapabilityBinding?: import("../mode-capabilities.js").ModeCapabilityBinding;
   reviewCheckout?: ReviewCheckoutEvidence;
+  /** Trusted PPA planner only, after reading the exact retained Analyst run. */
+  analystManagerObservation?: true;
 }
 
 import { READONLY_DOCUMENT_PROFILE, hasModeResources, ModeCapabilityError, modeCapabilityRouteMatches, parseModeCapabilityBinding } from "../mode-capabilities.js";
@@ -156,7 +158,8 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   const invocationChannel: DeploymentInvocationChannel = options.request.invocationChannel ?? "cli";
   const capabilityBinding = options.modeCapabilityBinding ? parseModeCapabilityBinding(options.modeCapabilityBinding) : undefined;
   const readonlyProfile = mode?.document_profile === READONLY_DOCUMENT_PROFILE;
-  const plainInteractive = !rogueOne && isPlainInteractiveMode(mode) && !options.request.ticketWorktree && !options.treehouse && !options.reviewCheckout && !options.ticketWorktreeSelection;
+  const managerObservation = options.analystManagerObservation === true;
+  const plainInteractive = !managerObservation && !rogueOne && isPlainInteractiveMode(mode) && !options.request.ticketWorktree && !options.treehouse && !options.reviewCheckout && !options.ticketWorktreeSelection;
   if (options.teamConfig.deploy_modes?.some(entry => entry.document_profile === READONLY_DOCUMENT_PROFILE) && !readonlyProfile) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   if (readonlyProfile && (rogueOne || capabilityBinding?.schemaVersion !== "pa-mode-capability-binding/v3" || options.request.force || options.allowDirtyInheritedBorrow
     || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
@@ -180,6 +183,10 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     || options.treehouse || options.ticketWorktreeSelection || options.reviewCheckout)) {
     throw new Error("repo-setup requires the Pi/PPA CLI setup mode, registered primary root and canonical objective; ticket, builder/review custody, override, background, resume and force are unsupported");
   }
+  if (managerObservation && (options.runtime !== "pi" || options.teamConfig.name !== "builder" || options.request.team !== "builder"
+    || modeName !== "manager" || !options.request.ticket || options.request.resume || options.request.background || options.request.force
+    || options.allowDirtyInheritedBorrow || options.request.ticketWorktree || options.treehouse || options.ticketWorktreeSelection
+    || options.reviewCheckout || capabilityBinding || repository.worktreeKind !== "primary")) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   const skillsDir = hasModeResources(capabilityBinding) ? resolve(capabilityBinding.configRoot, "skills/global") : options.skillsDir ?? getSkillsDir();
   // V3 skill bodies (including references) are captured in the primer. Do not
   // hand mutable paths to Pi's independent skill loader; the adapter is unchanged.
@@ -195,11 +202,11 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   if (ticketRequired && !options.request.ticket) {
     throw new Error(`Ticket is required for team '${options.teamConfig.name}', mode '${modeName}'.`);
   }
-  const branchTransitionPolicy = !rogueOne && !plainInteractive && options.runtime === "pi" && options.request.ticket
+  const branchTransitionPolicy = !managerObservation && !rogueOne && !plainInteractive && options.runtime === "pi" && options.request.ticket
     ? resolveBranchTransitionPolicy(repository.repo, options.request.ticket)
     : undefined;
   const repositoryAdmission = resolveRepositoryAdmissionEvidence({
-    team: readonlyProfile ? "requirements" : options.teamConfig.name,
+    team: readonlyProfile || managerObservation ? "requirements" : options.teamConfig.name,
     mode: readonlyProfile ? "analyze" : modeName,
     canonicalRepoKey: repository.repoKey,
     canonicalRepoRoot: repository.repoRoot,

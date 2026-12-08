@@ -162,7 +162,7 @@ export async function mutatePiWorkflow(request: PiWorkflowMutation, context: PiW
     readAnalystSources(exact);
   });
   const host: WorkflowHost = { authenticate, resources: (selected, exact, nativeCaller) => {
-    const pinned = captureWorkflowResources(selected, exact, nativeCaller);
+    const pinned = captureWorkflowResources(selected, exact, nativeCaller, binding?.resources);
     return binding ? { ...pinned, assertCurrent: () => { pinned.assertCurrent(); readAnalystSources(exact); } } : pinned;
   }, observations: () => piWorkflowObservations(subject, undefined, pinnedTemplates, !!binding), capture: createPiWorkflowCapture(context, authenticate, signal),
     owners: binding ? ticketOwners : new Map([...ticketOwners, ["source.local", createPiSourceWorkflowOwner(journal, authenticate, continues)] as const, ["check.matrix", createPiMatrixWorkflowOwner(journal, authenticate, continues)] as const]), continues, assertInactive: assertPiWorkflowCoordinatorInactive, assertDocumentContinuation: assertPiDocumentContinuation, now: () => new Date().toISOString() };

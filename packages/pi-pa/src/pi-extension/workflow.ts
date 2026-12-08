@@ -2,9 +2,11 @@ import { Type } from "typebox";
 import { workflowReadService, workflowFailure, MAX_WORKFLOW_RECORD_BYTES, JsonWorkflowError, parseWorkflowRequest, type WorkflowReadHost } from "@pa-platform/pa-core";
 import { mutatePiWorkflow, piWorkflowReadHost, type PiWorkflowMutation } from "../workflow-host.js";
 import type { PiWorkflowContext } from "../workflow-native.js";
+import { observePiManagerHandoff } from "../workflow-manager.js";
+import type { TreehouseClient } from "../treehouse.js";
 import type { PiExtensionModule, PiSessionLifecycle, PiToolDefinition, PiToolResult } from "./index.js";
 
-export interface PiJsonWorkflowOptions { readHost?: WorkflowReadHost; mutate?: typeof mutatePiWorkflow }
+export interface PiJsonWorkflowOptions { readHost?: WorkflowReadHost; mutate?: typeof mutatePiWorkflow; managerTreehouse?: TreehouseClient }
 const denied = () => { throw new JsonWorkflowError("WORKFLOW_CONTRACT"); };
 function mutation(input: unknown, tool: "workflow" | "decision"): PiWorkflowMutation | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return denied();
@@ -12,7 +14,7 @@ function mutation(input: unknown, tool: "workflow" | "decision"): PiWorkflowMuta
   if (typeof action !== "string") return denied();
   const fields: Record<string, string[]> = tool === "workflow" ? { admit: ["producer"], revise: ["revision", "producer"], "request-step": ["revision", "stepId"], reconcile: ["revision", "intentId"] } : { capture: ["revision", "stepId"], recover: ["revision", "decisionId", "subjectSha256"], adopt: ["revision", "subjectSha256"], revoke: ["revision", "decisionId"] };
   if (!Object.hasOwn(fields, action)) {
-    if (tool === "workflow" ? ["list", "show", "validate", "preflight", "status", "next"].includes(action) : ["show", "verify"].includes(action)) return null;
+    if (tool === "workflow" ? ["list", "show", "validate", "preflight", "status", "next", "observe-handoff"].includes(action) : ["show", "verify"].includes(action)) return null;
     return denied();
   }
   const allowed = ["action", ...fields[action]!];
@@ -25,7 +27,7 @@ function mutation(input: unknown, tool: "workflow" | "decision"): PiWorkflowMuta
 function tool(name: "workflow" | "decision", options: PiJsonWorkflowOptions, lifecycle?: PiSessionLifecycle): PiToolDefinition {
   return {
     name: `pa_${name}`, label: `PA ${name}`, executionMode: "sequential",
-    description: name === "workflow" ? "Read selected/pinned JSON workflows and separate revision, caller and custody diagnostics. Request admission, an immutable same-run producer revision (including approved fresh documents before materialization), or an eligible registered step/SAME-intent reconciliation. New revision bytes need new exact approval. No completion, capability or command override." : "Read/verify issued decisions or request exact-subject native foreground capture/revocation. Explicit cancelled-review recovery: action=recover, revision, decisionId and subjectSha256 from current status; preserves the same run/package and requires fresh operator review. A fresh authenticated same-role session can request action=adopt with revision and subjectSha256 when status offers cancelled-review, queue-reconcile or document-continuation; native inactive-owner proof and explicit operator consent are required. Document adoption does not approve bytes or transfer source/check custody; queue-only adoption cannot revise. Never accepts actor, outcome or permission grants.",
+    description: name === "workflow" ? "Read selected/pinned JSON workflows and separate revision, caller and custody diagnostics. Request admission, an immutable same-run producer revision (including approved fresh documents before materialization), or an eligible registered step/SAME-intent reconciliation. New revision bytes need new exact approval. On the pinned Builder Manager route, observe-handoff reads an exact repo/ticket/runId/subjectSha256/decisionId; add worktreeRoot/leaseId/startSha together to also inspect the existing checkout. Observation does not admit execution. No completion, capability or command override." : "Read/verify issued decisions or request exact-subject native foreground capture/revocation. Explicit cancelled-review recovery: action=recover, revision, decisionId and subjectSha256 from current status; preserves the same run/package and requires fresh operator review. A fresh authenticated same-role session can request action=adopt with revision and subjectSha256 when status offers cancelled-review, queue-reconcile or document-continuation; native inactive-owner proof and explicit operator consent are required. Document adoption does not approve bytes or transfer source/check custody; queue-only adoption cannot revise. Never accepts actor, outcome or permission grants.",
     parameters: Type.Object({ request: Type.String({ maxLength: MAX_WORKFLOW_RECORD_BYTES, description: "One strict JSON request document; duplicate keys, unknown fields and byte limits reject." }) }, { additionalProperties: false }),
     execute: async (_id, input, _signal, _update, context) => {
       const run = async (): Promise<PiToolResult> => {
@@ -38,7 +40,9 @@ function tool(name: "workflow" | "decision", options: PiJsonWorkflowOptions, lif
           else {
             const row = parsed as Record<string, unknown>;
             if (name === "decision") row.action = `decision-${row.action as string}`;
-            result = workflowReadService(JSON.stringify(row), options.readHost ?? piWorkflowReadHost(context as PiWorkflowContext));
+            result = name === "workflow" && row.action === "observe-handoff"
+              ? observePiManagerHandoff(row, context as PiWorkflowContext, options.managerTreehouse)
+              : workflowReadService(JSON.stringify(row), options.readHost ?? piWorkflowReadHost(context as PiWorkflowContext));
           }
         } catch (error) { result = workflowFailure(error); }
         if (Buffer.byteLength(JSON.stringify(result)) > 50 * 1024) result = workflowFailure(new JsonWorkflowError("WORKFLOW_CONTRACT"));

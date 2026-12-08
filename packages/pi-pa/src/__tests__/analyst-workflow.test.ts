@@ -2,25 +2,29 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { appendRegistryEvent, parseReadonlyDocumentPolicy, TicketStore } from "@pa-platform/pa-core";
+import { appendRegistryEvent, getDeploymentEvents, parseReadonlyDocumentPolicy, TicketStore, type RuntimeAdapter } from "@pa-platform/pa-core";
 import { withAnalystWorkflow } from "./analyst-workflow-fixture.js";
 import { authenticatePiWorkflowCaller } from "../workflow-native.js";
 import { mutatePiWorkflow } from "../workflow-host.js";
 import { authenticatePiPreparationCaller } from "../pi-extension/prepared-workflow.js";
 import { registerDocumentModule } from "../pi-extension/document-tool.js";
 import { createPiSessionLifecycle, registerPiSessionModules, type PiRuntime, type PiToolDefinition } from "../pi-extension/index.js";
-import { registerJsonWorkflowModule } from "../pi-extension/workflow.js";
+import { createJsonWorkflowModule, registerJsonWorkflowModule } from "../pi-extension/workflow.js";
+import { recordPiProcessIdentity } from "../process-identity.js";
+import { deployWithPi } from "../deploy.js";
+import { pinnedPiWorkflowConfig } from "../workflow-config.js";
+import { TreehouseClient } from "./treehouse-fixture.js";
 import type { PiWorkflowContext } from "../workflow-native.js";
 
-function workflowTools(context: PiWorkflowContext) {
+function workflowTools(context: PiWorkflowContext, treehouse?: TreehouseClient) {
   const tools = new Map<string, PiToolDefinition>(), active = new Set<string>();
   const handlers = new Map<string, ((event: unknown, context: unknown) => void)[]>();
   registerPiSessionModules({ registerTool: tool => tools.set(tool.name, tool as PiToolDefinition),
     setActiveTools: names => { active.clear(); for (const name of names) active.add(name); },
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-  } as PiRuntime, createPiSessionLifecycle(), [registerJsonWorkflowModule, registerDocumentModule]);
+  } as PiRuntime, createPiSessionLifecycle(), [treehouse ? createJsonWorkflowModule({ managerTreehouse: treehouse }) : registerJsonWorkflowModule, registerDocumentModule]);
   for (const handler of handlers.get("session_start") ?? []) handler({}, context);
-  return { active, execute: async (tool: string, request: unknown) => JSON.parse((await tools.get(tool)!.execute("fixture", { request: JSON.stringify(request) }, undefined, undefined, context)).content[0]!.text) };
+  return { active, handlers, execute: async (tool: string, request: unknown) => JSON.parse((await tools.get(tool)!.execute("fixture", { request: JSON.stringify(request) }, undefined, undefined, context)).content[0]!.text) };
 }
 
 test("current foreground Analyst uses public native identity and cannot invoke legacy preparation", () => withAnalystWorkflow(f => {
@@ -92,6 +96,7 @@ test("native Analyst captures the frozen staged trio, publishes through the orig
   const { runId } = admitted.result, status = () => f.service.status(runId), active = status();
   assert.equal(active.caller.team, "analyst"); assert.equal(active.configRevision, f.configRevision);
   assert.deepEqual(active.resources!.routes, [{ team: "analyst", mode: "analyze" }, { team: "builder", mode: "manager" }]);
+  assert.ok(active.resources!.files.some(file => file.path === "primers/budgets.yaml"));
   assert.ok(!existsSync(req) && !existsSync(uat));
   const capture = { action: "capture", revision: active.revision, stepId: "approve" };
   const select = f.context.ui!.select;
@@ -136,6 +141,92 @@ test("native Analyst captures the frozen staged trio, publishes through the orig
   assert.deepEqual(readFileSync(f.reportPath), f.html); assert.match(readFileSync(uat, "utf8"), /Status: Not run/);
   appendRegistryEvent({ event: "completed", deployment_id: f.id, team: "analyst", timestamp: new Date().toISOString(), status: "success" });
   assert.throws(() => authenticatePiWorkflowCaller(f.context), /analyst-foreground-identity/);
+}));
+
+test("pinned current Manager launch observes the v2 pair and independently provisioned checkout without execution", () => withAnalystWorkflow(async f => {
+  const staged = f.stage();
+  const { runId } = (await mutatePiWorkflow(f.admit(), f.context)).result as { runId: string };
+  const status = () => f.service.status(runId);
+  await mutatePiWorkflow({ action: "capture", revision: status().revision, stepId: "approve" }, f.context);
+  for (const stepId of ["publish", "queue"]) await mutatePiWorkflow({ action: "request-step", revision: status().revision, stepId }, f.context);
+  const state = status(), selector = { action: "observe-handoff", repo: "example", ticket: f.ticket, runId,
+    subjectSha256: state.subjectSha256, decisionId: state.decisions[0]!.decisionId };
+  assert.equal((await workflowTools(f.context).execute("pa_workflow", selector)).gateId, "builder-manager-foreground");
+  unlinkSync(staged.req); unlinkSync(staged.uat); // Manager never reads staging.
+  appendRegistryEvent({ event: "completed", deployment_id: f.id, team: "analyst", timestamp: new Date().toISOString(), status: "success" });
+  for (const key of Object.keys(process.env)) if (/^PA_(?:DEPLOYMENT|TEAM$|MODE$|TICKET_ID$|REPO|PI_EXECUTION_MODE)/.test(key)) delete process.env[key];
+  const request = { team: "builder", mode: "manager", repo: "example", ticket: f.ticket, provider: "openai-codex", model: "gpt-6.1-sol", timeout: 1800 };
+  f.config.write("docs/manager.md", "UNPINNED MANAGER INSTRUCTIONS\n"); f.config.commit();
+  const pinned = pinnedPiWorkflowConfig(request);
+  assert.equal(pinned?.state.configRevision, f.configRevision);
+  assert.equal(pinnedPiWorkflowConfig({ ...request, mode: "implement" }), null);
+  const leaseId = "fixture-lease", startSha = state.subject.handoff.baseSha, branch = state.subject.handoff.branch;
+  const coordinates = { worktreeRoot: f.checkout, leaseId, startSha };
+  const commands: string[] = [], operations: string[] = [];
+  let provisioned = false, observations = 0, failure: unknown;
+  const treehouse = new TreehouseClient({ run(args, cwd) {
+    assert.equal(cwd, f.repo); const command = args.join(" "); commands.push(command);
+    assert.ok(["--version", "status --json"].includes(command), command);
+    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.3\n" : JSON.stringify(provisioned ? [
+      { path: f.checkout, branch, status: "leased", leased: true, lease_id: leaseId, lease_holder: `pa:example:${f.ticket}` },
+    ] : [])) };
+  } });
+  const adapter: RuntimeAdapter & { preflight(): Promise<void> } = {
+    name: "pi", defaultModel: "", sessionFileName: "session-id-pi.txt", allocateSessionId: () => "synthetic-manager-session",
+    async preflight() {}, installHooks() {}, describeTools: () => ({ runtime: "pi", markdown: "Synthetic Manager adapter" }), extractActivity: () => [],
+    resume: async () => { throw new Error("fixture may not resume or spawn a Builder"); },
+    async spawn(opts) {
+      // This is an in-process Manager observation callback. No provider, Pi
+      // child, command runner, worker or Builder process is launched.
+      observations++;
+      const env = process.env; process.env = { ...env, ...opts.env };
+      try {
+        const dir = process.env.PA_DEPLOYMENT_DIR!;
+        assert.equal(recordPiProcessIdentity(opts.deployId, dir, process.pid), true); opts.onPid?.(process.pid);
+        const start = getDeploymentEvents(opts.deployId).find(event => event.event === "started")!;
+        assert.equal(start.note, pinned!.manager); assert.equal(start.mode, "manager"); assert.equal(start.builder_authority, undefined);
+        const primer = readFileSync(join(dir, "primer.md"), "utf8");
+        assert.match(primer, /Read exact native package and checkout/); assert.doesNotMatch(primer, /UNPINNED MANAGER/);
+        const context = { ...f.context, sessionManager: { getSessionId: () => opts.sessionId! } };
+        const tools = workflowTools(context, treehouse), inspect = (patch = {}) => tools.execute("pa_workflow", { ...selector, ...patch });
+        assert.ok(tools.active.has("pa_workflow")); assert.ok(!tools.active.has("bash") && !tools.active.has("write") && !tools.active.has("pa_execution"));
+        assert.equal((tools.handlers.get("tool_call")?.[0]?.({ toolName: "bash", input: {} }, context) as unknown as { block: boolean })?.block, true);
+        const packageOnly = await inspect(); assert.equal(packageOnly.ok, true, JSON.stringify(packageOnly));
+        assert.equal(packageOnly.executionAdmitted, false); assert.deepEqual(packageOnly.result.report, state.subject.report);
+        assert.equal((await inspect({ worktreeRoot: f.checkout })).gateId, "builder-phase-selection");
+        assert.equal((await inspect(coordinates)).gateId, "builder-phase-checkout");
+        const ticket = f.ticketBytes(), parsed = JSON.parse(ticket.toString("utf8"));
+        const ordinary = { ...parsed, doc_refs: parsed.doc_refs.map((link: { type: string; primary: boolean }) => link.type === "requirements" || link.type === "uat" ? { ...link, type: "attachment", primary: false } : link) };
+        f.write(f.ticketPath, Buffer.from(JSON.stringify(ordinary)));
+        assert.equal((await inspect()).gateId, "builder-phase-pair-links");
+        assert.equal((await inspect({ decisionId: "decision-stale" })).gateId, "builder-phase-decision");
+        // Independent checkout owner evidence supplied only by the fixture;
+        // the Manager tool never allocates or links it.
+        f.git("worktree", "add", "-b", branch, f.checkout, startSha);
+        f.write(f.ticketPath, Buffer.from(JSON.stringify({ ...parsed, linkedBranches: [{ repo: "example", branch, state: "materialized", baseSha: startSha, headSha: startSha, sha: startSha }] })));
+        provisioned = true;
+        const before = f.ticketBytes(), head = f.git("rev-parse", "HEAD");
+        assert.equal((await inspect({ ...coordinates, leaseId: "different-lease" })).gateId, "builder-phase-checkout");
+        assert.equal((await inspect({ ...coordinates, startSha: "c".repeat(40) })).gateId, "builder-phase-start");
+        const result = await inspect(coordinates);
+        assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.executionAdmitted, false);
+        assert.equal(result.result.executionAdmitted, false); assert.equal(result.result.pair.executionAdmitted, false);
+        assert.equal(result.result.worktreeRoot, f.checkout); assert.equal(result.result.leaseId, leaseId); assert.equal(result.result.pair.branch, branch);
+        assert.equal(result.result.pair.baseSha, startSha); assert.equal(result.result.startSha, startSha);
+        assert.deepEqual(f.ticketBytes(), before); assert.equal(f.git("rev-parse", "HEAD"), head); assert.equal(status().revision, state.revision);
+        f.write(f.reportPath, Buffer.from("<!doctype html><html>changed</html>"));
+        assert.equal((await inspect(coordinates)).gateId, "review-report-bytes");
+      } catch (error) { failure = error; throw error; } finally { process.env = env; }
+      return { sessionId: opts.sessionId!, exitCode: 0, metadata: { sessionId: opts.sessionId! } };
+    },
+  };
+  const result = await deployWithPi(request, adapter, undefined, { treehouse, observeOperation: operation => operations.push(operation) });
+  if (failure) throw failure;
+  assert.equal(result.status, "success", result.reason); assert.equal(observations, 1);
+  // The instrumented runtime-spawn boundary calls only the in-process Manager
+  // stub above. No slot, permit, checkout, branch or execution setup was called.
+  assert.deepEqual(operations, ["runtime-spawn"]);
+  assert.ok(commands.includes("status --json"));
 }));
 
 for (const permissions of [["ticket.queue.advance"], ["artifact.publish-pair"], ["artifact.publish-pair", "ticket.queue.advance"]] as const) test(`finite Analyst authority: ${permissions.join(",")}`, () => withAnalystWorkflow(async f => {
