@@ -37,7 +37,7 @@ function consumePromptInChild(args: readonly string[], root: string): string {
   }));
 }
 import { collectGitContext, gitContextStatePath } from "../pi-extension/git-context-state.js";
-import { PI_FOREGROUND_COMPLETION_FILE, readPiForegroundCompletion, readPiTerminalStatus, writePiForegroundCompletion, writePiTerminalStatus } from "../terminal-status.js";
+import { PI_FOREGROUND_COMPLETION_FILE, piTerminalStatusPath, readPiForegroundCompletion, readPiTerminalStatus, writePiForegroundCompletion, writePiTerminalStatus } from "../terminal-status.js";
 import { assertBuilderExclusiveRepositoryAdmission, installGitStateRecorder, type GitStateRecorder } from "../../../../test/helpers/git-state-recorder.js";
 
 function restore(name: string, value: string | undefined): void { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
@@ -1331,6 +1331,52 @@ test("foreground PPA /quit emits one terminal event with no Git state operation"
     assert.equal(queryDeploymentStatus(result.deploymentId!)?.status, "partial");
     assert.deepEqual(gitState.readOperations(), []);
   });
+});
+
+test("ticketed rogue-one foreground keeps runtime outcome separate from terminal publication and local closeout", async () => {
+  for (const scenario of ["partial", "failed", "registry", "local-closeout"] as const) {
+    await withPiEnv(async root => {
+      writeRogueOneTeamConfig(root);
+      let id = "";
+      const adapter = stubAdapter({
+        onSpawn(opts) {
+          id = opts.deployId;
+          opts.onPid?.(process.pid);
+          if (scenario === "registry") {
+            // Abort the actual registry transaction, including any fallback
+            // insert. The diagnostic must not claim a crash or leak DB prose.
+            getDb().exec(`CREATE TRIGGER fixture_terminal_failure BEFORE INSERT ON registry_events
+              WHEN NEW.event IN ('completed', 'crashed') BEGIN SELECT RAISE(ABORT, 'private fixture'); END`);
+          }
+          if (scenario === "local-closeout") mkdirSync(piTerminalStatusPath(getDeployPaths(id).deployDir));
+        },
+        result: sessionId => ({ sessionId, exitCode: scenario === "failed" ? 7 : 0, metadata: { sessionId } }),
+      });
+      const result = await deployWithPi({ team: "rogue-one", repo: "pa-platform", ticket: "PAP-391" }, adapter);
+      assert.equal(result.deploymentId, id, result.reason);
+      const events = getDeploymentEvents(id), terminal = events.filter(event => event.event === "completed" || event.event === "crashed");
+      assert.equal(events.filter(event => event.event === "pid").length, 1);
+      if (scenario === "registry") {
+        assert.equal(result.status, "failed");
+        assert.match(result.reason!, /^Pi terminal registry outcome could not be confirmed/);
+        assert.doesNotMatch(result.reason!, /private fixture/);
+        assert.deepEqual(terminal, []);
+        assert.equal(queryDeploymentStatus(id)?.status, "running");
+      } else {
+        const status = scenario === "failed" ? "failed" : "partial";
+        assert.equal(terminal.length, 1);
+        assert.equal(terminal[0]?.event, "completed");
+        assert.equal(terminal[0]?.status, status);
+        assert.equal(terminal[0]?.exit_code, scenario === "failed" ? 7 : 0);
+        assert.equal(queryDeploymentStatus(id)?.status, status);
+        if (scenario === "local-closeout") {
+          assert.equal(result.status, "failed");
+          assert.match(result.reason!, /^Pi terminal registry outcome is recorded; local closeout did not finish/);
+          assert.match(terminal[0]?.summary ?? "", /without a staged completion payload/);
+        }
+      }
+    });
+  }
 });
 
 test("foreground open-stdin output shapes exit naturally within 1000ms after child-exit evidence", { timeout: 15_000 }, async (context) => {
