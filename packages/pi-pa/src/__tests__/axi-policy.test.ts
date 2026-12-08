@@ -169,14 +169,14 @@ test("PATH policy rejects malformed additions without echoing input or dropping 
   assert.equal(axiRuntimeEnvironment({ PATH: "", PA_AXI_PATH: "/selected/bin" }).PATH, "/selected/bin:");
 });
 
-test("Nix selected-output wiring uses managed bins and only selected declared dependencies; other adapter prefixes unchanged", () => {
+test("Nix selected-output wiring uses managed bins and only selected declared dependencies; private Node helper stays unmodified", () => {
   const flake = readFileSync(new URL("../../../../flake.nix", import.meta.url), "utf8");
   assert.match(flake, /selectedAxiDependencies = pkgs\.lib\.unique/);
   assert.match(flake, /tool: \[ tool\.node \] \+\+ tool\.dependencies\) \(builtins\.attrValues selectedAxiTools\)/);
   assert.match(flake, /makeWrapper \$\{tool.node\}\/bin\/node \$share\/axi-bin\/\$\{name\}/);
   assert.match(flake, /dist\/axi-policy\.js/);
-  for (const name of ["pa-core", "opa", "pa-platform-node"]) {
-    const block = flake.split(` $out/bin/${name} \\\n`)[1]?.split("\n\n")[0];
+  for (const name of ["pa-platform-node"]) {
+    const block = flake.split(` $out/libexec/${name} \\\n`)[1]?.split("\n\n")[0];
     assert.ok(block, name);
     assert.match(block, /--prefix PATH : "\$\{runtimePath\}"/);
     assert.doesNotMatch(block, /axi/i);

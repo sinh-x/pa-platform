@@ -151,13 +151,13 @@ test("runCoreCommand exposes semantic rebuild and query", async () => {
 test("runCoreCommand help uses invoking binary fallback", async () => {
   const captured = capture();
   const previousArgv = process.argv[1];
-  process.argv[1] = "/nix/store/bin/opa";
+  process.argv[1] = "/nix/store/bin/ppa";
   try {
     assert.equal(await runCoreCommand(["help"], { io: captured.io }), 0);
   } finally {
     process.argv[1] = previousArgv;
   }
-  assert.match(captured.stdout.join("\n"), /Usage: opa /);
+  assert.match(captured.stdout.join("\n"), /Usage: ppa /);
 });
 
 test("packaged team and skill guidance avoids removed deploy mode flags", (t) => {
@@ -1085,7 +1085,6 @@ test("runCoreCommand routes deploy through adapter hook", async () => {
     assert.match(ppaText, /runtime CWD, PA_REPO, and PA_WORKTREE_ROOT remain the protected worktree/);
     assert.match(ppaText, /there is no canonical-root execution mode/);
     assert.match(ppaText, /standalone implement must start from the free matching leased checkout with --repo omitted/i);
-    assert.match(ppaText, /non-Pi adapter behavior is unchanged/);
     assert.match(ppaText, /fresh interactive Sinh approval.*durable ticket comment.*conditional non-force return/);
     assert.doesNotMatch(ppaText, /ppa worktree|worktree (?:create|list|show|remove|return|prune|destroy)/);
     assert.match(ppaText, /does not merge, rebase, delete branches, force-return, prune, destroy, clean up Treehouse, or provide a filesystem sandbox/);
@@ -1118,7 +1117,7 @@ test("unsupported adapter identity rejects even help and force before hooks", as
       io: rejected.io,
       hooks: { deploy: () => { hookCalls += 1; return { status: "pending", deploymentId: "d-unsupported" }; } },
     }), 1);
-    assert.match(rejected.stderr.join("\n"), /unsupported deployment adapter.*use ppa or opa/is);
+    assert.match(rejected.stderr.join("\n"), /Deployment not started: only PPA/is);
     assert.equal(hookCalls, 0);
   }
 });
@@ -2228,7 +2227,7 @@ test("deploy force is ownership-scoped and cannot override sensitive guards", as
     assert.equal(await runCoreCommand(["deploy", "--help"], { io: deployHelp.io }), 0);
     assert.match(deployHelp.stdout.join("\n"), /--force.*stale or malformed builder ownership evidence/i);
     assert.match(deployHelp.stdout.join("\n"), /never overrides a live owner or other guards/i);
-    assert.doesNotMatch(deployHelp.stdout.join("\n"), /--bypass|--allow|confirm/i);
+    assert.doesNotMatch(deployHelp.stdout.join("\n"), /--bypass|--allow/i);
 
     const sensitiveFile = join(root, ".env");
     writeFileSync(sensitiveFile, "SAFE_FAKE_FIXTURE_CONTENT");
@@ -2737,51 +2736,43 @@ test("runCoreCommand exposes signal collect reprocess dry-run", async () => {
   });
 });
 
-// ---- Phase 3: serve.ts --dev flag parsing (FR1) ----
-//
-// `--dev` is accepted on start/restart and rejected on stop/status. The
-// `PA_DEV_MODE` env var also activates dev mode (FR2). These tests exercise the
-// parsing surface that does not bind a port: --help text and stop/status
-// rejection. Full start-path propagation is covered by the agent-api layer
-// dev mode tests (createAgentApiApp devMode → SessionManager).
-
-test("runCoreCommand serve --help documents --dev flag for start action (FR1)", async () => {
+test("runCoreCommand serve help excludes the retired binary override option", async () => {
   await withCliEnv(async () => {
     const captured = capture();
     assert.equal(await runCoreCommand(["serve", "--help"], { io: captured.io }), 0);
-    assert.match(captured.stdout.join("\n"), /--dev/);
+    assert.doesNotMatch(captured.stdout.join("\n"), /--dev/);
   });
 });
 
-test("runCoreCommand serve start --help documents --dev flag (FR1)", async () => {
+test("runCoreCommand serve start --help documents the supported listener options", async () => {
   await withCliEnv(async () => {
     const captured = capture();
     assert.equal(await runCoreCommand(["serve", "start", "--help"], { io: captured.io }), 0);
-    assert.match(captured.stdout.join("\n"), /--dev/);
+    assert.doesNotMatch(captured.stdout.join("\n"), /--dev/);
   });
 });
 
-test("runCoreCommand serve restart --help documents --dev flag (FR1)", async () => {
+test("runCoreCommand serve restart --help documents the supported listener options", async () => {
   await withCliEnv(async () => {
     const captured = capture();
     assert.equal(await runCoreCommand(["serve", "restart", "--help"], { io: captured.io }), 0);
-    assert.match(captured.stdout.join("\n"), /--dev/);
+    assert.doesNotMatch(captured.stdout.join("\n"), /--dev/);
   });
 });
 
-test("runCoreCommand serve stop rejects --dev flag (FR1 — --dev only on start/restart)", async () => {
+test("runCoreCommand serve stop rejects --dev flag", async () => {
   await withCliEnv(async () => {
     const captured = capture();
     assert.equal(await runCoreCommand(["serve", "stop", "--dev"], { io: captured.io }), 1);
-    assert.match(captured.stderr.join("\n"), /stop only supports --host and --port options/);
+    assert.match(captured.stderr.join("\n"), /Unsupported serve option: --dev/);
   });
 });
 
-test("runCoreCommand serve status rejects --dev flag (FR1 — --dev only on start/restart)", async () => {
+test("runCoreCommand serve status rejects --dev flag", async () => {
   await withCliEnv(async () => {
     const captured = capture();
     assert.equal(await runCoreCommand(["serve", "status", "--dev"], { io: captured.io }), 1);
-    assert.match(captured.stderr.join("\n"), /status only supports --host and --port options/);
+    assert.match(captured.stderr.join("\n"), /Unsupported serve option: --dev/);
   });
 });
 

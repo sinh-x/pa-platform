@@ -28,13 +28,11 @@ The Agent API is designed for **loopback-only** deployment. The primary access c
 
 ## 2. CORS Configuration
 
-CORS is **opt-in** — disabled by default. Pass `--cors` to `pa-core serve` (or `opa serve`) to enable it.
 
 ### 2.1 Enabling CORS
 
 ```bash
-pa-core serve --cors
-opa serve --cors
+ppa serve --cors
 ```
 
 The `--cors` flag propagates through `runServeLifecycle` → `createAgentApiApp({ enableCors: true })` → Hono `cors()` middleware.
@@ -264,7 +262,6 @@ The `objective` field in `POST /api/deploy` is sanitized to strip:
 - Control characters (`\x00`–`\x08`, `\x0b`, `\x0c`, `\x0e`–`\x1f`, `\x7f`)
 - Shell metacharacters: `$`, `\`, `;`, `&`
 
-This prevents shell injection via the deploy objective before it is passed to the spawned `opencode` process. The `removed` count indicates how many characters were stripped.
 
 ### 4.2 Deploy Request Field Validation
 
@@ -308,97 +305,17 @@ this.pongTimeoutMs = opts.pongTimeoutMs ?? 60_000;
 - Ping interval: 30 seconds
 - Pong timeout: 60 seconds (connection closed if no pong received within this window)
 
-### 5.3 Session Resource Limits
+### 5.3 Session Boundary
 
-Source: `packages/pa-core/src/agent-api/ws/session-hub.ts`
+`PA_MAX_SESSIONS` caps in-memory deployment metadata records. The Agent API has
+no qualified session execution route; neither `/ws/session` nor registration
+starts, resumes, or attaches to a runtime process.
 
-| Limit | Default | Override | Purpose |
-|-------|---------|----------|---------|
-| Max concurrent sessions | 3 | `PA_MAX_SESSIONS` env var | Prevents resource exhaustion |
-| Max prompt length | 128 KB (131072 bytes) | — | Prevents oversized prompts |
+## 6. Pi tool and output policy
 
-When at capacity, new session requests are rejected:
-
-```json
-{ "ok": false, "error": "Max sessions reached", "limit": 3 }
-```
-
-### 5.4 Session Process Spawning
-
-The `/ws/session` endpoint spawns `opencode` child processes with `--dangerously-skip-permissions`:
-
-```ts
-const args = ["run", "-m", opts.model ?? session.record.model, "--dangerously-skip-permissions"];
-```
-
-This flag is passed to the spawned opencode process to allow autonomous operation. The spawned process inherits no network access beyond what the host has.
-
----
-
-## 6. Secret Redaction (Adapter Layer)
-
-### 6.1 Stream Body Sanitization
-
-Source: `packages/opencode-pa/src/adapter.ts:17-19, 392-396`
-
-```ts
-const STREAM_SECRET_PATTERNS = [
-  /(?:\b|_)token(?:\b|_)/i,
-  /(?:\b|_)secret(?:\b|_)/i,
-  /(?:\b|_)password(?:\b|_)/i,
-  /(?:\b|_)key(?:\b|_)/i,
-  /bearer\s+\S+/i,
-  /sk-\S+/i,
-];
-
-function sanitizeStreamBody(value: string): string {
-  let result = value;
-  for (const pattern of STREAM_SECRET_PATTERNS) result = result.replace(pattern, "[REDACTED]");
-  return result.length > STREAM_BODY_MAX_CHARS
-    ? `${result.slice(0, STREAM_BODY_MAX_CHARS - 3)}...`
-    : result;
-}
-```
-
-- Patterns redacted: `token`, `secret`, `password`, `key`, `bearer <token>`, `sk-<key>`
-- Max stream body length: 500 characters (truncated with `...`)
-- Applied to: activity log output streamed through the API
-
-This prevents secret leakage through the API's activity endpoints. Retained adapters maintain their own stream/body sanitization alongside the shared core redaction boundary. Runtime retirement does not remove generic credential protections.
-
-### 6.2 Bash Command Guarding (Tool Layer)
-
-Source: `packages/opencode-pa/src/plugins/pa-safety-activity.ts`
-
-The opencode adapter installs a safety plugin that guards bash commands executed within spawned agent processes:
-
-**Blocked commands:**
-
-| Pattern | Action |
-|---------|--------|
-| `rm` / `rmdir` | Throws `BLOCKED: rm/rmdir is not allowed. Use pa trash move instead. Use opa trash move instead.` |
-| `find ... -delete` | Throws `BLOCKED: find -delete is not allowed. Use pa trash move instead. Use opa trash move instead.` |
-| `xargs ... rm` | Throws `BLOCKED: xargs rm is not allowed. Use pa trash move instead. Use opa trash move instead.` |
-
-**Blocked file patterns:**
-
-```ts
-[
-  /(^|\/)\.env(\.|$)/,
-  /(^|\/)\.ssh\/id_/,
-  /credentials/i,
-  /secrets?.*\.(json|ya?ml)$/i,
-  /[-_]token\.json$/i,
-  /[-_]api[-_]?key\.json$/i,
-  /(^|\/)\.netrc$/,
-  /(^|\/)\.npmrc$/,
-  /(^|\/)\.pypirc$/,
-]
-```
-
-If a bash command references a file matching any of these patterns, the command is blocked. This is a tool-layer guard (runs inside the spawned opencode process), not an HTTP-layer guard.
-
----
+The Pi adapter and selected native tools retain their existing safety policy.
+See [local source-content security](../local-source-content-security.md) for
+scope and limits; server access itself grants no runtime or tool authority.
 
 ## 7. Security Headers
 
@@ -428,10 +345,10 @@ The server defaults to `127.0.0.1:9848`. This is the primary and only network ac
 
 ```bash
 # Default (loopback only)
-pa-core serve
+ppa serve
 
 # Expose to network (NOT recommended without additional auth)
-pa-core serve --host 0.0.0.0
+ppa serve --host 0.0.0.0
 ```
 
 > **Warning:** The `--host` flag accepts any value with no allowlist validation. Binding to `0.0.0.0` or a public IP exposes the unauthenticated API to the network.
@@ -466,17 +383,6 @@ When `--cors` is enabled, the `Access-Control-Allow-Origin` is set to `*` (wildc
 
 There is no IP allowlist or denylist. The only network control is the bind address. If finer-grained access control is needed, it must be implemented at the network layer (firewall rules, reverse proxy).
 
-### 8.6 Dev Mode Safety
-
-Dev mode (`--dev` flag or `PA_DEV_MODE` env var) only affects binary resolution for spawned opencode sessions. It does **not**:
-
-- Disable authentication (there is none to disable)
-- Disable CORS
-- Disable capacity limits
-- Change any security behavior
-
-Dev mode is per-process and never persisted.
-
 ### 8.7 Recommendations for Network Deployment
 
 If the API must be exposed beyond loopback:
@@ -510,6 +416,5 @@ If the API must be exposed beyond loopback:
 ## Cross-References
 
 - [Server Lifecycle](./server-lifecycle.md) — start/stop/restart/status, port, PID file, background mode
-- [Configuration](./configuration.md) — environment variables (`PA_AI_USAGE_HOME`, `PA_DEV_MODE`, `PA_MAX_SESSIONS`, etc.)
 - [REST API Reference](./rest-api.md) — endpoint-level error codes and request/response schemas
 - [Examples & Recipes](./examples.md) — runnable curl and TypeScript examples

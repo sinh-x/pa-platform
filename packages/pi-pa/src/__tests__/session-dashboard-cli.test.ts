@@ -36,9 +36,8 @@ test("successful command reports only its own listener; signal handlers are remo
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], before);
 });
-test("generated completions keep dashboard flags scoped and absent from OPA", () => {
-  const ppa = readFileSync(new URL("completions/ppa.fish", root), "utf8"), opa = readFileSync(new URL("completions/opa.fish", root), "utf8");
-  assert.ok(!opa.includes("dashboard"));
+test("PPA completions keep dashboard flags scoped", () => {
+  const ppa = readFileSync(new URL("completions/ppa.fish", root), "utf8");
   assert.match(ppa, /sessions; and __fish_seen_subcommand_from dashboard' -l port/);
   for (const flag of ["json", "all", "deployment", "ticket", "repo"]) assert.ok(ppa.includes(`sessions; and not __fish_seen_subcommand_from dashboard' -l ${flag}`));
 });

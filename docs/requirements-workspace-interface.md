@@ -61,7 +61,7 @@ The sole new config opt-in is `document_profile: pa-document-workspace/v2` on
 `requirements-document-workspace/v2` in the immutable native start event.
 The existing launch exclusions (retained pin/resume, inherited, background,
 rogue-one, ticket-worktree) remain. Current config/env text cannot upgrade a run.
-Old `pa-document-package/v1`, retained JSON workflows and OPA keep old semantics.
+Old `pa-document-package/v1`, retained JSON workflows keep old semantics.
 Do not activate this partial profile as a completed approval replacement.
 
 ## Actual supporting tools

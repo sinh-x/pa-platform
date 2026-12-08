@@ -40,13 +40,13 @@ export const DOCUMENT_CASES = Object.freeze([
   ...["Request changes", "Reject exact package", "Cancel", "undefined"].map((choice, i) => [`native-nonapproval-${i}`, p("document-native"), `native document choice ${choice} never grants approval`]),
   ["native-caller-and-abort", p("document-native"), "nonforeground, caller drift and aborted UI never issue a decision"],
   ["native-launch-incarnation", p("document-native"), "native route authentication requires an immutable launch, incarnation anchor, foreground and canonical root"],
-  ["document-primer-scope", p("document-native"), "fresh document primer avoids shell lifecycle and blanket stop without changing retained or OPA views"],
+  ["document-primer-scope", p("document-native"), "fresh document primer avoids shell lifecycle and blanket stop without changing retained views"],
   ["role-and-tool-boundaries", p("document-native"), "paired profile parser is version scoped and no source/shell/resource aliases inherit rights"],
   ["bounded-lost-reply-correlation", p("document-native"), "native tool validates outer input and preserves durable-effect correlation in a bounded reply"],
   ["public-discovery-no-import", p("document-native"), "CLI discovery is static and never an approval/import workaround"],
   ["retained-selector", p("document-session"), "fresh foreground requirements route is native-only and retained routes do not upgrade"],
 ]);
-export const DOCUMENT_ENTRY_CASES = Object.freeze(["installed-cli-description", "no-cli-approval-import", "no-opa-native-parity", "default-native-registration", "native-ticket-first", "native-draft-and-check", "native-snapshot-and-paged-read", "native-stale-consent", "native-exact-decision", "native-full-publication", "native-queue-and-reuse", "native-role-denials", "native-retained-no-upgrade"]);
+export const DOCUMENT_ENTRY_CASES = Object.freeze(["installed-cli-description", "no-cli-approval-import", "default-native-registration", "native-ticket-first", "native-draft-and-check", "native-snapshot-and-paged-read", "native-stale-consent", "native-exact-decision", "native-full-publication", "native-queue-and-reuse", "native-role-denials", "native-retained-no-upgrade"]);
 const prerequisiteIds = ["installed-identity", "paired-document-profile", "selected-composition", "installed-import-integrity"];
 export const initialDocumentCases = () => [...prerequisiteIds, ...DOCUMENT_CASES.map(([id]) => id), ...DOCUMENT_ENTRY_CASES].map(id => ({ id, status: "not-run" }));
 export function accountDocumentCases(events, harnessRoot) {
@@ -90,12 +90,11 @@ export async function qualifyDocumentRuntime(args) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), sourceSha = parseArguments(args);
   progress.sourceSha = sourceSha; exactCheckout(root, sourceSha, "RUNTIME");
   for (const file of driverFiles) committedRead(root, sourceSha, `scripts/dev/${file}`);
-  const installed = discoverInstalled(), opencode = discoverInstalled(undefined, "opa"), metadata = provenance(installed, sourceSha);
-  if (installed.packageRoot !== opencode.packageRoot) block("DOCUMENT_ADAPTER_PACKAGE_MISMATCH");
+  const installed = discoverInstalled(), metadata = provenance(installed, sourceSha);
   const modules = verifyModules(root, installed), pins = verifyBuildPins(root, installed, metadata);
   if (physicalFile(join(root, "pnpm-lock.yaml"), 2_097_152).compare(physicalFile(join(installed.share, "pnpm-lock.yaml"), 2_097_152, true))
     || JSON.parse(physicalFile(join(root, "package.json"))).version !== metadata.packageVersion) block("DOCUMENT_PACKAGE_IDENTITY_MISMATCH");
-  for (const name of ["pi-pa", "opencode-pa", "runtime-host"]) if (realpathSync(join(installed.share, `packages/${name}/node_modules/@pa-platform/pa-core`)) !== join(installed.share, "packages/pa-core")) block("DOCUMENT_DEPENDENCY_SUBSTITUTION");
+  for (const name of ["pi-pa"]) if (realpathSync(join(installed.share, `packages/${name}/node_modules/@pa-platform/pa-core`)) !== join(installed.share, "packages/pa-core")) block("DOCUMENT_DEPENDENCY_SUBSTITUTION");
   mark("installed-identity", "passed");
   const core = await import(pathToFileURL(join(installed.share, "packages/pa-core/dist/index.js")).href);
   const selection = core.selectedTemplates(); exactCheckout(selection.root, pins.configSha, "CONFIG");
@@ -134,7 +133,7 @@ export async function qualifyDocumentRuntime(args) {
   const run = runHarness({ directory, harness, env: environment, reporter: fileURLToPath(new URL("./workflow_test_reporter.mjs", import.meta.url)), evidenceRoot, account: accountDocumentCases });
   for (const row of run.cases) mark(row.id, row.status);
   const entryFrame = join(evidenceRoot, "entry-frame.json");
-  writeFileSync(entryFrame, JSON.stringify({ share: installed.share, ppa: installed.binary, opa: opencode.binary, evidenceRoot }), { mode: 0o600 });
+  writeFileSync(entryFrame, JSON.stringify({ share: installed.share, ppa: installed.binary, evidenceRoot }), { mode: 0o600 });
   for (const id of DOCUMENT_ENTRY_CASES) mark(id, "unknown");
   const entry = spawnSync(process.execPath, [fileURLToPath(new URL("./document_installed_entries.mjs", import.meta.url)), entryFrame], { cwd: directory, env: environment, encoding: "utf8", timeout: 120000, maxBuffer: 1_048_576 });
   writeFileSync(join(evidenceRoot, "public-entry.json"), entry.stdout ?? "", { mode: 0o600 }); writeFileSync(join(evidenceRoot, "public-entry.stderr"), entry.stderr ?? "", { mode: 0o600 });
@@ -146,14 +145,14 @@ export async function qualifyDocumentRuntime(args) {
   const freshSelection = core.selectedTemplates();
   if (freshSelection.root !== selection.root || freshSelection.configRevision !== selection.configRevision || freshSelection.registrySha256 !== selection.registrySha256
     || JSON.stringify(verifyBuildPins(root, installed, provenance(discoverInstalled(), sourceSha))) !== JSON.stringify(pins)
-    || JSON.stringify(verifyModules(root, installed)) !== JSON.stringify(modules) || discoverInstalled().physical !== installed.physical || discoverInstalled(undefined, "opa").physical !== opencode.physical
+    || JSON.stringify(verifyModules(root, installed)) !== JSON.stringify(modules) || discoverInstalled().physical !== installed.physical
     || provenance(installed, sourceSha).sha256 !== metadata.sha256) block("DOCUMENT_INSTALLED_IDENTITY_DRIFT");
   mark("installed-import-integrity", "passed");
   const resourceInventory = JSON.stringify(resources);
   writeFileSync(join(evidenceRoot, "selected-resources.json"), resourceInventory, { mode: 0o600 });
   return { schemaVersion: "pa-document-installed-qualification/v1", status: "passed", unsigned: true, sourceSha,
     evidenceClass: "selected-installed-disposable-not-foreground-independent-review-CI-human-UAT-or-rollout",
-    installed: { ...installed, opa: opencode.physical, provenanceSha256: metadata.sha256, bindingSha256, moduleInventorySha256: digest(Buffer.from(JSON.stringify(modules))) },
+    installed: { ...installed, provenanceSha256: metadata.sha256, bindingSha256, moduleInventorySha256: digest(Buffer.from(JSON.stringify(modules))) },
     config: { root: selection.root, sha: selection.configRevision, registrySha256: selection.registrySha256, resourceInventory: { count: Object.keys(resources).length, sha256: digest(Buffer.from(resourceInventory)), ref: join(evidenceRoot, "selected-resources.json") }, primerSha256: digest(Buffer.from(primer)) }, cases: progress.cases, nativeCases: run.cases, tests: run.tests, publicEntries,
     drivers: { pinnedSource: sourceSha, implementationRoot: installed.share, implementationsCopiedFromSource: false, sourceSha256: run.harnessSourceSha256, bridgesSha256: run.implementationBridgesSha256 },
     evidenceRoot, importAuditSha256: digest(physicalFile(audit, 32 * 1024 * 1024)), installationPerformed: false, enablementPerformed: false, humanApproval: false, humanUat: false,

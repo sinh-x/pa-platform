@@ -22,7 +22,6 @@ test("new opt-in config/version selection does not select retained profiles", ()
   const options = { teamConfig, mode: "analyze", requirementsDocument: true, skillsDir: "/nonexistent-fixture-skills" };
   const primer = generatePrimer({ ...options, runtime: "pi" });
   assert.match(primer, /Native profile: pa-document-interactions\/v4/); assert.match(primer, /pa_ticket_intake/); assert.match(primer, /SOURCE-ONLY/);
-  assert.ok(!generatePrimer({ ...options, runtime: "opencode" }).includes("pa_ticket_intake"));
   assert.equal(documentSessionVersion("pa-document-interactions/v4"), profile);
   assert.equal(documentSessionVersion("pa-document-confirmation/v3"), "requirements-document-confirmation/v3");
   assert.equal(documentSessionVersion("unknown"), undefined);

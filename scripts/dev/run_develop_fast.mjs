@@ -40,10 +40,8 @@ export function createDevelopFastPlan() {
       stage('Workspace build', ['run', 'build']),
       stage('Root test drivers', ['run', 'test:drivers:run']),
       stage('Core source tests', serial(core.selected), workspace('pa-core')),
-      stage('OpenCode source tests', ['run', 'test:source:run'], workspace('opencode-pa')),
       stage('Pi script tests', ['exec', 'tsx', '--test', 'scripts/**/*.test.mjs'], workspace('pi-pa')),
       stage('Pi source tests', serial(pi.selected), workspace('pi-pa')),
-      stage('Runtime-host source tests', ['run', 'test:source:run'], workspace('runtime-host')),
     ],
   };
 }

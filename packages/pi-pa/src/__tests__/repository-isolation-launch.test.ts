@@ -56,14 +56,14 @@ function forbiddenAdapter(runtime: "pi", effects: string[]): RuntimeAdapter & { 
 }
 const protectedSelections = [["analyst", "analyze"], ["analyst-other", "investigate"], ["requirements", "analyze"], ["evidence-lab", "inspect"]] as const;
 
-for (const binaryName of ["pa-core", "ppa", "opa"]) test(`PAP-334 ${binaryName} CLI rejects before preflight, repository, ticket and registry initialization`, () => fixture(async root => {
+test(`PAP-334 PPA CLI rejects before preflight, repository, ticket and registry initialization`, () => fixture(async root => {
   const effects: string[] = [];
   const before = snapshot(root);
   for (const [team, mode] of protectedSelections) for (const flags of [[], ["--background"], ["--resume", "d-private"], ["--force"]]) {
-    if (binaryName === "ppa" && team === "analyst" && mode === "analyze" && flags.length === 0) continue; // PAP-347 ordinary route tested through actual adapter separately.
+    if (team === "analyst" && mode === "analyze" && flags.length === 0) continue; // PAP-347 ordinary route tested through actual adapter separately.
     const stdout: string[] = [], stderr: string[] = [];
     assert.equal(await runCoreCommand(["deploy", team, "--mode", mode, "--repo", "/PRIVATE_INPUT/missing", "--ticket", "EX-404", "--objective", privateInput, ...flags], {
-      binaryName, io: { stdout: line => stdout.push(line), stderr: line => stderr.push(line) }, hooks: {
+      binaryName: "ppa", io: { stdout: line => stdout.push(line), stderr: line => stderr.push(line) }, hooks: {
         deployPreflight: () => { effects.push("preflight"); return undefined; }, deploy: () => { effects.push("deploy"); return { status: "pending" }; },
       },
     }), 1);

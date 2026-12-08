@@ -362,7 +362,6 @@ test("dashboard shell endpoints are read-only, include empty states, and stay fa
       "/api/dashboard/views/skills",
       "/api/dashboard/views/knowledge-memory",
       "/api/dashboard/views/improvement-candidates",
-      "/api/dashboard/views/opencode-integration",
     ];
     const durations: number[] = [];
     for (const path of paths) {
@@ -376,28 +375,12 @@ test("dashboard shell endpoints are read-only, include empty states, and stay fa
     const dashboardP95 = p95(durations);
     assert.ok(dashboardP95 < 500, `dashboard p95 ${dashboardP95.toFixed(1)}ms must remain below 500ms`);
 
-    const opencodeView = await dashboardApp.app.request("/api/dashboard/views/opencode-integration");
-    assert.equal(opencodeView.status, 200);
-    const opencodeBody = await opencodeView.json() as {
-      readOnly: boolean;
-      runtimeOwner: string;
-      deploymentContexts: Array<{ runtime: string; binary: string }>;
-      memoryDocSources: string[];
-      skillInjection: { source: string; primerSummaryBudgetChars: number; primerSkillSummary: string };
-      opencodeSafeValidationWarnings: string[];
-    };
-    assert.equal(opencodeBody.readOnly, true);
-    assert.match(opencodeBody.runtimeOwner, /OPA is authoritative/);
-    assert.match(opencodeBody.skillInjection.source, /packaged pa-platform skills/);
-    assert.ok(opencodeBody.skillInjection.primerSummaryBudgetChars <= 5000);
-    assert.ok(opencodeBody.skillInjection.primerSkillSummary.length <= opencodeBody.skillInjection.primerSummaryBudgetChars);
-    assert.ok(Array.isArray(opencodeBody.memoryDocSources));
-    assert.ok(opencodeBody.memoryDocSources.includes("/tmp/repo/CLAUDE.md"));
-    assert.ok(opencodeBody.memoryDocSources.includes("/tmp/repo/OPENCODE.md"));
-    assert.ok(Array.isArray(opencodeBody.deploymentContexts));
-    assert.ok(opencodeBody.deploymentContexts.some((deployment) => deployment.runtime === "opencode" && deployment.binary === "opa"));
-    assert.ok(Array.isArray(opencodeBody.opencodeSafeValidationWarnings));
-
+    const knowledge = await dashboardApp.app.request("/api/dashboard/views/knowledge-memory");
+    assert.equal(knowledge.status, 200);
+    const guidance = JSON.stringify(await knowledge.json());
+    assert.match(guidance, /AGENTS\.md/);
+    assert.match(guidance, /ppa ticket document/);
+    assert.doesNotMatch(guidance, /opencode|\bopa\b/i);
     const blockedControl = await dashboardApp.app.request("/api/dashboard/views/opencode-integration", { method: "POST" });
     assert.equal(blockedControl.status, 404);
   });

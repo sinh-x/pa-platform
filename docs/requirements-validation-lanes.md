@@ -87,7 +87,7 @@ PATH="$CANDIDATE_OUTPUT/bin:$PATH" \
 PA_PLATFORM_HOME="$DOCUMENT_PAPC_ROOT" \
 PA_PLATFORM_TEAMS="$DOCUMENT_PAPC_ROOT/teams" \
 PA_PLATFORM_SKILLS="$DOCUMENT_PAPC_ROOT/skills/global" \
-"$CANDIDATE_OUTPUT/bin/pa-platform-node" \
+"$CANDIDATE_OUTPUT/libexec/pa-platform-node" \
   "$DOCUMENT_RUNTIME/scripts/dev/verify_document_runtime.mjs" --selected-installed \
   --require-candidate "$DOCUMENT_RUNTIME_SHA" --require-paired-config
 ```

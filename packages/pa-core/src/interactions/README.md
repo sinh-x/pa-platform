@@ -7,7 +7,7 @@ This supersedes only the historical blanket public-Analyst rejection below.
 disposition, null bindings/schema references and unproven installed availability.
 The shared PPA CLI, Pi preflight/deploy and actual adapter now distinguish resolved
 ordinary foreground Pi `analyst/analyze` from protected execution. Optional tickets
-remain correlation, not Builder custody. Force, background, API, OPA, ticket-worktree,
+remain correlation, not Builder custody. Force, background, API, ticket-worktree,
 legacy/profile and raw environment-only routes retain rejection. No new command,
 selector, tool grant, generic forwarding, privacy exception or native record writer
 is introduced. The primer carries no-repository/source/Git-write and no-implementation
@@ -86,7 +86,7 @@ The source catalogue records only the redacted PPA CLI check and its help, both
 read-only. The optional ticket identifies the current linked checkout; it does
 not grant file access or choose another checkout. The resolver observes existing
 configuration, Git, ticket, lease and directory facts. It neither opens nor
-prints a path and has no native agent, generic forwarding, or OPA route. The new
+prints a path and has no native agent, generic forwarding, route. The new
 CLI/resolver owners are tracked with the affected config, repository and export
 sources. This is source reconciliation, not live permission or packaged pairing.
 
@@ -378,7 +378,7 @@ catalogue, installed qualification and UAT gaps.
 
 ## PAP-374 — current local PPA ticket administration
 
-See [the ordinary ticket contract and Analyst handoff](../../../../docs/ordinary-ticket-administration.md). Local scalar PPA edits and the ordinary `pa_ticket` data owner no longer require a deployment claim or document profile. The retained selected tool, REST admission, OPA, source/branch owners and protected publication remain separate. `pa_ticket` `document` and `ppa ticket document --request` share a new exact ordinary-reference contract; legacy own-report requests retain their original scope and intent format. The catalogue describes source behavior, not a live tool binding or installed qualification.
+See [the ordinary ticket contract and Analyst handoff](../../../../docs/ordinary-ticket-administration.md). Local scalar PPA edits and the ordinary `pa_ticket` data owner no longer require a deployment claim or document profile. The retained selected tool, REST admission, source/branch owners and protected publication remain separate. `pa_ticket` `document` and `ppa ticket document --request` share a new exact ordinary-reference contract; legacy own-report requests retain their original scope and intent format. The catalogue describes source behavior, not a live tool binding or installed qualification.
 
 ## PAP-334 historical source-only ticket administration
 
@@ -482,7 +482,7 @@ working-launch claims for public Analyst (all modes), legacy
 There is **no working confined executor or scope-grant override**. Read-only
 admission, prompts, approvals and writer labels are not confinement.
 
-- The reviewed core deploy CLI, Pi/OPA launchers, actual adapters and raw background
+- The reviewed core deploy CLI, Pi launchers, actual adapters and raw background
   runners fail closed for protected execution. The shared isolation owner checks
   all v1/v2/v3 bindings, public/effective identities, immutable plan identity,
   `plan.environment`, original environments and merged overlays. One source cannot
@@ -497,8 +497,8 @@ admission, prompts, approvals and writer labels are not confinement.
   protocol revisions. Existing-files-only reads do not initialize registry state
   or allocate missing WAL/SHM sidecars. Selecting rogue-one cannot remove retained
   protection.
-- The private Pi and OPA `session-owner.ts` readers reuse the isolation owner's
-  safe existing-file read and require the exact recorded native token/runtime for
+- The private Pi `session-owner.ts` reader uses the isolation owner's
+  safe existing-file read and requires the exact recorded native token/runtime for
   the prior deployment ID. Linked, special, multiply linked, oversized or changed
   evidence cannot qualify a direct adapter resume; a supplied token alone cannot.
 - Raw runner checks run inside their lifecycle before runtime spawn or custody
@@ -507,22 +507,15 @@ admission, prompts, approvals and writer labels are not confinement.
   reconciliation. Launcher cleanup recognizes matching rejection evidence rather
   than deleting the retained configuration. This is not a successful launch or
   permission to release another owner's claims.
-- Agent API websocket start/resume admission runs before runtime preflight. The
-  central `SessionManager` repeats admission before allocation, lifecycle logging,
-  command building or spawn, including default-command fallback. Stdout session
-  hints remain observational, never resume provenance. API continuation needs a
-  matching launch-bound native session argument with retained origin or an exact
-  recorded managed session. Unknown opaque API resumes remain unavailable;
-  eligible nonAnalyst fresh sessions and known launch-bound/recorded continuations
-  preserve their existing admission and rechecks. Observational deploy-session
-  registration is not execution admission.
+- Agent API WebSocket start/resume requests return errors before runtime preflight,
+  lifecycle logging, command construction or spawn. Eligible continuation runs
+  through PPA and uses native Pi provenance. The Agent API's in-memory deployment
+  registrations are metadata, not execution or resume admission.
 
 This final pass renews **eight changed tracked hashes**: Pi background runner,
-Pi/OPA adapters and launchers, raw registry lineage, isolation owner and Agent API
-websocket ingress. It adds **five explicit dependencies**:
+Pi adapters and launchers, raw registry lineage, isolation owner and Agent API
+WebSocket ingress. The retained explicit dependencies include:
 `packages/pi-pa/src/session-owner.ts`,
-`packages/opencode-pa/src/session-owner.ts`,
-`packages/opencode-pa/src/background-runner.ts`,
 `packages/pa-core/src/deploy/background-ownership.ts` and
 `packages/pa-core/src/agent-api/ws/session-hub.ts`. Earlier reconciled core deploy
 CLI/export and binding-parser hashes remain unchanged by this pass. Only added
@@ -578,16 +571,16 @@ the exact native admission exception, not ordinary interactive vacancy admission
 Protected ancestry, current credentials/privacy/hooks and native custody remain
 current; configured content is not permission. Unverifiable legacy, crossed roots,
 conflicting overrides, tamper or unsupported dependency closure reject without a
-live-PAPC fallback. OPA, background, API deployment and WebSocket Rogue-One
+live-PAPC fallback. Background, API deployment and WebSocket Rogue-One
 execution explicitly reject until their full-retention consumers qualify. API
 operator authentication still precedes rejection. Source support is not installed
 availability, independent Review or human UAT; PAPC-110 owns configuration adoption.
 
 Implementer reconciliation inspected the changed core selection/plan/primer/CLI
-and exports, Pi/OPA launch consumers and Agent API session boundary. Focused tests
+and exports, Pi launch consumers and Agent API execution rejection boundary. Focused tests
 exercise configured selection and pair causality, exact native identity, actual
 retained skill paths and selected-agent events, deletion-proof continuation,
-resource/native faults and unsupported API/OPA/WebSocket rejection. No new public
+resource/native faults and unsupported API/WebSocket rejection. No new public
 command, flag, native grant, delegation binding or snapshot RPC was introduced.
 The manifest renews those eight changed tracked sources and explicitly adds the
 Rogue-One selection/snapshot/script owners, shared parser/agent-skill locator,

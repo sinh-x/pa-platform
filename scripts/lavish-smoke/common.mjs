@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export const here = dirname(fileURLToPath(import.meta.url));
 export const CHROME = '/home/sinh/.nix-profile/bin/google-chrome-stable';
-export const adapters = { ppa: 'pi', opa: 'opencode' };
+export const adapters = { ppa: 'pi' };
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const digest = path => hash(fs.readFileSync(path));
@@ -300,7 +300,7 @@ export async function launch(role, argv) {
       '--ro-bind','/nix','/nix','--proc','/proc','--dev','/dev','--perms','0700','--tmpfs','/tmp',
       '--ro-bind',here,here,'--bind',output,output,'--chdir',output,...bindChrome,
       inventory.inspection.strace,'-f','-qq','-v','-s','65536','-e','trace=process,network,file,signal','-o',trace,
-      join(inventory.outputs['8'],'bin/pa-platform-node'),join(here,'worker.mjs'),join(output,'configuration.json')];
+      join(inventory.outputs['8'],'libexec/pa-platform-node'),join(here,'worker.mjs'),join(output,'configuration.json')];
     const start = new Date().toISOString();
     const logs = ['observer.stdout','observer.stderr'].map(n=>fs.openSync(join(output,n),'wx',0o600));
     const child = cp.spawn(command[0],command.slice(1),{ env:{PATH:'',TZ:'UTC',LC_ALL:'C.UTF-8',TMPDIR:join(output,'synthetic')},stdio:['ignore',...logs] });

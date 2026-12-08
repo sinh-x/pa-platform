@@ -1240,109 +1240,21 @@ Modes where `phone_visible === false` or `mode_type === "interactive"` are exclu
 
 ### 36. POST /api/deploy
 
-Trigger a deployment. Returns `202` on accepted/failed per the phone contract (never `500`).
-
-**Query parameters:** none
-**Request body (`DeployRequest`):**
-
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `team` | string | yes | Team name |
-| `mode` | string | no | Deploy mode id |
-| `objective` | string | no | Free-text objective (max 10000 chars) |
-| `evaluateDeployment` | string | no | Deployment id to evaluate (`d-xxxxxx`) |
-| `repo` | string | no | Repo key or path |
-| `ticket` | string | no | Ticket id (`^[A-Z][A-Z0-9]+-[0-9]+$`) |
-| `provider` | string | no | Provider name |
-| `model` | string | no | Model override |
-| `teamModel` | string | no | Team model override |
-| `agentModel` | string | no | Agent model override |
-| `runtime` | string | no | Runtime adapter: `pi` or `opencode`; omitted defaults to OpenCode. |
-| `resume` | string | no | Deployment id to resume |
-| `autonomy` | string | no | `low`, `medium`, or `high` |
-| `timeout` | number | no | Explicit ordinary planning budget: positive safe whole seconds. If omitted, uses selected mode, team, launcher `PA_MAX_RUNTIME`, then 3,600. Not a runtime limit |
-| `dryRun` | boolean | no | Mutually exclusive with `background` |
-| `background` | boolean | no | Defaults to `true`; mutually exclusive with `dryRun` |
-| `force` | boolean | no | Recover stale or malformed builder ownership evidence; never overrides a live owner or other validation guards |
-| `listModes` | boolean | no | List available modes for the team instead of deploying |
-| `validate` | boolean | no | Validate the request without deploying |
-
-**Response schema (202):**
-
-```json
-{
-  "team": string,
-  "mode"?: string | null,
-  "status": "success" | "pending" | "failed",
-  "deployment_id"?: string,
-  "reason"?: string
-}
-```
-
-On success/pending with a `deploymentId`, the deploy session is registered with the `SessionManager` (best-effort).
-
-Repository admission is mode-aware: requirements requests bypass Git status and lease access; builder requests are exclusive per canonical repository; other teams remain non-locking. Because REST defaults to background, a dirty builder request returns a structured failed result before runtime spawn. `force: true` only recovers stale or malformed builder evidence. Sensitive objective content is rejected during shared request validation with a redacted `400 BAD_REQUEST` response before any runtime hook, whether `force` is false or true.
-
-Exact `team: "rogue-one"` requests select fixed bare mode `rogue-one` for OpenCode or Pi. They require `Authorization: Bearer <PA_AGENT_API_OPERATOR_CREDENTIAL>` and return `403 FORBIDDEN` before adapter hooks/spawn when operator identity is absent or invalid. The credential is timing-safe compared and never added to audit evidence. Rogue-one bypasses PA ticket, Git-status, lease, workflow-approval, and final-review admission, while registered repository identity, sensitive-input/runtime validation, adapter safety, logging, and registry lifecycle remain active.
-
-**Error codes:**
-
-| HTTP | Code | Condition |
-|------|------|-----------|
-| 400 | `BAD_REQUEST` | Invalid JSON body or failed field validation |
-| 501 | `NOT_IMPLEMENTED` | No adapter `deploy` hook configured |
-
-**Source:** `packages/pa-core/src/agent-api/routes/deploy-control.ts:9`
-
-An unsupported `runtime` value returns `400 BAD_REQUEST` before any runtime process is spawned. Select Pi explicitly with:
-
-```bash
-curl -X POST http://127.0.0.1:9848/api/deploy \
-  -H 'content-type: application/json' \
-  -d '{"team":"builder","mode":"implement","runtime":"pi","background":true,"force":false}'
-```
-
-Omit `runtime` to retain the existing OpenCode behavior:
-
-```bash
-curl -X POST http://127.0.0.1:9848/api/deploy \
-  -H 'content-type: application/json' \
-  -d '{"team":"builder","mode":"implement","background":true}'
-```
+Control-only team validation and mode listing are supported (`listModes: true`
+or `validate: true`). They return `202` with the existing mode or validation
+envelope and produce no deployment. Explicit `runtime`, if supplied, must be `pi`.
+Execution requests with an omitted, retired, or malformed selector fail with
+`400 BAD_REQUEST`. An explicit Pi execution request fails with
+`501 NOT_IMPLEMENTED`; no API execution path was qualified. Exact Rogue-One
+requests retain the operator identity check and the existing refusal to launch.
 
 ### 37. POST /api/self-update
 
-Trigger a self-update of the running adapter. Requires the adapter to provide a `selfUpdate` hook.
-
-**Query parameters:** none
-**Request body:** none
-**Response schema (202):** Adapter-defined result object.
-
-**Error codes:**
-
-| HTTP | Code | Condition |
-|------|------|-----------|
-| 501 | `NOT_IMPLEMENTED` | No `selfUpdate` hook configured |
-
-**Source:** `packages/pa-core/src/agent-api/routes/deploy-control.ts:33`
+Returns `501 NOT_IMPLEMENTED`. PPA does not update itself through the Agent API.
 
 ### 38. GET /api/self-update/status
 
-Return the current self-update status. Requires the adapter to provide a `getSelfUpdateStatus` hook.
-
-**Query parameters:** none
-**Request body:** none
-**Response schema (200):** Adapter-defined status object.
-
-**Error codes:**
-
-| HTTP | Code | Condition |
-|------|------|-----------|
-| 501 | `NOT_IMPLEMENTED` | No `getSelfUpdateStatus` hook configured |
-
-**Source:** `packages/pa-core/src/agent-api/routes/deploy-control.ts:39`
-
----
+Returns `501 NOT_IMPLEMENTED` for an unavailable API updater.
 
 ## Deploy Status
 
@@ -1833,11 +1745,11 @@ Move a ticket to a different project.
 
 ### 56. GET /api/skills
 
-Return the full skill registry report: inventory, scanned roots, validation issues, and OpenCode visibility metadata.
+Return the full skill registry report: inventory, scanned roots, validation issues, and bounded primer preview metadata.
 
 **Query parameters:** none
 **Request body:** none
-**Response schema (200):** The object returned by `buildSkillRegistryReport()` — includes `generatedAt`, `scannedRoots`, `inventory`, `issues`, and `openCodeVisibility`.
+**Response schema (200):** The object returned by `buildSkillRegistryReport()` — includes `generatedAt`, `scannedRoots`, `inventory`, `issues`, and `primerPreview`.
 
 **Error codes:** none specific.
 
@@ -1992,31 +1904,6 @@ Return up to 500 improvement candidates.
 
 **Source:** `packages/pa-core/src/agent-api/routes/dashboard.ts:69`
 
-### 65. GET /api/dashboard/views/opencode-integration
-
-Return OpenCode integration metadata: runtime owner, deployment contexts (filtered to `opencode`/`opa`), memory-doc sources, skill injection info, and OpenCode-safe validation warnings.
-
-**Query parameters:** none
-**Request body:** none
-**Response schema (200):**
-
-```json
-{
-  "runtimeOwner": string,
-  "deploymentContexts": [{ "deployId": string, "runtime": string, "binary": string, "ticketId": string | null }],
-  "memoryDocSources": string[],
-  "skillInjection": { "source": string, "primerSummaryBudgetChars": number, "primerSkillSummary": string, "scannedRoots": string[] },
-  "opencodeSafeValidationWarnings": string[],
-  "readOnly": true
-}
-```
-
-**Error codes:** none specific.
-
-**Source:** `packages/pa-core/src/agent-api/routes/dashboard.ts:74`
-
----
-
 ## Sessions
 
 ### 66. GET /api/sessions
@@ -2039,7 +1926,7 @@ List all active sessions registered with the `SessionManager`.
 
 ### 67. POST /api/sessions
 
-Register a deploy session (used by `opa deploy` CLI).
+Register in-memory deployment metadata only; this never launches or owns a process.
 
 **Query parameters:** none
 **Request body:**
@@ -2066,7 +1953,7 @@ Register a deploy session (used by `opa deploy` CLI).
 
 ### 68. POST /api/sessions/:id/stop
 
-Terminate a session by id.
+Remove the in-memory registration by ID. This does not signal a process.
 
 **Path parameters:** `:id` — session id
 **Query parameters:** none
@@ -2087,12 +1974,12 @@ Terminate a session by id.
 
 ### 69. GET /api/sessions/:id/stream
 
-SSE stream of a session's events (read-only). Deploy sessions return `404` with a distinct message because they have no child process to stream.
+Compatibility endpoint. No live streams are available because the server does not own runtime processes.
 
-**Path parameters:** `:id` — session id
+**Path parameters:** `:id` — registration ID
 **Query parameters:** none
 **Request body:** none
-**Response (200):** `text/event-stream` — emits `ready`, session event types (`thinking`, `tool_use`, `tool_result`, `text`, `error`, `end`), and closes on session end or client disconnect.
+**Response (404):** The registration is unknown or is a deployment record with no stream.
 
 **Error codes:**
 
@@ -2129,7 +2016,7 @@ SSE stream of a session's events (read-only). Deploy sessions return `404` with 
 | Actions & Inbox | 9 | `GET /api/inbox`, `POST /api/inbox/:id/action`, `POST /api/sinh-inputs/:folder/:filename/action`, `POST /api/ideas`, `PATCH /api/tickets/:id/comments/:commentId`, `DELETE /api/tickets/:id/comments/:commentId`, `POST /api/tickets/:id/attachments`, `POST /api/tickets/:id/attachments/upload`, `POST /api/tickets/:id/move` |
 | Skills | 1 | `GET /api/skills` |
 | Knowledge | 2 | `GET /api/knowledge-boundaries`, `GET /api/improvement-candidates` |
-| Dashboard | 7 | `GET /api/dashboard/overview`, `/views/deployments`, `/views/tickets`, `/views/skills`, `/views/knowledge-memory`, `/views/improvement-candidates`, `/views/opencode-integration` |
+| Dashboard | 6 | `GET /api/dashboard/overview`, `/views/deployments`, `/views/tickets`, `/views/skills`, `/views/knowledge-memory`, `/views/improvement-candidates` |
 | Sessions | 4 | `GET /api/sessions`, `POST /api/sessions`, `POST /api/sessions/:id/stop`, `GET /api/sessions/:id/stream` |
 | **Total** | **69** | |
 

@@ -47,7 +47,7 @@ change, not an eligible fast-merge sample. Uncertain eligibility fails closed.
 | Generated completion diff, all three fish syntax checks, unchanged timing limits | Same shared steps | Required | A timing failure fails the job, not a waived check |
 | Root test drivers | All | All | CI maintainer |
 | Core source files | PAP-357 selected seven | All code inventory | CI maintainer; every omitted file explicitly deferred to exact full candidate before merge |
-| OpenCode source, Pi script tests, runtime-host source | All current entries | All | CI maintainer |
+| Pi script tests | All current entries | All | CI maintainer |
 | Pi source files | PAP-357 selected four, including portable workflow entry | All code inventory | CI maintainer; same explicit deferral route |
 | Core/Pi manual inventory (including original native workflow entry) | Not run | Not run | Ticket qualification owner: root `corepack pnpm test` in supported immutable toolchain; retain native cases |
 | Actual selected-config pairing | Not run | Not run | Configuration owner: applicable `verify:paired-config -- --require-origin-develop` and `test:paired` |

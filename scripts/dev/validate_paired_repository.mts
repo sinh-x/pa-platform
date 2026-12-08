@@ -54,10 +54,7 @@ function validatePlanFirstRequirementsContracts(configRoot: string, directLocal 
     ["builder-owned ordered materialization", /trusted PPA builder\/orchestrator launcher[\s\S]{0,640}reserve(?:s)?[^.\n]{0,160}capacity[\s\S]{0,640}acquire(?:s)? or reuse(?:s)?[\s\S]{0,320}authenticat(?:e|es)[\s\S]{0,5000}(?:ordinary-Git|branch materialization)[\s\S]{0,3600}(?:persist|durable)[\s\S]{0,1800}(?:implementation spawn|builder child\/runtime spawn|spawns? implementation)/iu],
     ["one-lineage/four-ticket capacity", /one active builder lineage per repository\/ticket[\s\S]{0,240}(?:at most|max(?:imum)? of) four active ticket checkouts per canonical repository/iu],
     ["operator-only return", /only Sinh\/operator[\s\S]{0,240}(?:return the checkout|approve checkout return|return of the Treehouse checkout)[\s\S]{0,240}explicit approval/iu],
-    // Older approved config may name historical adapters in the same sentence.
-    // Validate OPA's boundary, not the spelling/cardinality of those subjects;
-    // active runtime admission still accepts only Pi/OpenCode.
-    ["adapter and runtime-authority boundaries", /(?=[\s\S]*OPA(?:\/OpenCode)?\b[\s\S]{0,240}\bno Treehouse (?:behavior )?claim)(?=[\s\S]*PAP-189 runtime)(?=[\s\S]*PAP-215)[\s\S]+/iu],
+    ["runtime-authority boundaries", /(?=[\s\S]*PAP-189 runtime)(?=[\s\S]*PAP-215)[\s\S]+/iu],
   ] as const;
   const directLocalCases: Readonly<Record<string, RegExp>> = {
     "one-lineage/four-ticket capacity": /Allow one active builder lineage per repository\/ticket and at most four active ticket checkouts; duplicate and fifth requests reject before mutation or spawn/iu,
@@ -139,7 +136,6 @@ function validateRepositoryContracts(configRoot: string, workflows: ReadonlyMap<
     ["planned create and materialized select", /Branch evidence is planned or materialized for the exact linked branch[\s\S]{0,480}ordinary Git[\s\S]{0,320}create the exact planned branch[\s\S]{0,320}select the exact materialized branch/iu],
     ["one-lineage/four-ticket capacity", /one active builder lineage per repository\/ticket and at most four active ticket checkouts per canonical repository/iu],
     ["mismatch rejection", /conflicting identity, ticket, branch state, base, branch, action, lineage, or capacity evidence rejects before project-file or branch mutation and before builder child\/runtime spawn/iu],
-    ["non-Pi branch boundary", /OPA\/OpenCode\b[\s\S]{0,240}\bsupported non-Treehouse seven-state branch behavior[\s\S]{0,320}\bno Treehouse claim/iu],
   ] as const;
   for (const [label, pattern] of ppaBranchContracts) {
     if (!pattern.test(orchestrator)) throw new Error(`Paired orchestrator is missing PPA branch-gate contract: ${label}`);
@@ -266,6 +262,13 @@ export function validatePairedRepository(options: PairedValidationOptions): stri
     const result = spawnSync("git", ["-C", configRoot, "merge-base", "--is-ancestor", expectedSha, "origin/develop"], { stdio: "ignore" });
     if (result.status !== 0) throw new Error(`pa-platform-config ${expectedSha} is not contained in origin/develop; merge the config prerequisite first`);
   }
+  // Do not certify instructions that still direct agents to a removed CLI.
+  // Look for command/selector contexts, not provider names or historical prose.
+  const legacy = spawnSync("git", ["--no-replace-objects", "-C", configRoot, "grep", "-iIlE",
+    "(^|[[:space:]`])(opa[[:space:]]+(deploy|status|registry|operation|ticket|branch|evaluate|serve|artifact|board)|opencode[[:space:]]+run)([[:space:]`]|$)|^[[:space:]]*runtime:[[:space:]]*(opencode|claudecode|droid)([[:space:]#]|$)",
+    actualSha, "--", "teams/", "skills/", "workflows/"], { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
+  if (legacy.status === 0) throw new Error("Selected config has retired runtime commands or selectors in active resources. The PAPC owner must qualify a clean Pi-only config before pairing.");
+  if (legacy.status !== 1) throw new Error("Selected config runtime inventory could not be verified");
   const selectedRead = (relative: string): Uint8Array | null => {
     const path = resolve(configRoot, relative);
     if (!existsSync(path)) return null;
@@ -352,7 +355,7 @@ export function validatePairedRepository(options: PairedValidationOptions): stri
     `REQUIREMENTS_READ_ONLY=${requirementsReadOnlyCount}/${expected.requirements}`,
     `OTHER_NON_LOCKING=${otherNonLockingCount}/${expected.other}`,
     `REPOSITORY_ADMISSION_MATRIX=${modeCount}/${expected.modes}`,
-    directLocal ? "PPA_BRANCH_GATE=current-direct-source-checked" : "PPA_BRANCH_GATE=6/6",
+    directLocal ? "PPA_BRANCH_GATE=current-direct-source-checked" : "PPA_BRANCH_GATE=5/5",
     `PLAN_FIRST_REQUIREMENTS_PRIMERS=${planFirstPrimerCount}/${planFirstRequirementsModes.length}`,
     "REQUIREMENTS_TIME_CHECKOUT_PREREQUISITES=0",
     "BUILDER_OWNED_TREEHOUSE_MATERIALIZATION=true",

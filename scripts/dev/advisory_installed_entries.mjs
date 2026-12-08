@@ -9,7 +9,8 @@ const frame = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const core = await import(pathToFileURL(join(frame.share, "packages/pa-core/dist/index.js")).href);
 const original = { ...process.env };
 let observations = 0;
-for (const runtime of ["pi", "opencode"]) {
+{
+  const runtime = "pi";
   const root = join(frame.evidenceRoot, `public-${runtime}`), repo = join(root, "repo"), config = join(root, "config");
   for (const path of [repo, config]) mkdirSync(path, { recursive: true, mode: 0o700 });
   process.env = { ...original, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_PLATFORM_CONFIG: config };
@@ -20,7 +21,7 @@ for (const runtime of ["pi", "opencode"]) {
   const worktree = runtime === "pi" ? join(root, "task") : repo;
   if (runtime === "pi") git(["worktree", "add", "-b", "feature/EX-1-fixture", worktree]);
   writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { example: { path: repo, prefix: "EX" } } }), { mode: 0o600 });
-  const binary = runtime === "pi" ? frame.ppa : frame.opa;
+  const binary = frame.ppa;
   const call = (action, command, expected, outcome) => {
     const args = ["operation", action, ...(command ? ["--command", command] : []), "--format", "pa-operation-result/v1"];
     const run = spawnSync(binary, args, { cwd: worktree, env: process.env, encoding: "utf8", timeout: 30000, maxBuffer: 65536 });
@@ -38,13 +39,13 @@ for (const runtime of ["pi", "opencode"]) {
   }
   const lease = core.acquireRepositoryMutationLease({ canonicalRepoKey: "example", canonicalRepoRoot: repo, worktreeRoot: worktree, deploymentId, deploymentDirectory, runtime, team: "builder", mode: "orchestrator", ...(runtime === "pi" ? { ticket: "EX-1" } : {}) });
   assert.equal(lease.status, "acquired");
-  core.emitStartedEvent({ deploymentId, team: "builder", mode: "orchestrator", runtime, binary: runtime === "pi" ? "ppa" : "opa", repo: worktree, repoRoot: repo, worktreeRoot: worktree, note: "pa-advisory-runtime/v1", ...correlation });
+  core.emitStartedEvent({ deploymentId, team: "builder", mode: "orchestrator", runtime, binary: "ppa", repo: worktree, repoRoot: repo, worktreeRoot: worktree, note: "pa-advisory-runtime/v1", ...correlation });
   core.emitPidEvent({ deploymentId, team: "builder", pid: process.pid });
   Object.assign(process.env, { PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deploymentDirectory });
   assert.equal(call("run", "exit 9", 1, "failed").process.exitCode, 9);
   call("run", "pwd", 0, "passed"); call("run", "rm fixture.txt", 3, "skipped"); call("run", "pwd", 0, "passed");
   const legacyId = runtime === "pi" ? "d-aabbcc" : "d-ddeeff";
-  core.emitStartedEvent({ deploymentId: legacyId, team: "builder", mode: "orchestrator", runtime, binary: runtime === "pi" ? "ppa" : "opa", repo: worktree, repoRoot: repo, worktreeRoot: worktree });
+  core.emitStartedEvent({ deploymentId: legacyId, team: "builder", mode: "orchestrator", runtime, binary: "ppa", repo: worktree, repoRoot: repo, worktreeRoot: worktree });
   const before = JSON.stringify(core.getDeploymentEvents(legacyId));
   Object.assign(process.env, { PA_DEPLOYMENT_ID: legacyId, PA_DEPLOYMENT_DIR: core.ensureDeployDir(legacyId) });
   call("capabilities", undefined, 0, "passed"); call("run", "pwd", 2, "unknown");

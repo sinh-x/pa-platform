@@ -260,10 +260,11 @@ test("exact start replay is idempotent while conflicting identity or correlation
   });
 });
 
-test("authenticated legacy lifecycle rows may omit optional correlation fields", async () => {
+test("authenticated Pi lifecycle rows may omit optional correlation fields", async () => {
   await withApiEnv(async () => {
     const app = securedApi("d-123abc");
-    assert.equal((await post(app, "/api/deploy/start", { deploymentId: "d-123abc", team: "builder", runtime: "opencode" })).status, 200);
+    assert.equal((await post(app, "/api/deploy/start", { deploymentId: "d-123abc", team: "builder", runtime: "opencode" })).status, 400);
+    assert.equal((await post(app, "/api/deploy/start", { deploymentId: "d-123abc", team: "builder", runtime: "pi" })).status, 200);
     assert.equal((await post(app, "/api/deploy/crash", { deploymentId: "d-123abc", team: "builder", error: "SIGSEGV", exitCode: 139 })).status, 200);
     const status = queryDeploymentStatus("d-123abc");
     assert.equal(status?.status, "crashed");

@@ -9,7 +9,7 @@ establish that the operator has adopted that configuration or installed this PAP
 Foreground PPA CLI selects a ticket-optional, profile-free interactive mode.
 The exact native Rogue-One identity retains its admission exception. Configuration
 cannot select protected capabilities, acquire builder custody or launch helpers.
-OPA, background, Agent API deployment and WebSocket execution reject configured
+Background, Agent API deployment and WebSocket execution reject configured
 Rogue-One until their consumers support this retention contract. Operator API
 authentication still precedes its unsupported-route rejection.
 

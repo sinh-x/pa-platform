@@ -6,7 +6,7 @@ import cp from 'node:child_process';
 import { join } from 'node:path';
 
 export function captureInstalledWrapper(output, name, env, effects = { readFileSync: fs.readFileSync, spawnSync: cp.spawnSync }) {
-  const wrapper = join(output, 'bin', name);
+  const wrapper = join(output, name === 'pa-platform-node' ? 'libexec' : 'bin', name);
   const shebang = effects.readFileSync(wrapper, 'utf8').split('\n', 1)[0];
   // Use the exact declared store interpreter, not an opportunistic host shell
   // or an arbitrary first word from an unsupported shebang.

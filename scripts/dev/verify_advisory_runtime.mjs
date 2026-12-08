@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { block, cleanEnvironment, committedRead, digest, discoverInstalled, exactCheckout, git, parseArguments, physicalFile, provenance, verifyBuildPins, verifyModules } from "./workflow_installed_support.mjs";
 import { createHarness, runHarness } from "./workflow_installed_harness.mjs";
 
-const core = "packages/pa-core/src/__tests__/", pi = "packages/pi-pa/src/__tests__/", opa = "packages/opencode-pa/src/__tests__/";
+const core = "packages/pa-core/src/__tests__/", pi = "packages/pi-pa/src/__tests__/";
 export const ADVISORY_CASES = Object.freeze([
   ["result-contract", core + "advisory-operation-result.test.ts", "orthogonal completion/outcome/capability/enforcement and approved CLI/native mappings"],
   ["bounded-output", core + "advisory-operation-result.test.ts", "UTF-8, text/line/JSON bounds and owner reference preserve complete valid envelopes"],
@@ -20,8 +20,6 @@ export const ADVISORY_CASES = Object.freeze([
   ["retained-dispatch", core + "advisory-runtime-integrity.test.ts", "unmarked,pinned,resumed,ambiguous,rogue or spoofed projections never upgrade retained start bytes"],
   ["pi-tools", pi + "advisory-runtime.test.ts", "actual Pi operation tool: failed check then safe diagnosis and recheck, no plan/catalogue/order"],
   ["optional-isolation", pi + "advisory-runtime.test.ts", "missing optional host/config is local unavailable; discovery and subsequent tool calls remain callable"],
-  ["opa-cli", opa + "advisory-runtime.test.ts", "actual OPA/PPA CLI dispatch shares neutral executor and result exits without native-parity claims"],
-  ["opa-hooks", opa + "advisory-runtime.test.ts", "generated OpenCode hooks delegate shell to the shared public owner and keep protected denials local"],
   ["default-launch-sdk", pi + "ordinary-local-development.test.ts", "PAP-268 actual ordinary launch: advisory intended baseline (simulated provider/Treehouse)"],
   ["retained-launch", pi + "ordinary-local-development.test.ts", "PAP-268 actual ordinary launch: project-commands intended baseline (simulated provider/Treehouse)"],
   ["interrupted-result", pi + "advisory-runtime.test.ts", "interrupted native publication retains the exact begun operation ID and evidence, never a fresh failed-attempt identity"],
@@ -62,12 +60,11 @@ export async function qualify(args) {
   progress.sourceSha = sourceSha;
   exactCheckout(root, sourceSha, "RUNTIME");
   for (const file of ["verify_advisory_runtime.mjs", "advisory_installed_entries.mjs", "workflow_installed_support.mjs", "workflow_installed_harness.mjs", "workflow_test_reporter.mjs", "workflow_import_register.mjs", "workflow_import_audit.mjs"]) committedRead(root, sourceSha, `scripts/dev/${file}`);
-  const installed = discoverInstalled(), opencode = discoverInstalled(undefined, "opa"), metadata = provenance(installed, sourceSha);
-  if (installed.packageRoot !== opencode.packageRoot) block("ADVISORY_ADAPTER_PACKAGE_MISMATCH");
+  const installed = discoverInstalled(), metadata = provenance(installed, sourceSha);
   const modules = verifyModules(root, installed), pins = verifyBuildPins(root, installed, metadata);
   if (physicalFile(join(root, "pnpm-lock.yaml"), 2_097_152).compare(physicalFile(join(installed.share, "pnpm-lock.yaml"), 2_097_152, true))) block("ADVISORY_LOCKFILE_MISMATCH");
   if (JSON.parse(physicalFile(join(root, "package.json")).toString()).version !== metadata.packageVersion) block("ADVISORY_PACKAGE_VERSION_MISMATCH");
-  for (const name of ["pi-pa", "opencode-pa"])  if (realpathSync(join(installed.share, `packages/${name}/node_modules/@pa-platform/pa-core`)) !== join(installed.share, "packages/pa-core")) block("ADVISORY_DEPENDENCY_SUBSTITUTION");
+  for (const name of ["pi-pa"])  if (realpathSync(join(installed.share, `packages/${name}/node_modules/@pa-platform/pa-core`)) !== join(installed.share, "packages/pa-core")) block("ADVISORY_DEPENDENCY_SUBSTITUTION");
   observed("installed-identity", "passed");
   const installedCore = await import(pathToFileURL(join(installed.share, "packages/pa-core/dist/index.js")).href);
   const selection = installedCore.selectedTemplates(); exactCheckout(selection.root, pins.configSha, "CONFIG");
@@ -89,7 +86,7 @@ export async function qualify(args) {
   for (const path of [environment.HOME, environment.PA_AI_USAGE_HOME, environment.PA_PLATFORM_CONFIG]) mkdirSync(path, { recursive: true, mode: 0o700 });
   writeFileSync(join(environment.PA_PLATFORM_CONFIG, "config.yaml"), "repos: {}\n", { mode: 0o600 });
   const requiredTestFiles = [...new Set(ADVISORY_CASES.map(([, path]) => path))];
-  const harness = await createHarness({ sourceRoot: root, sourceSha, moduleRoot: installed.share, directory, requiredTestFiles, packageNames: ["pa-core", "pi-pa", "opencode-pa"] });
+  const harness = await createHarness({ sourceRoot: root, sourceSha, moduleRoot: installed.share, directory, requiredTestFiles, packageNames: ["pa-core", "pi-pa"] });
   const audit = join(evidenceRoot, "imports.jsonl"), frame = join(evidenceRoot, "import-frame.json");
   writeFileSync(frame, JSON.stringify({ sourceRoot: root, moduleRoot: installed.share, harness: directory, modules, bridges: harness.bridges, audit }), { mode: 0o600 });
   const loader = new URL("./workflow_import_register.mjs", import.meta.url); loader.searchParams.set("frame", frame); environment.NODE_OPTIONS = `--import=${loader.href}`;
@@ -97,7 +94,7 @@ export async function qualify(args) {
   const run = runHarness({ directory, harness, env: environment, reporter: fileURLToPath(new URL("./workflow_test_reporter.mjs", import.meta.url)), evidenceRoot, account: accountAdvisoryCases });
   for (const row of run.cases) observed(row.id, row.status);
   const entryFrame = join(evidenceRoot, "entry-frame.json");
-  writeFileSync(entryFrame, JSON.stringify({ share: installed.share, ppa: installed.binary, opa: opencode.binary, evidenceRoot }), { mode: 0o600 });
+  writeFileSync(entryFrame, JSON.stringify({ share: installed.share, ppa: installed.binary, evidenceRoot }), { mode: 0o600 });
   observed("public-cli-new-and-retained", "unknown");
   const entry = spawnSync(process.execPath, [fileURLToPath(new URL("./advisory_installed_entries.mjs", import.meta.url)), entryFrame], { cwd: directory, env: environment, encoding: "utf8", timeout: 120000, maxBuffer: 1_048_576 });
   writeFileSync(join(evidenceRoot, "public-cli.json"), entry.stdout ?? "", { mode: 0o600 }); writeFileSync(join(evidenceRoot, "public-cli.stderr"), entry.stderr ?? "", { mode: 0o600 });
@@ -108,12 +105,12 @@ export async function qualify(args) {
   for (const [path, sha] of Object.entries(resources)) if (digest(committedRead(selection.root, selection.configRevision, path)) !== sha) block("ADVISORY_POLICY_DRIFT");
   if (digest(committedRead(selection.root, selection.configRevision, "contracts/advisory-runtime-v1.json")) !== digest(policyRaw)
     || JSON.stringify(verifyModules(root, installed)) !== JSON.stringify(modules) || provenance(discoverInstalled(), sourceSha).sha256 !== metadata.sha256
-    || discoverInstalled(undefined, "opa").physical !== opencode.physical) block("ADVISORY_IDENTITY_DRIFT");
+   ) block("ADVISORY_IDENTITY_DRIFT");
   const imports = physicalFile(audit, 32 * 1024 * 1024).toString("utf8").trim().split("\n").map(line => JSON.parse(line));
   const seen = new Set(imports.map(row => row.path));
-  for (const file of ["pa-core/dist/operations/service.js", "pa-core/dist/operations/host.js", "pa-core/dist/deploy/repository-admission.js", "pi-pa/dist/pi-extension/advisory.js", "opencode-pa/dist/plugins/pa-safety-activity.js"]) if (!seen.has(join(installed.share, "packages", file))) block("ADVISORY_INSTALLED_IMPORT_MISSING");
+  for (const file of ["pa-core/dist/operations/service.js", "pa-core/dist/operations/host.js", "pa-core/dist/deploy/repository-admission.js", "pi-pa/dist/pi-extension/advisory.js"]) if (!seen.has(join(installed.share, "packages", file))) block("ADVISORY_INSTALLED_IMPORT_MISSING");
   return { schemaVersion: "pa-advisory-installed-qualification/v1", status: "passed", unsigned: true, evidenceClass: "selected-installed-disposable-not-foreground-independent-review-CI-human-UAT-or-rollout",
-    sourceSha, installed: { ...installed, opa: opencode.physical, provenanceSha256: metadata.sha256, moduleInventorySha256: digest(Buffer.from(JSON.stringify(modules))), bindingSha256 },
+    sourceSha, installed: { ...installed, provenanceSha256: metadata.sha256, moduleInventorySha256: digest(Buffer.from(JSON.stringify(modules))), bindingSha256 },
     config: { root: selection.root, sha: selection.configRevision, policySha256: digest(policyRaw), resources }, cases: progress.cases, nativeCases: run.cases, tests: run.tests, publicEntries,
     evidenceRoot, importAuditSha256: digest(physicalFile(audit, 32 * 1024 * 1024)), installationPerformed: false, enablementPerformed: false, humanUat: false,
     limitations: ["Native admission/provider and Treehouse seams are labelled disposable fixtures, not actual foreground agent behavior or human decisions.", "Retained drivers exercise historical rules without migrating live state.", "Independent full matrix, hosted CI, real foreground transcript and Sinh UAT/adoption remain separate obligations."] };
@@ -123,7 +120,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   catch (error) {
     console.log(JSON.stringify({ schemaVersion: "pa-advisory-installed-qualification/v1", status: "blocked", unsigned: true, code: error.code ?? "ADVISORY_REQUIRED_EVIDENCE_UNAVAILABLE", gate: error.gate ?? "qualification",
       cases: progress?.cases ?? initialCases(), sourceSha: progress?.sourceSha, evidenceRoot: progress?.evidenceRoot, installationPerformed: false, enablementPerformed: false, humanUat: false,
-      diagnostic: "Exact clean candidate, matched selected installed PPA/OPA closure and compatible pinned PAPC-074 policy are required. Correct this qualification prerequisite; do not install, fall back to source, import passed flags or alter retained state." }));
+      diagnostic: "Exact clean candidate, matched selected installed PPA closure and compatible pinned PAPC-074 policy are required. Correct this qualification prerequisite; do not install, fall back to source, import passed flags or alter retained state." }));
     process.exitCode = 1;
   }
 }

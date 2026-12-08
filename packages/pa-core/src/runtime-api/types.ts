@@ -50,7 +50,7 @@ export interface SpawnOpts {
   model?: string;
   autonomy?: string;
   env?: Record<string, string>;
-  /** Legacy caller metadata; Pi/OpenCode deployments do not enforce a runtime
+  /** Legacy caller metadata; Pi deployments do not enforce a runtime
    * deadline. Tool, readiness, cancellation and cleanup bounds are independent. */
   timeoutMs?: number;
   logFile?: string;
@@ -76,7 +76,7 @@ export interface ResumeOpts extends SpawnOpts {
 }
 
 export interface SpawnResult {
-  // Optional: foreground TUI runs cannot capture an opencode session id without
+  // Optional: foreground TUI runs cannot capture a session identifier without
   // breaking the inherited-stdio TUI. Adapters return undefined when no real
   // token was observed; consumers must not write that as a resumable session id.
   sessionId?: string;

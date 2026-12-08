@@ -516,7 +516,7 @@ test("native registry preflight loads under both the installed PPA Node 22 host 
   try {
     const packageOutput = installedCandidate.packageOutput;
     assert.equal(isAbsolute(packageOutput), true, `${INSTALLED_CANDIDATE_ENV} must be an absolute package output path`);
-    const ppaNode = join(packageOutput, "bin", "pa-platform-node");
+    const ppaNode = join(packageOutput, "libexec", "pa-platform-node");
     const piNode = wrappedNode(process.env["PAP156_REAL_PI"]?.trim() || "pi");
     const ppaAddon = join(packageOutput, "share", "pa-platform", "native-addons", "node-22", "better_sqlite3.node");
     const piAddon = join(packageOutput, "share", "pa-platform", "native-addons", "pi-node-24", "better_sqlite3.node");

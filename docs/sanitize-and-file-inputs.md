@@ -2,7 +2,7 @@
 
 > Date: 2026-04-30
 > Status: current-state documentation and policy
-> Scope: `pa-core` CLI/API validation, OpenCode adapter redaction, ticket file inputs, doc refs, and Signal sensitive routing.
+> Scope: `pa-core` CLI/API validation, Pi adapter redaction, ticket file inputs, doc refs, and Signal sensitive routing.
 
 This document records the current sanitization and file-input behavior in `pa-platform`. The goal is to protect model prompts, logs, API file reads, and workflow state without adding unnecessary friction to trusted local CLI workflows.
 
@@ -12,22 +12,22 @@ This document records the current sanitization and file-input behavior in `pa-pl
 
 - Deploy request validation rejects malformed deploy fields before execution.
 - Agent API document/folder/image routes sandbox user-provided paths to `~/Documents/ai-usage`.
-- Activity and OpenCode stream summaries redact common secret indicators and truncate output.
+- Activity and Pi activity summaries redact common secret indicators and truncate output.
 - Signal note routing classifies obvious sensitive text before normal workflow routing.
-- Local CLI file inputs such as `opa deploy --objective-file` and `opa ticket comment --content-file` are trusted local convenience inputs: their paths are not sandboxed, but sensitive filename, path, and content guardrails run before the input is accepted.
+- Local CLI file inputs such as `ppa deploy --objective-file` and `ppa ticket comment --content-file` are trusted local convenience inputs: their paths are not sandboxed, but sensitive filename, path, and content guardrails run before the input is accepted.
 
 `--objective-file` remains supported for local workflows, but files whose contents become model-visible prompt content must pass sensitive filename, path, and content guardrails first.
 
 ## Current Deploy Workflow
 
-`opa deploy` is split between shared `pa-core` command parsing and the OpenCode adapter runtime hook.
+`ppa deploy` is split between shared `pa-core` command parsing and the Pi adapter runtime hook.
 
-1. `packages/pa-core/src/cli/core-command.ts` parses `opa deploy` arguments.
+1. `packages/pa-core/src/cli/core-command.ts` parses `ppa deploy` arguments.
 2. If `--objective-file <path>` is passed, the CLI checks the resolved path and basename before reading, then checks file contents before accepting them as the deploy `objective` field.
 3. Inline `--objective <text>` values are checked for sensitive content before deploy execution.
 4. `packages/pa-core/src/deploy/control.ts` validates the deploy request fields.
-5. `packages/opencode-pa/src/deploy.ts` generates the OpenCode primer and writes it to `~/Documents/ai-usage/deployments/<deploy-id>/primer.md`.
-6. The OpenCode adapter launches or resumes the runtime using that primer.
+5. `packages/pi-pa/src/deploy.ts` generates the Pi deployment primer and writes it to `~/Documents/ai-usage/deployments/<deploy-id>/primer.md`.
+6. The Pi adapter launches or resumes the runtime using that primer.
 
 For API deploys, `packages/pa-core/src/agent-api/routes/deploy-control.ts` accepts JSON request bodies and runs the same deploy request validation. The API does not accept an `objectiveFile` field, so remote API callers cannot ask the server to read an arbitrary objective file through deploy control.
 
@@ -42,7 +42,7 @@ For API deploys, `packages/pa-core/src/agent-api/routes/deploy-control.ts` accep
 | Agent API path sandbox | `packages/pa-core/src/agent-api/utils/sandbox.ts` | Ensures API document/folder/image paths resolve inside `~/Documents/ai-usage`. |
 | API documents/images | `packages/pa-core/src/agent-api/routes/documents.ts` | Reads only after sandbox validation. |
 | Activity summaries | `packages/pa-core/src/activity/index.ts` | Masks token/secret/password/key indicators, bearer tokens, `sk-*`, sensitive file paths, and truncates event bodies. |
-| OpenCode stream summaries | `packages/opencode-pa/src/adapter.ts` | Masks secret-looking stream text and truncates stream bodies. |
+| Pi activity summaries | `packages/pi-pa/src/adapter.ts` | Masks secret-looking stream text and truncates stream bodies. |
 | Signal sensitive routing | `packages/pa-core/src/signal/sensitive.ts` | Detects seed phrases, SSH public keys, bot-token-like values, and `sgnl://` links as sensitive. |
 | Ticket doc refs | `packages/pa-core/src/tickets/doc-ref.ts` | Resolves relative paths under `~/Documents/ai-usage`; absolute paths and URLs are allowed as stored references. |
 
@@ -55,7 +55,7 @@ Different inputs need different rules because they have different trust boundari
 | Local trusted CLI input | `--objective-file`, `--content-file` | Allow local files, but block obvious sensitive paths/content when the contents enter model-visible prompts or persisted workflow comments. |
 | Remote/API path input | `/api/documents?path=...`, `/api/images?path=...` | Require sandbox validation before file reads. |
 | Model-visible prompt content | deploy objectives, generated primers, injected memory docs, mode objectives | Validate size/characters and block or warn on likely secrets. |
-| Logs/activity/registry summaries | activity JSONL, OpenCode stream summaries, registry events | Always redact and truncate. |
+| Logs/activity/registry summaries | activity JSONL, Pi activity summaries, registry events | Always redact and truncate. |
 | Persistent references | ticket `doc_refs` | Prefer ai-usage-relative paths; support URLs explicitly; avoid absolute local paths unless there is a deliberate reason. |
 
 ## Recommended Policy
@@ -64,8 +64,8 @@ The policy is permissive for trusted local CLI use and strict for remote/API rea
 
 | Input type | Policy |
 |---|---|
-| `opa deploy --objective-file` | Keep allowed. It is a useful local workflow for multi-line objectives and should not be repo-only or ai-usage-only by default. |
-| `opa ticket comment --content-file` | Keep allowed, with the same local-trusted posture. |
+| `ppa deploy --objective-file` | Keep allowed. It is a useful local workflow for multi-line objectives and should not be repo-only or ai-usage-only by default. |
+| `ppa ticket comment --content-file` | Keep allowed, with the same local-trusted posture. |
 | API path inputs | Keep strict sandboxing to `~/Documents/ai-usage`; do not allow arbitrary absolute file reads through API routes. |
 | Model-visible file contents | Apply guardrails against obvious secret files and obvious secret content before sending to a model. |
 | Activity and stream summaries | Continue redacting and truncating; keep these checks independent from deploy validation. |
@@ -96,11 +96,11 @@ Guardrails reject obvious sensitive content after reading, before the content is
 - Bot/API token patterns matching Signal sensitive routing.
 - Assignment-style `api_key`, `access_token`, and `secret_key` values.
 
-Non-interactive `opa` commands fail closed with a clear, non-revealing error.
+Non-interactive `ppa` commands fail closed with a clear, non-revealing error.
 
 ## Why Not Sandbox `--objective-file` By Default
 
-`--objective-file` is a local operator command, not a remote file-read API. Sandboxing it to the repo or `~/Documents/ai-usage` would prevent legitimate low-friction workflows such as drafting an objective in `/tmp`, another project checkout, or a notes directory and passing it directly to `opa deploy`.
+`--objective-file` is a local operator command, not a remote file-read API. Sandboxing it to the repo or `~/Documents/ai-usage` would prevent legitimate low-friction workflows such as drafting an objective in `/tmp`, another project checkout, or a notes directory and passing it directly to `ppa deploy`.
 
 The better tradeoff is:
 
@@ -115,7 +115,7 @@ The better tradeoff is:
 |---|---|---|
 | Local custom patterns are private operator config | Publishing private patterns would disclose local detection logic. | Keep custom patterns only in `~/.config/sinh-x/pa-platform/sensitive-patterns.yaml`; do not copy them into tracked docs, code, tests, fixtures, logs, output, or errors. |
 | Doc refs can store absolute local paths | CLI can record references that the API document route will not serve because of sandboxing. | Prefer docs/examples that use ai-usage-relative doc refs; optionally warn on absolute non-URL doc refs. |
-| Redaction patterns are duplicated | Activity and OpenCode stream redaction use similar but separate pattern lists. | Consider a shared redaction utility if patterns diverge or more sinks are added. |
+| Redaction patterns are duplicated | Activity and Pi activity redaction use similar but separate pattern lists. | Consider a shared redaction utility if patterns diverge or more sinks are added. |
 
 ## Implementation Notes
 
@@ -128,8 +128,8 @@ Implementation should stay small and preserve existing trust boundaries:
 
 Suggested acceptance checks:
 
-- `opa deploy <team> --objective-file objective.md --dry-run` accepts a normal objective file.
-- `opa deploy <team> --objective-file .env --dry-run` fails with a clear sensitive-file error.
-- `opa ticket comment <id> --content-file note.md --author builder/team-manager` accepts a normal comment file.
-- `opa ticket comment <id> --content-file credentials.json --author builder/team-manager` fails with a clear sensitive-file error.
+- `ppa deploy <team> --objective-file objective.md --dry-run` accepts a normal objective file.
+- `ppa deploy <team> --objective-file .env --dry-run` fails with a clear sensitive-file error.
+- `ppa ticket comment <id> --content-file note.md --author builder/team-manager` accepts a normal comment file.
+- `ppa ticket comment <id> --content-file credentials.json --author builder/team-manager` fails with a clear sensitive-file error.
 - Agent API document routes continue to reject paths outside `~/Documents/ai-usage`.

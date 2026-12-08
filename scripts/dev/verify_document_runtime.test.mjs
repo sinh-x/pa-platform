@@ -44,7 +44,7 @@ test("PAP-283 installed accounting requires all 45 exact document owners, not ad
 });
 test("default native/CLI entry inventory refuses omitted, substituted, duplicate or claimed-human observations", () => {
   const fixture = () => ({ schemaVersion: "pa-document-public-observations/v1", evidenceClass: "disposable-default-native-synthetic-ui-not-human-approval", cases: DOCUMENT_ENTRY_CASES.map(id => ({ id, status: "passed", observations: 1 })), sourceFallback: false, humanUat: false });
-  assert.equal(accountDocumentEntries(fixture()).cases.length, 13);
+  assert.equal(accountDocumentEntries(fixture()).cases.length, 12);
   for (const change of [v => v.cases.pop(), v => v.cases[0] = v.cases[1], v => v.cases[0].status = "skipped", v => v.cases[0].observations = 0, v => v.sourceFallback = true, v => v.humanUat = true, v => v.evidenceClass = "human-accepted"]) { const v = fixture(); change(v); assert.throws(() => accountDocumentEntries(v)); }
 });
 test("document import audit requires document implementations and default native/CLI entry modules", () => {
@@ -94,11 +94,11 @@ test("source-built document driver unit runs the pinned 45-case harness and defa
     }
     assert.equal(result.cases.length, 45); assert.equal(result.tests.skipped, 0); assert.equal(result.tests.failed, 0);
     const bin = join(scratch, "bin"); mkdirSync(bin);
-    for (const [binary, pkg] of [["ppa", "pi-pa"], ["opa", "opencode-pa"]]) writeFileSync(join(bin, binary), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' '${join(root, `packages/${pkg}/dist/cli.js`).replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 });
-    const entryFrame = join(scratch, "entry-frame.json"); writeFileSync(entryFrame, JSON.stringify({ share: root, ppa: join(bin, "ppa"), opa: join(bin, "opa"), evidenceRoot: scratch }), { mode: 0o600 });
+    for (const [binary, pkg] of [["ppa", "pi-pa"]]) writeFileSync(join(bin, binary), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' '${join(root, `packages/${pkg}/dist/cli.js`).replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 });
+    const entryFrame = join(scratch, "entry-frame.json"); writeFileSync(entryFrame, JSON.stringify({ share: root, ppa: join(bin, "ppa"), evidenceRoot: scratch }), { mode: 0o600 });
     const entry = spawnSync(process.execPath, [fileURLToPath(new URL("./document_installed_entries.mjs", import.meta.url)), entryFrame], { cwd: directory, env, encoding: "utf8", timeout: 120000, maxBuffer: 1_048_576 });
     assert.ifError(entry.error); assert.equal(entry.signal, null); assert.equal(entry.status, 0, entry.stderr); assert.equal(entry.stderr, "");
-    assert.equal(accountDocumentEntries(JSON.parse(entry.stdout)).cases.length, 13);
+    assert.equal(accountDocumentEntries(JSON.parse(entry.stdout)).cases.length, 12);
     const imports = readFileSync(audit, "utf8").trim().split("\n").map(line => JSON.parse(line)); accountDocumentImports(imports, root);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

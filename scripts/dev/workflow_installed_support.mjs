@@ -35,7 +35,7 @@ export function parseArguments(args) {
   return args[2];
 }
 export function discoverInstalled(pathValue = process.env.PATH ?? "", binaryName = "ppa") {
-  if (!["ppa", "opa"].includes(binaryName)) block("WORKFLOW_INSTALLED_BINARY_REQUIRED");
+  if (binaryName !== "ppa") block("WORKFLOW_INSTALLED_BINARY_REQUIRED");
   const binary = pathValue.split(":").filter(isAbsolute).map(path => join(path, binaryName)).find(path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } });
   if (!binary) block("WORKFLOW_INSTALLED_BINARY_REQUIRED");
   const physical = realpathSync(binary), match = new RegExp(`^(/nix/store/[a-z0-9]{32}-[^/]+)/bin/(?:${binaryName}|\\.${binaryName}-wrapped)$`).exec(physical);
@@ -72,7 +72,7 @@ export function implementationFiles(root) {
       else if (entry.isFile() && /\.(?:js|json|node)$/.test(entry.name) && path !== "packages/pi-pa/dist/pi-pa-package.json") result.push(path);
     }
   }
-  for (const name of ["pa-core", "pi-pa", "opencode-pa", "runtime-host"]) walk(`packages/${name}/dist`);
+  for (const name of ["pa-core", "pi-pa"]) walk(`packages/${name}/dist`);
   return result;
 }
 export function verifyModules(root, installed) {
@@ -84,7 +84,7 @@ export function verifyModules(root, installed) {
     if (digest(physicalFile(join(installed.share, path), 16_777_216, true)) !== expected) block("WORKFLOW_INSTALLED_MODULE_MISMATCH");
     modules[path] = expected;
   }
-  for (const path of ["package.json", "packages/pa-core/package.json", "packages/opencode-pa/package.json", "packages/runtime-host/package.json"]) {
+  for (const path of ["package.json", "packages/pa-core/package.json"]) {
     const expected = digest(physicalFile(join(root, path)));
     if (digest(physicalFile(join(installed.share, path), 1_048_576, true)) !== expected) block("WORKFLOW_PACKAGE_METADATA_MISMATCH");
     modules[path] = expected;
@@ -128,7 +128,7 @@ export const CASE_ANCHORS = Object.freeze({
   "catalogue-task-scope": ["catalogue is static immutable data with an exact raw-byte identity, not executable or approval evidence", "catalogue semantics require every exact task check but not every catalogue member"],
   "catalogue-source-selection": ["local catalogue absence is a read-only observation and never bootstraps directories or approvals", "unapproved local catalogue never admits a profile or command, including with no available confinement executable", "legacy/local conflict rejects before command or confinement admission rather than selecting legacy", "a running legacy contract rejects a subsequently introduced local candidate before program generation", "legacy v1 remains exact and all-contract checks remain intact when no local candidate exists"],
   "repo-setup-candidate-writer": ["repo setup stages only fixed candidate bytes with exact CAS reference and no approval/execution or Git/source changes", "repo setup refuses retained capacity and forged/expired owners without reclaiming evidence", "repo setup reauthenticates before publication and retains uncertain staged bytes on lost native actor"],
-  "repo-setup-native-admission": ["repo setup native tool authenticates actual registry/process and stages only an unapproved fixed-path catalogue", "repo setup native host rejects environment-only role, changed registry bindings, child/custody/rogue identity and stale process", "repo setup native host refuses overlapping live/uncertain foreground deployment rather than forcing terminal state", "repo setup route is ticketless Pi CLI primary-only and cannot become builder/OpenCode/API/background/override launch", "repo setup managed-agent guard denies shell/editor/approval/workflow/child/wrapper tools, including malformed framing"],
+  "repo-setup-native-admission": ["repo setup native tool authenticates actual registry/process and stages only an unapproved fixed-path catalogue", "repo setup native host rejects environment-only role, changed registry bindings, child/custody/rogue identity and stale process", "repo setup native host refuses overlapping live/uncertain foreground deployment rather than forcing terminal state", "repo setup route is ticketless Pi CLI primary-only and cannot become builder/API/background/override launch", "repo setup managed-agent guard denies shell/editor/approval/workflow/child/wrapper tools, including malformed framing"],
   "repo-operator-approval": ["operator owner uses protected native hash evidence and exact local-exclude effect, never a task execution grant", "operator approval rechecks displayed candidate and exclude bytes before issuance; tracked source/negations cannot be repaired into authority", "operator CLI displays exact native candidate, requires fresh hidden-secret transport, rejects caller flags and clears returned secret buffers", "native hidden terminal transport disables echo before prompting, restores TTY and does not reuse a prior secret"],
   "repo-operator-revocation": ["normal credential rotation preserves approvals; revocation and forgotten-password reset retain history and deny new consumption until reapproval", "reset racing final native approval publication invalidates the old epoch without deleting its historical issuance", "one machine credential reset invalidates every repository approval, never only the selected project", "default native operator origin rejects managed contexts before reading or creating credential storage"],
   "repo-catalogue-execution": ["native catalogue executes every selected task check, not unused catalogue members, under unchanged real confinement", "native catalogue resolution refuses absent/empty/duplicate/outsider task scope and cannot run a catalogue without native approval", "native catalogue revocation/reset/drift invalidates a running contract before another dispatch without legacy fallback", "native catalogue binds selected prerequisite bytes and cannot use a linked administrative substitute"],

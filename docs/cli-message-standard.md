@@ -7,7 +7,7 @@
 
 A user must understand **what happened, what it means for their task, and what to do next** without knowing the implementation.
 
-This standard covers human-facing PPA/OPA success, progress, information/list/help, warnings, failures and blocked actions. Apply it to messages touched by authorized work, not as a bulk-rewrite instruction. It introduces no runtime behavior, API fields, commands, dependencies, permissions or recovery mechanism. Existing machine-readable contracts remain unchanged.
+This standard covers human-facing PPA success, progress, information/list/help, warnings, failures and blocked actions. Apply it to messages touched by authorized work, not as a bulk-rewrite instruction. It introduces no runtime behavior, API fields, commands, dependencies, permissions or recovery mechanism. Existing machine-readable contracts remain unchanged.
 
 **MUST** is required for affected messages; **SHOULD** is the default unless a different choice is documented; **MAY** is optional. The rules govern message design and review, not execution authority. Existing operation owners, safety checks and task-specific validation matrices remain authoritative. Publication does not mean existing messages conform or installed enforcement exists.
 
@@ -52,7 +52,7 @@ Reading map: §2 defines the rules; §3 gives synthetic examples; §4 describes 
 - **C3.3 MUST** keep formatting side-effect-free: zero additional probes, writes, spawns, retries, allocations or recovery. Existing guards still own their observations and effects; do not remove required checks or cleanup to satisfy a formatter test. “Allocations” here means operation/resource allocation, not ordinary in-memory string construction.
 - **C3.4 MUST** preserve existing JSON/machine output, exit codes, stdout/stderr routing, API/session-registration behavior and runtime permissions. Do not append prose to JSON or introduce machine fields under a wording-only task. Public machine-contract changes need their own approved scope.
 - **C3.5 MUST** preserve the original private-output/audit policy. This standard does not permit global filtering, rewriting history, suppressing original evidence or disclosing private raw output through new support-detail fields.
-- **C3.6 MUST** keep adapter boundaries. Shared guidance applies to PPA/OPA, but Pi-only workflow, template, structured-resume and Treehouse facts remain Pi-only. Do not fabricate another adapter's support.
+- **C3.6 MUST** keep adapter boundaries. Shared guidance applies to PPA, but Pi-only workflow, template, structured-resume and Treehouse facts remain Pi-only. Do not fabricate another adapter's support.
 
 **Why:** Readability must not break automation, leak information, change admission decisions or create a second authority/recovery mechanism.
 
@@ -60,7 +60,7 @@ Reading map: §2 defines the rules; §3 gives synthetic examples; §4 describes 
 
 ## 3. Patterns and examples
 
-All examples are **synthetic wording**, not live command results, permissions or installed behavior. Real output must display actual safely displayable result locations, not the literal phrase “displayed file.” Commands in examples are PPA read-only inspection forms verified in the rollout source; recheck availability and permission in future use. They do not establish OPA support.
+All examples are **synthetic wording**, not live command results, permissions or installed behavior. Real output must display actual safely displayable result locations, not the literal phrase “displayed file.” Commands in examples are PPA read-only inspection forms verified in the rollout source; recheck availability and permission in future use.
 
 ### P1 — Success
 
@@ -259,7 +259,7 @@ Apply relevant items to affected messages in future authorized work; these are *
 - [ ] Spies show zero formatter-triggered probes, writes, spawns, retries, recovery, resource allocation or session registration.
 - [ ] Owner decisions, required guard behavior and cleanup are unchanged.
 - [ ] Machine output, statuses, exits, stdout/stderr and private-output/audit policy remain compatible.
-- [ ] PPA-only capabilities do not appear as OPA support.
+- [ ] CLI guidance does not imply an API or other execution route.
 - [ ] Actual checks, structural checks, source/installed evidence and human acceptance are reported separately.
 
 Exact commands and applicable coverage belong to each future task. Missing/unrun required cases block that task's acceptance; they are not skipped-and-passing. Structural checks do not prove user comprehension.

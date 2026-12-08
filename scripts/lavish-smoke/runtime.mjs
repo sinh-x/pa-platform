@@ -194,7 +194,7 @@ async function ownerExit(e,cli,done) {
   const f=e.context(cli);const a=await e.render(f,cli+'-owner-exit');
   const config=join(e.root,cli+'-owner-config.json'),response=join(e.root,cli+'-owner-response.json');
   fs.writeFileSync(config,JSON.stringify({executable:join(e.inventory.outputs['8'],'bin',cli),env:f.env,manifest:a.manifest,response}),{mode:0o600});
-  const child=cp.spawn(join(e.inventory.outputs['8'],'bin/pa-platform-node'),[join(here,'owner.mjs'),config],{env:e.env,stdio:['pipe','ignore','ignore']});
+  const child=cp.spawn(join(e.inventory.outputs['8'],'libexec/pa-platform-node'),[join(here,'owner.mjs'),config],{env:e.env,stdio:['pipe','ignore','ignore']});
   try {
     await waitFor(()=>fs.existsSync(response),10000);
     const data=JSON.parse(fs.readFileSync(response));assert.equal(data.status,'running');

@@ -194,7 +194,7 @@ function reconcileProcessEvidence({ storeOutput, registryDb, aiUsage, deployDir,
     `core.closeDb();`,
     `process.stdout.write(JSON.stringify({ before, persistedTerminal, registryStatus, registryTerminal }));`,
   ].join("\n");
-  const result = spawnSync(join(storeOutput, "bin", "pa-platform-node"), ["--input-type=module", "--eval", source], {
+  const result = spawnSync(join(storeOutput, "libexec", "pa-platform-node"), ["--input-type=module", "--eval", source], {
     cwd: deployDir,
     env: {
       ...process.env,

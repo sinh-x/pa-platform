@@ -1343,18 +1343,18 @@ deploy_modes:
   }
 });
 
-test("generatePrimer opencode memory-doc section is a path pointer, not the full re-injected body (FR-4, AC3)", (t) => {
+test("generatePrimer Pi memory-doc section is a path pointer, not the full re-injected body (FR-4, AC3)", (t) => {
   const builder = parseExternalBuilder();
   if (!builder) return t.skip("external pa-platform-config fixture not available or still uses removed runtimes schema");
-  // Simulate pointer-mode extraInstructions as produced by opencode-pa deploy.ts (MEMORY_DOC_POINTER_MODE = true).
+  // Simulate pointer-mode extraInstructions as produced by the Pi primer composer (MEMORY_DOC_POINTER_MODE = true).
   const pointerExtra = [
     "## Memory Docs",
-    "The following instruction files are loaded natively by opencode; the full bodies are not re-injected here. They are listed as path pointers for discoverability. Follow them unless they conflict with this deployment primer.",
+    "The following instruction files are loaded natively by Pi; the full bodies are not re-injected here. They are listed as path pointers for discoverability. Follow them unless they conflict with this deployment primer.",
     '<memory-doc path="/home/sinh/.claude/CLAUDE.md">',
-    "[pointer: loaded natively by opencode — see file at this path]",
+    "[pointer: loaded natively by Pi — see file at this path]",
     "</memory-doc>",
     '<memory-doc path="/repo/CLAUDE.md">',
-    "[pointer: loaded natively by opencode — see file at this path]",
+    "[pointer: loaded natively by Pi — see file at this path]",
     "</memory-doc>",
   ].join("\n");
   const primer = generatePrimer({
@@ -1367,9 +1367,9 @@ test("generatePrimer opencode memory-doc section is a path pointer, not the full
     extraInstructions: pointerExtra,
   });
   assert.match(primer, /## Memory Docs/);
-  assert.match(primer, /loaded natively by opencode/);
+  assert.match(primer, /loaded natively by Pi/);
   assert.match(primer, /<memory-doc path=.*CLAUDE\.md">/);
-  assert.match(primer, /\[pointer: loaded natively by opencode/);
+  assert.match(primer, /\[pointer: loaded natively by Pi/);
   assert.doesNotMatch(primer, /## ai-usage System Awareness/);
 });
 
@@ -1380,16 +1380,16 @@ test("generatePrimer builder/orchestrator fixture drops >=150 lines between full
   const memoryBody = Array.from({ length: 200 }, (_, i) => `Line ${i}: memory doc content line for testing the natively-loaded tail.`).join("\n");
   const fullExtra = [
     "## Memory Docs",
-    "The following instruction files were explicitly included to provide compatible project memory for opencode deployments. Follow them unless they conflict with this deployment primer.",
+    "The following instruction files were explicitly included to provide compatible project memory for Pi deployments. Follow them unless they conflict with this deployment primer.",
     '<memory-doc path="/home/sinh/.claude/CLAUDE.md">',
     memoryBody,
     "</memory-doc>",
   ].join("\n");
   const pointerExtra = [
     "## Memory Docs",
-    "The following instruction files are loaded natively by opencode; the full bodies are not re-injected here. They are listed as path pointers for discoverability. Follow them unless they conflict with this deployment primer.",
+    "The following instruction files are loaded natively by Pi; the full bodies are not re-injected here. They are listed as path pointers for discoverability. Follow them unless they conflict with this deployment primer.",
     '<memory-doc path="/home/sinh/.claude/CLAUDE.md">',
-    "[pointer: loaded natively by opencode — see file at this path]",
+    "[pointer: loaded natively by Pi — see file at this path]",
     "</memory-doc>",
   ].join("\n");
   const baseOpts = {

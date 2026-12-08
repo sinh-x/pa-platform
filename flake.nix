@@ -191,7 +191,7 @@
                   --add-flags "$share/packages/pi-pa/dist/axi-policy.js ${name} ${tool.node}/bin/node ${tool}/${tool.axiEntrypoint} ${if name == "gh-axi" then "${pkgs.gh}/bin/gh" else "-"} ${if name == "chrome-devtools-axi" then "${builtins.head tool.dependencies}/${(builtins.head tool.dependencies).mcpEntrypoint}" else "-"}"
               ''}
             '') selectedAxiTools)}
-            mkdir -p $share/packages/pa-core $share/packages/opencode-pa $share/packages/pi-pa $share/packages/runtime-host $out/bin $out/share/fish/vendor_completions.d
+            mkdir -p $share/packages/pa-core $share/packages/pi-pa $out/bin $out/libexec $out/share/fish/vendor_completions.d
 
             cp package.json pnpm-lock.yaml pnpm-workspace.yaml $share/
             install -Dm644 ${reviewProvenance} $share/review-runtime-provenance.json
@@ -214,10 +214,6 @@
             EOF
             ${pkgs.lib.getBin pkgs.curl}/bin/curl -q --version >/dev/null
             cp -r packages/pa-core/node_modules $share/packages/pa-core/node_modules
-            cp packages/opencode-pa/package.json $share/packages/opencode-pa/package.json
-            cp -r packages/opencode-pa/dist $share/packages/opencode-pa/dist
-            mkdir -p $share/packages/opencode-pa/node_modules/@pa-platform
-            ln -s ../../../pa-core $share/packages/opencode-pa/node_modules/@pa-platform/pa-core
             cp packages/pi-pa/dist/pi-pa-package.json $share/packages/pi-pa/package.json
             cp packages/pi-pa/dist/THIRD_PARTY_NOTICES.md $share/packages/pi-pa/THIRD_PARTY_NOTICES.md
             cp -r packages/pi-pa/dist $share/packages/pi-pa/dist
@@ -228,47 +224,15 @@
             mkdir -p $share/packages/pi-pa/node_modules/@pa-platform
             ln -s ../../../pa-core $share/packages/pi-pa/node_modules/@pa-platform/pa-core
 
-            cp packages/runtime-host/package.json $share/packages/runtime-host/package.json
-            cp -r packages/runtime-host/dist $share/packages/runtime-host/dist
-             test -f packages/runtime-host/package.json
-            mkdir -p $share/packages/runtime-host/node_modules/@pa-platform
-            ln -s ../../../pa-core $share/packages/runtime-host/node_modules/@pa-platform/pa-core
-            ln -s ../../../opencode-pa $share/packages/runtime-host/node_modules/@pa-platform/opencode-pa
-            ln -s ../../../pi-pa $share/packages/runtime-host/node_modules/@pa-platform/pi-pa
-
-            install -Dm644 /dev/stdin $share/pa-core-cli.mjs <<'EOF'
-            import { runCoreCommand } from "./packages/pa-core/dist/cli/core-command.js";
-
-            process.exitCode = await runCoreCommand(process.argv.slice(2));
-            EOF
-
             for dir in docs; do
               [ -d "$dir" ] && cp -r "$dir" "$share/"
             done
-
-            if [ -f completions/pa-core.fish ]; then
-              install -Dm644 completions/pa-core.fish $out/share/fish/vendor_completions.d/pa-core.fish
-            fi
-
-            if [ -f completions/opa.fish ]; then
-              install -Dm644 completions/opa.fish $out/share/fish/vendor_completions.d/opa.fish
-            fi
 
             if [ -f completions/ppa.fish ]; then
               install -Dm644 completions/ppa.fish $out/share/fish/vendor_completions.d/ppa.fish
             fi
 
             cp -r node_modules $share/node_modules
-
-            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa-core \
-              --add-flags "$share/pa-core-cli.mjs" \
-              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
-              --prefix PATH : "${runtimePath}"
-
-            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/opa \
-              --add-flags "$share/packages/opencode-pa/dist/cli.js" \
-              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
-              --prefix PATH : "${runtimePath}"
 
             # Keep dev-shell module lookup out of the PPA coordinator from its
             # first Node exec. The direct bundled-host guard remains unchanged.
@@ -283,7 +247,7 @@
               --set PA_AXI_PATH "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}"}" \
               --prefix PATH : "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}:"}${pkgs.lib.makeBinPath [ (pkgs.lib.getBin pkgs.glibc) ]}:${runtimePath}"
 
-            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa-platform-node \
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-platform-node \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
               --prefix PATH : "${runtimePath}"
 
@@ -422,8 +386,6 @@
           pa-platform = defaultPaPlatform;
           selected-pi-production-payload = selectedPiProductionPayloadFor system;
           ppa-selected-pi = defaultPaPlatform; # Same output as PPA, never a second selection.
-          pa-core = defaultPaPlatform;
-          opa = defaultPaPlatform;
           ppa = defaultPaPlatform;
           default = defaultPaPlatform;
         });
@@ -547,9 +509,9 @@
             assert !ordinary.selectedPiHostEnabled && ordinary.selectedPiPayload == null && ordinary.drvPath != expected.drvPath;
             assert builtins.all rejects [ false "true" 1 null ];
             assert builtins.all (name: packagesForSystem.${name}.drvPath == expected.drvPath)
-              [ "default" "pa-platform" "pa-core" "opa" "ppa" "ppa-selected-pi" ];
+              [ "default" "pa-platform" "ppa" "ppa-selected-pi" ];
             assert builtins.all (name: overlayPackages.${name}.drvPath == expected.drvPath)
-              [ "pa-platform" "pa-core" "opa" "ppa" ];
+              [ "pa-platform" "ppa" ];
             pkgs.runCommand "ppa-bundled-pi-selection-contract" {} ''
               touch $out
             '';
@@ -566,9 +528,9 @@
             assert builtins.all (name:
               packagesForSystem.${name}.axiSelection == noAxi
                 && packagesForSystem.${name}.selectedAxiTools == {}
-            ) [ "pa-platform" "pa-core" "opa" "ppa" "default" ];
+            ) [ "pa-platform" "ppa" "default" ];
             assert builtins.all (name: overlayPackages.${name}.axiSelection == noAxi)
-              [ "pa-platform" "pa-core" "opa" "ppa" ];
+              [ "pa-platform" "ppa" ];
             assert (paPlatformFor system {}).axiSelection == noAxi;
             assert packagesForSystem.lavish-axi.managedGate;
             assert packagesForSystem.lavish-axi.axiEntrypoint == "bin/lavish-axi";
@@ -599,8 +561,6 @@
 
       overlays.default = final: prev: {
         pa-platform = self.packages.${prev.stdenv.hostPlatform.system}.pa-platform;
-        pa-core = self.packages.${prev.stdenv.hostPlatform.system}.pa-core;
-        opa = self.packages.${prev.stdenv.hostPlatform.system}.opa;
         ppa = self.packages.${prev.stdenv.hostPlatform.system}.ppa;
       };
 
@@ -621,14 +581,14 @@
           # Bakes in --host 0.0.0.0 --cors so the API is reachable from non-loopback
           # peers (e.g. iPhone via Tailscale). Uses dtach for backgrounding —
           # do NOT pass --background to the inner CLI or it will double-detach.
-          # pa-core defaults remain 127.0.0.1 / CORS off; this wrapper is opt-in.
+          # PPA defaults remain 127.0.0.1 / CORS off; this wrapper is opt-in.
           dev-pa-serve = pkgs.writeShellScriptBin "dev-pa-serve" ''
             set -euo pipefail
             PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
             cd "$PROJECT_ROOT"
 
             DTACH_SOCKET="/tmp/pa-platform-serve.dtach"
-            CLI="$PROJECT_ROOT/packages/opencode-pa/dist/cli.js"
+            CLI="$PROJECT_ROOT/packages/pi-pa/dist/cli.js"
             HOST="0.0.0.0"
             PORT="9848"
 
@@ -665,7 +625,7 @@
 
             Notes:
               - Wrapper bakes in --host 0.0.0.0 --cors for LAN/Tailscale access.
-              - pa-core defaults remain 127.0.0.1 + CORS off — only this wrapper opts in.
+              - PPA defaults remain 127.0.0.1 + CORS off — only this wrapper opts in.
               - dtach socket: /tmp/pa-platform-serve.dtach (attach with `dtach -a`)
               - Pass extra flags after `dev-pa-serve` to override (e.g. `--port 19848`).
             USAGE

@@ -23,7 +23,7 @@ const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex")
 type Cause = "selection" | "contract" | "resource" | "drift" | "snapshot" | "legacy" | "conflict" | "route" | "policy";
 const reasons: Record<Cause, string> = {
   policy: "Required PA-owned security defaults are unavailable; retained configuration cannot replace current security policy.",
-  route: "This configured Rogue-One route has no qualified full-retention consumer. Only foreground PPA CLI is supported; OpenCode, background and API launch are unavailable.",
+  route: "This configured Rogue-One route has no qualified full-retention consumer. Only foreground PPA CLI is supported; background and API launch are unavailable.",
   selection: "The selected mode is missing, unknown or ambiguous.",
   contract: "Rogue-One supports only ticket-optional, profile-free interactive configuration; configured content cannot grant native authority.",
   resource: "The selected configuration resource closure is missing, unsafe, unsupported or exceeds its bounds.",

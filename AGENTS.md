@@ -12,13 +12,13 @@
 ## Repository Layout
 
 - `packages/pa-core` contains runtime-neutral PA state, CLI, registry, ticket, bulletin, health, codectx, signal, team, and API logic.
-- `packages/opencode-pa` contains the OpenCode adapter and the `opa` runtime CLI.
+- `packages/pi-pa` owns the `ppa` CLI and Pi deployment lifecycle.
 - `teams/`, `skills/`, and `completions/` are packaged into the Nix output.
 - `docs/` contains repository standards, explanatory material, and examples; it is not active runtime configuration.
 
 ## Human-Facing CLI Messages
 
-For independently authorized work that designs, changes, or reviews human-facing PPA/OPA messages, read and follow [the CLI message standard](docs/cli-message-standard.md). It is the rule owner for success, progress, information/help, warnings, failures, and blockers; this section does not define a competing policy.
+For independently authorized work that designs, changes, or reviews human-facing PPA messages, read and follow [the CLI message standard](docs/cli-message-standard.md). It is the rule owner for success, progress, information/help, warnings, failures, and blockers; this section does not define a competing policy.
 
 Use its agent procedure (§4) and applicable review checklist (§8). Include before/after examples, affected message paths/categories, actual focused check results, and remaining limitations in the change report. Human readability review, structural checks, software tests, and installed verification are separate evidence.
 

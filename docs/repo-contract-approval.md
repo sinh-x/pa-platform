@@ -23,9 +23,9 @@ echo is disabled before the prompt and the previous raw/flow state is restored.
 Returned input buffers are cleared. JavaScript/OS copies cannot be guaranteed
 zeroized. Synthetic PTY testing is functional transport evidence, **not human UAT**.
 
-Native mutation rejects known PA environments, known Pi/OpenCode ancestors and
+Native mutation rejects known PA environments, known agent runtime ancestors and
 registered managed process lineage even when a child clears its environment.
-Pi/shared safety and OpenCode fallback guards deny approval/credential shell
+Pi and shared safety guards deny approval/credential shell
 commands; protected native evidence paths remain blocked. TTY, passwords, file
 permissions and lineage inspection are defense-in-depth for managed agents, not
 an OS isolation boundary against arbitrary hostile code under the operator UID.

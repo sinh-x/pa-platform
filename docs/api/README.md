@@ -1,6 +1,6 @@
 # pa-platform Agent API Documentation
 
-Comprehensive documentation for the pa-platform Agent API — the HTTP and WebSocket interface served by `pa-core` on port `9848`. The API exposes tickets, bulletins, deployments, repos, sessions, dashboards, configuration, and related platform resources to clients such as the Avodah phone app, the `opa` CLI, and external integrators.
+Comprehensive documentation for the pa-platform Agent API — the HTTP and WebSocket interface served by `ppa serve` on port `9848`. The API exposes tickets, bulletins, deployments, repos, sessions, dashboards, configuration, and related platform resources to clients such as the Avodah phone app, and external integrators.
 
 > **Source of truth:** `packages/pa-core/src/agent-api/routes/` (route handlers).
 > **Cross-reference:** `docs/contracts/avodah-agent-api.v1.json` (Avodah compatibility contract — kept as-is alongside this documentation).
@@ -13,10 +13,10 @@ Comprehensive documentation for the pa-platform Agent API — the HTTP and WebSo
 | 1 | REST API Reference | [rest-api.md](./rest-api.md) | All 68 REST endpoints grouped by domain — method, path, query parameters, request body schema, response schema, and error codes. Domains: tickets, bulletins, focus, teams, documents, folders, config, repos, deployments, deploy routing/control/status, repo deployments/commits/git-ext, timers, actions, skills, knowledge, dashboard, sessions. |
 | 2 | WebSocket Protocol | [websocket.md](./websocket.md) | WebSocket hub with 6 event types and payloads, session protocol (start/resume/stop messages), SSE stream format, ping/pong behavior, reconnection notes, and session lifecycle/capacity limits. |
 | 3 | Data Models | [data-models.md](./data-models.md) | Field-level type definitions and descriptions for all core types: Ticket, Bulletin, Deployment, Registry, Health, Signal, CodeCtx, and related resources. |
-| 4 | CLI Reference | [cli-reference.md](./cli-reference.md) | All 19 top-level commands and 46 subcommands (50 including ticket subticket) with flags, defaults, and usage examples. Covers `pa-core` and the `opa` adapter CLI. |
-| 5 | Configuration | [configuration.md](./configuration.md) | Schemas and defaults for `config.yaml`, `repos.yaml`, `health.yaml`, and all environment variables consumed by `pa-core` and `opa`. |
+| 4 | CLI Reference | [cli-reference.md](./cli-reference.md) | All 19 top-level commands and 46 subcommands (50 including ticket subticket) with flags, defaults, and usage examples. Covers the PPA CLI. |
+| 5 | Configuration | [configuration.md](./configuration.md) | Schemas and defaults for `config.yaml`, `repos.yaml`, `health.yaml`, and all environment variables consumed by PPA. |
 | 6 | Auth & Security | [auth-security.md](./auth-security.md) | CORS configuration (`--cors`), allowed headers, path traversal guards, and security considerations for serving the Agent API. |
-| 7 | Server Lifecycle | [server-lifecycle.md](./server-lifecycle.md) | `pa-core serve` start/stop/restart/status, default port `9848`, PID file location, background mode, and dev mode. |
+| 7 | Server Lifecycle | [server-lifecycle.md](./server-lifecycle.md) | `ppa serve` start/stop/restart/status, default port `9848`, PID file location, and background mode. |
 | 8 | Examples & Recipes | [examples.md](./examples.md) | Runnable `curl` and TypeScript code examples for common workflows — deploy, list tickets, check deployment status — against `http://127.0.0.1:9848`. |
 
 ## Quick Navigation

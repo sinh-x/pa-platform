@@ -1,6 +1,6 @@
 # Ordinary ticket administration in PPA
 
-**Scope:** PAP-374 and PAP-377 source behavior. Check the installed version and the tool actually registered in a session before relying on it. This contract doesn't install tools or change Pi host policy, the REST perimeter, OPA, selected document tools, or protected source, branch, publication, queue and launch operations.
+**Scope:** PAP-374 and PAP-377 source behavior. Check the installed version and the tool actually registered in a session before relying on it. This contract doesn't install tools or change Pi host policy, the REST perimeter, selected document tools, or protected source, branch, publication, queue and launch operations.
 
 ## Ticket fields and status
 

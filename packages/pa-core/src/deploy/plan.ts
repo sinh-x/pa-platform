@@ -173,7 +173,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   // Setup is an administrative, ticketless primary-root route. It never
   // borrows builder custody or receives a general source-write role. Actual
   // candidate writes still require native process/registry authentication and
-  // the existing repository/capacity owners. OpenCode is not implemented yet.
+  // the existing repository/capacity owners.
   if ((options.teamConfig.name === "repo-setup" || options.request.team === "repo-setup") && (options.teamConfig.name !== "repo-setup" || options.request.team !== "repo-setup" || options.runtime !== "pi" || modeName !== "setup"
     || mode?.require_ticket || options.request.ticket || options.request.ticketWorktree || options.request.background || options.request.resume
     || options.request.force || options.request.objective !== undefined || invocationChannel !== "cli" || repository.worktreeKind !== "primary"

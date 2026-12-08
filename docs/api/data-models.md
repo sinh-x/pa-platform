@@ -93,7 +93,7 @@ type SubTicketStatus = "open" | "in-progress" | "done";
 The agent runtime that executes a deployment.
 
 ```typescript
-type RuntimeName = "opencode" | "pi";
+type RuntimeName = "pi";
 // Read-only historical metadata is not an active runtime selection.
 type HistoricalRuntimeName = string;
 ```
@@ -1297,7 +1297,7 @@ interface ActivitySummary {
 
 ## Session
 
-Session types for interactive opencode sessions and deploy sessions managed by the Agent API.
+In-memory deployment registrations exposed by the Agent API.
 
 > **Source:** `packages/pa-core/src/agent-api/ws/session-hub.ts`
 
@@ -1318,34 +1318,14 @@ interface SessionRecord {
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `id` | `string` | yes | Server-allocated session id (format `s<base36-timestamp>-<base36-counter>`). |
-| `model` | `string` | yes | Model name passed to opencode (`-m`). |
+| `model` | `string` | yes | Display-only model name. |
 | `status` | `"running" \| "stopping"` | yes | Current session status. |
 | `startedAt` | `string` | yes | ISO 8601 UTC timestamp. |
 | `deploymentId` | `string` | yes | Deployment id. For spawned sessions defaults to `session-<id>` unless overridden; for deploy sessions, the deployment id passed to `register`. |
 
-### `SessionStreamEvent`
-
-```typescript
-type SessionEventKind = "event" | "error" | "session-id" | "end";
-
-interface SessionStreamEvent {
-  type: SessionEventKind;
-  data?: Record<string, unknown>;
-  message?: string;
-  sessionId?: string;
-  timestamp: string;
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `type` | `"event" \| "error" \| "session-id" \| "end"` | yes | Event kind. |
-| `data` | `Record<string, unknown>` | no | Event payload (present on `event` and `end`). |
-| `message` | `string` | no | Error message (present on `error`). |
-| `sessionId` | `string` | no | Session id (present on `session-id`). |
-| `timestamp` | `string` | yes | ISO 8601 UTC timestamp. |
-
----
+The WebSocket session endpoint returns bounded rejection events only. Registration
+never starts or resumes a process. Historical deployment labels remain opaque strings
+in the registry and status APIs.
 
 ## Platform Config
 
@@ -1365,7 +1345,7 @@ interface PlatformConfig {
   provider_defaults?: ProviderDefaults;
   defaults?: {
     runtime?: RuntimeName;
-    opencode?: { provider?: string; model?: string };
+    pi?: { provider?: string; model?: string };
   };
 }
 ```
@@ -1379,7 +1359,7 @@ interface PlatformConfig {
 | `skillsDir` | `string` | yes | Skills directory path. |
 | `provider_defaults` | [`ProviderDefaults`](#providerdefaults) | no | Provider/model defaults. |
 | `defaults.runtime` | [`RuntimeName`](#runtimename) | no | Default runtime. |
-| `defaults.opencode` | `{ provider?: string; model?: string }` | no | opencode defaults. |
+| `defaults.pi` | `{ provider?: string; model?: string }` | no | Pi routing preview defaults. |
 
 ### `ProviderDefaults`
 

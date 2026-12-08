@@ -65,18 +65,15 @@ subsequent adapters must select `--format pa-operation-result/v1` explicitly.
 
 ## Phase 2: capability and adapter surfaces
 
-Both `ppa operation` and `opa operation` dispatch the same core service:
+`ppa operation` dispatches the shared operation service:
 
 ```sh
 ppa operation capabilities --format pa-operation-result/v1
-opa operation run --command 'corepack pnpm test' --timeout 1200 --format pa-operation-result/v1
+ppa operation run --command 'corepack pnpm test' --timeout 1200 --format pa-operation-result/v1
 ```
 
 `pa_operation` is Pi's native equivalent with one strict JSON `request`.
-OpenCode has the shared CLI and safety hook, not a native `pa_operation` tool;
-discovery reports that difference explicitly. An unauthenticated execution
-request is unavailable, not permission to run or a session stop. Discovery does
-not require optional project configuration.
+An unauthenticated execution request is unavailable, not permission to run or a session stop. Discovery does not require optional project configuration.
 
 Configured Rogue-One does not select this managed runner or native phase-report
 route. For `OPERATION_SESSION_UNAVAILABLE` on `operation run`, the command did not
@@ -147,15 +144,6 @@ remain data, so repair/recheck/local commit can follow without a phase plan.
 Known safe observations remain callable even when a conflicting effect is
 uncertain. Unknown custom effect surfaces do not inherit untracked writer rights.
 
-OpenCode's shell hook delegates the original safe command to the installed
-`opa operation` capability, with inert shell quoting, instead of inventing exit
-or cleanup facts from host text. File hooks use the same native lease owner;
-missing after-events retain the effect. Hook result parsing accepts only an
-exact core result envelope; otherwise the observation is unavailable, not a
-pass. Native `pa_operation` parity is not claimed. The new foreground adapter
-publishes its actual PID before tools and retains a host timeout; installed TUI
-behavior remains an independent qualification obligation.
-
 ### Explicit deprecation/reconciliation path
 
 | Retained surface | Read/reconcile owner | Removal prerequisite |
@@ -189,9 +177,9 @@ Tests named here are source suites, not installed/foreground acceptance.
 
 | ID/category | Source / caller closure / owner | Input -> output and rejection scope | New-run disposition / recovery / tests |
 |---|---|---|---|
-| G01 S | `pa-core/src/safety-policy.ts` evaluateSafetyPolicy; Pi `pi-extension/safety.ts` -> index tool_call; OPA `plugins/pa-safety-activity.ts` before hook | shell/path semantic operands -> local decision; destructive/deletion/protected/admin/traversal/symlink | retain; correct safe operation or operator owner, no alias retry; safety-policy, pi-extension, opencode safety tests |
+| G01 S | `pa-core/src/safety-policy.ts` evaluateSafetyPolicy; Pi `pi-extension/safety.ts` -> index tool_call | shell/path semantic operands -> local decision; destructive/deletion/protected/admin/traversal/symlink | retain; correct safe operation or operator owner, no alias retry; safety-policy, pi-extension |
 | G02 S | core sensitive-patterns, selected-config-source, repos, deploy/runtime-config; both deploy/adapter/CLI paths | content/path/runtime/provider/repository identity -> local validation | retain bounded input/config diagnostics; correct dependent input only; sensitive-patterns/runtime-config/repos tests |
-| G03 I | core deploy/repository-admission: acquire/authenticate/inspect/transfer/finalize leases and borrowers; Pi deploy/native execution/child reconciliation; OPA deploy/background runner | physical Git/root/process/token/live or uncertain holder -> conflicting mutation/launch denial | retain; native matching-owner reconciliation, no unrelated-read barrier; repository-admission/finalization, child reconciliation tests |
+| G03 I | core deploy/repository-admission: acquire/authenticate/inspect/transfer/finalize leases and borrowers; Pi deploy/native execution/child reconciliation | physical Git/root/process/token/live or uncertain holder -> conflicting mutation/launch denial | retain; native matching-owner reconciliation, no unrelated-read barrier; repository-admission/finalization, child reconciliation tests |
 | G04 C/I | core deploy/ticket-concurrency: acquire/authenticate slots, withPreparedTicketCapacity; Pi deploy/treehouse/prepared-native | same repo/ticket lineage, four permits, live process -> atomic admission | retain one lineage/four-checkout ceiling; wait/owner reconcile, never fifth/duplicate; treehouse-ticket-concurrency, prepared-native tests |
 | G05 P | core deploy/plan + Pi deploy/workflow-consumers assertPiStructuredLaunchPrerequisites/resolvePiStructuredBaseline | ticket queue/package/publication/source intent + command profile -> ordinary-builder admission | remove prerequisite for genuinely new advisory work; PAPC chooses procedure; execution-plan/workflow-consumer/pi-workflow-runtime |
 | G06 S/I | same consumers authorizeStructuredConsumer, core workflows/consumers, evidence/revisions | exact retained subject/decision/resource/intent bytes -> use of THAT protected workflow transaction | retain for existing workflow effects, not ordinary tool permission; same-run exact-intent reconciliation; workflow-state/consumer/adoption |
@@ -212,7 +200,7 @@ Tests named here are source suites, not installed/foreground acceptance.
 | G21 S/I | same report/capture + operator-origin/operator-terminal/decision-payload, templates service/registry | native facts vs narrative, authentic foreground human, selected template bytes/context -> own publication/capture/retrieval | retain provenance/digest/sensitive/path bounds; missing template does not veto unrelated tools; template-service/provenance/pi-phase-report |
 | G22 P exception | core deploy/rogue-one, deploy/plan and both deploy adapters | exact rogue-one selection -> explicit historical admission bypass | preserve existing exception/audit, NOT advisory-mode selector or security bypass; rogue-one/execution-plan tests |
 | G23 S/I exception | core readonly-helper-context; Pi deploy helper routes/child-reconciliation/dirty-borrow approval | authenticated read-only helper or supported matching borrower -> narrow local observations/mutations | retain ownership/context restrictions, no new broad bypass; readonly helper/reconciliation/dirty-borrow tests |
-| G24 P/transport | core CLI and both CLI entry points; Pi extension tool-result/native-execution-tools; OPA hook result summaries | old status/errors/throws/truncation -> transport and blanket negative-result guidance | additive explicit v1 output; failed check is data, only invocation error isError; legacy selectors unchanged; result-contract/advisory adapter tests |
+| G24 P/transport | core CLI and PPA CLI; Pi extension tool-result/native-execution-tools | old status/errors/throws/truncation -> transport and blanket negative-result guidance | additive explicit v1 output; failed check is data, only invocation error isError; legacy selectors unchanged; result-contract/advisory adapter tests |
 
 Cross-cutting persisted controllers are existing registry events/workflow journal,
 protected preparation/execution store, repository leases/borrower/settlement,

@@ -194,7 +194,7 @@ repository's bounded five-field formatter, never raw exceptions. Help, startup,
 usage and listener failures are the affected CLI message categories. The page
 separately explains loading, partial coverage, stale/history, empty and failed
 refresh states. Plain output does not rely on color. The existing inventory table,
-JSON schema, status/stream contract and OPA command surface remain unchanged;
+JSON schema, and status/stream contract remain unchanged;
 PPA inventory help only links the new explicit dashboard help.
 
 ## Worktrees (PAP-390)

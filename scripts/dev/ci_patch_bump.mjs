@@ -4,7 +4,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 const VERSION_FILES = [
   "package.json",
   "packages/pa-core/package.json",
-  "packages/opencode-pa/package.json",
   "packages/pi-pa/package.json",
 ];
 

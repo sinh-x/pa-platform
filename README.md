@@ -1,46 +1,47 @@
 # pa-platform
 
-Runtime-neutral core library and adapter foundation for PA agent-team workflows.
-
-`pa-platform` extracts shared PA state, API, CLI, registry, ticket, bulletin, document, health, codectx, signal, team, and primer logic into `packages/pa-core`. Runtime adapters provide execution hooks without duplicating core behavior. `opa` (OpenCode) and `ppa` (Pi) are the only deployment adapters; `pa-core` still owns runtime-neutral server lifecycle behavior.
+PA agent-team workflows run on Pi through `ppa`. The internal `packages/pa-core`
+library owns shared state, registry, tickets, bulletins, primers and Agent API
+services. `packages/pi-pa` owns deployment and continuation.
 
 ## Packages
 
 | Package | Description |
 |---|---|
 | `@pa-platform/pa-core` | Runtime-neutral PA core library, shared CLI dispatcher, and Agent API app |
-| `@pa-platform/opencode-pa` | OpenCode adapter that provides the `opa` CLI and runtime hooks |
 | `@pa-platform/pi-pa` | Pi adapter that provides the `ppa` CLI and normalized Pi activity capture |
 
 ## CLI
 
-The Nix package installs a `pa-core` CLI wrapper:
+The Nix package exposes `ppa` as its public CLI:
 
 ```bash
-pa-core teams
-pa-core board --project pa-platform
-pa-core registry list
-pa-core ticket list --project pa-platform
-pa-core ticket list --all --status done
-pa-core status
+ppa teams
+ppa board --project pa-platform
+ppa registry list
+ppa ticket list --project pa-platform
+ppa ticket list --all --status done
+ppa status
 ```
 
 Ticket lists default to active, non-archived, non-backlog work. `--all` removes only those default exclusions, so explicit project, status, assignee, priority, type, tag, and search filters continue to compose.
 
-Deployment execution is adapter-hooked. Use `opa` for OpenCode runs and `ppa` for Pi runs:
+Use `ppa deploy` for deployment:
 
 ```bash
-opa deploy builder --mode implement
 ppa deploy builder --mode implement
 ```
 
-Unsupported runtime selections reject before allocation or spawn; they are never translated to another adapter. Historical runtime identifiers remain readable as opaque metadata, but unsupported sessions cannot be resumed. No operational history, operator credentials or unrelated tools are removed. Provider/model support through the retained adapters is unchanged.
+Unsupported runtime selections reject before allocation or spawn; they are never translated to another adapter. Historical runtime identifiers remain readable as opaque metadata, but unsupported sessions cannot be resumed. No operational history, operator credentials or unrelated tools are removed. Provider/model support through Pi is unchanged.
 
 ### Runtime compatibility and paired rollout
 
-Active runtime schemas accept only `opencode` and `pi`. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
+Pi is the only selectable deployment runtime. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
 
-PAPC-066 is a recommended follow-up for separately approved configuration cleanup, not a ticket-status dependency or merge gate. Paired validation uses the reviewed exact config pin and preserves safety/authority checks; older combined-runtime wording is read-only compatibility, not launch authority. Source cleanup alone does not establish installed readiness, change operator settings, or authorize a host upgrade.
+Qualify the exact PAPC pin before rollout. The companion configuration owner must
+remove references to retired commands from active team instructions and validate
+the pair. Downstream package, service and API consumers must adopt PPA and move
+eligible launches to the CLI; omitted runtime requests are not redirected.
 
 Before a separately authorized rollout, record the candidate/base, lockfile, package output and paired-config SHAs. Rollback uses the prior matched source/package/config pair under operator authority; preserve registry/log/session bytes and live holders, and never convert sessions or infer permission to resume unsupported runtimes. No automatic host uninstall, credential migration, worktree return or history rewrite is performed.
 
@@ -52,7 +53,7 @@ Exact native Rogue-One identity still bypasses ticket, Git-status, repository-le
 
 Fresh launches capture bounded selected working-tree configuration and literal config-owned text/static-HTML dependencies. Native start evidence binds the retained snapshot digest. Resume uses only the original configuration, normalized pair and overrides; missing, conflicting, tampered or unverifiable legacy evidence blocks continuation without live-PAPC fallback. Static JavaScript helper imports and finite file-URL/supporting dependencies are retained without evaluating code; unresolved dynamic selectors and unsupported helpers reject. See [the resource-retention contract](docs/rogue-one-config-retention.md) for bounds, reference-only semantics and recovery. Read-only projection modes and hashes are not a same-UID sandbox.
 
-Configured Rogue-One through OPA, background deployment, Agent API deployment and WebSocket session execution is unavailable until those consumers support full retention. These routes reject before runtime spawn; operator API authentication still applies. Source tests do not establish installed qualification or human acceptance.
+Configured Rogue-One through background deployment, Agent API deployment and WebSocket session execution is unavailable until those consumers support full retention. These routes reject before runtime spawn; operator API authentication still applies. Source tests do not establish installed qualification or human acceptance.
 
 For local release preparation, see [private release JSON in Pi](docs/artifacts/private-release-json.md) for the bounded artifact writer and non-production verification procedure.
 
@@ -60,7 +61,7 @@ For local release preparation, see [private release JSON in Pi](docs/artifacts/p
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.
 
-The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned. The platform runtime default is unchanged: OpenCode through `opa` and the Agent API when `runtime` is omitted.
+The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned.
 
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
@@ -75,10 +76,12 @@ Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa d
 The Agent API server is core-owned:
 
 ```bash
-pa-core serve
+ppa serve
 ```
 
-Without a deployment adapter hook, `pa-core deploy` returns an explicit error instead of invoking a runtime directly. `pa-core serve` starts the core Agent API server and routes API deployment requests through the configured default adapter when one is provided.
+`ppa serve` retains shared services: ticket and registry access, health, status,
+mode validation, dashboards and `/ws` notifications. It does not start or resume
+deployments through REST or WebSocket. Session registration is metadata only.
 
 ### Opt-in NixOS boot services
 
@@ -113,7 +116,7 @@ See the [v1 contract](docs/contracts/lavish-artifact-review-v1.md) for exact
 schemas/diagnostics and the [readiness index](docs/artifacts/pap-197-runtime-readiness.md)
 for tested versus pending evidence. No PAPC configuration is changed here.
 
-`ppa` and `opa` share these commands (use authorized absolute paths):
+PPA supports these commands (use authorized absolute paths):
 
 ```sh
 ppa artifact render --source /absolute/document.md --output-dir /absolute/new-companion --json
@@ -144,7 +147,7 @@ CI and human UAT are still pending; aarch64 is evaluation-only, not native-ready
 `lib.mkPaPlatform` accepts independent strict booleans `enableGhAxi`,
 `enableChromeDevtoolsAxi`, and `enableQuotaAxi`, all **false** by default. Selected
 outputs add only managed executable shims and their pinned dependencies to PPA
-PATH; OPA and pa-core added prefixes are unchanged. Inherited host PATH
+PATH. Inherited host PATH
 is not a sandbox prohibition. Pi's existing plugin selection and managed
 skill/extension discovery remain unchanged; no AXI skill or global hook is
 installed. PAPC-040 owns later selected skills; Lavish 0.1.67 remains separately
@@ -162,7 +165,7 @@ pa-platform.lib.mkPaPlatform "x86_64-linux" {
 ```
 
 Strings, integers and null are rejected, not coerced. All default package aliases
-(`default`, `pa-platform`, `pa-core`, `opa`, `ppa`) and the default
+(`default`, `pa-platform`, `ppa`) and the default
 overlay keep all three tools disabled. Explicit standalone tool outputs exist on
 x86_64-linux and aarch64-linux; only x86_64-linux native execution is covered.
 
@@ -370,7 +373,7 @@ this binary/operator contract later and installs no skills here.
 
 ## Dev server access from phone/Tailscale
 
-`pa-core serve` defaults to `--host 127.0.0.1` with CORS off — safe for production but unreachable from a Tailscale peer (e.g. iPhone). The Nix dev shell ships a `dev-pa-serve` wrapper that bakes in phone-friendly defaults and runs the server backgrounded under `dtach`:
+`ppa serve` defaults to `--host 127.0.0.1` with CORS off — safe for production but unreachable from a Tailscale peer (e.g. iPhone). The Nix dev shell ships a `dev-pa-serve` wrapper that bakes in phone-friendly defaults and runs the server backgrounded under `dtach`:
 
 ```bash
 nix develop
@@ -385,7 +388,7 @@ dtach -a /tmp/pa-platform-serve.dtach   # attach to the live log stream
 Without Nix (or to bind explicitly), invoke the server directly:
 
 ```bash
-node packages/opencode-pa/dist/cli.js serve --host 0.0.0.0 --cors
+node packages/pi-pa/dist/cli.js serve --host 0.0.0.0 --cors
 ```
 
 Production defaults remain `127.0.0.1` and CORS off — only the wrapper opts in to LAN/Tailscale exposure. The dtach socket `/tmp/pa-platform-serve.dtach` is distinct from the legacy `personal-assistant` wrapper's `/tmp/pa-serve.dtach` so the two can coexist. The legacy path reference documents the current known convention and is not auto-synced with the external wrapper.
@@ -418,7 +421,7 @@ corepack pnpm build
 nix flake show --no-write-lock-file
 ```
 
-Fish completions are installed by the Nix package and maintained in `completions/pa-core.fish`, `completions/opa.fish`, and `completions/ppa.fish`.
+Fish completions are installed by the Nix package and maintained in `completions/ppa.fish`.
 
 Regenerate adapter completions and run the staged secret scanner with:
 
@@ -427,19 +430,19 @@ corepack pnpm completions
 corepack pnpm secrets:scan
 ```
 
-Check representative `opa` fish completion latency locally with:
+Check representative `ppa` fish completion latency locally with:
 
 ```bash
 corepack pnpm completions:timing
 ```
 
-The timing check sources generated `completions/opa.fish`, performs one warm-up run plus the median of three timed `complete -C` runs per scenario, and enforces default thresholds for `opa ` (1000ms), `opa deploy ` (5000ms), `opa status ` (2500ms), `opa ticket show ` (2000ms), and `opa board --assignee ` (3000ms). Configure stricter thresholds without editing the script by setting millisecond environment variables, for example:
+The timing check sources `completions/ppa.fish`, performs one warm-up run plus the median of three timed `complete -C` runs per scenario, and enforces default thresholds for `ppa ` (1000ms), `ppa deploy ` (5000ms), `ppa status ` (2500ms), `ppa ticket show ` (2000ms), and `ppa board --assignee ` (3000ms). Configure stricter thresholds without editing the script by setting millisecond environment variables, for example:
 
 ```bash
-OPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS=500 corepack pnpm completions:timing
+PPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS=500 corepack pnpm completions:timing
 ```
 
-Supported threshold variables are `OPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS`, `OPA_FISH_COMPLETION_THRESHOLD_DEPLOY_MS`, `OPA_FISH_COMPLETION_THRESHOLD_STATUS_MS`, `OPA_FISH_COMPLETION_THRESHOLD_TICKET_SHOW_MS`, and `OPA_FISH_COMPLETION_THRESHOLD_BOARD_ASSIGNEE_MS`.
+Supported threshold variables are `PPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS`, `PPA_FISH_COMPLETION_THRESHOLD_DEPLOY_MS`, `PPA_FISH_COMPLETION_THRESHOLD_STATUS_MS`, `PPA_FISH_COMPLETION_THRESHOLD_TICKET_SHOW_MS`, and `PPA_FISH_COMPLETION_THRESHOLD_BOARD_ASSIGNEE_MS`.
 
 Release notes and tagging workflow are documented in `docs/release-process.md`.
 

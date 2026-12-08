@@ -62,9 +62,9 @@ configuration companion PAPC-073 still owns the selected team/canonical objectiv
 and instructions. It must not claim an installed route from these source files.
 Once separately packaged/selected/qualified with that config, the intended launch
 is `ppa deploy repo-setup --mode setup --repo <registered-key>` without an objective
-override. Native runtime rejects OpenCode, API invocation, background/resume/force,
+override. Native runtime rejects API invocation, background/resume/force,
 tickets, linked execution roots, ticket-worktree/review/Treehouse selection and
-builder custody for this role. OpenCode setup remains unimplemented, explicitly
+builder custody for this role. API setup remains unsupported, explicitly
 closed rather than relying on team prose or an unguarded generic agent.
 
 Pi exposes `pa_repo_setup` only in the setup role, with exactly one `request`

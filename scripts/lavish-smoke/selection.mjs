@@ -1,8 +1,6 @@
 // Installed wrapper + adapter environment regression; no provider execution.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import cp from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { captureInstalledWrapper } from '../axi-smoke/capture-wrapper.mjs';
 const { output, mask, evaluation, tools } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
@@ -20,34 +18,27 @@ assert.equal(evaluation.dependencies.length, expectedDeps.size);
 const root = fs.mkdtempSync('/tmp/pa-lavish-selection-');
 const inherited = '/inherited/synthetic/bin';
 const base = { PATH: inherited, HOME: root, PA_AI_USAGE_HOME: root, TZ: 'UTC', LC_ALL: 'C.UTF-8' };
-const wrappers = Object.fromEntries(['ppa', 'opa', 'pa-core', 'pa-platform-node'].map(n => [n, captureInstalledWrapper(output, n, base)]));
+const wrappers = Object.fromEntries(['ppa', 'pa-platform-node'].map(n => [n, captureInstalledWrapper(output, n, base)]));
 const prefix = selected.length ? [join(share, 'axi-bin'), ...evaluation.dependencies.map(p => `${p}/bin`)].join(':') : '';
 assert.equal(wrappers.ppa[1] ?? '', prefix);
-for (const n of ['opa', 'pa-core', 'pa-platform-node']) {
+for (const n of ['pa-platform-node']) {
   assert.equal(wrappers[n][1] ?? '', '');
   assert.equal(wrappers[n][0].includes('/axi-bin'), false);
 }
 assert.equal(wrappers.ppa[0].endsWith(inherited), true);
 if (prefix) assert.equal(wrappers.ppa[0].startsWith(prefix + ':'), true);
-const realSpawn = cp.spawnSync;
 let captures = [];
-cp.spawnSync = (executable, args, opts) => {
-  assert.equal(executable, 'opencode', 'only installed adapter foreground seam');
-  captures.push({ args, env: opts.env });
-  return { status: 0, stdout: '', stderr: '' };
-};
-syncBuiltinESMExports();
 let total = 0;const launches = [];
 const corePackage = JSON.parse(fs.readFileSync(join(share,'packages/pa-core/package.json')));
 for(const field of ['dependencies','devDependencies','optionalDependencies']) assert.ok(!Object.keys(corePackage[field]??{}).some(name=>name.includes('axi')));
 try {
   const { PiAdapter } = await import(join(share, 'packages/pi-pa/dist/adapter.js'));
-  const { OpencodeAdapter } = await import(join(share, 'packages/opencode-pa/dist/adapter.js'));
-  for (const [adapter, Class] of [['pi', PiAdapter], ['opencode', OpencodeAdapter]]) {
+  {
+    const adapter = 'pi';
     const dir = join(root, adapter); fs.mkdirSync(dir, { mode: 0o700 });
     const primer = join(dir, 'primer.md'); fs.writeFileSync(primer, 'Synthetic environment capture only.');
     const capture = (args, options) => { captures.push({ args, env: options.env }); return { status: 0, stdout: '', stderr: '' }; };
-    const instance = new Class({ cwd: dir, env: { ...base, PA_AXI_PATH: prefix }, versionProbe: () => '0.84.4', nativeRegistryProbe: () => undefined,
+    const instance = new PiAdapter({ cwd: dir, env: { ...base, PA_AXI_PATH: prefix }, versionProbe: () => '0.84.4', nativeRegistryProbe: () => undefined,
       runCommand: capture, runBackgroundCommand: (args, opts) => { capture(args, opts); return { pid: process.pid }; } });
     for (const mode of ['foreground', 'background']) for (const operation of ['spawn', 'resume']) {
       captures = [];
@@ -64,7 +55,6 @@ try {
     }
   }
 } finally {
-  cp.spawnSync = realSpawn; syncBuiltinESMExports();
   fs.rmSync(root, { recursive: true, force: true });
 }
 process.stdout.write(JSON.stringify({ status: 'passed', mask, selection, wrappers, launches, adapterLaunchCaptures: total,

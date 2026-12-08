@@ -30,8 +30,7 @@ export interface SkillValidationIssue {
     | "missing-skill-file"
     | "invalid-metadata"
     | "platform-mismatch"
-    | "runtime-mismatch"
-    | "opencode-incompatible";
+    | "runtime-mismatch";
   message: string;
   skillName?: string;
   path?: string;
@@ -63,11 +62,11 @@ export interface SkillRegistryReport {
   inventory: SkillInventoryRecord[];
   issues: SkillValidationIssue[];
   hermesDecisionMatrix: HermesDecision[];
-  openCodeVisibility: {
+  primerPreview: {
     skillRegistryEnabled: boolean;
     primerSummaryBudgetChars: number;
     primerSkillSummary: string;
-    commandAdapter: "opa";
+    commandAdapter: "ppa";
   };
 }
 
@@ -111,11 +110,11 @@ export function buildSkillRegistryReport(options?: { skillsDir?: string; teamsDi
     inventory: inventory.sort((a, b) => a.name.localeCompare(b.name)),
     issues,
     hermesDecisionMatrix: hermesDecisionMatrix(),
-    openCodeVisibility: {
+    primerPreview: {
       skillRegistryEnabled: true,
       primerSummaryBudgetChars: DEFAULT_PRIMER_SUMMARY_BUDGET,
       primerSkillSummary: buildPrimerSkillSummary(inventory, DEFAULT_PRIMER_SUMMARY_BUDGET),
-      commandAdapter: "opa",
+      commandAdapter: "ppa",
     },
   };
 }
@@ -156,7 +155,7 @@ function buildSkillRecord(skillDir: string, sourceType: SkillSourceType, usageBy
   } else {
     const content = readFileSync(skillPath, "utf-8");
     metadata = parseFrontmatter(content);
-    issues.push(...validateSkillMetadata(name, skillPath, metadata, content));
+    issues.push(...validateSkillMetadata(name, skillPath, metadata));
     if (issues.length > 0) validationStatus = "invalid";
   }
 
@@ -184,7 +183,7 @@ function parseFrontmatter(content: string): SkillMetadata {
   return metadata;
 }
 
-function validateSkillMetadata(name: string, skillPath: string, metadata: SkillMetadata, content: string): SkillValidationIssue[] {
+function validateSkillMetadata(name: string, skillPath: string, metadata: SkillMetadata): SkillValidationIssue[] {
   const issues: SkillValidationIssue[] = [];
   if (!metadata.name || !metadata.description) {
     issues.push({ code: "invalid-metadata", message: `Skill ${name} must include frontmatter name and description`, skillName: name, path: skillPath });
@@ -192,11 +191,8 @@ function validateSkillMetadata(name: string, skillPath: string, metadata: SkillM
   if (Array.isArray(metadata.platforms) && metadata.platforms.length > 0 && !metadata.platforms.includes("pa-platform")) {
     issues.push({ code: "platform-mismatch", message: `Skill ${name} does not target pa-platform`, skillName: name, path: skillPath });
   }
-  if (Array.isArray(metadata.runtimes) && metadata.runtimes.length > 0 && !metadata.runtimes.includes("opencode")) {
-    issues.push({ code: "runtime-mismatch", message: `Skill ${name} does not include opencode runtime`, skillName: name, path: skillPath });
-  }
-  if (hasOpencodeIncompatibleGuidance(content)) {
-    issues.push({ code: "opencode-incompatible", message: `Skill ${name} includes opencode-incompatible command guidance`, skillName: name, path: skillPath });
+  if (Array.isArray(metadata.runtimes) && metadata.runtimes.length > 0 && !metadata.runtimes.includes("pi")) {
+    issues.push({ code: "runtime-mismatch", message: `Skill ${name} does not include Pi`, skillName: name, path: skillPath });
   }
   issues.push(...validateRequiredCredentialFiles(name, skillPath, metadata));
   return issues;
@@ -255,15 +251,6 @@ function validateRequiredCredentialFiles(name: string, skillPath: string, metada
   return issues;
 }
 
-function hasOpencodeIncompatibleGuidance(content: string): boolean {
-  const incompatibleCommandPattern = /\bopencode\s+run\b/i;
-  const discouragingPattern = /\b(do\s+not|don't|avoid|never|instead|rather\s+than)\b/i;
-  return content.split("\n").some((line) => {
-    if (!incompatibleCommandPattern.test(line)) return false;
-    return !discouragingPattern.test(line);
-  });
-}
-
 function collectSkillUsageByTeam(teamsDir: string): Map<string, { teams: Set<string>; injectAs: Set<string> }> {
   const usage = new Map<string, { teams: Set<string>; injectAs: Set<string> }>();
   for (const teamPath of listTeamConfigFiles(teamsDir)) {
@@ -292,6 +279,6 @@ function hermesDecisionMatrix(): HermesDecision[] {
     { structure: "External skill roots precedence", decision: "adapt", rationale: "Expose configured roots and packaged roots through a unified registry scan." },
     { structure: "Agent-managed skill patch and delete", decision: "defer", rationale: "Phase 1 remains read-only with no mutation endpoints." },
     { structure: "Local dashboard over read APIs", decision: "adopt", rationale: "Expose read model via pa-core Hono APIs for local inspection." },
-    { structure: "Hermes raw opencode lifecycle delegation", decision: "reject", rationale: "OPA remains the lifecycle authority for deployments and ticket-linked work." },
+    { structure: "External runtime lifecycle delegation", decision: "reject", rationale: "PPA remains the lifecycle authority for deployments and ticket-linked work." },
   ];
 }

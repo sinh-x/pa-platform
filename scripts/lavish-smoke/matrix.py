@@ -20,7 +20,7 @@ TOOLS = dict(zip(('gh-axi', 'chrome-devtools-axi', 'quota-axi', 'lavish-axi'),
                  ('0.1.35', '0.1.38', '0.1.56', '0.1.67')))
 OPTIONS = ('enableGhAxi', 'enableChromeDevtoolsAxi', 'enableQuotaAxi', 'enableLavishAxi')
 SYSTEMS = ('x86_64-linux', 'aarch64-linux')
-ALIASES = ('pa-platform', 'pa-core', 'ppa', 'opa', 'default')
+ALIASES = ('pa-platform', 'ppa', 'default')
 INVALID = {'string': '"true"', 'integer': '1', 'null': 'null', 'list': '[]', 'set': '{}'}
 STORE = re.compile(r'/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[^/\s]+')
 
@@ -206,7 +206,7 @@ class Matrix:
             self.account.passed(f'build:{mask}', {'store': out, 'drv': self.data['evaluations'][f'x86_64-linux/{mask}']['drv']})
             context = self.output/f'selection-{mask}.json'
             context.write_text(json.dumps({'output': out, 'mask': mask, 'evaluation': self.data['evaluations'][f'x86_64-linux/{mask}'], 'tools': self.data['tools']}))
-            stdout, _ = self.command([str(Path(out)/'bin/pa-platform-node'), str(self.repo/'scripts/lavish-smoke/selection.mjs'), str(context)])
+            stdout, _ = self.command([str(Path(out)/'libexec/pa-platform-node'), str(self.repo/'scripts/lavish-smoke/selection.mjs'), str(context)])
             evidence = json.loads(stdout)
             require(evidence['status'] == 'passed' and evidence['adapterLaunchCaptures'] == 8, 'installed environment incomplete')
             self.account.passed(f'installed:{mask}', evidence)

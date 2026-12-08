@@ -131,7 +131,7 @@ test('partial worker JSON and prerequisite failure cannot become successful resu
 });
 test('generated Fish completions preserve nested artifact grammar without protected-review/status collisions',t=>{
   const home=fs.mkdtempSync('/tmp/pa-lavish-completion-test-');t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
-  for(const cli of ['ppa','opa','pa-core']){
+  for(const cli of ['ppa']){
     const file=join(here,'../../completions',cli+'.fish'),content=fs.readFileSync(file,'utf8');
     for(const word of ['artifact','render','review','start','status','stop','feedback','source','output-dir','manifest','session','timeout-ms','json'])assert.ok(content.includes(word),`${cli}: ${word}`);
     assert.doesNotMatch(content,/review lifecycle unavailable|Review operation \(not yet available\)/);

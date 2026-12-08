@@ -31,7 +31,7 @@ command chmod +x "$fixture_dir/reader"; or exit 1
 command ln -s (command -s awk) "$fixture_dir/awk"; or exit 1
 
 function __ticket_fixture_check --inherit-variable fixture_dir --inherit-variable diagnostics --argument-names label buffer expected_calls mode
-    # Never resolve the real PPA, OPA or pa-core, even in missing-reader cases.
+    # Never resolve the installed PPA, even in missing-reader cases.
     set -lx PATH "$fixture_dir"
     printf '' > "$TICKET_FIXTURE_LOG"
     set -l rows (complete -C "$buffer" 2> "$diagnostics")
@@ -65,7 +65,7 @@ end
 
 set -l statuses idea requirement-review pending-approval pending-implementation implementing review-uat done rejected cancelled
 set -l failed 0
-for cli in pa-core ppa opa
+for cli in ppa
     set -l file "$completion_dir/$cli.fish"
     complete -c "$cli" -e
     source "$file"; or exit 1

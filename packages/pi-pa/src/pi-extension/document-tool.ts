@@ -137,7 +137,7 @@ export const registerDocumentModule: PiExtensionModule = (pi, lifecycle) => {
   };
   pi.on?.("before_agent_start", (_event, context) => exposePolicy(context));
   pi.on?.("session_start", (_event: unknown, rawContext: unknown) => {
-    // Retained/OPA-equivalent managed loadouts must not advertise a capability
+    // Retained managed loadouts must not advertise a capability
     // they cannot authenticate. Register only in a genuine new document route.
     let caller;
     try { caller = authenticatePiDocumentCaller(rawContext as PiWorkflowContext); } catch { if (policyDeploymentId) pi.setActiveTools?.([]); return; }

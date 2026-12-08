@@ -166,7 +166,7 @@ review identified the stale-head cancellation defect; the corrected groups bind
 the PR head and merge candidate rather than assuming that the newest run always
 has the newest code.
 
-Local typecheck, build, root/core/OpenCode tests, pairing fixtures, completion
+Local typecheck, build, root, core and Pi tests, pairing fixtures, completion
 generation/diff, runtime-host tests and real fish 4.9.3 syntax/timing were observed.
 Those local fish results do not qualify the hosted 3.7.0 pin. The initial whole
 code-only run exceeded its 25-minute caller budget; a separate Pi run exceeded

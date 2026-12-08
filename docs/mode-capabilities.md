@@ -47,7 +47,7 @@ and operator commands are not model tool grants. No other role/adapter migrates.
 Present invalid policies reject; retained absent-policy v1/v2/v3/v4 routes keep
 their old contracts. The policy route preserves v4 package/workspace and finite
 intake semantics only for explicitly selected tools; it does not relabel a policy
-caller as v4 or upgrade an existing session. OPA rejects this Pi-only selection rather than ignoring it.
+caller as v4 or upgrade an existing session.
 
 The launcher reads committed `teams/requirements.yaml` using
 `CommittedConfigSource`, requires the loaded mode and committed selection to
@@ -410,7 +410,7 @@ SHA-256, native binding and runtime store identity for A/B/A; omission must deny
 registration and direct execution, and old sessions must not widen. Then use an
 operator-supplied public URL/question and observe actual page contents plus citation,
 not search snippets or a fabricated retrieval. Do not switch to rogue-one, general
-shell or browser to pass. Existing retained/OPA controls, deadlines, cancellation,
+shell or browser to pass. Existing retained controls, deadlines, cancellation,
 shutdown/reload/replacement, independent review, complete required CI and genuine
 human readability/UAT/adoption remain separate requirements. None was supplied by
 this source-only continuation.

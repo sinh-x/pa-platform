@@ -48,7 +48,7 @@ approval gate rollout. Baseline CI pairing is not v1 producer proof; require
 `corepack pnpm verify:paired-config -- --require-origin-develop --require-review-v1`
 for rollout. Protected launch always checks producer pairing and readiness.
 Implementation-first merge does not assert live protected-review/UAT acceptance.
-No OPA review command or Treehouse claim is introduced.
+Protected review does not create Treehouse custody.
 
 ## Terminal child reconciliation (PAP-238)
 
@@ -116,7 +116,7 @@ PPA explicitly supplies exactly one `--extension` naming its trusted `pi-pa` ent
 
 Protected review launches remain explicit-only: `--no-extensions --no-skills` disables ordinary discovery while the trusted PA entrypoint and selected resources remain enabled. Native host binding, source-output protection, safety interception, and review/admission owners are unchanged.
 
-Pi provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. Pi remains an optional runtime; OpenCode remains the default when no runtime is selected.
+Pi provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. Pi is the only PA deployment runtime.
 
 Print, JSON, and RPC execution loads the same extension and commands but does not install an editor, open an overlay, or wait for terminal input. `question` returns a typed `ui_unavailable` result outside TUI mode. PA tools, output bounds, tool-call guards, and terminal result handling remain active.
 
@@ -129,8 +129,7 @@ With a direct-only builder configuration (configured `orchestrator`, no
 launcher, registry/process incarnation, physical ticket checkout, lease and
 capacity owner. Optional preparation qualification/activation is not required.
 Unknown explicit/default modes and retired implement/child/resume requests fail
-before resource or runtime effects, including under force. Retained OPA shares
-mode rejection, not Pi/Treehouse source custody.
+before resource or runtime effects, including under force.
 
 A missing direct binding is a stop, never an implement or rogue-one fallback.
 Live, malformed or uncertain legacy custody prevents takeover. Reload retains
@@ -190,7 +189,7 @@ compiled module hashes **before** importing package code in a disposable process
 The existing Treehouse JSON port returns one disposable existing checkout and the
 provider-free adapter executes real launch admission and actual SDK write/edit,
 native Bash/check, failure/recheck, reload, commit and settlement operations.
-CLI/API/PPA/OPA invalid selections and legacy/custody denials are checked for zero
+CLI and API invalid selections and legacy/custody denials are checked for zero
 forbidden effects. Its bounded JSON ledger distinguishes real fixture writes,
 Git/mutex/native-shell processes and deliberately failing fixture checks from
 outside-fixture writes, Treehouse lifecycle effects and implement/provider spawns.
@@ -270,8 +269,7 @@ source correction nor public identity equality authorizes repair or restart.
 | requirements/review-auto | Exact read-only candidate reservation and active authorization; no implement borrower. An optional idle orchestrator retains custody. |
 
 Other modes, ordinary sessions, rogue-one selection evidence, and unauthenticated
-standalone Treehouse calls gain no linked-checkout helper authority. OPA remains
-canonical-only. Canonical CWD and explicit registered repository selectors retain
+standalone Treehouse calls gain no linked-checkout helper authority. Canonical CWD and explicit registered repository selectors retain
 their supported behavior. `board --project <key|prefix|basename>` and `board --all`
 are neutral data selections, not checkout authentication. An inferred linked board
 uses the canonical registered project and observes the existing registry without
@@ -643,7 +641,7 @@ same physical checkout path/Git identity, plus fresh current authentication.
 Every selection rejection precedes preflight/spawn and is bounded to 2,000
 characters with Condition, Source, Reason, Correction and Resume Action.
 
-The flag is excluded from builder deployments, OPA, direct `pa-core`
+The flag is excluded from builder deployments
 and the Agent API (no request field). Existing builder and omitted-flag behavior
 is unchanged. Selection is neither filesystem sandboxing nor an immutable
 post-spawn snapshot. **Paired rollout ticket PAPC-038** owns eligible non-builder
@@ -730,7 +728,7 @@ not require or accept a builder checkout, worktree, lease, holder, ticket slot,
 or repository permit, and it performs no Treehouse lifecycle or branch action.
 After approval, the trusted PPA builder/orchestrator launcher owns capacity
 reservation, checkout acquire-or-reuse and authentication, exact branch
-action, durable correlation, and implementation spawn. OPA/OpenCode retains non-Treehouse behavior and makes no Treehouse claim.
+action, durable correlation, and implementation spawn.
 
 Record exactly one ticket branch before launch:
 
@@ -814,8 +812,7 @@ diagnostic bounded to 2,000 characters.
 
 A standalone ticketed `builder/implement` remains allowed only when launched
 from the matching free leased checkout, with `--repo` omitted and no live owner;
-explicit keys, paths, and canonical-root execution still reject. OPA/OpenCode
-behavior is unchanged and makes no Treehouse claim.
+explicit keys, paths, and canonical-root execution still reject.
 Canonical-root, wrong-checkout, duplicate-ticket, fifth-ticket, or
 mismatched-parent attempts fail before Pi spawn. Requirements and non-builder
 modes do not enter this ticket-checkout acquisition flow. Protected Pi
@@ -956,7 +953,7 @@ The following inspection is read-only and uses the Node 22 executable from the b
 ```bash
 export OUT="$out"
 export EXPECTED='["pi-vimmode","proper-base"]' # [], either one, or both in this order
-"$OUT/bin/pa-platform-node" --input-type=module --eval '
+"$OUT/libexec/pa-platform-node" --input-type=module --eval '
   const { existsSync, readFileSync } = await import("node:fs");
   const root = `${process.env.OUT}/share/pa-platform/packages/pi-pa`;
   const pkg = JSON.parse(readFileSync(`${root}/package.json`, "utf8"));
@@ -1044,7 +1041,7 @@ Primers, environment, background configuration, registry start events, default
 status detail, and runtime spawn evidence carry both roots. `PA_REPO` is
 execution-scoped to `worktree_root`, while canonical identity remains
 `repo_root`. `ppa status <id>` shows `Repo Root`, a distinct `Worktree`, and
-`Repo Slot` when recorded. OPA retains its prior repository behavior.
+`Repo Slot` when recorded.
 
 ## Orchestrator Branch Reconciliation
 
@@ -1077,13 +1074,13 @@ runtime. Dirty or stale states, missing local remote refs, ticket/pattern
 mismatch, repeated transitions, linked-worktree transitions, physical identity
 drift, and live ownership conflicts fail with bounded structured recovery
 diagnostics before spawn. This transition path is Pi-only and does not broaden
-OPA policy.
+policy.
 
 ## OpenAI-to-Codex Mapping
 
 PPA applies this normalization only after Pi runtime precedence has resolved the
 effective provider/model pair. The mapping is provider-bound and does not change
-OpenCode or unsupported runtime values:
+Retired or unsupported runtime values:
 
 | Effective provider | Effective model | Pi command values |
 | --- | --- | --- |
@@ -1145,7 +1142,7 @@ Rows retain stable task `order`/`id` ordering and share Alt+I's lifecycle marker
 
 Before parsing, status rejects a sidecar larger than 5 MiB. Missing, malformed, unsupported-version, deployment-mismatched, oversized, or unreadable evidence renders a bounded `Session tasks: unavailable` / `Tasks unavailable: <reason>` section without hiding the deployment detail or changing a valid lookup's exit code from 0. Rendered task evidence is capped at 50 KiB and 2,000 lines; truncation retains the header and emits an explicit task-omission notice. Task text is stripped of ANSI and terminal controls and normalized to one terminal-safe row.
 
-This snapshot and status section are Pi-only. OpenCode deployments are not inspected for tasks, and status lists, `--activity`, `--wait`, `--report`, and `--artifacts` keep their existing structures without a task section. `ppa status` is read-only: it neither mutates tasks nor aggregates child task lists. Managed todo guidance requires two-or-more-step work to initialize tasks after discovery and before the first target-repository mutation, complete or cancel the prior active task before starting the next phase, and complete or cancel an active task before shutdown. These checkpoints are observable guidance, not an automatic completion gate.
+This snapshot and status section are Pi-only. Retired-runtime deployments are not inspected for tasks, and status lists, `--activity`, `--wait`, `--report`, and `--artifacts` keep their existing structures without a task section. `ppa status` is read-only: it neither mutates tasks nor aggregates child task lists. Managed todo guidance requires two-or-more-step work to initialize tasks after discovery and before the first target-repository mutation, complete or cancel the prior active task before starting the next phase, and complete or cancel an active task before shutdown. These checkpoints are observable guidance, not an automatic completion gate.
 
 The shared default single-deployment header used by all adapters now renders exactly one Team line as `  Team:     <team>/<mode>` when a recorded mode is non-empty. If mode is absent, the byte-equivalent team-only fallback remains exactly `  Team:     <team>` with no slash or synthetic value. This human-readable formatting performs no additional I/O; list and alternate status paths remain unchanged. Structured registry and API fields are unchanged.
 
@@ -1167,7 +1164,7 @@ Ticket is a read-only summary of the **verified current** ticket: ID, project, t
 
 Repository/Path identity semantics are unchanged. In a managed linked-worktree deployment, its `Repository` field is the canonical registered `repo_root`, while `Path` is Pi's execution-worktree `ctx.cwd` and `Git` is looked up from that same execution worktree. It does not resolve the repository again or use the canonical checkout for Path/Git state. Git and todo compact segments are also unchanged.
 
-Relevant session, model, todo, tree, turn and idle events remain coalesced to at most one refresh per 2,000 ms. Command observations share the same serialized lane; native association readback publishes before its success notice and invalidates older observations. Git and deployment lookups retain their 500 ms deadline. Native read-only registry/ticket observations run in bounded, killable child processes so synchronous I/O does not block editing; there is at most one child per projection/detail lane, with no child backlog. Timed-out Git may retain stale prior data. Unavailable current-ticket verification clears details and current identity; Context may label the last verified ID stale, but never uses launch evidence for details or association. Compact status distinguishes `ticket:unavailable` and verified `ticket:none`. Launch ticket, objective, environment and native association safeguards remain unchanged. Timers, children and overlays are disposed on shutdown or reload; no daemon or external server starts. Ordinary Pi sessions retain their existing unlabeled repository fallback while explicitly showing PA as unavailable, and this managed-Pi contract changes neither ordinary Pi behavior nor OpenCode or other non-Pi adapters.
+Relevant session, model, todo, tree, turn and idle events remain coalesced to at most one refresh per 2,000 ms. Command observations share the same serialized lane; native association readback publishes before its success notice and invalidates older observations. Git and deployment lookups retain their 500 ms deadline. Native read-only registry/ticket observations run in bounded, killable child processes so synchronous I/O does not block editing; there is at most one child per projection/detail lane, with no child backlog. Timed-out Git may retain stale prior data. Unavailable current-ticket verification clears details and current identity; Context may label the last verified ID stale, but never uses launch evidence for details or association. Compact status distinguishes `ticket:unavailable` and verified `ticket:none`. Launch ticket, objective, environment and native association safeguards remain unchanged. Timers, children and overlays are disposed on shutdown or reload; no daemon or external server starts. Ordinary Pi sessions retain their existing unlabeled repository fallback while explicitly showing PA as unavailable, and this managed-Pi contract changes neither ordinary Pi behavior nor historical records.
 
 When current-ticket verification fails, both tabs show the failed check and its time. A deadline names the last step Pi observed, if available; it does not prove what caused the delay. Pi checks again automatically. After a successful check, the most recent failure remains labelled **Last failed verification** for the same deployment and checkout. Review it in the sidebar rather than treating the compact `ticket:unavailable` status as evidence that the association was removed. No historical failure affects a fresh verified ticket or verified `none`.
 

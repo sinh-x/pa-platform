@@ -12,7 +12,7 @@ const VERSION_DELAY_MS = Number(process.env.PAP156_VERSION_DELAY_MS ?? 1_900);
 const CHILD_LIFETIME_MS = Number(process.env.PAP156_CHILD_LIFETIME_MS ?? 3_000);
 const storeOutput = resolve(process.argv[2] ?? process.env.PPA_STORE_OUTPUT ?? "");
 const ppa = join(storeOutput, "bin", "ppa");
-const platformNode = join(storeOutput, "bin", "pa-platform-node");
+const platformNode = join(storeOutput, "libexec", "pa-platform-node");
 const coreModule = join(storeOutput, "share", "pa-platform", "packages", "pa-core", "dist", "index.js");
 assert.ok(storeOutput && existsSync(ppa), "usage: pap-156-caller-boundary-smoke.mjs <ppa-store-output>");
 assert.ok(existsSync(platformNode) && existsSync(coreModule), "candidate is missing installed PA output");

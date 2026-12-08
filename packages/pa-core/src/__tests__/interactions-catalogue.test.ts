@@ -412,10 +412,10 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   // readers, runner lifecycle evidence or the two API admission boundaries.
   for (const path of ["packages/pa-core/src/deploy/repository-isolation.ts", "packages/pa-core/src/deploy/index.ts",
     "packages/pa-core/src/cli/commands/deploy.ts", "packages/pi-pa/src/deploy.ts", "packages/pi-pa/src/adapter.ts",
-    "packages/opencode-pa/src/deploy.ts", "packages/opencode-pa/src/adapter.ts", "packages/pa-core/src/index.ts",
+    "packages/pa-core/src/index.ts",
     "packages/pa-core/src/registry/index.ts", "packages/pa-core/src/registry/db.ts", "packages/pa-core/src/mode-capabilities.ts",
-    "packages/pi-pa/src/session-owner.ts", "packages/opencode-pa/src/session-owner.ts",
-    "packages/pi-pa/src/background-runner.ts", "packages/opencode-pa/src/background-runner.ts",
+    "packages/pi-pa/src/session-owner.ts",
+    "packages/pi-pa/src/background-runner.ts",
     "packages/pa-core/src/deploy/background-ownership.ts", "packages/pa-core/src/agent-api/index.ts",
     "packages/pa-core/src/agent-api/ws/session-hub.ts"]) {
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked PAP-334 isolation check/export/ingress dependency: ${path}`);
@@ -666,7 +666,7 @@ test("PAP-349 dependency inventory survives release version bumps without ignori
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   // Version Bump owns these package versions. The lockfile already captures the
   // core production dependency selection without pinning mutable release bytes.
-  for (const file of ["package.json", "packages/pa-core/package.json", "packages/opencode-pa/package.json", "packages/pi-pa/package.json"])
+  for (const file of ["package.json", "packages/pa-core/package.json", "packages/pi-pa/package.json"])
     assert.equal(Object.hasOwn(manifest.sources, file), false, `release version file must not invalidate source inventory: ${file}`);
   const lock = readFileSync(resolve(root, "pnpm-lock.yaml"), "utf8");
   assert.equal(createHash("sha256").update(lock).digest("hex"), manifest.sources["pnpm-lock.yaml"]);
@@ -796,9 +796,9 @@ test("PAP-336 boot module preserves operator-only serve effects and adds no CLI 
   assert.ok(Object.hasOwn(manifest.sources, "nix/pa-server.nix"), "track the boot service owner imported by flake.nix");
   const module = readFileSync(resolve(root, "nix/pa-server.nix"), "utf8");
   assert.match(module, /config = lib\.mkIf cfg\.enable/);
-  assert.ok(module.includes('ExecStart = "${cfg.package}/bin/pa-core serve --host 127.0.0.1 --port ${toString cfg.port}";'));
+  assert.ok(module.includes('ExecStart = "${cfg.package}/bin/ppa serve --host 127.0.0.1 --port ${toString cfg.port}";'));
   assert.doesNotMatch(module, /--background|--force|--cors|0\.0\.0\.0/);
-  assert.deepEqual(operation("serve.start").cliForms, ["serve", "serve --background", "serve --force", "serve --dev", "serve --host", "serve --port", "serve --cors", "serve --local-review"]);
+  assert.deepEqual(operation("serve.start").cliForms, ["serve", "serve --background", "serve --force", "serve --host", "serve --port", "serve --cors", "serve --local-review"]);
   for (const id of ["serve.start", "serve.stop", "serve.restart"]) {
     const row = operation(id);
     assert.equal(row.effectClass, "resource");

@@ -151,7 +151,7 @@ export function printEvaluateHelp(io: Required<CliIo>): void {
   io.stdout("Options:");
   io.stdout("  --evaluate-deployment <id>  Target completed deployment to evaluate (positional <deploy-id> is shorthand)");
   io.stdout("  --background                Run detached/headless");
-  io.stdout("  --dry-run                   Generate evaluator primer without invoking opencode");
+  io.stdout("  --dry-run                   Generate evaluator primer without invoking Pi");
   io.stdout("  --ticket <id>               Associate evaluator run with a ticket");
   io.stdout("  --repo <path>               Repository context for memory docs");
   io.stdout("  --timeout <seconds>         Planning budget in positive whole seconds; does not stop the evaluator");

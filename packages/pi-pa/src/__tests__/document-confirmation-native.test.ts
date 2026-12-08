@@ -91,7 +91,6 @@ test("v3 profile/primer/tool descriptions explicitly select native confirmation 
   const teamConfig = parseTeamYamlContent(yaml); assert.equal(teamConfig.deploy_modes![0]!.document_profile, "pa-document-confirmation/v3");
   const options = { teamConfig, mode: "analyze", requirementsDocument: true, skillsDir: "/nonexistent-fixture" };
   const primer = generatePrimer({ ...options, runtime: "pi" }); assert.ok(primer.includes("Native profile: pa-document-confirmation/v3")); assert.ok(primer.includes("one native TUI decision")); assert.ok(!primer.includes("approval is unavailable"));
-  assert.ok(!generatePrimer({ ...options, runtime: "opencode" }).includes("Native profile: pa-document-confirmation/v3"));
   assert.ok(createDocumentTool(undefined, true).description.includes("capture/revoke are unavailable")); assert.ok(createDocumentTool(undefined, true, true).description.includes("ORIGINAL request revision"));
   assert.equal(documentSessionToolAllowed({ toolName: "bash", input: {} }, undefined, true), false);
 });

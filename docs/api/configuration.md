@@ -1,8 +1,8 @@
 # Configuration Reference
 
-Schemas and defaults for the configuration files and environment variables consumed by `pa-core`, `opa`, and the Agent API server. All defaults and resolution order documented here are derived from `packages/pa-core/src/config.ts`, `packages/pa-core/src/paths.ts`, `packages/pa-core/src/repos.ts`, `packages/pa-core/src/health/score.ts`, and `packages/opencode-pa/src/adapter.ts`.
+Schemas and defaults for the configuration files and environment variables consumed by PPA and its shared Agent API server. All defaults and resolution order documented here are derived from `packages/pa-core/src/config.ts`, `packages/pa-core/src/paths.ts`, `packages/pa-core/src/repos.ts`, `packages/pa-core/src/health/score.ts`, and `packages/pi-pa/src/adapter.ts`.
 
-> **Source of truth:** `packages/pa-core/src/config.ts`, `packages/pa-core/src/paths.ts`, `packages/pa-core/src/repos.ts`, `packages/pa-core/src/types.ts`, `packages/pa-core/src/health/score.ts`, `packages/opencode-pa/src/adapter.ts`.
+> **Source of truth:** `packages/pa-core/src/config.ts`, `packages/pa-core/src/paths.ts`, `packages/pa-core/src/repos.ts`, `packages/pa-core/src/types.ts`, `packages/pa-core/src/health/score.ts`, `packages/pi-pa/src/adapter.ts`.
 > **Last updated:** 2026-08-13
 
 ## Table of Contents
@@ -81,10 +81,10 @@ skills_dir: string  # optional, ~-expandable path
 
 # Platform-wide defaults
 defaults:           # optional
-  runtime: "opencode" | "pi" # optional; adapter selected by CLI when omitted
-  opencode:                                   # optional
-    provider: string                          # optional, default provider for opencode
-    model: string                             # optional, default model for opencode
+  runtime: "pi"                              # optional
+  pi:                                   # optional
+    provider: string                          # optional, Pi routing-preview provider
+    model: string                             # optional, Pi routing-preview model
 
 # Provider credentials and model tiers (merged with any <config_dir>/config.yaml)
 provider_defaults: # optional
@@ -107,9 +107,8 @@ provider_defaults: # optional
 | `data_dir` | `~/.local/share/pa-platform` | Overridable by `PA_PLATFORM_DATA` |
 | `teams_dir` | `<platformHome>/teams` (or `<config_dir>/teams` when `config_dir` set) | Overridable by `PA_PLATFORM_TEAMS` |
 | `skills_dir` | `<platformHome>/skills/global` (or `<config_dir>/skills/global`) | Overridable by `PA_PLATFORM_SKILLS` |
-| `defaults.runtime` | (unset — adapter selected by CLI; `opa`/OpenCode is default for the core API) | One of `opencode`, `pi`; other selections reject without fallback |
-| `defaults.opencode.provider` | (unset; `--provider` flag or `provider_defaults.default_provider`) | |
-| `provider_defaults.default_provider` | `ollama-cloud` (via `opa deploy --provider` fallback) | |
+| `defaults.runtime` | (unset) | If provided, must be `pi`; unsupported selections reject |
+| `defaults.pi` | (unset) | Optional provider/model information for deploy routing preview, not launch selection |
 
 ### config.yaml Example
 
@@ -118,8 +117,8 @@ config_dir: ~/git-repos/sinh-x/tools/pa-platform-config
 data_dir: ~/.local/share/pa-platform
 
 defaults:
-  runtime: opencode
-  opencode:
+  runtime: pi
+  pi:
     provider: ollama-cloud
     model: ollama-cloud/deepseek-v4-pro
 
@@ -300,9 +299,9 @@ Admission class is derived from the team for every configured mode:
 `requirements/*` is read-only and bypasses Git status/lease access,
 `builder/*` is exclusive per canonical root, and other teams are non-locking.
 Dirty foreground builders receive an intent/re-read contract; dirty background
-builders reject before spawn. ppa and opa enforce this lifecycle; unsupported runtime
+builders reject before spawn. PPA enforces this lifecycle; unsupported runtime
 selections reject before allocation or spawn for every team. Deploy force is
-advertised only by ppa/opa, recovers only
+advertised only by PPA, recovers only
 stale or malformed builder ownership, and does not bypass other guards. Implementation may proceed
 on the exact ticket branch, or create/check out that branch only from clean
 `develop` when `develop` equals `origin/develop`. Dirty or drifted `develop`,
@@ -327,14 +326,11 @@ See [Data Models](./data-models.md) for the full `TeamConfig` / `DeployMode` / `
 | `PA_AI_USAGE_HOME` | `~/Documents/ai-usage` | `paths.ts` | Root for `deployments/`, `tickets/`, `bulletins/`, `trash/`, `signal/`, `sessions/`, `daily/`, `knowledge-base/`, `sinh-inputs/`, `agent-teams/` |
 | `PA_PLATFORM_SKILL_ROOTS` | (unset) | `skills/index.ts` | Colon-separated extra skill scan roots appended after the built-in skills dir and `config.yaml#skills_dir`; empty segments are ignored, non-existent paths are filtered out |
 | `PA_REGISTRY_DB` | `<deploymentsDir>/registry.db` | `paths.ts`, `registry/` | Deployment registry SQLite database path |
-| `XDG_CONFIG_HOME` | `~/.config` | `schedule.ts`, `opencode-pa/src/adapter.ts` (`pickBackgroundEnv`) | Used to locate `systemd/user/` for timers; `pickBackgroundEnv` forwards it to spawned background processes so opencode resolves its config dir |
 
 ### Server Lifecycle
 
 | Variable | Default | Used by | Description |
 |----------|---------|---------|-------------|
-| `PA_DEV_MODE` | (unset) | `serve.ts`, `cli/run.ts` | Truthy values (`"1"`, `"true"`, `"yes"`) activate dev mode (per-process; binary resolution consults `PA_OPENCODE_BINARY`). `agent-api/index.ts` only references it in JSDoc, not at runtime |
-| `PA_OPENCODE_BINARY` | (unset → `"opencode"` on PATH) | `session-hub.ts`, `cli/run.ts` | Explicit opencode binary path; only consulted when dev mode is active |
 | `PA_MAX_SESSIONS` | `3` | `session-hub.ts` | Maximum concurrent WebSocket sessions; invalid/non-positive values fall back to default |
 | `NO_COLOR` | (unset) | `board.ts` | When set, disables colored board output |
 
@@ -342,7 +338,6 @@ See [Data Models](./data-models.md) for the full `TeamConfig` / `DeployMode` / `
 
 | Variable | Default | Used by | Description |
 |----------|---------|---------|-------------|
-| `PA_RUNTIME` | (set by adapters on spawned processes) | `cli/run.ts` | Set on spawned child processes to the adapter name (`opencode` or `pi`) |
 | `PA_MAX_RUNTIME` | 3600 if no higher-priority input | `deploy/planning-budget.ts` | Planning budget in seconds; inherited launcher value is a fallback after explicit and PAPC values. A new deployment receives the resolved value in its own environment. Not a kill timer or a finite-authority input |
 
 ### Deployment Context (injected by adapters)
@@ -370,17 +365,7 @@ These keys are rendered into the `<deployment-context>` primer block by both ret
 
 Each adapter owns its fallback; defaults do not cross-inherit. Flat mode values and CLI `--provider`/`--model` overrides are resolved before adapter mapping. The legacy `--team-model` flag is accepted as a warning-emitting alias for `--model` until PAP-147; `--agent-model` is rejected pending PAP-148.
 
-The OpenCode adapter (`packages/opencode-pa/src/adapter.ts`) resolves default model strings per provider from these env vars. When unset, the hard-coded defaults below apply.
-
-| Variable | Default | Provider |
-|----------|---------|----------|
-| `OPA_MINIMAX_MODEL` | `minimax-coding-plan/MiniMax-M2.7` | `minimax` |
-| `OPA_OPENAI_MODEL` | `openai/gpt-5.5` | `openai` |
-| `OPA_DEEPSEEK_MODEL` | `deepseek/deepseek-v4-pro` | `deepseek` |
-| `OPA_OLLAMA_CLOUD_MODEL` | `ollama-cloud/deepseek-v4-pro` | `ollama-cloud` (default provider) |
-| `OPA_OPENCODE_GO_MODEL` | `opencode-go/deepseek-v4-pro` | `opencode-go` |
-
-Supported `opa` providers: `minimax`, `openai`, `deepseek`, `ollama-cloud` (default), `opencode-go`. Provider model strings are prefixed with `<provider>/` when a bare model name is passed. `ppa` defaults to configured `openai` / `openai/gpt-6.1-sol`, normalized for Pi commands to `openai-codex` / `gpt-6.1-sol`. An incompatible pair emits a redacted warning and uses the selected adapter's fallback.
+Pi uses an explicit CLI pair, then the flat mode provider/model pair, then PPA's Pi default (`openai-codex` / `gpt-6.1-sol`). Supported Pi providers still use the selected host's provider and credential configuration. API routing previews do not start deployments.
 
 ### Command Resolution
 
@@ -410,11 +395,9 @@ Used by `schedule`/`remove-timer` to determine the pa command invoked by systemd
 **Skills dir** → `PA_PLATFORM_SKILLS` → `config.yaml#skills_dir` → `<config_dir>/skills/global` (when `config_dir` set) → `<platformHome>/skills/global`.
 **AI usage home** → `PA_AI_USAGE_HOME` → `~/Documents/ai-usage`.
 **Registry DB** → `PA_REGISTRY_DB` → `<deploymentsDir>/registry.db`.
-**Server dev mode** → `--dev` flag OR truthy `PA_DEV_MODE`.
-**Server binary (dev)** → `PA_OPENCODE_BINARY` → `"opencode"` on PATH.
 **Max sessions** → `PA_MAX_SESSIONS` → `3` (invalid → default).
 **Provider/model** → CLI `--provider`/`--model` (or warning alias `--team-model`) → selected flat `deploy_modes[]` pair → selected adapter default and compatibility fallback (see [Provider/model defaults and overrides](#providermodel-defaults-and-overrides)).
-**Ordinary planning budget** → `--timeout` (or API `timeout`) → selected PAPC `deploy_modes[].timeout` → PAPC team `timeout` → inherited launcher `PA_MAX_RUNTIME` → 3,600 seconds. The winning value must be a positive safe whole number of seconds; an invalid winner stops the launch instead of falling through. The deployment-local `PA_MAX_RUNTIME`, primer and registry `effective_timeout_seconds` show that value. Pi/OpenCode foreground, background, ordinary resume and evaluator deployments are not stopped by it. Finite tool/command, reviewed-authority, lease, status-wait, startup and cleanup budgets remain independent.
+**Ordinary planning budget** → `--timeout` (or API `timeout`) → selected PAPC `deploy_modes[].timeout` → PAPC team `timeout` → inherited launcher `PA_MAX_RUNTIME` → 3,600 seconds. The winning value must be a positive safe whole number of seconds; an invalid winner stops the launch instead of falling through. The deployment-local `PA_MAX_RUNTIME`, primer and registry `effective_timeout_seconds` show that value. Pi foreground, background, ordinary resume and evaluator deployments are not stopped by it. Finite tool/command, reviewed-authority, lease, status-wait, startup and cleanup budgets remain independent.
 **Health config** → `<configDir>/health.yaml` (parse failure → defaults).
 **Repo registry** → `<configDir>/repos.yaml` → `~/.config/sinh-x/personal-assistant/repos.yaml` → `<platformHome>/repos.yaml` (first existing file).
 

@@ -185,8 +185,8 @@ test("PAP-264 SDK provenance resolves import-only exports with packaged Node, wi
     return result.stdout;
   };
   try {
-    mkdirSync(join(store, "bin"), { recursive: true });
-    symlinkSync(process.execPath, join(store, "bin/pa-platform-node"));
+    mkdirSync(join(store, "libexec"), { recursive: true });
+    symlinkSync(process.execPath, join(store, "libexec/pa-platform-node"));
     mkdirSync(join(sdk, "dist"), { recursive: true });
     // Match the real adapter: runtime-supplied SDK is a wildcard peer with an
     // exact development/build pin, not a production dependency.
@@ -196,7 +196,7 @@ test("PAP-264 SDK provenance resolves import-only exports with packaged Node, wi
     writeFileSync(join(sdk, "package.json"), JSON.stringify(manifest)); writeFileSync(module, bytes);
     assert.throws(() => createRequire(join(adapter, "package.json")).resolve(name), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
     assert.deepEqual(sdkProvenance(store, run), { module, sha256: createHash("sha256").update(bytes).digest("hex"), version: "0.84.4" });
-    assert.equal(calls.length, 1); assert.equal(calls[0].command, join(store, "bin/pa-platform-node")); assert.equal(calls[0].cwd, adapter);
+    assert.equal(calls.length, 1); assert.equal(calls[0].command, join(store, "libexec/pa-platform-node")); assert.equal(calls[0].cwd, adapter);
     assert.deepEqual(calls[0].args.slice(0, 2), ["--input-type=module", "--eval"]);
     // A decoy require branch must not be hashed as the runtime's ESM module.
     manifest.exports["."].require = "./dist/require.cjs";

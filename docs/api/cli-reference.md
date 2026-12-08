@@ -1,6 +1,6 @@
 # CLI Reference
 
-Complete reference for the pa-platform command-line interface. The runtime-neutral core is exposed as `pa-core` (package `@pa-platform/pa-core`), with `opa` and `ppa` adapter binaries. All adapters wrap the shared `runCoreCommand`; provider/model defaults and mappings are adapter-specific.
+Reference for `ppa`, the public CLI for Pi deployments and shared PA services.
 
 > **Source of truth:** `packages/pa-core/src/cli/commands/` (command implementations), `packages/pa-core/src/cli/core-command.ts` (dispatch), and each adapter's `adapter.ts` (provider/model mapping).
 > **Last updated:** 2026-09-07
@@ -35,7 +35,7 @@ Complete reference for the pa-platform command-line interface. The runtime-neutr
 
 ## Conventions
 
-- **Binary:** Use `opa` or `ppa` for adapter-backed deployments, or `pa-core` for the runtime-neutral core. All dispatch through `runCoreCommand`.
+- **Binary:** `ppa` dispatches through the shared core.
 - **Help:** Every command accepts `--help` / `-h` (and bare `help` for most). With no arguments, most commands print their help text.
 - **Boolean flags** are presence-only (`--flag`); **value flags** require the next argument to be a non-flag value (`--flag value`).
 - **Exit codes:** `0` on success, `1` on error (error message written to stderr).
@@ -48,7 +48,7 @@ Complete reference for the pa-platform command-line interface. The runtime-neutr
 | Flag | Behavior |
 |------|----------|
 | `--help`, `-h` | Print help for the current command/subcommand and exit 0. |
-| `--version`, `-V` | (`opa` only) Print `opa <version>` and exit 0. `pa-core` does not implement a version flag. |
+| `--version`, `-V` | Print `ppa <version>` and exit 0. |
 
 ## Command Index
 
@@ -109,18 +109,18 @@ Show deployment status and activity. With no deploy-id, lists deployments; with 
 
 **Examples:**
 ```bash
-opa status
-opa status d-abc123
-opa status d-abc123 --activity
-opa status d-abc123 --wait
-opa status --running
-opa status --today
-opa status --team builder --recent 5
+ppa status
+ppa status d-abc123
+ppa status d-abc123 --activity
+ppa status d-abc123 --wait
+ppa status --running
+ppa status --today
+ppa status --team builder --recent 5
 ```
 
 ### Default single-deployment detail
 
-Default `status <deploy-id>` uses the same detail formatter through `opa` and `ppa`. It emits exactly one Team line. A non-empty recorded mode is appended to the team with a slash—for example, `  Team:     builder/implement`. If mode is absent or empty, the exact team-only fallback remains `  Team:     builder`; no slash or synthetic mode is added. This formatting uses fields already loaded with the deployment, performs no additional file or database I/O, and does not add a Team/mode header to status lists, `--activity`, `--wait`, `--report`, or `--artifacts`. The change is intentionally limited to human-readable default detail; registry storage, events, and structured APIs retain separate team and mode fields.
+Default `status <deploy-id>` uses the same detail formatter through `ppa`. It emits exactly one Team line. A non-empty recorded mode is appended to the team with a slash—for example, `  Team:     builder/implement`. If mode is absent or empty, the exact team-only fallback remains `  Team:     builder`; no slash or synthetic mode is added. This formatting uses fields already loaded with the deployment, performs no additional file or database I/O, and does not add a Team/mode header to status lists, `--activity`, `--wait`, `--report`, or `--artifacts`. The change is intentionally limited to human-readable default detail; registry storage, events, and structured APIs retain separate team and mode fields.
 
 For an admitted protected Pi `requirements/review-auto`, the existing header
 also renders exactly three candidate lines from optional `review_checkout`:
@@ -156,7 +156,7 @@ Markers are shared with Pi's Alt+I view: `○` pending, `▶` in progress, `✓`
 
 Status checks the file size and rejects snapshots larger than 5 MiB before JSON parsing. Missing, malformed, unsupported-version, deployment-mismatched, oversized, or unreadable evidence produces a bounded, non-fatal `Session tasks: unavailable` section with a `Tasks unavailable` reason. The otherwise valid deployment lookup still exits 0. The rendered task section never exceeds 50 KiB or 2,000 lines; when either limit would be exceeded it keeps the header and emits an explicit count-bearing omission notice. ANSI escapes and terminal control characters are removed, and embedded line separators are normalized so each task occupies one terminal-safe row.
 
-Task snapshots and task sections are Pi-only: status does not extract tasks from OpenCode or unsupported historical runtimes, mutate todos, aggregate child task lists, or change status list/`--activity`/`--wait`/`--report`/`--artifacts` structures. Managed Pi instructions require two-or-more-step work to initialize todos after discovery and before the first target-repository mutation, complete or cancel the prior active task before the next phase starts, and complete or cancel an active task before shutdown. These lifecycle checkpoints are guidance and observable evidence, not a deployment completion gate.
+Task snapshots and task sections are Pi-only: status does not extract tasks from unsupported historical runtimes, mutate todos, aggregate child task lists, or change status list/`--activity`/`--wait`/`--report`/`--artifacts` structures. Managed Pi instructions require two-or-more-step work to initialize todos after discovery and before the first target-repository mutation, complete or cancel the prior active task before the next phase starts, and complete or cancel an active task before shutdown. These lifecycle checkpoints are guidance and observable evidence, not a deployment completion gate.
 
 The task snapshot/status path uses no new external runtime dependency. It remains compatible with Node.js `>=22.19.0` and Pi APIs available since `>=0.80.8`; the synchronized `pi-pa` package currently requires Pi `>=0.84.4`.
 
@@ -166,7 +166,7 @@ The task snapshot/status path uses no new external runtime dependency. It remain
 
 ## deploy
 
-Deploy a team configuration. Generates a primer and invokes the runtime adapter (opencode by default).
+Deploy a team configuration. Generates a primer and invokes the selected Pi host.
 
 **Usage:** `deploy <team> [options]`
 
@@ -178,7 +178,7 @@ Deploy a team configuration. Generates a primer and invokes the runtime adapter 
 | Flag | Value | Description |
 |------|-------|-------------|
 | `--background` | — | Run detached/headless |
-| `--dry-run` | — | Generate primer and plan without invoking opencode |
+| `--dry-run` | — | Generate primer and plan without invoking Pi |
 | `--list-modes` | — | Print available deploy modes for the team |
 | `--validate` | — | Validate team config (including skill references) without deploying |
 
@@ -192,17 +192,17 @@ Deploy a team configuration. Generates a primer and invokes the runtime adapter 
 | `--evaluate-deployment <id>` | deploy-id | Generate evaluator primer objective for a completed deployment |
 | `--repo <key\|path>` | repository key or exact configured path | Select a registered project. Explicit nested paths, linked worktrees, independent clones, symlink aliases, and unknown paths are rejected before runtime spawn. When omitted, adapters normally infer and execute at the registered root; PPA alone may authenticate and preserve an existing linked-worktree CWD. A live PPA orchestrator may address its direct background `builder/implement` child by registered key or exact canonical root; that identifier does not select execution, which remains in the protected parent worktree. Protected fresh Pi `requirements/review-auto` instead selects the sole existing leased ticket candidate before planning; key/canonical path identifies canonical identity, not execution. Explicit linked-worktree paths remain invalid. Other standalone PPA inputs and non-Pi behavior are unchanged. |
 | `--ticket <id>` | ticket id | Associate deployment with a ticket |
-| `--ticket-worktree` | — | PPA CLI only: select the ticket's sole existing authenticated Treehouse checkout from canonical CWD; requires exact `--ticket` and a non-builder team. No allocation or new authority; supports dry-run/background/same-checkout resume. Excluded from OPA, direct pa-core and Agent API. |
+| `--ticket-worktree` | — | PPA CLI only: select the ticket's sole existing authenticated Treehouse checkout from canonical CWD; requires exact `--ticket` and a non-builder team. No allocation or new authority; supports dry-run/background/same-checkout resume. Excluded from Agent API. |
 | `--timeout <seconds>` | int (60–7200) | Legacy planning/finite-authority budget, not a deployment runtime limit |
 | `--resume <id>` | deploy-id | Resume a prior deployment |
 | `--autonomy <low\|medium\|high>` | level | Override autonomy level (default: medium) |
-| `--force` | — | ppa/opa only: recover stale or malformed builder ownership evidence. Never overrides a live builder or bypasses repository identity, sensitive-input, ticket, or runtime guards. |
+| `--force` | — | PPA only: recover stale or malformed builder ownership evidence. Never overrides a live builder or bypasses repository identity, sensitive-input, ticket, or runtime guards. |
 
 **Provider options:**
 
 | Flag | Value | Description |
 |------|-------|-------------|
-| `--provider <name>` | provider | Adapter provider override; `opa`: `minimax`, `openai`, `deepseek`, `ollama-cloud`, `opencode-go`; `ppa`: `openai` or `openai-codex` |
+| `--provider <name>` | provider | Pi provider override; provide its matching model |
 | `--model <name>` | model | Override the selected flat mode model or adapter default |
 | `--team-model <name>` | model | Deprecated warning alias for `--model`; final removal is PAP-147 |
 | `--agent-model <name>` | model | Rejected; per-agent overrides are PAP-148 |
@@ -246,7 +246,7 @@ validation. PAPC-037 owns worktree-local dependencies/late canonical
 reconciliation; PAPC-031/PAPC-036 cover related integration policy. See
 [Pi integration](../pi-pa.md#opt-in-existing-ticket-worktree-selection-ppa-cli-only).
 
-**Repository admission:** ordinary omitted-flag `requirements/*` modes bypass Git status and ownership-lease access; explicit ticket-worktree selection additionally inspects Git and owner/borrower evidence. Protected fresh, non-dry-run Pi `requirements/review-auto` is the existing-only selection exception described below: it authenticates a clean exact candidate and reserves it read-only, without acquiring builder mutation ownership. Registered-primary `builder/*` execution retains its existing exclusive owner. For every PPA CWD-inferred linked worktree, canonical identity remains in `repo_root` and immutable plan `repoRoot`, while runtime `PA_REPO`, `worktree_root`/`PA_WORKTREE_ROOT`, registry `repo`, project access, snapshots, and Pi CWD identify the exact authenticated execution root. Canonical evidence is compared only with the registered key/root pair and runtime evidence only with `worktree_root`; mismatches reject before Pi/native-host preflight or spawn. Authenticated Treehouse ticket builders additionally require exact lease, ticket, branch, lineage, slot, permit, clean/approved-dirty, and selector evidence. Ownership evidence is stored in its physical per-worktree Git directory, with one orchestrator slot plus one implement slot (all non-orchestrator builder modes share implement); sibling worktrees are independent. Ordinary authenticated linked worktrees launch dirty in foreground or background without admission edits; protected Pi review-auto instead requires a clean exact candidate. Dirty primary-root background builders (including REST defaults) still reject before spawn. ppa and opa enforce their supported ownership lifecycle; unsupported runtimes reject before allocation or spawn. Other teams remain non-locking. `--dry-run`, `--list-modes`, and `--validate` never mutate builder ownership.
+**Repository admission:** ordinary omitted-flag `requirements/*` modes bypass Git status and ownership-lease access; explicit ticket-worktree selection additionally inspects Git and owner/borrower evidence. Protected fresh, non-dry-run Pi `requirements/review-auto` is the existing-only selection exception described below: it authenticates a clean exact candidate and reserves it read-only, without acquiring builder mutation ownership. Registered-primary `builder/*` execution retains its existing exclusive owner. For every PPA CWD-inferred linked worktree, canonical identity remains in `repo_root` and immutable plan `repoRoot`, while runtime `PA_REPO`, `worktree_root`/`PA_WORKTREE_ROOT`, registry `repo`, project access, snapshots, and Pi CWD identify the exact authenticated execution root. Canonical evidence is compared only with the registered key/root pair and runtime evidence only with `worktree_root`; mismatches reject before Pi/native-host preflight or spawn. Authenticated Treehouse ticket builders additionally require exact lease, ticket, branch, lineage, slot, permit, clean/approved-dirty, and selector evidence. Ownership evidence is stored in its physical per-worktree Git directory, with one orchestrator slot plus one implement slot (all non-orchestrator builder modes share implement); sibling worktrees are independent. Ordinary authenticated linked worktrees launch dirty in foreground or background without admission edits; protected Pi review-auto instead requires a clean exact candidate. Dirty primary-root background builders (including REST defaults) still reject before spawn. PPA enforces its supported ownership lifecycle; unsupported runtimes reject before allocation or spawn. Other teams remain non-locking. `--dry-run`, `--list-modes`, and `--validate` never mutate builder ownership.
 
 PPA builder admission separately permits this authenticated exception: a process-verified,
 registry-running Pi `builder/orchestrator` owner may launch one direct background
@@ -282,7 +282,7 @@ secret. The child primer lists only the exact approved mutation paths. Final
 scope or branch drift forces failed containment without reverting any work.
 
 The parent remains the sole owner, its lease bytes do not change, and a live
-borrower excludes siblings plus unrelated PPA/OPA builders. Parent finalization
+borrower excludes siblings plus unrelated PPA builders. Parent finalization
 waits no longer than the admitted child's resolved timeout plus 5,000ms cleanup
 and releases only after no live borrower remains. This is a finalization observation bound, not a child runtime kill timer: a live borrower retains ownership after it expires. A borrower that outlives an
 abnormal parent exit continues to block normal and forced acquisition until its
@@ -296,7 +296,6 @@ Standalone PPA `builder/implement` still requires omitted `--repo` from the exac
 free authenticated linked checkout; explicit key/path and canonical-root
 execution reject. Dirty registered-primary background builders still reject;
 authenticated linked-worktree PPA backgrounds use the linked-worktree policy
-above. OPA has exclusion awareness only—positive OPA inheritance
 is outside this contract, and their selector behavior is unchanged.
 
 Configuration evidence from the dedicated dirty-direct-borrower policy ticket
@@ -309,17 +308,17 @@ gates; unrelated PAPC tickets are not substitutes.
 
 **Removed flags:** `--interactive` and `--direct` were removed; foreground TUI is the default. Passing either returns an error directing the user to `--background` or `--dry-run`.
 
-**Planning budget:** For ordinary launches, pass `--timeout <seconds>` to override the selected PAPC mode, PAPC team, inherited `PA_MAX_RUNTIME`, or the 3,600-second default (in that order). Use positive whole seconds up to 9,007,199,254,740,991. The chosen value is exported to the deployment as `PA_MAX_RUNTIME` and recorded as `effective_timeout_seconds`. It does not stop Pi/OpenCode foreground, background, resume or evaluator deployments. Protected routes still enforce their own finite bounds.
+**Planning budget:** For ordinary launches, pass `--timeout <seconds>` to override the selected PAPC mode, PAPC team, inherited `PA_MAX_RUNTIME`, or the 3,600-second default (in that order). Use positive whole seconds up to 9,007,199,254,740,991. The chosen value is exported to the deployment as `PA_MAX_RUNTIME` and recorded as `effective_timeout_seconds`. It does not stop Pi foreground, background, resume or evaluator deployments. Protected routes still enforce their own finite bounds.
 
 **Examples:**
 ```bash
-opa deploy builder --mode implement --background
-opa deploy builder --dry-run --mode implement
-opa deploy builder --list-modes
-opa deploy builder --validate
-opa deploy builder --mode implement --ticket PAP-132 --repo pa-platform
-opa deploy builder --mode implement --ticket PAP-132 --repo pa-platform --force
-opa deploy builder --mode implement --provider deepseek --model deepseek/deepseek-v4-pro
+ppa deploy builder --mode implement --background
+ppa deploy builder --dry-run --mode implement
+ppa deploy builder --list-modes
+ppa deploy builder --validate
+ppa deploy builder --mode implement --ticket PAP-132 --repo pa-platform
+ppa deploy builder --mode implement --ticket PAP-132 --repo pa-platform --force
+ppa deploy builder --mode implement --provider deepseek --model deepseek/deepseek-v4-pro
 cd /path/to/existing-linked-worktree && ppa deploy builder --mode implement --ticket PAP-195
 ```
 
@@ -397,7 +396,7 @@ ownership, lease, capacity, checkout or ticket updates.
 Quarantine remains canonical-only and does not consume read-only helper authority.
 Quarantine reacquires the crash-safe advisory mutex, re-reads evidence, refuses process-verified live ownership, rejects an identity mismatch, and uses a unique no-clobber destination. Do not replace this operation with a raw `mv` of the lease path.
 
-**Adapter defaults:** An absent flat mode pair uses the selected adapter default: `opa` uses `ollama-cloud` / `ollama-cloud/deepseek-v4-pro`, and `ppa` uses configured `openai` / `openai/gpt-6.1-sol`, normalized to Pi's `openai-codex` / `gpt-6.1-sol`. Incompatible pairs warn on stderr and in deployment activity before fallback. See [Configuration](./configuration.md).
+**Adapter defaults:** An absent flat mode pair uses the selected adapter default: `ppa` uses configured `openai` / `openai/gpt-6.1-sol`, normalized to Pi's `openai-codex` / `gpt-6.1-sol`. Incompatible pairs warn on stderr and in deployment activity before fallback. See [Configuration](./configuration.md).
 
 ---
 
@@ -419,7 +418,7 @@ A positional `<deploy-id>` matching `d-[a-z0-9]{6}` is shorthand for `--evaluate
 |------|-------|-------------|
 | `--evaluate-deployment <id>` | deploy-id | Target completed deployment to evaluate (required) |
 | `--background` | — | Run detached/headless |
-| `--dry-run` | — | Generate evaluator primer without invoking opencode |
+| `--dry-run` | — | Generate evaluator primer without invoking Pi |
 | `--ticket <id>` | ticket id | Associate evaluator run with a ticket |
 | `--repo <key\|path>` | repository key or exact configured path | Registered repository context for execution, evidence, and memory docs |
 | `--timeout <seconds>` | int (60–7200) | Legacy planning budget; does not stop the evaluator |
@@ -445,9 +444,9 @@ A positional `<deploy-id>` matching `d-[a-z0-9]{6}` is shorthand for `--evaluate
 
 **Examples:**
 ```bash
-opa evaluate d-abc123 --background
-opa evaluate --evaluate-deployment d-abc123 --dry-run
-opa evaluate d-abc123 --record --evaluator-deployment d-ef4567 --overall 4 --human-agency 3.5
+ppa evaluate d-abc123 --background
+ppa evaluate --evaluate-deployment d-abc123 --dry-run
+ppa evaluate d-abc123 --record --evaluator-deployment d-ef4567 --overall 4 --human-agency 3.5
 ```
 
 **Environment:** `PA_DEPLOYMENT_ID` is used as the evaluator deployment id for `--record` when `--evaluator-deployment` is omitted.
@@ -456,13 +455,13 @@ opa evaluate d-abc123 --record --evaluator-deployment d-ef4567 --overall 4 --hum
 
 ## serve (start / stop / restart / serve-status)
 
-Manage the Agent API server lifecycle. The four verbs are dispatched separately by `runCoreCommand` but share the `serve` command implementation. `serve` with a nested `stop`/`restart`/`status` first argument is also accepted (e.g. `opa serve stop`).
+Manage the Agent API server lifecycle. The four verbs are dispatched separately by `runCoreCommand` but share the `serve` command implementation. `serve` with a nested `stop`/`restart`/`status` first argument is also accepted (e.g. `ppa serve stop`).
 
 **Defaults:** host `127.0.0.1`, port `9848` (constants `DEFAULT_SERVE_HOST` / `DEFAULT_SERVE_PORT`). PID file: `<dataDir>/pa-core-serve.pid` (see [Server Lifecycle](./server-lifecycle.md)).
 
 ### start
 
-**Usage:** `serve [--port <port>] [--host <host>] [--background] [--cors] [--force] [--dev]`
+**Usage:** `serve [--port <port>] [--host <host>] [--background] [--cors] [--force] [--local-review]`
 
 | Flag | Value | Description |
 |------|-------|-------------|
@@ -471,11 +470,10 @@ Manage the Agent API server lifecycle. The four verbs are dispatched separately 
 | `--background` | — | Detach; write PID file |
 | `--cors` | — | Enable CORS middleware |
 | `--force` | — | Kill an existing instance using the same port |
-| `--dev` | — | Activate dev mode (binary resolution consults `PA_OPENCODE_BINARY`) |
 
 ### restart
 
-**Usage:** `restart [--port <port>] [--host <host>] [--background] [--cors] [--dev]`
+**Usage:** `restart [--port <port>] [--host <host>] [--background] [--cors] [--local-review]`
 
 Supports the same flags as `start`. `--force` is accepted but ignored — `restart` always stops any existing instance first, then starts (equivalent to `stop` + `start`). The usage line omits `--force` because it has no effect.
 
@@ -491,19 +489,17 @@ Only `--host` and `--port` are accepted (other flags return an error). Kills the
 
 Only `--host` and `--port` are accepted. Prints whether the server is running and the recorded PID/port.
 
-**Dev mode:** Activated by `--dev` or the `PA_DEV_MODE` env var (truthy: `"1"`, `"true"`, `"yes"`). Dev mode only affects binary resolution; it does not disable auth, CORS, or capacity limits.
 
 **Examples:**
 ```bash
-opa serve
-opa serve --background --cors
-opa serve --port 9000 --host 0.0.0.0
-opa stop
-opa restart --dev
-opa serve-status
+ppa serve
+ppa serve --background --cors
+ppa serve --port 9000 --host 0.0.0.0
+ppa stop
+ppa restart
+ppa serve-status
 ```
 
-**Environment:** `PA_DEV_MODE`, `PA_OPENCODE_BINARY` (dev-mode binary override).
 
 ---
 
@@ -537,10 +533,10 @@ Schedule a recurring deployment timer via systemd user timers. Also creates the 
 
 **Examples:**
 ```bash
-opa schedule builder daily 09:00
-opa schedule daily:plan daily --time 08:00
-opa schedule builder:implement daily --time 06:00 --time 18:00
-opa schedule builder --dry-run
+ppa schedule builder daily 09:00
+ppa schedule daily:plan daily --time 08:00
+ppa schedule builder:implement daily --time 06:00 --time 18:00
+ppa schedule builder --dry-run
 ```
 
 **Environment:** `PA_COMMAND`, `PA_CORE_BIN`, `PA_BIN`, `XDG_CONFIG_HOME` (systemd user dir).
@@ -567,8 +563,8 @@ Non-dry-run removal requires `--yes`. Stops and disables the timer, removes the 
 
 **Examples:**
 ```bash
-opa remove-timer builder --dry-run
-opa remove-timer pa-builder --yes
+ppa remove-timer builder --dry-run
+ppa remove-timer pa-builder --yes
 ```
 
 ---
@@ -588,7 +584,7 @@ Display the project board with ticket columns. CWD-aware: defaults to the curren
 | `--all` | — | Show all tickets across all projects, including backlog and archived |
 | `--include-archived` | — | Show archived tickets alongside non-archived (keeps current project scope) |
 
-**Project resolution:** `--all` disables project scoping; `--project` resolves via `repos.yaml` (exact key, prefix, or path basename); otherwise CWD is detected. Live authenticated PPA linked-CWD inference uses the canonical registered project after an immediate evidence reread, without migrating/initializing the registry. Missing or invalid linked deployment evidence rejects; it never falls back to another project. Explicit `--all`/`--project` remain neutral data selections and grant no checkout authority. Outside a registered repo, use one of those explicit selectors. OPA inference remains canonical-only.
+**Project resolution:** `--all` disables project scoping; `--project` resolves via `repos.yaml` (exact key, prefix, or path basename); otherwise CWD is detected. Live authenticated PPA linked-CWD inference uses the canonical registered project after an immediate evidence reread, without migrating/initializing the registry. Missing or invalid linked deployment evidence rejects; it never falls back to another project. Explicit `--all`/`--project` remain neutral data selections and grant no checkout authority. Outside a registered repo, use one of those explicit selectors.
 
 **Default exclude tags:** `backlog` and `archived` (unless `--all` or `--include-archived`). Ticket types `fyi` and `work-report` are always excluded from the board view.
 
@@ -598,11 +594,11 @@ Within each status group, tickets are sorted by natural ascending ticket ID.
 
 **Examples:**
 ```bash
-opa board
-opa board --project pa-platform
-opa board --assignee sinh
-opa board --all
-opa board --include-archived
+ppa board
+ppa board --project pa-platform
+ppa board --assignee sinh
+ppa board --all
+ppa board --include-archived
 ```
 
 ---
@@ -627,7 +623,7 @@ Creates and checks out a feature branch from `develop` (or `origin/develop`) usi
 
 **Usage:** `branch validate`
 
-Validates the current branch against the configured branch pattern. Live protected PPA orchestrator, parented/standalone implement, worker consistency-only and review-auto helpers authenticate and immediately reread their role-specific evidence, then read the **admitted worktreeRoot** branch, not the canonical repoRoot branch. Canonical-root naming behavior is unchanged: exit 0 if conforming; base (`main`/`develop`) and nonconforming branches warn and still exit 0. Actual authentication or command failure exits nonzero. Environment-only or unauthenticated standalone linked calls reject; OPA and `branch create` remain canonical-only.
+Validates the current branch against the configured branch pattern. Live protected PPA orchestrator, parented/standalone implement, worker consistency-only and review-auto helpers authenticate and immediately reread their role-specific evidence, then read the **admitted worktreeRoot** branch, not the canonical repoRoot branch. Canonical-root naming behavior is unchanged: exit 0 if conforming; base (`main`/`develop`) and nonconforming branches warn and still exit 0. Actual authentication or command failure exits nonzero. Environment-only or unauthenticated standalone linked calls reject; `branch create` remain canonical-only.
 
 PPA helper failures distinguish `helper-incompatible`, `authority-rejected` and
 `command-unavailable`, with a bounded five-field diagnostic (Condition, Source,
@@ -641,9 +637,9 @@ blocking. See [PPA helper workflow and role boundaries](../pi-pa.md#authenticate
 
 **Examples:**
 ```bash
-opa branch create PAP-132 --topic api-documentation
-opa branch create PAP-132 PAP-133 --topic refactor
-opa branch validate
+ppa branch create PAP-132 --topic api-documentation
+ppa branch create PAP-132 PAP-133 --topic refactor
+ppa branch validate
 ```
 
 PA does not lock the repository, sandbox repository writes, restore the prior
@@ -673,10 +669,10 @@ List agent teams and their status, or show details for a specific team.
 
 **Examples:**
 ```bash
-opa teams
-opa teams builder
-opa teams --all
-opa teams --json
+ppa teams
+ppa teams builder
+ppa teams --all
+ppa teams --json
 ```
 
 ---
@@ -778,17 +774,17 @@ Resolve orphaned `running` deployments with no live PID by writing fallback `com
 
 **Examples:**
 ```bash
-opa registry list --team builder --status running
-opa registry list --ticket PAP-225
-opa registry show d-abc123 --json
-opa registry complete d-abc123 --status success --summary "Done"
-opa registry complete d-abc123 --status partial --fallback
-opa registry update d-abc123 --note "Follow-up needed"
-opa registry update d-abc123 --ticket PAP-225 --expected-ticket none --actor sinh --reason "Ticket established"
-opa registry search failed --limit 10
-opa registry analytics --view ratings
-opa registry clean --threshold 12 --mark-dead
-opa registry sweep --fix
+ppa registry list --team builder --status running
+ppa registry list --ticket PAP-225
+ppa registry show d-abc123 --json
+ppa registry complete d-abc123 --status success --summary "Done"
+ppa registry complete d-abc123 --status partial --fallback
+ppa registry update d-abc123 --note "Follow-up needed"
+ppa registry update d-abc123 --ticket PAP-225 --expected-ticket none --actor sinh --reason "Ticket established"
+ppa registry search failed --limit 10
+ppa registry analytics --view ratings
+ppa registry clean --threshold 12 --mark-dead
+ppa registry sweep --fix
 ```
 
 ---
@@ -945,21 +941,21 @@ Marks a sub-ticket as `done`.
 
 **Examples:**
 ```bash
-opa ticket list --project pa-platform --status implementing
-opa ticket list --all --status done
-opa ticket show PAP-132
-opa ticket create --project pa --title "Fix bug" --type bug --priority high --estimate S --assignee sinh
-opa ticket update PAP-132 --status implementing --assignee builder/team-manager
-opa ticket update PAP-132 --doc-ref "requirements:agent-teams/builder/req.md"
-opa ticket comment PAP-132 --author sinh --content "Looks good"
-opa ticket attach PAP-132 --file ./report.md
-opa ticket move PAP-132 --project other-project
-opa ticket delete PAP-132 --force --yes
-opa ticket archive PAP-132
-opa ticket check-refs --project pa-platform
-opa ticket subticket create PAP-120 --title "Sub task"
-opa ticket subticket list PAP-120
-opa ticket subticket complete PAP-120 ST-001
+ppa ticket list --project pa-platform --status implementing
+ppa ticket list --all --status done
+ppa ticket show PAP-132
+ppa ticket create --project pa --title "Fix bug" --type bug --priority high --estimate S --assignee sinh
+ppa ticket update PAP-132 --status implementing --assignee builder/team-manager
+ppa ticket update PAP-132 --doc-ref "requirements:agent-teams/builder/req.md"
+ppa ticket comment PAP-132 --author sinh --content "Looks good"
+ppa ticket attach PAP-132 --file ./report.md
+ppa ticket move PAP-132 --project other-project
+ppa ticket delete PAP-132 --force --yes
+ppa ticket archive PAP-132
+ppa ticket check-refs --project pa-platform
+ppa ticket subticket create PAP-120 --title "Sub task"
+ppa ticket subticket list PAP-120
+ppa ticket subticket complete PAP-120 ST-001
 ```
 
 ---
@@ -993,10 +989,10 @@ Deactivates an active bulletin by its ID (e.g. `b-001`).
 
 **Examples:**
 ```bash
-opa bulletin list
-opa bulletin create --title "Maintenance" --block all --message "System down"
-opa bulletin create --title "Docs" --block builder,requirements --except maintenance
-opa bulletin resolve b-001
+ppa bulletin list
+ppa bulletin create --title "Maintenance" --block all --message "System down"
+ppa bulletin create --title "Docs" --block builder,requirements --except maintenance
+ppa bulletin resolve b-001
 ```
 
 ---
@@ -1026,12 +1022,12 @@ Show system health report with scores and findings by category.
 
 **Examples:**
 ```bash
-opa health
-opa health deployments
-opa health --days 14
-opa health --since 2026-06-01
-opa health --json
-opa health --history
+ppa health
+ppa health deployments
+ppa health --days 14
+ppa health --since 2026-06-01
+ppa health --json
+ppa health --history
 ```
 
 ---
@@ -1075,11 +1071,11 @@ Permanently purges entries older than `--days` (default 30). `--dry-run` preview
 
 **Examples:**
 ```bash
-opa trash list --type file --json
-opa trash move ./temp.log --reason "Cleanup" --yes
-opa trash show t-001
-opa trash restore t-001 --force
-opa trash purge --days 30 --dry-run
+ppa trash list --type file --json
+ppa trash move ./temp.log --reason "Cleanup" --yes
+ppa trash show t-001
+ppa trash restore t-001 --force
+ppa trash purge --days 30 --dry-run
 ```
 
 ---
@@ -1129,13 +1125,13 @@ Prints `yes`/`no` and returns exit 0/1.
 
 **Examples:**
 ```bash
-opa codectx analyze ./pa-platform
-opa codectx summary ./pa-platform
-opa codectx status ./pa-platform
-opa codectx query ./pa-platform exports
-opa codectx query ./pa-platform function main
-opa codectx query ./pa-platform class TicketStore
-opa codectx exists ./pa-platform
+ppa codectx analyze ./pa-platform
+ppa codectx summary ./pa-platform
+ppa codectx status ./pa-platform
+ppa codectx query ./pa-platform exports
+ppa codectx query ./pa-platform function main
+ppa codectx query ./pa-platform class TicketStore
+ppa codectx exists ./pa-platform
 ```
 
 ---
@@ -1150,8 +1146,8 @@ Reads systemd user timers and prints their names/next triggers. `--json` outputs
 
 **Examples:**
 ```bash
-opa timers
-opa timers --json
+ppa timers
+ppa timers --json
 ```
 
 ---
@@ -1175,11 +1171,11 @@ Manage Signal note-to-self collection. Subcommand: `collect`.
 
 **Examples:**
 ```bash
-opa signal collect
-opa signal collect --dry-run
-opa signal collect --skip-route
-opa signal collect --reprocess
-opa signal collect --conversation-id <id>
+ppa signal collect
+ppa signal collect --dry-run
+ppa signal collect --skip-route
+ppa signal collect --reprocess
+ppa signal collect --conversation-id <id>
 ```
 
 ---
@@ -1208,9 +1204,9 @@ Generates and renders a semantic briefing bundle for `<query>` (top 5), then pri
 
 **Examples:**
 ```bash
-opa semantic rebuild
-opa semantic query "deploy workflow" --top-k=10
-opa semantic briefing "startup context refresh"
+ppa semantic rebuild
+ppa semantic query "deploy workflow" --top-k=10
+ppa semantic briefing "startup context refresh"
 ```
 
 ---
@@ -1227,8 +1223,8 @@ Lists repositories from `repos.yaml` (name, path, prefix, branch config). `--jso
 
 **Examples:**
 ```bash
-opa repos list
-opa repos list --json
+ppa repos list
+ppa repos list --json
 ```
 
 ---
@@ -1259,4 +1255,4 @@ opa repos list --json
 | repos | 1 | list |
 | **Total** | **46** (50 counting `ticket subticket` sub-subcommands) | |
 
-All commands and flags above are derived from `packages/pa-core/src/cli/commands/` and `packages/pa-core/src/cli/core-command.ts`. The `opa` and `ppa` binaries delegate to `runCoreCommand` with their adapter hooks; adapter-specific provider/model defaults and mappings are documented under [deploy](#deploy) and in [Configuration](./configuration.md).
+All commands and flags above are derived from `packages/pa-core/src/cli/commands/` and `packages/pa-core/src/cli/core-command.ts`. The `ppa` binary delegates to `runCoreCommand` with its Pi hooks; adapter-specific provider/model defaults and mappings are documented under [deploy](#deploy) and in [Configuration](./configuration.md).

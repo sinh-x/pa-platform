@@ -68,8 +68,8 @@ test('all required checks have finite budgets, stable identity and no success-fo
     dependencies: 'pnpm install --frozen-lockfile', typecheck: 'pnpm run typecheck', build: 'pnpm run build',
     'code-tests': 'pnpm run test:code', 'pairing-fixtures': 'pnpm run test:paired-gate', 'fish-timing': 'pnpm run completions:timing',
   })) assert.equal(steps[id].run, command);
-  assert.match(steps['generated-completions'].run, /pnpm run completions\ngit diff --exit-code -- completions\/pa-core.fish completions\/opa.fish completions\/ppa.fish/);
-  assert.match(steps['fish-syntax'].run, /completions\/\{pa-core,opa,ppa\}.fish/);
+  assert.match(steps['generated-completions'].run, /pnpm run completions\ngit diff --exit-code -- completions\/ppa.fish/);
+  assert.match(steps['fish-syntax'].run, /completions\/ppa.fish/);
   assert.match(steps['fish-syntax'].run, /fish --no-execute/);
   assert.equal(steps.node.with.cache, 'pnpm'); assert.equal(steps.node.with['node-version'], '22');
 });
@@ -149,6 +149,6 @@ test('version bump keeps merged-develop admission, serialization and exact rerun
   assert.match(guard.run, /git log --fixed-strings/);
   for (const step of bumpSteps.filter(step => /Bump patch version|Commit and push/.test(step.name))) assert.equal(step.if, "steps.rerun-guard.outputs.should-bump == 'true'");
   const push = bumpSteps.find(step => step.name === 'Commit and push version bump');
-  assert.match(push.run, /git add package.json packages\/pa-core\/package.json packages\/opencode-pa\/package.json packages\/pi-pa\/package.json\n/);
+  assert.match(push.run, /git add package.json packages\/pa-core\/package.json packages\/pi-pa\/package.json\n/);
   assert.doesNotMatch(push.run, /git tag|--tags|flake.nix|pnpm-lock.yaml/);
 });

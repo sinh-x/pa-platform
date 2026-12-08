@@ -10,7 +10,7 @@ export async function resolve(specifier, context, next) {
   const path = fileURLToPath(result.url), physical = realpathSync(path);
   if (physical.startsWith(frame.sourceRoot + "/packages/") && physical.includes("/src/") && !physical.includes("/__tests__/")) throw new Error("qualification denied runtime source fallback");
   const prefix = frame.moduleRoot + "/";
-  if (physical.startsWith(prefix) && /^packages\/(?:pa-core|pi-pa|opencode-pa|runtime-host)\/dist\//.test(physical.slice(prefix.length)) && !physical.includes("/__tests__/")) {
+  if (physical.startsWith(prefix) && /^packages\/(?:pa-core|pi-pa)\/dist\//.test(physical.slice(prefix.length)) && !physical.includes("/__tests__/")) {
     const relative = physical.slice(prefix.length), expected = frame.modules[relative];
     if (!expected || hash(readFileSync(physical)) !== expected) throw new Error("qualification denied implementation module substitution");
     appendFileSync(frame.audit, JSON.stringify({ kind: "implementation", path: physical, sha256: expected }) + "\n", { mode: 0o600 });

@@ -62,7 +62,7 @@ Report modes receive **only** their selected capabilities. No mode name implicit
 
 ## Launch and session constraints
 
-Only a fresh, unpinned, independent foreground process at the registered canonical primary root is supported. Managed/inherited, background, force, pinned/resume, rogue and ticket-worktree routes remain excluded. No writer or foreign/linked root becomes admissible by renaming configuration. Existing requirements, Builder, protected review, resume and OPA contracts are not replaced.
+Only a fresh, unpinned, independent foreground process at the registered canonical primary root is supported. Managed/inherited, background, force, pinned/resume, rogue and ticket-worktree routes remain excluded. No writer or foreign/linked root becomes admissible by renaming configuration. Existing requirements, Builder, protected review, resume and retired runtime contracts are not replaced.
 
 The native launch binds selected public identity, configuration root/revision, team resource digest, exact resource closure/digests, registered repository key, profile, effective identity and policy. Registry launch serialization must equal the parsed canonical binding. Session authentication checks launch/status agreement, actual environment/CWD/root agreement, exact process incarnation/lineage and deployment directory. Native owners, not model input or environment aliases, derive attribution. Existing start gates, source checks and prompt-file transport remain in charge.
 

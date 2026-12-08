@@ -111,7 +111,6 @@ export async function isolatedDriver(root, share) {
   const load = (path) => import(pathToFileURL(join(share, path)).href);
   const core = await load("packages/pa-core/dist/index.js");
   const { deployWithPi, createPiHooks } = await load("packages/pi-pa/dist/deploy.js");
-  const { deployWithOpencode } = await load("packages/opencode-pa/dist/deploy.js");
   const { TreehouseClient } = await load("packages/pi-pa/dist/treehouse.js");
   const { PiPreparedNativeAuthority } = await load("packages/pi-pa/dist/prepared-native.js");
   const { PiNativeExecutionAdapter, ORDINARY_NATIVE_EXECUTION_START } = await load("packages/pi-pa/dist/execution-native.js");
@@ -175,7 +174,7 @@ export async function isolatedDriver(root, share) {
   const volatileReadMarks = [];
   const readMark = () => { const path = `${process.env.PA_REGISTRY_DB}-shm`; return fs.existsSync(path) ? hash(fs.readFileSync(path)) : null; };
   const hooks = { deployPreflight() { counts.runtimePreflights++; throw new Error("forbidden mode preflight"); }, deploy() { counts.runtimeSpawns++; throw new Error("forbidden mode hook"); } };
-  const api = core.createAgentApiApp({ hooks: { runtimeHooks: { pi: hooks, opencode: hooks } } });
+  const api = core.createAgentApiApp();
   // Invalid selection must precede even preflight and all Git/Treehouse effects.
   try { for (const [name, selection] of [["retired", { mode: "implement" }], ["forced-retired", { mode: "implement", force: true }], ["retired-resume", { mode: "implement", resume: "d-264aaa" }],
     ["historical-resume", { mode: "orchestrator", resume: "d-264aaa" }], ["inherited-retired-child", { mode: "implement", background: true }],
@@ -184,20 +183,21 @@ export async function isolatedDriver(root, share) {
     const previousEnv = process.env;
     if (name === "inherited-retired-child") process.env = { ...previousEnv, PA_TEAM: "builder", PA_MODE: "orchestrator", PA_DEPLOYMENT_ID: "d-264bbb", PA_DEPLOYMENT_DIR: join(ai, "deployments/d-264bbb"), PA_REPO: checkout, PA_TICKET_ID: ticket };
     const before = snapshot(root); const effects = { ...counts }; const beforeReadMark = readMark();
-    try { for (const deploy of [deployWithPi, deployWithOpencode]) {
-      const result = await deploy({ ...request, ...selection }, { ...inert, name: deploy === deployWithPi ? "pi" : "opencode" }, undefined, { retainedRuntimeFixture: "ordinary-native-execution/v1", treehouse, preparedAuthority: authority });
+    try {  {
+      const result = await deployWithPi({ ...request, ...selection }, inert, undefined, { retainedRuntimeFixture: "ordinary-native-execution/v1", treehouse, preparedAuthority: authority });
       assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined); diagnostic(result.reason);
     }
     if (name !== "historical-resume") {
       const preflight = await createPiHooks(inert, { treehouse }).deployPreflight({ ...request, ...selection }); diagnostic(preflight.reason);
     }
-    for (const binaryName of ["ppa", "opa"]) {
+    {
+      const binaryName = "ppa";
       const stderr = []; const flags = [...(selection.mode ? ["--mode", selection.mode] : []), ...(selection.force ? ["--force"] : []), ...(selection.resume ? ["--resume", selection.resume] : []), ...(selection.background ? ["--background"] : [])];
       const io = { stdout() {}, stderr: (text) => stderr.push(text) };
       assert.equal(await core.runCoreCommand(["deploy", "builder", ...flags, "--repo", "fixture-repo"], { binaryName, io, hooks }), 1);
       diagnostic(stderr.join("\n"));
-      const response = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", runtime: binaryName === "ppa" ? "pi" : "opencode", ...selection, repo: "fixture-repo" }) });
-      assert.equal(response.status, 202); const body = await response.json(); assert.equal(body.status, "failed"); diagnostic(body.reason);
+      const response = await api.app.request("/api/deploy", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: "builder", runtime: "pi", ...selection, repo: "fixture-repo" }) });
+      assert.ok([400, 501].includes(response.status)); const body = await response.json(); diagnostic(body.error);
     }
     assert.deepEqual(snapshot(root), before); assert.deepEqual(counts, effects);
     volatileReadMarks.push({ scenario: name, changed: readMark() !== beforeReadMark }); scenarios.push(name);
@@ -362,7 +362,7 @@ export function sdkProvenance(store, run) {
     return rel !== "" && !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
   };
   assert.ok(inside(store, packageRoot));
-  const resolved = run(join(store, "bin/pa-platform-node"), ["--input-type=module", "--eval",
+  const resolved = run(join(store, "libexec/pa-platform-node"), ["--input-type=module", "--eval",
     `process.stdout.write(import.meta.resolve(${JSON.stringify(name)}))`], adapter).trim();
   const module = realpathSync(fileURLToPath(resolved));
   assert.ok(inside(packageRoot, module));
@@ -405,9 +405,9 @@ export async function main() {
     assert.equal(provenance.packageName, "pa-platform"); assert.equal(provenance.packageVersion, version);
     const paths = ["packages/pa-core/dist/index.js", "packages/pa-core/dist/deploy/plan.js", "packages/pa-core/dist/deploy/repository-admission.js", "packages/pa-core/dist/deploy/execution-custody.js", "packages/pa-core/dist/deploy/ticket-concurrency.js",
       "packages/pi-pa/dist/deploy.js", "packages/pi-pa/dist/prepared-native.js", "packages/pi-pa/dist/process-identity.js", "packages/pi-pa/dist/execution-native.js", "packages/pi-pa/dist/native-execution-tools.js", "packages/pi-pa/dist/native-execution-evidence.js",
-      "packages/pi-pa/dist/pi-extension/prepared-workflow.js", "packages/opencode-pa/dist/deploy.js"];
+      "packages/pi-pa/dist/pi-extension/prepared-workflow.js"];
     const modules = paths.map((path) => { const absolute = join(share, path); assert.equal(realpathSync(absolute), absolute); return { path, sha256: createHash("sha256").update(readFileSync(absolute)).digest("hex") }; });
-    for (const path of ["package.json", "packages/pa-core/package.json", "packages/pi-pa/package.json", "packages/opencode-pa/package.json"]) assert.equal(JSON.parse(readFileSync(join(share, path), "utf8")).version, version);
+    for (const path of ["package.json", "packages/pa-core/package.json", "packages/pi-pa/package.json"]) assert.equal(JSON.parse(readFileSync(join(share, path), "utf8")).version, version);
     const sdk = sdkProvenance(store, run);
     assert.equal(git(["rev-parse", "HEAD"]).trim(), featureSha); clean();
     stage = "isolated-driver";
@@ -415,7 +415,7 @@ export async function main() {
     // Private original error evidence stays in the temp fixture on failure. It
     // never becomes a public diagnostic, approval, receipt or runtime grant.
     writeFileSync(driver, `try { const result = await (${isolatedDriver.toString()})(${JSON.stringify(temporary)}, ${JSON.stringify(share)}); process.stdout.write(JSON.stringify(result)); } catch (error) { (await import('node:fs')).writeFileSync(${JSON.stringify(join(temporary, "failure.txt"))}, String(error?.stack ?? error), { mode: 0o600 }); process.exitCode = 1; }`, { mode: 0o600 });
-    const result = JSON.parse(run(join(store, "bin/pa-platform-node"), [driver], temporary, 300000, {
+    const result = JSON.parse(run(join(store, "libexec/pa-platform-node"), [driver], temporary, 300000, {
       PATH: join(store, "bin"), HOME: temporary, LANG: "C.UTF-8", TZ: "UTC", PA_PLATFORM_HOME: temporary, PA_PLATFORM_CONFIG: join(temporary, "config"),
       PA_AI_USAGE_HOME: join(temporary, "state"), PA_REGISTRY_DB: join(temporary, "state/registry.db"), XDG_CONFIG_HOME: join(temporary, "config"), XDG_DATA_HOME: join(temporary, "data"), XDG_STATE_HOME: join(temporary, "state"),
     }));

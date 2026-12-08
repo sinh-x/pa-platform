@@ -24,7 +24,6 @@ assert.ifError(description.error); assert.equal(description.status, 0); assert.e
 assert.deepEqual(JSON.parse(description.stdout), core.documentInterfaceDescription()); observed("installed-cli-description");
 for (const args of [["document", "capture", "--approved"], ["document", "publish", "--decision", "invented"]]) { const denied = cli(frame.ppa, args); assert.ifError(denied.error); assert.equal(denied.status, 1); assert.equal(denied.signal, null); }
 observed("no-cli-approval-import", 2);
-const opa = cli(frame.opa, ["document", "describe", "--format", "json"]); assert.ifError(opa.error); assert.equal(opa.status, 1); assert.equal(opa.signal, null); observed("no-opa-native-parity");
 // This fixture issues NO decision for a real ticket. The actual native host is
 // exercised against an isolated registry and current process-incarnation anchor.
 const deploymentId = "d-283001", deploymentDirectory = core.ensureDeployDir(deploymentId);

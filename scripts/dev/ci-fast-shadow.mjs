@@ -51,9 +51,6 @@ export function createShadowInventory() {
       .map(entry => ({ ...entry, path: `packages/${name}/${entry.path}` })));
   }
   const shared = [];
-  for (const name of ['opencode-pa', 'runtime-host']) {
-    shared.push(...discoverTests(resolve(root, 'packages', name)).filter(path => path.endsWith('.test.ts')).map(path => `packages/${name}/${path}`));
-  }
   shared.push(...scriptTests(resolve(root, 'packages/pi-pa/scripts')));
   const drivers = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts['test:drivers:run'];
   if (!/^node --test(?: scripts\/dev\/[a-zA-Z0-9_.-]+\.test\.mjs)+$/.test(drivers)) throw new Error('Unaccounted root driver command');
@@ -67,7 +64,7 @@ export function createShadowInventory() {
     entries: entries.sort((a, b) => a.path.localeCompare(b.path)).map(entry => ({ ...entry, sha256: hash(readFileSync(resolve(root, entry.path))) })),
     inputs: ['.github/workflows/ci.yml', 'pnpm-lock.yaml', 'package.json',
       'scripts/dev/run_develop_fast.mjs', 'scripts/dev/run_code_tests.mjs', 'scripts/dev/ci-fast-shadow.mjs',
-      ...['pa-core', 'pi-pa', 'opencode-pa', 'runtime-host'].map(name => `packages/${name}/package.json`)]
+      ...['pa-core', 'pi-pa'].map(name => `packages/${name}/package.json`)]
       .map(path => ({ path, sha256: hash(readFileSync(resolve(root, path))) })),
   };
 }

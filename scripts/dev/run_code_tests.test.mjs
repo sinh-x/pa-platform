@@ -61,7 +61,7 @@ test('workspace test gates build core once per invocation without omitting sourc
   }
   assert.match(scripts['test:drivers:run'], /^node --test (?:scripts\/dev\/[\w-]+\.test\.mjs ?)+$/);
   assert.match(scripts['test:run'], /-r --workspace-concurrency=1 test:source$/);
-  for (const [name, lane] of [['pa-core', 'test:code'], ['opencode-pa', 'test:source'], ['pi-pa', 'test:code:source'], ['runtime-host', 'test:source']]) {
+  for (const [name, lane] of [['pa-core', 'test:code'], ['pi-pa', 'test:code:source']]) {
     assert.ok(scripts['test:code:run'].includes(`--filter @pa-platform/${name} ${lane}`));
     const child = pkg(`packages/${name}/package.json`).scripts;
     assert.match(child['test:source'], /isolated-test-env\.mjs -- /);
@@ -119,15 +119,13 @@ test('develop-fast builds first, uses shared drivers and runs the exact selected
   } }), 0);
   assert.deepEqual(calls.map(({ argv }) => argv.slice(0, 3)), [
     ['pnpm', 'run', 'build'], ['pnpm', 'run', 'test:drivers:run'], ['pnpm', 'exec', 'tsx'],
-    ['pnpm', 'run', 'test:source:run'], ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'], ['pnpm', 'run', 'test:source:run'],
+    ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'],
   ]);
-  assert.deepEqual(calls[4].argv, ['pnpm', 'exec', 'tsx', '--test', 'scripts/**/*.test.mjs']);
-  for (const [i, name] of [[2, 'pa-core'], [5, 'pi-pa']]) {
+  assert.deepEqual(calls[3].argv, ['pnpm', 'exec', 'tsx', '--test', 'scripts/**/*.test.mjs']);
+  for (const [i, name] of [[2, 'pa-core'], [4, 'pi-pa']]) {
     assert.deepEqual(calls[i].argv.slice(3), ['--test', '--test-concurrency=1', ...[...fastEntries[name]].sort()]);
     assert.equal(calls[i].cwd, fileURLToPath(new URL(`../../packages/${name}`, import.meta.url)));
   }
-  assert.equal(calls[3].cwd, fileURLToPath(new URL('../../packages/opencode-pa', import.meta.url)));
-  assert.equal(calls[6].cwd, fileURLToPath(new URL('../../packages/runtime-host', import.meta.url)));
 });
 
 test('develop-fast stops on unavailable, failed or interrupted stages without claiming success', async () => {

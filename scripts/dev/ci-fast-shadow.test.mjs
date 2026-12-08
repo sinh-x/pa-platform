@@ -66,7 +66,7 @@ test('real inventory reconciles runner selection, manual originals, shared suite
   }
   assert.equal(inventory.entries.find(e => e.path.endsWith('/pi-workflow-runtime.test.ts')).disposition, 'manual');
   assert.equal(inventory.entries.find(e => e.path.endsWith('/pi-workflow-code-cases.ts')).disposition, 'selected');
-  for (const prefix of ['scripts/dev/', 'packages/opencode-pa/', 'packages/runtime-host/', 'packages/pi-pa/scripts/']) {
+  for (const prefix of ['scripts/dev/', 'packages/pi-pa/scripts/']) {
     assert.ok(inventory.entries.some(e => e.path.startsWith(prefix) && e.disposition === 'selected'));
   }
   for (const entry of [...inventory.entries, ...inventory.inputs]) {

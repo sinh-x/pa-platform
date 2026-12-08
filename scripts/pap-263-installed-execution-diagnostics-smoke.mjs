@@ -201,7 +201,7 @@ try {
   temporary = realpathSync(mkdtempSync(join(tmpdir(), "pap263-installed-")));
   const driver = join(temporary, "driver.mjs");
   writeFileSync(driver, `try { await (${installedDriver.toString()})(${JSON.stringify(temporary)}, ${JSON.stringify(share)}); } catch { process.stderr.write('isolated driver failed'); process.exitCode = 1; }`, { mode: 0o600 });
-  const result = JSON.parse(run(join(store, "bin/pa-platform-node"), [driver], temporary, 120_000, {
+  const result = JSON.parse(run(join(store, "libexec/pa-platform-node"), [driver], temporary, 120_000, {
     PATH: join(store, "bin"), HOME: temporary, LANG: "C.UTF-8", TZ: "UTC", PA_PLATFORM_HOME: temporary,
     PA_PLATFORM_CONFIG: join(temporary, "config"), PA_AI_USAGE_HOME: join(temporary, "state"), PA_REGISTRY_DB: join(temporary, "state/registry.db"),
     XDG_CONFIG_HOME: join(temporary, "config"), XDG_DATA_HOME: join(temporary, "data"), XDG_STATE_HOME: join(temporary, "state"),

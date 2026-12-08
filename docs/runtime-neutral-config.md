@@ -28,7 +28,7 @@ runtime evidence is compared only with `worktree_root`. Explicit `--repo` key or
 primary-path input still selects the primary root unless PPA explicitly requests
 selection-only `--ticket-worktree` as described below. Symlink aliases, malformed or
 forged metadata, independent clones, stale worktree entries, ambiguous
-common-directory matches, and unrelated repositories remain rejected. OPA does not gain this exception.
+common-directory matches, and unrelated repositories remain rejected.
 
 ### PPA selection-only ticket worktrees
 
@@ -59,7 +59,7 @@ physical checkout with fresh current authentication. Selection rejections use
 one five-field diagnostic bounded to 2,000 characters. No post-spawn immutable
 snapshot or filesystem sandbox is promised.
 
-This is PPA CLI only: builder, OPA, direct `pa-core` and Agent API inputs
+This is PPA CLI only: builder and Agent API inputs
 are excluded. PAPC-038 separately aligns eligible non-builder mode root contracts
 in `pa-platform-config`; do not claim broad mode availability until paired
 validation passes. PAPC-037 owns worktree-local dependencies/late canonical
@@ -78,7 +78,7 @@ Repository admission is mode-aware. Every `requirements/*` mode is `read-only`:
 ordinary omitted-flag admission bypasses Git status and repository-lease access even when the checkout is dirty
 or a builder owns the same canonical root. Every `builder/*` mode is
 `exclusive-builder`. Registered-primary execution retains the existing single
-process-verified owner across ppa and opa. Each authenticated PPA linked
+process-verified owner for PPA. Each authenticated PPA linked
 worktree instead has two independent physical-Git-dir slots: one orchestrator
 slot and one implement slot; every non-orchestrator builder mode uses the
 implement slot. Sibling linked worktrees do not block one another. Unsupported
@@ -96,7 +96,7 @@ trusted `pa_dirty_borrow_approval` Pi TUI tool. A parent ID, objective text,
 `--force`, or copied environment value is never authority. Ordinary borrowing
 on an already-matching ticket branch does not transfer or rewrite the version-1
 parent lease. The one primary-root transition described below may replace only
-its authoritative Git snapshot before borrower publication. OPA,
+its authoritative Git snapshot before borrower publication.
 foreground children, descendants, other modes, and concurrent siblings have no
 positive inheritance path. Standalone dirty background builders at the registered primary root remain
 rejected. Authenticated linked-worktree PPA foreground and background launches
@@ -156,7 +156,7 @@ path outside the approved set produces failed containment while preserving all
 work for a fresh decision. A normal foreground or background orchestrator waits
 until the child exits, bounded by the child's timeout plus 5,000ms cleanup, and
 never releases while a process-verified borrower remains. If the parent dies
-first, the live borrower continues to exclude normal and forced PPA/OPA
+first, the live borrower continues to exclude normal and forced PPA
 acquisition; recovery is possible only after its PID/start fingerprint no longer
 matches. Matching finalization retains a live parent's byte-identical lease and
 releases a stale matching parent lease; repeated finalization is idempotent.
@@ -275,21 +275,18 @@ dry-run output, and registry metadata.
 | Adapter | Default and mapping boundary |
 |---|---|
 | ppa | Defaults to `openai` / `openai/gpt-6.1-sol`, normalized for Pi as `openai-codex` / `gpt-6.1-sol`; incompatible pairs warn and fall back. |
-| opa | Defaults to `ollama-cloud` / `ollama-cloud/deepseek-v4-pro`; provider-specific model mapping remains in the OpenCode adapter. |
 
 `--agent-model` is rejected because per-agent overrides belong to PAP-148.
 `--team-model` remains a warning-emitting compatibility alias for `--model`
 until PAP-147 removes it. Warnings identify incompatible pairs and the
 command-facing fallback, and pass the existing diagnostic redaction checks.
 
-Runtime selection is handled by the adapter CLI (`opa` or `ppa`). Adapter defaults do not cross-inherit: an absent pair under `ppa` uses
-OpenAI Sol, not a Pi-local model or another adapter's default. Use
-`pa-core serve` for the Agent API server lifecycle; adapters provide deployment
-execution hooks only.
+Pi is the only PA deployment runtime. A missing pair uses the PPA default, not
+the operator's Pi-local model. Use `ppa serve` for shared Agent API services;
+start or continue an eligible deployment from the CLI, not the API.
 
-Team YAML and mode objective files should not require OpenCode or Pi-specific
-tools directly. Runtime-specific tool guidance is
-injected by `pa-core` primer generation from the active adapter's metadata.
+Shared team YAML and mode objectives should describe the task rather than
+assuming tools absent from the selected Pi session.
 
 Mode objective files under the operator config repo's `teams/<team>/modes/*.md`
 are active configuration. `pa-core` reads them during primer generation and
@@ -320,16 +317,16 @@ With `config_dir` set, PA resolves active configuration from that base by defaul
 - Team objectives, agent instructions, and managed global docs referenced as `teams/...`, `skills/...`, or `docs/...`: `<config_dir>/<reference>`
 - Shared injected skills: `<config_dir>/skills/global/<skill-name>/SKILL.md`
 
-`PA_PLATFORM_HOME`, `PA_PLATFORM_TEAMS`, and `PA_PLATFORM_SKILLS` remain supported as explicit test or development overrides. Prefer `config_dir` for normal operator use so `opa teams`, `opa deploy`, deploy routing, and validation see the same file tree.
+`PA_PLATFORM_HOME`, `PA_PLATFORM_TEAMS`, and `PA_PLATFORM_SKILLS` remain supported as explicit test or development overrides. Prefer `config_dir` for normal operator use so `ppa teams`, `ppa deploy`, deploy routing, and validation see the same file tree.
 
 Manual migration for Sinh/operator setups:
 
 1. Create the external config base, for example `~/git-repos/sinh-x/tools/pa-platform-config`.
 2. Copy or update active config in that base: `teams/`, `skills/`, and any managed `docs/` references you rely on.
 3. Set `config_dir` in `~/.config/sinh-x/pa-platform/config.yaml` to the external base.
-4. Run `opa teams` to confirm team discovery reads the external `teams/` directory.
-5. Run `opa deploy builder --validate` to catch missing objectives, instructions, global docs, or shared skills. Validation reports the reference, context, attempted resolved path, and team config path.
-6. Run a dry-run such as `opa deploy requirements --mode analyze --dry-run` and inspect the generated primer if you need to confirm injected skills and instructions came from the external base.
+4. Run `ppa teams` to confirm team discovery reads the external `teams/` directory.
+5. Run `ppa deploy builder --validate` to catch missing objectives, instructions, global docs, or shared skills. Validation reports the reference, context, attempted resolved path, and team config path.
+6. Run a dry-run such as `ppa deploy requirements --mode analyze --dry-run` and inspect the generated primer if you need to confirm injected skills and instructions came from the external base.
 
 The pa-platform source repository no longer stores active `teams/` or `skills/` directories. Keep operator configuration changes in the external config repo, and keep source-code changes in pa-platform.
 
@@ -358,7 +355,7 @@ When an orchestrator spawns builder/implement sub-deploys, the launch template S
 Canonical template:
 
 ```bash
-opa deploy builder --mode implement --background --ticket <id> --objective-file <path>
+ppa deploy builder --mode implement --background --ticket <id> --objective-file <path>
 ```
 
 Notes:
@@ -394,7 +391,7 @@ Known limitation (accepted): the token match also matches legitimate generic/HTM
 
 ### Memory-Doc Pointer Mode
 
-Runtimes that load repo memory docs natively (`opencode`, `pi`) receive **path pointers** instead of full re-injected bodies:
+Where Pi loads repository memory docs natively, use **path pointers** instead of full re-injected bodies:
 
 ```
 <memory-doc path="...">
@@ -402,7 +399,7 @@ Runtimes that load repo memory docs natively (`opencode`, `pi`) receive **path p
 </memory-doc>
 ```
 
-This keeps large `CLAUDE.md`/`AGENTS.md` tails out of retained-runtime primers while preserving discoverability.
+This keeps large `AGENTS.md` tails out of retained-runtime primers while preserving discoverability.
 
 ### Primer Size Signal
 

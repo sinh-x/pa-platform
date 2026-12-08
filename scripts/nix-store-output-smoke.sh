@@ -74,20 +74,16 @@ for system in "${supported_systems[@]}"; do
       expected = (flake.lib.mkPaPlatform system {}).drvPath;
     in
       assert packages.pa-platform.drvPath == expected;
-      assert packages.pa-core.drvPath == expected;
-      assert packages.opa.drvPath == expected;
       assert packages.ppa.drvPath == expected;
       assert packages.ppa-selected-pi.drvPath == expected;
       assert packages.ppa.selectedPiHostEnabled;
       assert packages.default.drvPath == expected;
       assert overlay.pa-platform.drvPath == expected;
-      assert overlay.pa-core.drvPath == expected;
-      assert overlay.opa.drvPath == expected;
       assert overlay.ppa.drvPath == expected;
       # Exact public inventories also prove that no extra runtime aliases survive.
-      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "opa" "pa-core" "pa-platform" "ppa" "ppa-selected-pi" "quota-axi" "selected-pi-production-payload" ];
+      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "pa-platform" "ppa" "ppa-selected-pi" "quota-axi" "selected-pi-production-payload" ];
       assert flake.checks.${system}.bundled-pi-selection-contract.drvPath != "";
-      assert builtins.attrNames overlay == [ "opa" "pa-core" "pa-platform" "ppa" ];
+      assert builtins.attrNames overlay == [ "pa-platform" "ppa" ];
       true
   ' >/dev/null
 done
@@ -148,18 +144,22 @@ for variant in "${variant_names[@]}"; do
 
   # Closed inventories prove absence, including unadvertised stale wrappers,
   # package bodies and completions, in every native plugin variant.
-  STORE_OUTPUT="$store_output" "$store_output/bin/pa-platform-node" --input-type=module --eval '
+  STORE_OUTPUT="$store_output" "$store_output/libexec/pa-platform-node" --input-type=module --eval '
     import assert from "node:assert/strict";
     import { readdirSync } from "node:fs";
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", [".ppa-selected-pi", "opa", "pa-core", "pa-platform-node", "ppa"]],
-      ["share/pa-platform/packages", ["opencode-pa", "pa-core", "pi-pa", "runtime-host"]],
-      ["share/fish/vendor_completions.d", ["opa.fish", "pa-core.fish", "ppa.fish"]],
+      ["bin", [".ppa-selected-pi", "ppa"]],
+      ["libexec", ["pa-platform-node"]],
+      ["share/pa-platform/packages", ["pa-core", "pi-pa"]],
+      ["share/fish/vendor_completions.d", ["ppa.fish"]],
     ]) assert.deepEqual(readdirSync(join(root, path)).sort(), expected.sort(), path);
   '
-  for command in "pa-core --help" "opa status" "ppa status" "opa --help" "ppa --help"; do
+  if [[ "$variant" == neither ]]; then
+    "$store_output/libexec/pa-platform-node" scripts/dev/check-ppa-api-boundary.mjs "$store_output/bin/ppa"
+  fi
+  for command in "ppa status" "ppa --help"; do
     "$store_output/bin/${command%% *}" ${command#* } >/dev/null
   done
   for artifact in \
@@ -172,7 +172,6 @@ for variant in "${variant_names[@]}"; do
     "$store_output/share/pa-platform/scripts/pap-167-pi-retry-smoke.mjs" \
     "$node22_addon" \
     "$pi_addon" \
-    "$store_output/share/pa-platform/packages/runtime-host/dist/index.js" \
     "$store_output/share/fish/vendor_completions.d/ppa.fish"; do
     test -f "$artifact"
   done
@@ -180,7 +179,7 @@ for variant in "${variant_names[@]}"; do
   audit_dir="$smoke_root/$variant-shadow-audit"
   mkdir -m 700 "$audit_dir"
   PACKAGE_ROOT="$package_root" AUDIT_DIR="$audit_dir" VARIANT="$variant" \
-    "$store_output/bin/pa-platform-node" --input-type=module --eval '
+    "$store_output/libexec/pa-platform-node" --input-type=module --eval '
       const { existsSync, readFileSync, statSync } = await import("node:fs");
       const { join } = await import("node:path");
       const diagnostics = await import(join(process.env.PACKAGE_ROOT, "dist/diagnostics.js"));
@@ -200,7 +199,7 @@ for variant in "${variant_names[@]}"; do
     '
 
   PACKAGE_ROOT="$package_root" EXPECTED_VIM="$expected_vim" EXPECTED_PROPER="$expected_proper" \
-    "$store_output/bin/pa-platform-node" --input-type=module --eval '
+    "$store_output/libexec/pa-platform-node" --input-type=module --eval '
       const { createHash } = await import("node:crypto");
       const { existsSync, readFileSync } = await import("node:fs");
       const { join } = await import("node:path");
@@ -243,17 +242,17 @@ for variant in "${variant_names[@]}"; do
   (
     cd "$package_root"
     if [[ "$expected_vim" == true ]]; then
-      "$store_output/bin/pa-platform-node" --input-type=module --eval 'const plugin = await import("#pi-pa-vimmode"); if (typeof plugin.default !== "function") process.exit(1);'
+      "$store_output/libexec/pa-platform-node" --input-type=module --eval 'const plugin = await import("#pi-pa-vimmode"); if (typeof plugin.default !== "function") process.exit(1);'
     fi
     if [[ "$expected_proper" == true ]]; then
-      "$store_output/bin/pa-platform-node" --input-type=module --eval 'import sharp from "sharp"; const plugin = await import("#pi-pa-proper-base"); if (typeof plugin.default !== "function" || sharp.versions.sharp !== "0.35.3") process.exit(1); const png = await sharp({ create: { width: 1, height: 1, channels: 4, background: "#00000000" } }).png().toBuffer(); if (png.byteLength === 0) process.exit(1);'
+      "$store_output/libexec/pa-platform-node" --input-type=module --eval 'import sharp from "sharp"; const plugin = await import("#pi-pa-proper-base"); if (typeof plugin.default !== "function" || sharp.versions.sharp !== "0.35.3") process.exit(1); const png = await sharp({ create: { width: 1, height: 1, channels: 4, background: "#00000000" } }).png().toBuffer(); if (png.byteLength === 0) process.exit(1);'
     fi
   )
 
   node22_smoke=$(PA_REGISTRY_DB="$smoke_root/$variant-node22.db" ADDON_PATH="$node22_addon" \
-    "$store_output/bin/pa-platform-node" --input-type=module --eval \
+    "$store_output/libexec/pa-platform-node" --input-type=module --eval \
     "const core = await import('$store_output/share/pa-platform/packages/pa-core/dist/index.js'); const native = core.verifyRegistryNativeAddon(process.env.ADDON_PATH); const statuses = core.queryDeploymentStatuses(); core.closeDb(); process.stdout.write(JSON.stringify({...native, registryQuery: 'queryDeploymentStatuses', queryRows: statuses.length, close: 'explicit'}));")
-  PA_TEST_PPA_ROOT="$store_output" "$store_output/bin/pa-platform-node" --test scripts/dev/ppa-wrapper-environment.test.mjs >&2
+  PA_TEST_PPA_ROOT="$store_output" "$store_output/libexec/pa-platform-node" --test scripts/dev/ppa-wrapper-environment.test.mjs >&2
   preflight=$(PATH="$smoke_root/empty-bin" "$store_output/bin/ppa" pi preflight)
   tool_smoke=$(PATH="$smoke_root/conflicting-bin" "$store_output/bin/ppa" pi smoke-tools)
   test ! -e "$smoke_root/path-pi-executed"
@@ -262,7 +261,7 @@ for variant in "${variant_names[@]}"; do
   NODE22_ADDON="$node22_addon" PI_ADDON="$pi_addon" HELPER_PATH="$helper_path" \
   EXPECTED_PI_NODE="$expected_pi_node" EXPECTED_VIM="$expected_vim" EXPECTED_PROPER="$expected_proper" \
   VARIANT="$variant" STORE_OUTPUT="$store_output" \
-    "$store_output/bin/pa-platform-node" --input-type=module --eval '
+    "$store_output/libexec/pa-platform-node" --input-type=module --eval '
       const { existsSync } = await import("node:fs");
       const launch = (await import(`${process.env.STORE_OUTPUT}/share/pa-platform/packages/pi-pa/dist/selected-pi-launch.js`)).resolveSelectedPiLaunch();
       const node22 = JSON.parse(process.env.NODE22_SMOKE);
@@ -291,7 +290,7 @@ for variant in "${variant_names[@]}"; do
       process.stderr.write(`runtime-smoke variant=${process.env.VARIANT} store=${process.env.STORE_OUTPUT} node22=${node22.node} abi22=${node22.modules} addon22=${node22.addonPath} node24=${pi.node} abi24=${pi.modules} pi-host=${pi.nodePath} addon24=${pi.addonPath} helper=${process.env.HELPER_PATH} registry=query/close tools=8/8 factories=${JSON.stringify(expectedFactories)} commands=${JSON.stringify(expectedCommands)}\n`);
     '
 
-  ! grep -R -E '(sk-[A-Za-z0-9]{20,}|Bearer[[:space:]]+[A-Za-z0-9._-]{20,})' "$package_root" "$store_output/share/pa-platform/packages/runtime-host"
+  ! grep -R -E '(sk-[A-Za-z0-9]{20,}|Bearer[[:space:]]+[A-Za-z0-9._-]{20,})' "$package_root"
   printf 'selection-smoke variant=%s store=%s node22-addon=%s pi-addon=%s helper=%s tools=8/8\n' \
     "$variant" "$store_output" "$node22_addon" "$pi_addon" "$helper_path" >&2
 done
@@ -307,7 +306,7 @@ if [[ -n "${PAP176_INSTALLED_EVIDENCE:-}" ]]; then
 fi
 REGRESSION_EVIDENCE="$regression_evidence" STORE_OUTPUT="$selected_output" ACTUAL_PI="$actual_pi" \
 PI_ADDON="$selected_output/share/pa-platform/native-addons/pi-node-24/better_sqlite3.node" EXPECTED_PI_NODE="$expected_pi_node" \
-  "$selected_output/bin/pa-platform-node" --input-type=module --eval '
+  "$selected_output/libexec/pa-platform-node" --input-type=module --eval '
     const { readFileSync } = await import("node:fs");
     const evidence = JSON.parse(readFileSync(process.env.REGRESSION_EVIDENCE, "utf8"));
     if (evidence.mode !== "regression" || evidence.storeOutput !== process.env.STORE_OUTPUT || evidence.ppa !== `${process.env.STORE_OUTPUT}/bin/ppa` || evidence.invokedByPpa !== true) process.exit(1);

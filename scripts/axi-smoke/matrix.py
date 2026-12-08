@@ -15,7 +15,7 @@ import time
 SYSTEMS = ("x86_64-linux", "aarch64-linux")
 TOOLS = {"gh-axi": "0.1.35", "chrome-devtools-axi": "0.1.38", "quota-axi": "0.1.56"}
 OPTIONS = ("enableGhAxi", "enableChromeDevtoolsAxi", "enableQuotaAxi")
-ALIASES = ("pa-platform", "pa-core", "opa", "ppa", "default")
+ALIASES = ("pa-platform", "ppa", "default")
 RUNTIME_CASES = ("installed-path", "installed-metadata", "installed-prerequisites",
                  "installed-policy-denials", "startup-authority", "quota-denials",
                  "quota-providers", "quota-states", "quota-pinned-expiry", "browser-concurrent",
@@ -257,7 +257,7 @@ class Matrix:
         # checks without weakening them or changing any operator profile.
         stdout, _ = self.command([binaries["bubblewrap"], "--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp", "--bind", str(self.root), str(self.root),
                                  binaries["strace"], "-f", "-qq", "-s", "4096", "-e", "trace=process,network,openat", "-o", str(trace),
-                                 str(all_output / "bin/pa-platform-node"), str(helper), str(manifest)], timeout=900, env=runtime_env, expected=(0, 1))
+                                 str(all_output / "libexec/pa-platform-node"), str(helper), str(manifest)], timeout=900, env=runtime_env, expected=(0, 1))
         runtime = json.loads(stdout)
         self.data["runtime"] = runtime
         check(not runtime.get("cleanupFailure"))

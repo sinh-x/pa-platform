@@ -15,7 +15,7 @@ in
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.pa-platform;
       defaultText = lib.literalExpression "pa-platform.packages.\${pkgs.stdenv.hostPlatform.system}.pa-platform";
-      description = "PA package providing bin/pa-core. The service uses the packaged foreground server.";
+      description = "PA package providing bin/ppa. The service uses the packaged foreground server.";
     };
 
     user = lib.mkOption {
@@ -63,7 +63,7 @@ in
         Type = "simple";
         User = userName;
         WorkingDirectory = home;
-        ExecStart = "${cfg.package}/bin/pa-core serve --host 127.0.0.1 --port ${toString cfg.port}";
+        ExecStart = "${cfg.package}/bin/ppa serve --host 127.0.0.1 --port ${toString cfg.port}";
         Restart = "on-failure";
         RestartSec = 5;
         KillSignal = "SIGTERM";

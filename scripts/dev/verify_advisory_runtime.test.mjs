@@ -10,7 +10,7 @@ function events() {
     { type: "test:summary", data: { success: true, counts: { passed: ADVISORY_CASES.length, failed: 0, cancelled: 0, skipped: 0, todo: 0 } } }];
 }
 test("installed advisory accounting requires every exact native case owner, no duplicate/skip/cancel/forged summary", () => {
-  const original = events(); assert.equal(accountAdvisoryCases(original, "/fixture/harness").cases.length, 20);
+  const original = events(); assert.equal(accountAdvisoryCases(original, "/fixture/harness").cases.length, 18);
   for (const change of [
     e => e.splice(0, 1), e => e.unshift(e[0]), e => { e[0].data.file = "/foreign/file.js"; }, e => { e[0].data.skip = true; },
     e => { e[0].type = "test:fail"; }, e => e.pop(), e => { e.at(-1).data.counts.cancelled = 1; }, e => { e.at(-1).data.counts.passed = 100; },

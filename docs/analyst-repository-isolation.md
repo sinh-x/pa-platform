@@ -53,7 +53,7 @@ PAP-347 restores **instruction-only ordinary foreground Pi `analyst/analyze`**
 fresh starts and proven matching ordinary resumes. The selected mode must be
 profile-free interactive configuration; shared `ppa` CLI, Pi preflight/deploy and
 the actual Pi adapter all check that route. Optional tickets do not acquire Builder
-custody. No force, background, API, OpenCode, ticket-worktree or legacy/profile
+custody. No force, background, API, ticket-worktree or legacy/profile
 route is enabled by this exception. A raw adapter/environment selector without the
 ordinary immutable plan is insufficient.
 
@@ -78,7 +78,7 @@ The following existing selections still require isolation and cannot start:
 - Retained protected v1/v2/v3 bindings and document-protocol evidence, including
   protected ancestors beneath a subsequently writer-labelled resume.
 
-The reviewed ingress paths are the shared deploy CLI, Pi/OpenCode direct
+The reviewed ingress paths are the shared deploy CLI, Pi direct
 launchers and adapters, raw background runners, and Agent API session startup.
 API admission precedes runtime preflight and repeats before session allocation,
 lifecycle logging or fallback-command execution. Raw runners check inside their

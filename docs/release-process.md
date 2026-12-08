@@ -8,7 +8,7 @@ When a PR targeting `develop` closes as merged, `version-bump.yml` runs `corepac
 
 The auto bump path is intentionally not a release path. It does not generate a changelog, create a release commit, create a git tag, or push tags.
 
-The CI helper updates `package.json`, `packages/pa-core/package.json`, `packages/opencode-pa/package.json`, and `packages/pi-pa/package.json` together. It does not edit `pnpm-lock.yaml` or `flake.nix`; Nix package builds read the top-level package version from `package.json`, so an auto patch bump changes the derivation version without requiring a `pnpmDeps.hash` refresh unless dependency or lockfile content changes separately.
+The CI helper updates `package.json`, `packages/pa-core/package.json` and `packages/pi-pa/package.json` together. It does not edit `pnpm-lock.yaml` or `flake.nix`; Nix package builds read the top-level package version from `package.json`, so an auto patch bump changes the derivation version without requiring a `pnpmDeps.hash` refresh unless dependency or lockfile content changes separately.
 
 ## Ticket-Local Build Labels
 
@@ -105,7 +105,7 @@ preservation and trial checks are recorded in
 [PAP-302 r003](PAP-302-r003-implementation.md#latest-rebase-and-current-drgnfly-trial).
 
 The PAP-292 local-source security follow-up uses **`0.1.161-pap292.1`** across
-`package.json`, `pa-core`, `opencode-pa` and `pi-pa`, at the operator's request for
+`package.json`, `pa-core` and `pi-pa`, at the operator's request for
 an identifiable test install. A separately rebuilt PPA must display
 `ppa 0.1.161-pap292.1`. `runtime-host` remains independently versioned. See
 [local-source content security](local-source-content-security.md) for scope and

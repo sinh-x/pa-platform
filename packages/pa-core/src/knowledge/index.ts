@@ -39,12 +39,12 @@ export function listKnowledgeBoundaries(): KnowledgeBoundary[] {
     {
       itemType: "memory-doc",
       primaryPurpose: "Agent memory and global behavior guidance injected at runtime start",
-      storageLocation: "~/.claude/CLAUDE.md",
+      storageLocation: "Pi agent directory (default ~/.pi/agent)/AGENTS.md",
     },
     {
       itemType: "runtime-instruction",
       primaryPurpose: "Repository-scoped runtime instructions for deployments",
-      storageLocation: "<repo>/CLAUDE.md and <repo>/OPENCODE.md",
+      storageLocation: "<repo>/AGENTS.md and scoped AGENTS.md files",
     },
     {
       itemType: "packaged-skill",
@@ -74,7 +74,7 @@ export function listKnowledgeBoundaries(): KnowledgeBoundary[] {
     {
       itemType: "ticket-doc-ref",
       primaryPurpose: "Stable ticket-linked references to durable documents",
-      storageLocation: "Ticket store doc_refs via opa ticket update --doc-ref",
+      storageLocation: "Ticket store doc_refs; see ppa ticket document --help",
     },
   ];
 }

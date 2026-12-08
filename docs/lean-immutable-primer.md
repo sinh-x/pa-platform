@@ -24,7 +24,7 @@ lean **prompt composition**, not deferred admission or an I/O/latency optimizati
 
 Retained snapshots do not opt in from inventory alone, including those that
 contain budget metadata. Historical v1/v2 bindings, unselected composition,
-other public teams and OPA retain their existing budgets/loading. Previously
+other public teams retain their existing budgets/loading. Previously
 created primers are not rewritten. The Pi adapter suppresses independent native
 skill loading for **both v2 and v3** resource bindings, including background
 handoff serialization; otherwise Pi could reopen mutable optional `SKILL.md`
@@ -104,7 +104,7 @@ actual footer counts/over flags, active obligations once, thin metadata, nested
 reference loading, newer committed HEAD/mutable edits, omitted/foreign paths,
 unavailable resources, corrupt hashes/objects, denied security policy,
 continuation, cancellation and changed caller/session. Retained/full-capture,
-ordinary-read schema, Pi v2/v3 loader and OPA controls are separate checks.
+ordinary-read schema, and Pi v2/v3 loader are separate checks.
 
 The actual selected PAPC revision was read through the immutable owner:
 `ca4867a36e89fb18014cfd632fc2bd466596dc76`. Three deterministic repetitions per

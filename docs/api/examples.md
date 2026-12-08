@@ -1,6 +1,6 @@
 # Examples & Recipes
 
-> **Prerequisites:** Server running on `http://127.0.0.1:9848` (start with `pa-core serve` or `opa serve`).
+> **Prerequisites:** Server running on `http://127.0.0.1:9848` (start with `ppa serve` or `ppa serve`).
 > **Last updated:** 2026-08-13
 
 Runnable `curl` and TypeScript code examples for common workflows against the pa-platform Agent API. All examples use the default local server at `http://127.0.0.1:9848`.
@@ -13,16 +13,16 @@ Runnable `curl` and TypeScript code examples for common workflows against the pa
 
 ```bash
 # Start the Agent API server (loopback, port 9848)
-pa-core serve
+ppa serve
 
 # Or with CORS enabled for browser access
-pa-core serve --cors
+ppa serve --cors
 
 # Or in background mode
-pa-core serve --background
+ppa serve --background
 
 # Check server status
-pa-core serve-status
+ppa serve-status
 ```
 
 ### Base URL
@@ -35,79 +35,14 @@ http://127.0.0.1:9848
 
 ---
 
-## 1. Deploy a Team
+## 1. List Deployment Modes
 
-Deploy an agent team in background mode and receive a deployment ID for tracking.
-
-### curl
-
-```bash
-# Deploy the builder team in implement mode with an objective
-curl -s -X POST http://127.0.0.1:9848/api/deploy \
-  -H "Content-Type: application/json" \
-  -d '{
-    "team": "builder",
-    "mode": "implement",
-    "objective": "Fix the login bug in the auth module",
-    "repo": "pa",
-    "ticket": "PAP-132",
-    "timeout": 1800
-  }' | jq .
+```sh
+curl -s -H 'Content-Type: application/json' \
+  -d '{"team":"builder","listModes":true}' http://127.0.0.1:9848/api/deploy
 ```
 
-**Response (202 Accepted):**
-
-```json
-{
-  "team": "builder",
-  "mode": "implement",
-  "status": "pending",
-  "deployment_id": "d-a1b2c3"
-}
-```
-
-**Dry-run validation (no deployment triggered):**
-
-```bash
-curl -s -X POST http://127.0.0.1:9848/api/deploy \
-  -H "Content-Type: application/json" \
-  -d '{
-    "team": "builder",
-    "mode": "implement",
-    "objective": "Fix the login bug",
-    "dryRun": true
-  }' | jq .
-```
-
-### TypeScript
-
-```typescript
-const response = await fetch("http://127.0.0.1:9848/api/deploy", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    team: "builder",
-    mode: "implement",
-    objective: "Fix the login bug in the auth module",
-    repo: "pa",
-    ticket: "PAP-132",
-    timeout: 1800,
-  }),
-});
-
-const result = await response.json();
-console.log(result);
-// { team: "builder", mode: "implement", status: "pending", deployment_id: "d-a1b2c3" }
-```
-
-### Notes
-
-- `POST /api/deploy` returns `202` on accepted deployment, `400` on validation failure, and `501` if no adapter hook is configured. On adapter failure the response is still `202` with a structured `failed` body — never `500`. Check the `status` field in the response body: `"pending"` (success), `"success"`, or `"failed"`.
-- `background` defaults to `true` when omitted. Use `"dryRun": true` for validation without deployment (mutually exclusive with `background`).
-- The `objective` field is sanitized — control characters and shell metacharacters (`$`, `\`, `;`, `&`) are stripped.
-- The `deployment_id` from the response is used to track deployment status (see Example 3).
-
----
+This is a control-only request. Use an eligible `ppa deploy` invocation to start work.
 
 ## 2. List Tickets
 
@@ -519,70 +454,10 @@ ws.on("error", (err: Error) => console.error("WebSocket error:", err));
 
 ---
 
-## 8. Complete Deploy + Monitor Workflow
+## 8. Monitor a Deployment
 
-End-to-end workflow: deploy a team, then poll for completion.
-
-### TypeScript
-
-```typescript
-const API_BASE = "http://127.0.0.1:9848";
-
-async function deployAndMonitor(): Promise<void> {
-  // Step 1: Deploy
-  console.log("Deploying builder team...");
-  const deployResp = await fetch(`${API_BASE}/api/deploy`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      team: "builder",
-      mode: "implement",
-      objective: "Update API documentation examples section",
-      repo: "pa",
-      timeout: 1800,
-    }),
-  });
-
-  const deployResult = await deployResp.json();
-
-  if (deployResult.status === "failed") {
-    console.error("Deployment failed immediately:", deployResult.reason);
-    return;
-  }
-
-  const deployId = deployResult.deployment_id;
-  console.log(`Deployment started: ${deployId}`);
-
-  // Step 2: Poll for completion
-  const terminalStates = ["success", "partial", "failed", "crashed", "dead"];
-  let lastStatus = "";
-
-  while (true) {
-    const statusResp = await fetch(`${API_BASE}/api/deploy/status/${deployId}`);
-    const { status } = await statusResp.json();
-
-    if (status.status !== lastStatus) {
-      console.log(`[${new Date().toISOString()}] ${status.status}`);
-      lastStatus = status.status;
-    }
-
-    if (terminalStates.includes(status.status)) {
-      console.log("\nDeployment complete!");
-      console.log(`  Status:  ${status.status}`);
-      console.log(`  Started: ${status.started_at}`);
-      console.log(`  Ended:   ${status.completed_at ?? "(still running)"}`);
-      console.log(`  Summary: ${status.summary ?? "(no summary)"}`);
-      break;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-  }
-}
-
-await deployAndMonitor();
-```
-
----
+After an eligible `ppa deploy`, use the returned deployment ID with
+`GET /api/deploy/status/:id`. A status lookup never launches a runtime.
 
 ## 9. List Active Bulletins
 

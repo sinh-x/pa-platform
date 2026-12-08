@@ -4,7 +4,7 @@ let
   inherit (pkgs) lib;
   # Keep the check independent of a full PA build. This inert executable is never
   # run; the real package default is checked separately at evaluation time.
-  fixturePackage = pkgs.writeShellScriptBin "pa-core" "exit 99";
+  fixturePackage = pkgs.writeShellScriptBin "ppa" "exit 99";
   base = {
     system.stateVersion = "26.05";
     boot.loader.grub.enable = false;
@@ -50,7 +50,7 @@ let
     testNoFirewallChangesWhenEnabled = { expr = cfg.networking.firewall; expected = baseline.config.networking.firewall; };
     testDefaultPackage = { expr = realDefault.config.services.pa-server.package.drvPath; expected = self.packages.${system}.pa-platform.drvPath; };
     testDefaultPort = { expr = cfg.services.pa-server.port; expected = 9848; };
-    testCustomPort = { expr = custom.config.systemd.services.pa-server.serviceConfig.ExecStart; expected = "${fixturePackage}/bin/pa-core serve --host 127.0.0.1 --port 19848"; };
+    testCustomPort = { expr = custom.config.systemd.services.pa-server.serviceConfig.ExecStart; expected = "${fixturePackage}/bin/ppa serve --host 127.0.0.1 --port 19848"; };
     testPortBounds = { expr = map (port: (configured { inherit port; } {}).config.services.pa-server.port) [ 1 65535 ]; expected = [ 1 65535 ]; };
     testRejectInvalidPorts = { expr = builtins.all invalidPort [ 0 (-1) 65536 "9848" 9848.5 null true ]; expected = true; };
     testUserRequired = { expr = rejectsAccount { user = null; } {}; expected = true; };
@@ -68,7 +68,7 @@ let
       expected = true;
     };
     testValidConfiguration = { expr = failures enabled; expected = []; };
-    testForegroundPackageOverride = { expr = service.serviceConfig.ExecStart; expected = "${fixturePackage}/bin/pa-core serve --host 127.0.0.1 --port 9848"; };
+    testForegroundPackageOverride = { expr = service.serviceConfig.ExecStart; expected = "${fixturePackage}/bin/ppa serve --host 127.0.0.1 --port 9848"; };
     testBootTarget = { expr = service.wantedBy; expected = [ "multi-user.target" ]; };
     testUser = { expr = service.serviceConfig.User; expected = "alice"; };
     testHome = { expr = service.environment.HOME; expected = "/home/alice"; };
@@ -84,7 +84,7 @@ let
     testNoUserService = { expr = cfg.systemd.user.services ? pa-server; expected = false; };
     testGeneratedUnit = {
       expr = builtins.all (text: lib.hasInfix (builtins.unsafeDiscardStringContext text) unit) [
-        "ExecStart=${fixturePackage}/bin/pa-core serve --host 127.0.0.1 --port 9848"
+        "ExecStart=${fixturePackage}/bin/ppa serve --host 127.0.0.1 --port 9848"
         "User=alice" "WorkingDirectory=/home/alice" "HOME=/home/alice"
         "RequiresMountsFor=/home/alice" "Restart=on-failure" "KillSignal=SIGTERM"
       ];

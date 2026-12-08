@@ -49,16 +49,16 @@ test("runtime handoff local JSON examples remain accepted by the actual request 
   for (const example of local) assert.deepEqual(parseLocalReviewRequest(JSON.stringify(example)), example);
 });
 
-test("completion generation is deterministic and preserves OPA byte-for-byte", () => {
+test("completion validation leaves the maintained PPA source byte-identical", () => {
   const temp = mkdtempSync(join(tmpdir(), "pap314-completions-"));
   try {
     mkdirSync(join(temp, "scripts/dev"), { recursive: true }); mkdirSync(join(temp, "completions"));
     copyFileSync(join(root, "scripts/dev/generate_completions.sh"), join(temp, "scripts/dev/generate_completions.sh"));
-    copyFileSync(join(root, "completions/pa-core.fish"), join(temp, "completions/pa-core.fish"));
+    copyFileSync(join(root, "completions/ppa.fish"), join(temp, "completions/ppa.fish"));
     for (let i = 0; i < 2; i++) {
       const generated = spawnSync("bash", [join(temp, "scripts/dev/generate_completions.sh")], { encoding: "utf8", timeout: 5000 });
       assert.equal(generated.status, 0, generated.stderr);
-      for (const binary of ["ppa", "opa"]) {
+      for (const binary of ["ppa"]) {
         assert.equal(readFileSync(join(temp, `completions/${binary}.fish`), "utf8"), readFileSync(join(root, `completions/${binary}.fish`), "utf8"));
       }
     }
@@ -90,5 +90,4 @@ test("fish completes exact document review paths without protected/artifact revi
     assert.equal(complete(`${path}--`).includes("--request-stdin"), false, path);
     assert.equal(complete(`${path}--`).includes("--port"), false, path);
   }
-  for (const binary of ["opa", "pa-core"]) assert.doesNotMatch(readFileSync(join(root, `completions/${binary}.fish`), "utf8"), /request-stdin|__ppa_document_path/);
 });

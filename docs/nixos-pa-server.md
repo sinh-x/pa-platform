@@ -49,7 +49,7 @@ the PA flake's own locked package set for the consumer's host architecture.
 | `services.pa-server.enable` | `false` | Add `pa-server.service`, wanted by `multi-user.target`. |
 | `services.pa-server.user` | `null` | Required when enabled. Must name an account declared in `users.users`, other than root or an explicit UID-zero account. No account is created. |
 | `services.pa-server.port` | `9848` | Integer from 1 to 65535. Invalid values reject evaluation; availability and permission to bind are runtime checks. Prefer an unprivileged port (1024 or above); the module grants no low-port capability. |
-| `services.pa-server.package` | PA flake's `packages.<system>.pa-platform` | Package supplying `bin/pa-core`. Use this to select a compatible custom PA build; it must provide that executable and the serve flags below. |
+| `services.pa-server.package` | PA flake's `packages.<system>.pa-platform` | Package supplying `bin/ppa`. Use this to select a compatible custom PA build; it must provide that executable and the serve flags below. |
 
 Example package override, inside the same consumer scope:
 
@@ -60,7 +60,7 @@ services.pa-server.package = pa-platform.lib.mkPaPlatform "x86_64-linux" {};
 The service executes the selected package directly, in the foreground:
 
 ```text
-<package>/bin/pa-core serve --host 127.0.0.1 --port <port>
+<package>/bin/ppa serve --host 127.0.0.1 --port <port>
 ```
 
 It does not use a shell profile, `dtach`, `--background`, `--force`, the
@@ -128,7 +128,7 @@ curl --fail http://127.0.0.1:19848/api/health # use the configured port
 ```
 
 Starting, stopping or restarting it is a separate operator effect. Use the system
-service manager, not `systemctl --user` or `pa-core serve stop`. If start-rate
+service manager, not `systemctl --user` or `ppa serve stop`. If start-rate
 limiting is reached, correct the verified account/home, permissions, package or
 port conflict first; only then may an authorized operator reset the unit's failed
 state and restart it. An HTTP health response does not prove deployment execution

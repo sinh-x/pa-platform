@@ -98,12 +98,12 @@ test("configured rogue-one execution plan remains immutable, ticket-free and per
 
 test("rogue-one primer preserves the bare objective, context, tools, and audit evidence", () => {
   const primer = generatePrimer({
-    runtime: "opencode",
+    runtime: "pi",
     teamConfig: rogueTeam,
     mode: "rogue-one",
     objective: "Ship directly",
     repository: { repoKey: "pa-platform", repoRoot: "/registered/pa-platform" },
-    toolReference: { runtime: "opencode", markdown: "Use runtime tools exposed by this session." },
+    toolReference: { runtime: "pi", markdown: "Use runtime tools exposed by this session." },
     rogueOne: true,
     invocationChannel: "agent-api",
     extraInstructions: "<deployment-context>\ndeployment_id: d-rogue\ncwd: /stale\nrepo: /stale\n</deployment-context>",

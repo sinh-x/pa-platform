@@ -13,7 +13,7 @@ This document finalizes Phase 5 for `PAP-078` on `feature/PAP-078-hermes-pa-stru
 
 The dashboard and Agent API expose read-only boundaries aligned with Phase 1-4 implementation:
 
-- Runtime memory docs: `CLAUDE.md`/`OPENCODE.md` sources injected into primers at deployment start.
+- Runtime memory docs: Pi `AGENTS.md` sources sources injected into primers at deployment start.
 - Packaged skills: rooted in `pa-platform-config/skills/` and scanned through skill registry APIs.
 - Knowledge and operations records: `knowledge-base/`, `agent-teams/*/artifacts/`, `sessions/YYYY/MM/agent-team/`, and `deployments/`.
 - Improvement candidates: derived read model from session logs and evaluator artifacts, with no direct mutation endpoint.
@@ -24,7 +24,6 @@ Reference routes:
 - `GET /api/knowledge-boundaries`
 - `GET /api/improvement-candidates`
 - `GET /api/dashboard/views/knowledge-memory`
-- `GET /api/dashboard/views/opencode-integration`
 
 ## Local Dashboard Usage
 

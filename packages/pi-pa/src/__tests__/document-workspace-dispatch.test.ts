@@ -11,7 +11,6 @@ test("workspace profile parser/primer/loadout dispatch is explicit and leaves le
   const primer = generatePrimer({ ...options, runtime: "pi" });
   for (const expected of ["Native profile: pa-document-workspace/v2", "pa_workspace capabilities", "approval is unavailable", "attested original", "Okular export is unavailable"]) assert.ok(primer.includes(expected), expected);
   assert.ok(!primer.includes("Native profile: pa-document-package/v1"));
-  const opa = generatePrimer({ ...options, runtime: "opencode" }); assert.ok(!opa.includes("Native profile: pa-document-workspace/v2"));
   const retained = generatePrimer({ ...options, runtime: "pi", workflow: { runId: "old", workflowId: "old", version: "r001", sha256: "a".repeat(64), configRevision: "b".repeat(40), nextOwner: "owner", nextAction: "reconcile" } });
   assert.ok(!retained.includes("Native profile: pa-document-workspace/v2"));
   for (const name of ["bash", "write", "edit", "pa_execution", "pa_workflow", "functions.pa_workspace", "mcp.pa_workspace"]) assert.equal(documentSessionToolAllowed({ toolName: name, input: {} }, undefined, true), false);

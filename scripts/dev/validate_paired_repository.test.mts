@@ -70,7 +70,7 @@ const planFirstRequirementsContract = [
   "The trusted PPA builder/orchestrator launcher reserves capacity, acquires or reuses and authenticates the checkout, performs ordinary-Git branch materialization, persists durable correlation evidence, and only then spawns implementation.",
   "Admission permits one active builder lineage per repository/ticket and at most four active ticket checkouts per canonical repository.",
   "Only Sinh/operator may return the checkout after explicit approval.",
-  "OPA/OpenCode makes no Treehouse behavior claim. Config wording does not prove PAP-189 runtime enforcement; PAP-215 owns paired runtime enforcement.",
+  "Config wording does not prove PAP-189 runtime enforcement; PAP-215 owns paired runtime enforcement.",
   "",
 ].join("\n");
 
@@ -80,7 +80,6 @@ const ppaBranchContract = [
   "Branch evidence is planned or materialized for the exact linked branch. The orchestrator alone may use ordinary Git to create the exact planned branch from its approved base, or select the exact materialized branch.",
   "Admission permits one active builder lineage per repository/ticket and at most four active ticket checkouts per canonical repository.",
   "Any conflicting identity, ticket, branch state, base, branch, action, lineage, or capacity evidence rejects before project-file or branch mutation and before builder child/runtime spawn.",
-  "OPA/OpenCode retains supported non-Treehouse seven-state branch behavior and makes no Treehouse claim.",
   "",
 ].join("\n");
 
@@ -99,7 +98,7 @@ const directBranchContract = [
   "| `develop` is ahead, behind, or diverged from `origin/develop` | Stop unchanged. |",
   "| On the release branch or any unrelated branch | Stop unchanged. |",
   "| Detached HEAD | Stop unchanged. |",
-  "Use `opa branch create` for creation, a direct checkout only for the existing exact branch outcome, then validate.",
+  "Use `ppa branch create` for creation, a direct checkout only for the existing exact branch outcome, then validate.",
   "Every stop preserves observed state before project-file mutation or child launch.",
   "Use the dedicated TUI approval tool for complete classification and concrete action, perform an immediate reread, make no parent mutation, and require a new approval on drift.",
   "",
@@ -346,7 +345,7 @@ test("paired repository gate accepts the exact clean 10-team/59-mode checkout", 
     assert.ok(evidence.includes("REQUIREMENTS_READ_ONLY=11/11"));
     assert.ok(evidence.includes("OTHER_NON_LOCKING=42/42"));
     assert.ok(evidence.includes("REPOSITORY_ADMISSION_MATRIX=59/59"));
-    assert.ok(evidence.includes("PPA_BRANCH_GATE=6/6"));
+    assert.ok(evidence.includes("PPA_BRANCH_GATE=5/5"));
     assert.ok(evidence.includes("PLAN_FIRST_REQUIREMENTS_PRIMERS=3/3"));
     assert.ok(evidence.includes("REQUIREMENTS_TIME_CHECKOUT_PREREQUISITES=0"));
     assert.ok(evidence.includes("BUILDER_OWNED_TREEHOUSE_MATERIALIZATION=true"));
@@ -367,35 +366,15 @@ test("implementation-first baseline compatibility does not certify v1 rollout pa
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-test("paired boundaries accept historical combined subjects without requiring a config ticket", () => {
-  for (const [relative, subject, replacement] of [
-    ["skills/requirements/analyze-objective.md", "OPA/OpenCode makes", "OPA/OpenCode and legacy-synthetic make"],
-    ["teams/builder/modes/orchestrator.md", "OPA/OpenCode retains", "OPA/OpenCode and legacy-synthetic only retain"],
-  ] as const) {
-    const fixture = createFixture();
-    try {
-      const path = join(fixture.root, relative);
-      writeFileSync(path, readFileSync(path, "utf8").replace(subject, replacement));
-      git(fixture.root, "add", "."); git(fixture.root, "commit", "-qm", "preserve historical subject wording");
-      assert.doesNotThrow(() => validatePairedRepository({ configRoot: fixture.root, expectedSha: git(fixture.root, "rev-parse", "HEAD") }));
-    } finally { rmSync(fixture.root, { recursive: true, force: true }); }
-  }
-});
-
-test("historical subject compatibility never removes OPA's non-Treehouse boundary", () => {
-  for (const [relative, subject, replacement, required, weakened, diagnostic] of [
-    ["skills/requirements/analyze-objective.md", "OPA/OpenCode makes", "OPA/OpenCode and legacy-synthetic make", "no Treehouse behavior claim", "a Treehouse behavior claim", /adapter and runtime-authority boundaries/],
-    ["teams/builder/modes/orchestrator.md", "OPA/OpenCode retains", "OPA/OpenCode and legacy-synthetic only retain", "supported non-Treehouse seven-state branch behavior", "supported Treehouse seven-state branch behavior", /non-Pi branch boundary/],
-    ["teams/builder/modes/orchestrator.md", "OPA/OpenCode retains", "OPA/OpenCode and legacy-synthetic only retain", "no Treehouse claim", "a Treehouse claim", /non-Pi branch boundary/],
-  ] as const) {
-    const fixture = createFixture();
-    try {
-      const path = join(fixture.root, relative);
-      writeFileSync(path, readFileSync(path, "utf8").replace(subject, replacement).replace(required, weakened));
-      git(fixture.root, "add", "."); git(fixture.root, "commit", "-qm", "reject weakened OPA safety boundary");
-      assert.throws(() => validatePairedRepository({ configRoot: fixture.root, expectedSha: git(fixture.root, "rev-parse", "HEAD") }), diagnostic);
-    } finally { rmSync(fixture.root, { recursive: true, force: true }); }
-  }
+test("paired runtime gate rejects active retired commands at the exact selected revision", () => {
+  const fixture = createFixture();
+  try {
+    const path = join(fixture.root, "skills/requirements/analyze-objective.md");
+    writeFileSync(path, readFileSync(path, "utf8") + "\nUse `opa deploy` to begin.\n");
+    git(fixture.root, "add", path);
+    git(fixture.root, "commit", "-qm", "retired command in active instructions");
+    assert.throws(() => validatePairedRepository({ configRoot: fixture.root, expectedSha: git(fixture.root, "rev-parse", "HEAD") }), /retired runtime commands or selectors/);
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
 test("paired repository gate rejects requirements-time checkout prerequisites", () => {

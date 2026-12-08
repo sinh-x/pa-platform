@@ -537,21 +537,10 @@ test("Agent API exposes no ticket-worktree request capability", async () => {
   });
 });
 
-test("source completions define a PPA-only ticket-worktree generation contract", () => {
-  const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
-  const source = readFileSync(join(repositoryRoot, "completions", "pa-core.fish"), "utf8");
-  const generator = readFileSync(join(repositoryRoot, "scripts", "dev", "generate_completions.sh"), "utf8");
-  assert.match(source, /^# PPA_ONLY_DEPLOY_OPTION ticket-worktree$/m);
-  assert.doesNotMatch(source, /complete -c pa-core .* -l ticket-worktree/);
-  assert.match(generator, /complete -c ppa -n __ppa_deploy_completing -l ticket-worktree/);
-  assert.equal((generator.match(/PPA_ONLY_DEPLOY_OPTION ticket-worktree/g) ?? []).length, 2, "one PPA replacement and one non-PPA removal are required");
-});
-
 test("generated completions and paired rollout documentation preserve PPA-only selection", () => {
   const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const completion = (binary: string) => readFileSync(join(repositoryRoot, "completions", `${binary}.fish`), "utf8");
   assert.match(completion("ppa"), /complete -c ppa .* -l ticket-worktree .*non-builder; --ticket required/);
-  for (const binary of ["pa-core", "opa"]) assert.doesNotMatch(completion(binary), /complete .* -l ticket-worktree|--ticket-worktree/);
   for (const doc of ["api/cli-reference.md", "pi-pa.md", "runtime-neutral-config.md"]) {
     const text = readFileSync(join(repositoryRoot, "docs", doc), "utf8");
     assert.match(text, /--ticket-worktree/); assert.match(text, /PAPC-038/);

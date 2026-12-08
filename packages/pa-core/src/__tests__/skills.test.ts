@@ -21,7 +21,7 @@ test("buildSkillRegistryReport inventories skills and validates metadata", () =>
       "pa-tier: 2",
       "pa-inject-as: shared-skill",
       "platforms: [pa-platform]",
-      "runtimes: [opencode]",
+      "runtimes: [pi]",
       "---",
       "# OPA CLI",
     ].join("\n"));
@@ -54,8 +54,8 @@ test("buildSkillRegistryReport inventories skills and validates metadata", () =>
 
     const report = buildSkillRegistryReport({ skillsDir, teamsDir, platformHomeDir: root });
     assert.equal(report.hermesDecisionMatrix.length >= 6, true);
-    assert.equal(report.openCodeVisibility.commandAdapter, "opa");
-    assert.ok(report.openCodeVisibility.primerSkillSummary.length <= report.openCodeVisibility.primerSummaryBudgetChars);
+    assert.equal(report.primerPreview.commandAdapter, "ppa");
+    assert.ok(report.primerPreview.primerSkillSummary.length <= report.primerPreview.primerSummaryBudgetChars);
 
     const paCli = report.inventory.find((item) => item.name === "pa-cli");
     assert.ok(paCli);
@@ -69,7 +69,6 @@ test("buildSkillRegistryReport inventories skills and validates metadata", () =>
     assert.ok(broken.issues.some((issue) => issue.code === "invalid-metadata"));
     assert.ok(broken.issues.some((issue) => issue.code === "platform-mismatch"));
     assert.ok(broken.issues.some((issue) => issue.code === "runtime-mismatch"));
-    assert.ok(broken.issues.some((issue) => issue.code === "opencode-incompatible"));
 
     assert.ok(report.issues.some((issue) => issue.code === "missing-team-skill-reference" && issue.skillName === "missing-shared"));
   } finally {
@@ -77,7 +76,7 @@ test("buildSkillRegistryReport inventories skills and validates metadata", () =>
   }
 });
 
-test("buildSkillRegistryReport enforces OpenCode primer skill summary budget", () => {
+test("buildSkillRegistryReport enforces the primer skill summary budget", () => {
   const root = mkdtempSync(join(tmpdir(), "pa-core-skills-budget-"));
   try {
     const skillsDir = join(root, "skills", "global");
@@ -89,8 +88,8 @@ test("buildSkillRegistryReport enforces OpenCode primer skill summary budget", (
       writeFileSync(join(skillsDir, name, "SKILL.md"), `---\nname: ${name}\ndescription: budget test\n---\n# ${name}\n`);
     }
     const report = buildSkillRegistryReport({ skillsDir, teamsDir, platformHomeDir: root });
-    assert.ok(report.openCodeVisibility.primerSkillSummary.length <= report.openCodeVisibility.primerSummaryBudgetChars);
-    assert.match(report.openCodeVisibility.primerSkillSummary, /truncated to 5000 chars/);
+    assert.ok(report.primerPreview.primerSkillSummary.length <= report.primerPreview.primerSummaryBudgetChars);
+    assert.match(report.primerPreview.primerSkillSummary, /truncated to 5000 chars/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -109,7 +108,7 @@ test("buildSkillRegistryReport exposes required_credential_files metadata", () =
       "name: google-workspace",
       "description: Google Workspace commands",
       "platforms: [pa-platform]",
-      "runtimes: [opencode]",
+      "runtimes: [pi]",
       "required_credential_files:",
       "  - path: auth/google-workspace/token.json",
       "    description: OAuth token cache",
@@ -148,7 +147,7 @@ test("buildSkillRegistryReport validates malformed required_credential_files met
       "name: bad-type",
       "description: Invalid metadata type",
       "platforms: [pa-platform]",
-      "runtimes: [opencode]",
+      "runtimes: [pi]",
       "required_credential_files: token.json",
       "---",
       "# Bad Type",
@@ -159,7 +158,7 @@ test("buildSkillRegistryReport validates malformed required_credential_files met
       "name: missing-path",
       "description: Missing path field",
       "platforms: [pa-platform]",
-      "runtimes: [opencode]",
+      "runtimes: [pi]",
       "required_credential_files:",
       "  - description: OAuth token cache",
       "---",
@@ -171,7 +170,7 @@ test("buildSkillRegistryReport validates malformed required_credential_files met
       "name: missing-description",
       "description: Missing description field",
       "platforms: [pa-platform]",
-      "runtimes: [opencode]",
+      "runtimes: [pi]",
       "required_credential_files:",
       "  - path: auth/google-workspace/token.json",
       "---",
