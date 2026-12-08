@@ -45,7 +45,7 @@ export function validateReadonlyDocumentConfig(value: unknown): void {
     const mode = object(value, ["id", "label", "phone_visible", "objective", "agents", "skills", "mode_type", "solo", "model", "provider", "timeout", "global_docs", "project_guides", "require_ticket", "document_profile", "capability_policy"]);
     const id = modePublicName(mode.id); if (modes.has(id)) deny(); modes.add(id); text(mode.label);
     if (mode.document_profile !== READONLY_DOCUMENT_PROFILE) throw new ModeCapabilityError("CAPABILITY_PROFILE");
-    parseReadonlyDocumentPolicy(mode.capability_policy); modeResourcePath(mode.objective);
+    parseReadonlyDocumentPolicy(mode.capability_policy, { team: team.name as string, mode: mode.id as string }); modeResourcePath(mode.objective);
     for (const key of ["phone_visible", "solo", "require_ticket"]) boolean(mode[key]);
     timeout(mode.timeout); optionalText(mode.model); optionalText(mode.provider);
     if (mode.mode_type !== undefined && (typeof mode.mode_type !== "string" || !["housekeeping", "work", "interactive"].includes(mode.mode_type))) deny();

@@ -49,6 +49,15 @@ function tool(name: "workflow" | "decision", options: PiJsonWorkflowOptions, lif
   };
 }
 export function createJsonWorkflowModule(options: PiJsonWorkflowOptions = {}): PiExtensionModule {
-  return (pi, lifecycle) => { pi.registerTool?.(tool("workflow", options, lifecycle)); pi.registerTool?.(tool("decision", options, lifecycle)); };
+  return (pi, lifecycle) => {
+    const lifetime = new AbortController();
+    if (lifecycle) lifecycle.addShutdownStep(() => lifetime.abort());
+    else pi.on?.("session_shutdown", () => lifetime.abort());
+    for (const name of ["workflow", "decision"] as const) {
+      const definition = tool(name, options, lifecycle);
+      pi.registerTool?.({ ...definition, execute: (id, input, signal, update, context) =>
+        definition.execute(id, input, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, update, context) });
+    }
+  };
 }
 export const registerJsonWorkflowModule = createJsonWorkflowModule();

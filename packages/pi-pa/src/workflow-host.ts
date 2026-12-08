@@ -1,12 +1,13 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   createTicketWorkflowOwners, getAiUsageDir, getDb, RegistryWorkflowJournal, JsonWorkflowService, JsonWorkflowError,
   loadTemplateRegistry, produceWorkflowSubject, loadSelectedWorkflows, readCanonicalWorkflowArtifact, readReviewEvidenceFile,
   queryReadonlyDeploymentStatus, reviewBundleTemplateId, workflowReportPath,
   packageDecision, adoptedWorkflow, assertWorkflowMarkerAvailable, TicketStore, resolveTrustedTicketMutationContext, observeReadonlyRepositoryTicketSlot,
   workflowTemplateError, TemplateError, captureWorkflowResources, retainedTemplateHost, retainedWorkflowSelection,
-  assertRetainedConfigIdentity, withExistingWorkflowJournal, readTicketWorkflow,
+  assertRetainedConfigIdentity, withExistingWorkflowJournal, readTicketWorkflow, selectNewWorkflow, assertAnalystHandoff, isAnalystWorkflowCaller,
   type TemplateHost,
   type WorkflowRepository, type WorkflowHost, type WorkflowObservations, type WorkflowReadHost, type ReviewBundle, type JsonWorkflowEvidenceRef,
 } from "@pa-platform/pa-core";
@@ -14,7 +15,7 @@ import { assertPiDocumentContinuation, piDocumentContinuationView } from "./work
 import { ProjectCommandContract } from "./project-command-contract.js";
 import { createPiSourceWorkflowOwner } from "./workflow-source.js";
 import { createPiMatrixWorkflowOwner } from "./workflow-matrix.js";
-import { authenticatePiWorkflowCaller, createPiWorkflowCapture, createPiWorkflowContinuation, assertPiWorkflowCoordinatorInactive, piWorkflowCoordinatorCaller, type PiWorkflowContext } from "./workflow-native.js";
+import { piWorkflowCallerProof, createPiWorkflowCapture, createPiWorkflowContinuation, assertPiWorkflowCoordinatorInactive, piWorkflowCoordinatorCaller, type PiWorkflowContext } from "./workflow-native.js";
 
 /** Exact preview location derives from the immutable subject, never directory discovery or a tool path override. */
 function sourceBytes(subject: ReviewBundle | undefined, ref: JsonWorkflowEvidenceRef): Uint8Array | null {
@@ -56,7 +57,9 @@ export function piWorkflowObservations(subject?: ReviewBundle, repository?: Work
   }
   return { capabilities: new Set(["operator.foreground", "artifact.paired-publication", "ticket.queue", "execution.scoped-local", "validation.matrix"]), projectProfile: profile, producerContract: producer, ...(producerFailure ? { producerFailure } : {}), readEvidence: ref => sourceBytes(subject, ref) };
 }
-export function piWorkflowReadHost(context?: PiWorkflowContext): WorkflowReadHost { return { documentContinuation: piDocumentContinuationView, ...(context?.mode === "tui" ? { coordinatorCaller: (state: Parameters<typeof piWorkflowCoordinatorCaller>[0]) => piWorkflowCoordinatorCaller(state, context) } : {}), observations: (subject, repository, state) => withExistingWorkflowJournal(journal => {
+export function piWorkflowReadHost(context?: PiWorkflowContext): WorkflowReadHost {
+  const analyst = process.env.PA_TEAM === "analyst";
+  return { ...(analyst ? { team: "analyst", mode: "analyze" } : {}), documentContinuation: piDocumentContinuationView, ...(context?.mode === "tui" ? { coordinatorCaller: (state: Parameters<typeof piWorkflowCoordinatorCaller>[0]) => piWorkflowCoordinatorCaller(state, context) } : {}), observations: (subject, repository, state) => withExistingWorkflowJournal(journal => {
   if (!state) return piWorkflowObservations(subject, repository);
   if (!journal || !state.resources) return { ...piWorkflowObservations(subject, repository), producerContract: "unsupported", producerFailure: new JsonWorkflowError("WORKFLOW_SOURCE", "retained-resource-closure", "config-runtime-owner") };
   return piWorkflowObservations(subject, repository, retainedTemplateHost(journal, state));
@@ -64,11 +67,15 @@ export function piWorkflowReadHost(context?: PiWorkflowContext): WorkflowReadHos
 /** Unsigned read-context selection only, not caller/effect authority. Public JSON
  * cannot select a run or import resources; all bytes come from the existing journal. */
 export function piRetainedTemplateHost(): TemplateHost {
-  if (!process.env.PA_TICKET_ID || process.env.PA_ROGUE_ONE === "1" || !["requirements", "builder"].includes(process.env.PA_TEAM ?? "")) return {};
+  if (!process.env.PA_TICKET_ID || process.env.PA_ROGUE_ONE === "1" || !["requirements", "analyst", "builder"].includes(process.env.PA_TEAM ?? "")) return {};
   try {
     const state = readTicketWorkflow(process.env.PA_TICKET_ID); if (!state) return {};
-    assertRetainedConfigIdentity(state);
     const team = process.env.PA_TEAM!, mode = process.env.PA_MODE!;
+    if (team === "analyst") {
+      if (!isAnalystWorkflowCaller(state.caller) || mode !== "analyze") return {};
+      assertAnalystHandoff(state.definition, state.subject);
+    }
+    assertRetainedConfigIdentity(state);
     if (!state.resources?.routes.some(route => route.team === team && route.mode === mode)) throw new Error("unretained route");
     return withExistingWorkflowJournal(journal => { if (!journal) throw new Error("missing journal"); return { ...retainedTemplateHost(journal, state), team, mode }; });
   } catch { throw new TemplateError("TEMPLATE_PAIR", "retained-resource-closure", "original retained resources and physical selection are required; preserve history and do not fall back to current templates"); }
@@ -79,9 +86,19 @@ export type PiWorkflowMutation = { action: "admit"; producer: string } | { actio
 /** Foreground mutation host. Public JSON never supplies a caller, callback, selected config, effect owner or outcome. */
 export async function mutatePiWorkflow(request: PiWorkflowMutation, context: PiWorkflowContext, signal?: AbortSignal): Promise<Record<string, unknown>> {
   let assertMarkers = () => {};
-  const authenticate = () => { const current = authenticatePiWorkflowCaller(context); assertMarkers(); return current; };
-  const caller = authenticate(), journal = new RegistryWorkflowJournal(getDb()), continues = createPiWorkflowContinuation(authenticate);
+  const { caller, binding } = piWorkflowCallerProof(context);
+  const authenticate = () => {
+    const { caller: current } = piWorkflowCallerProof(context);
+    if (!isDeepStrictEqual(current, caller)) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "stale-native-caller", "launcher-owner");
+    assertMarkers(); return current;
+  };
+  const journal = new RegistryWorkflowJournal(getDb()), continues = createPiWorkflowContinuation(authenticate);
   let state = adoptedWorkflow(journal, caller.repoKey, caller.ticket);
+  if (binding && state) {
+    if (!isAnalystWorkflowCaller(state.caller) || binding.configRoot !== state.resources?.configRoot)
+      throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "analyst-retained-route", "workflow-owner");
+    assertAnalystHandoff(state.definition, state.subject);
+  }
   let subject = state?.subject;
   if (state?.resources && request.action !== "revoke" && request.action !== "reconcile") assertRetainedConfigIdentity(state);
   const pinnedTemplates = state?.resources ? retainedTemplateHost(journal, state) : undefined;
@@ -94,7 +111,12 @@ export async function mutatePiWorkflow(request: PiWorkflowMutation, context: PiW
       if (occupied) throw new JsonWorkflowError("WORKFLOW_CONFLICT", "existing-ticket-lineage", "custody-owner");
     }
     if (!selection) throw new JsonWorkflowError("WORKFLOW_SOURCE", "retained-resource-closure", "workflow-owner");
+    const analystDefinition = binding && (request.action === "admit" ? selectNewWorkflow(selection, caller.team, caller.mode).definition : state?.definition);
+    if (binding && request.action === "admit" && (binding.configRoot !== selection.configRoot || binding.configRevision !== selection.configRevision))
+      throw new JsonWorkflowError("WORKFLOW_SOURCE", "analyst-launch-config", "config-runtime-owner");
+    if (analystDefinition) assertAnalystHandoff(analystDefinition);
     subject = produceWorkflowSubject(selection, Buffer.from(request.producer), { ...(request.action === "revise" ? pinnedTemplates : {}), team: caller.team, mode: caller.mode }).subject;
+    if (analystDefinition) assertAnalystHandoff(analystDefinition, subject);
   }
   const store = new TicketStore(undefined, resolveTrustedTicketMutationContext({ deploymentId: caller.deploymentId }, false));
   assertMarkers = () => assertWorkflowMarkerAvailable(caller.repoKey, caller.ticket, Boolean(state), store, state?.runId);
