@@ -23,17 +23,48 @@ export interface ManagerPhaseInput extends ManagerPackageInput { readonly reques
 
 /** Use bytes already covered by the exact requirements approval. This does not
  * change historical review-bundle schemas or infer a roster from prose. */
+const rosterOpen = /^```pa-builder-manager-phases[ \t]*$/;
+const fenceOpen = /^```(?!`)/;
+/** One top-level fenced block only. An example copied inside another fence,
+ * an unclosed block, or a prose mention is ambiguous and holds admission. */
+function rosterPayload(body: string): string | undefined {
+  const lines = body.split(/\r?\n/);
+  let fence: "none" | "other" | "roster" = "none", payload: string | undefined, found = false;
+  const content: string[] = [];
+  for (const line of lines) {
+    if (fence === "roster") {
+      if (/^```[ \t]*$/.test(line)) { fence = "none"; payload = content.join("\n"); continue; }
+      if (fenceOpen.test(line)) return;
+      content.push(line);
+      continue;
+    }
+    if (fence === "other") { if (/^```[ \t]*$/.test(line)) fence = "none"; continue; }
+    if (rosterOpen.test(line)) {
+      if (found) return;
+      found = true; fence = "roster"; continue;
+    }
+    if (line.includes("pa-builder-manager-phases")) return;
+    if (fenceOpen.test(line)) fence = "other";
+  }
+  if (fence !== "none" || !found) return;
+  return payload;
+}
 export function readManagerPhaseRoster(requirements: Uint8Array, scope: ReturnType<typeof readBuilderPhasePackage>["scope"]): readonly BuilderPhaseAssignment[] {
-  const body = new TextDecoder("utf-8", { fatal: true }).decode(requirements);
-  const marker = "```pa-builder-manager-phases";
-  const matches = [...body.matchAll(/^```pa-builder-manager-phases\r?\n([\s\S]*?)^```[ \t]*\r?$/gm)];
-  const payload = matches[0]?.[1];
-  if (body.split(marker).length !== 2 || matches.length !== 1 || !payload || Buffer.byteLength(payload) > 65_536) return fail("manager-phase-roster", "document-owner");
-  const row = workflowObject(parseReviewEvidenceJson(Buffer.from(payload), "approved Manager roster", 65_536), ["schemaVersion", "phases"]);
-  if (row.schemaVersion !== "pa-builder-manager-phases/v1" || !Array.isArray(row.phases) || !row.phases.length || row.phases.length > 32) return fail("manager-phase-roster", "document-owner");
-  const assignments = row.phases.map(raw => verifyBuilderPhaseAssignment(raw, scope));
-  if (new Set(assignments.map(phase => phase.phaseId)).size !== assignments.length) return fail("manager-phase-roster", "document-owner");
-  return Object.freeze(assignments);
+  try {
+    const body = new TextDecoder("utf-8", { fatal: true }).decode(requirements);
+    const payload = rosterPayload(body);
+    if (!payload || Buffer.byteLength(payload) > 65_536) return fail("manager-phase-roster", "document-owner");
+    const row = workflowObject(parseReviewEvidenceJson(Buffer.from(payload), "approved Manager roster", 65_536), ["schemaVersion", "phases"]);
+    if (row.schemaVersion !== "pa-builder-manager-phases/v1" || !Array.isArray(row.phases) || !row.phases.length || row.phases.length > 32) return fail("manager-phase-roster", "document-owner");
+    const assignments = row.phases.map(raw => verifyBuilderPhaseAssignment(raw, scope));
+    if (new Set(assignments.map(phase => phase.phaseId)).size !== assignments.length) return fail("manager-phase-roster", "document-owner");
+    return Object.freeze(assignments);
+  } catch (error) {
+    // Never leak the review-contract reader's prose; owned scope failures keep
+    // their exact gates, every other malformed roster becomes one roster stop.
+    if (error instanceof JsonWorkflowError) throw error;
+    return fail("manager-phase-roster", "document-owner");
+  }
 }
 function readApproved(caller: ManagerCaller, input: ManagerPackageInput) {
   const selector = { repo: caller.key.repoKey, ticket: caller.key.ticket, runId: input.runId, subjectSha256: input.subjectSha256, decisionId: input.decisionId };
