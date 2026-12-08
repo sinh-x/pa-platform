@@ -19,7 +19,7 @@ const causes = {
   "document-pending": ["pending document work", "Document replay found pending publication or queue effects. Independent administration cannot cross those effects; competing-deployment checks were not evaluated.", "original document operation owner"],
   "deployment-read": ["competing deployment registry lookup", "The deployment registry lookup failed. Competing ownership is unknown; no process-release check was evaluated.", "deployment registry maintainer"],
   "deployment-limit": ["competing deployment count", "The registry returned more than 256 competing records. The bounded ownership check stopped before process-release checks; ticket availability is unproven.", "deployment registry maintainer"],
-  "deployment-active": ["competing deployment lifecycle", "Another deployment is registered outside the terminal release states. Concurrent ticket changes could interfere with its work. This is registry state, not verified process identity.", "owning deployment operator"],
+  "deployment-active": ["competing deployment lifecycle", "Another deployment is registered outside the terminal release states, so the status guard still treats it as a competing owner. Its process was not checked. An exited process alone does not establish settlement or authorize checkout return.", "owning deployment operator"],
   "process-missing": ["terminal deployment process release", "A terminal deployment has an invalid recorded process ID. This is not the same as no PID being recorded; process presence was not evaluated.", "deployment process maintainer"],
   "process-present": ["terminal deployment process release", "The recorded process entry still exists. The process may be the original owner or a reused ID; identity and release are unproven despite the terminal label.", "deployment process maintainer"],
   "process-unreadable": ["terminal deployment process release", "The process-entry lookup failed without proving the entry absent. Process release is unknown, not a verified live owner.", "deployment process maintainer"],
@@ -43,7 +43,7 @@ export function renderTicketOwnershipDiagnostic(cause?: TicketOwnershipCause, de
     source: `Ticket ownership check: ${source} (TICKET_STATUS_OWNER)`,
     reason: reason.replace(/\.$/, "") + reference,
     correction: cause === "deployment-active"
-      ? "Wait for the owning deployment's supported lifecycle. Impact: none. Actor: operator. New approval: not required to wait. Prerequisite: preserve its records; waiting is not release"
+      ? "Ask the deployment operator to compare the registry record and the original process on its runtime host. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve the original deployment and request; repairs need separate authority"
       : `Ask the ${owner} to inspect the original evidence. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve original records; repair needs separate authority`,
     resumeAction: "Retry only after the owning service establishes eligible ticket custody and reconciles any uncertain effects of the original operation. Preserve the same intent; admission is checked again",
   }, 2000 - headline.length).replace(/\. (Source|Reason|Correction|Resume Action): /g, "\n$1: ");

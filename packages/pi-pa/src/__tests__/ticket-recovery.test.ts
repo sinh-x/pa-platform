@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { ADVISORY_RUNTIME_VERSION, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, appendRegistryEvent, captureRepositoryGitSnapshot, closeDb, getDeployPaths, getTicketsDir,
   NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, repositoryMutationLeasePath, workflowDigest } from "@pa-platform/pa-core";
 import { inspectPiTicketRecovery, parseTicketRecoveryInspectionArgs, runTicketRecoveryInspectionCommand, ticketRecoveryInspectionDiagnostic } from "../ticket-recovery.js";
+import { PI_PROCESS_IDENTITY_FILE, recordPiProcessIdentity } from "../process-identity.js";
 import { TreehouseClient } from "../treehouse.js";
 import { inspectTicketWorktreeRecovery, parseTicketWorktreeRecoveryArgs, refreshTicketWorktreeHead, runTicketWorktreeRecoveryCommand, ticketWorktreeRecoveryDiagnostic } from "../ticket-worktree-recovery.js";
 for (const key of Object.keys(process.env)) if (/^(PA_|PI_|GIT_)/.test(key) && key !== "PA_SQLITE_NATIVE_BINDING") delete process.env[key];
@@ -63,7 +64,7 @@ async function fixture() {
   const treehouse = new TreehouseClient({ run: argv => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(argv[0] === "--version" ? "v3.1.3\n" : JSON.stringify([{ path: worktree, status: "leased", leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-297", processes: [] }])) }) });
   let closed = false;
   const stop = async () => { if (!closed) { const exit = new Promise(resolve => child.once("close", resolve)); child.stdin.end(); await exit; closed = true; } };
-  return { dir, canonical, worktree, gitDir, common, ticketPath, ownerPath, treehouse, stop, dispose: async () => { await stop(); closeDb(); rmSync(dir, { recursive: true, force: true }); } };
+  return { dir, canonical, worktree, gitDir, common, ticketPath, ownerPath, treehouse, birth, stop, dispose: async () => { await stop(); closeDb(); rmSync(dir, { recursive: true, force: true }); } };
 }
 test("strict grammar refuses paths, force/apply/proof/actor overrides, duplicate flags and oversized identities", () => {
   assert.equal(parseTicketRecoveryInspectionArgs(args).repo, "fixture");
@@ -76,12 +77,69 @@ test("strict grammar refuses paths, force/apply/proof/actor overrides, duplicate
 });
 test("plain diagnostics are pure bounded single envelopes with no executable apply advice", () => {
   process.env.NO_COLOR = "1";
-  for (const cause of ["proof-incomplete", "live-process", "identity-conflict", "unsupported-history", "evidence-unavailable"] as const) {
-    const output = ticketRecoveryInspectionDiagnostic(cause); assert.ok(output.length <= 2000);
-    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(output.split(`${label}:`).length, 2);
+  const hostile = new Proxy({}, { get() { throw Error("formatter accessed hostile context"); } });
+  for (const output of [
+    ...(["proof-incomplete", "live-process", "identity-conflict", "unsupported-history", "evidence-unavailable"] as const).map(cause => ticketRecoveryInspectionDiagnostic(cause)),
+    ...(["working-directory", "process-live", "process-absent", "process-mismatch", "anchor-missing", "identity-conflict", "identity-unavailable", "pid-missing", "process-unverified", "process-not-open"] as const)
+      .map(detail => ticketRecoveryInspectionDiagnostic("unsupported-history", detail)),
+    ticketRecoveryInspectionDiagnostic("unsupported-history", "\x1b[31m\nReason: private fixture" as never),
+    ticketRecoveryInspectionDiagnostic(hostile as never, hostile as never),
+  ]) {
+    assert.ok(output.length <= 2000);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(output.split(`\n${label}:`).length, 2);
     assert.match(output, /Impact: read-only/); assert.match(output, /Actor: operator/); assert.match(output, /New approval: not required/); assert.match(output, /Prerequisite:/);
-    assert.doesNotMatch(output, /\x1b|--apply|--force/);
+    assert.doesNotMatch(output, /\x1b|--apply|--force|private fixture|\.{3}/);
   }
+});
+test("running Pi diagnosis separates live, absent, unavailable and mismatched evidence without settling custody", { skip: process.platform !== "linux" }, async () => {
+  const f = await fixture();
+  try {
+    const id = "d-297bbb", dir = getDeployPaths(id).deployDir;
+    mkdirSync(dir, { mode: 0o700 });
+    const request = parseTicketRecoveryInspectionArgs([...args.slice(0, -1), id]);
+    const timestamp = new Date().toISOString();
+    appendRegistryEvent({ deployment_id: id, event: "started", timestamp, team: "rogue-one", mode: "rogue-one", runtime: "pi", binary: "ppa", rogue_one: true,
+      invocation_channel: "cli", ticket_id: request.ticket, repo_root: f.canonical, worktree_root: f.worktree, repo: f.worktree });
+    const inspect = (expected: RegExp, cwd = f.canonical, cause = "unsupported-history") => {
+      const before = snapshot(f.dir);
+      const result = inspectPiTicketRecovery(request, { cwd });
+      assert.deepEqual(Object.keys(result).sort(), ["capacity", "cause", "checkout", "deploymentId", "diagnostic", "outcome", "ownership", "schemaVersion", "ticket"]);
+      assert.equal(result.outcome, "blocked"); assert.equal(result.cause, cause);
+      assert.deepEqual([result.ownership, result.capacity, result.checkout], ["unavailable", "unavailable", "unavailable"]);
+      assert.match(result.diagnostic, expected);
+      assert.doesNotMatch(JSON.stringify(result), /bootId|startTimeTicks|fixture private command|dirty tracked/);
+      assert.deepEqual(snapshot(f.dir), before);
+      return result;
+    };
+    inspect(/exact registered primary checkout/, f.worktree, "identity-conflict");
+    inspect(/do not provide one matching recorded PID/);
+    appendRegistryEvent({ deployment_id: id, event: "pid", timestamp, team: "rogue-one", pid: f.birth.pid });
+    inspect(/original process identity could not be read/);
+    assert.ok(recordPiProcessIdentity(id, dir, f.birth.pid));
+    inspect(/matches its launch identity and is present/);
+    const identity = join(dir, PI_PROCESS_IDENTITY_FILE), original = readFileSync(identity);
+    const reused = JSON.parse(original.toString()); reused.processFingerprint.startTimeTicks = "0";
+    writeFileSync(identity, JSON.stringify(reused));
+    inspect(/does not match the original recorded process/);
+    writeFileSync(identity, original);
+    const ticket = readFileSync(f.ticketPath);
+    writeFileSync(f.ticketPath, JSON.stringify({ ...JSON.parse(ticket.toString()), project: "other" }));
+    inspect(/disagree. The recorded process was not checked/);
+    writeFileSync(f.ticketPath, ticket);
+    await f.stop(); closeDb();
+    const exited = inspect(/not visible in the local process inventory/);
+    assert.match(exited.diagnostic, /does not prove that its supervisor, descendants or pending effects have settled/);
+    assert.match(exited.diagnostic, /Worktree return has separate ownership, safety and approval checks/);
+    const cli = fileURLToPath(new URL("../cli.ts", import.meta.url)), tsx = createRequire(import.meta.url).resolve("tsx/cli");
+    const before = snapshot(f.dir);
+    for (const json of [false, true]) {
+      const invoked = spawnSync(process.execPath, [tsx, cli, "pi", "inspect-recovery", ...args.slice(0, -1), id, ...(json ? ["--json"] : [])],
+        { cwd: f.canonical, env: { ...process.env, NO_COLOR: "1" }, encoding: "utf8", timeout: 30_000 });
+      assert.equal(invoked.status, 1, invoked.stdout + invoked.stderr); assert.equal(invoked.stderr, "");
+      assert.deepEqual(json ? JSON.parse(invoked.stdout) : invoked.stdout.trim(), json ? exited : exited.diagnostic);
+    }
+    assert.deepEqual(snapshot(f.dir), before);
+  } finally { await f.dispose(); }
 });
 test("terminal status and empty Treehouse processes cannot hide a live native owner", async () => {
   const f = await fixture();

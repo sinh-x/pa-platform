@@ -24,6 +24,13 @@ test("strict grammar and bounded no-color messages; shell apply and missing insp
     assert.equal(runTerminalReconciliationCommand([...args, "--apply", "--json"], io), 1);
     assert.equal(JSON.parse(out.pop()!).outcome, "blocked");
     assert.equal(runTerminalReconciliationCommand([...args, "--json"], io), 1);
+    assert.deepEqual(JSON.parse(out.pop()!), { schemaVersion: "pa-terminal-deployment/v1", outcome: "blocked", cause: "unknown" });
+    for (const settlement of [false, true]) {
+      assert.equal(runTerminalReconciliationCommand(args, { stdout: io.stdout, stderr: () => assert.fail("blocked inspection belongs on stdout") }, settlement), 1);
+      const diagnostic = out.pop()!;
+      assert.match(diagnostic, /requires terminal history with no recorded PID/);
+      assert.match(diagnostic, /even if that process is now absent/);
+    }
     assert.equal(existsSync(join(root, "absent")), false);
     const cli = spawnSync(process.execPath, ["--import=tsx", new URL("../cli.ts", import.meta.url).pathname, "pi", "reconcile-terminal", "--help"], { encoding: "utf8" });
     assert.equal(cli.status, 0, cli.stderr); assert.match(cli.stdout, /reconcile-terminal/);

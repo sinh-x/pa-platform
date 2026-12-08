@@ -24,6 +24,7 @@ import { pinnedPiWorkflowConfig } from "./workflow-config.js";
 import { assertNativePreparedChildLaunchSupported, ORDINARY_NATIVE_EXECUTION_START } from "./execution-native.js";
 import { normalizePiRuntimeConfig, PI_DEFAULT_MODEL, PI_DEFAULT_PROVIDER, resolvePiRuntimeConfig } from "./runtime-normalization.js";
 import { clearPiForegroundCompletion, ensurePiTerminalStatus, readPiForegroundCompletion, writePiTerminalStatus, type PiForegroundCompletion } from "./terminal-status.js";
+import { foregroundTerminalPublicationDiagnostic, publishForegroundTerminal } from "./foreground-terminal-publication.js";
 import { TreehouseClient } from "./treehouse.js";
 import { prepareTicketWorktreeReturn } from "./ticket-worktree-return.js";
 import { offerTicketWorktreeReturn } from "./ticket-worktree-exit.js";
@@ -1094,6 +1095,9 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   let terminalExecution: { fingerprint: ProcessFingerprint; exitCode: number } | undefined;
   let observedRuntimeFingerprint: ProcessFingerprint | undefined;
   let runtimeLaunchAttempted = false;
+  let publishedPid: number | undefined;
+  let foregroundResultReceived = false;
+  let foregroundTerminalStage: "registry" | "local-closeout" | undefined;
   let launchLifecycle: ReturnType<typeof beginPiLaunchLifecycle> | undefined;
   let releaseManager: (() => boolean) | undefined;
   const finalizeActiveRepositoryAuthority = async (advanceParentAuthority: boolean): Promise<string | undefined> => {
@@ -1218,9 +1222,15 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     const requested: RegistryEvent = kind === "completed"
       ? { deployment_id: deploymentId, team: team.name, event: "completed", timestamp, status: resolvedTerminalStatus, summary: safeReason, ...(logFile ? { log_file: logFile } : {}), ...(staged?.rating ? { rating: staged.rating } : {}), ...(staged?.fallback ? { fallback: true } : {}), exit_code: consistentExitCode, ...registryCorrelation(plan, terminalBranchEvidence) }
       : { deployment_id: deploymentId, team: team.name, event: "crashed", timestamp, error: safeReason, exit_code: consistentExitCode, ...registryCorrelation(plan, terminalBranchEvidence) };
-    // Reconcile every terminal observation so a later causal failure can replace
-    // success/partial while an existing failure remains sticky and exactly once.
-    const authoritative = exactChild ? getDeploymentEvents(deploymentId).find((event) => event.event === "completed" || event.event === "crashed")! : reconcileTerminalRegistryEvent(requested).event;
+    // Only the original ticket-associated foreground rogue-one launcher takes
+    // this path, after a runtime result and a recorded PID. Other owners retain
+    // their existing terminal and containment handling.
+    const foregroundPublication = kind === "completed" && foregroundResultReceived && publishedPid !== undefined
+      && plan.rogue_one && plan.ticket && plan.invocation_channel === "cli" && !request.resume && !exactChild;
+    if (foregroundPublication) foregroundTerminalStage = "registry";
+    const authoritative = foregroundPublication ? await publishForegroundTerminal(requested)
+      : exactChild ? getDeploymentEvents(deploymentId).find((event) => event.event === "completed" || event.event === "crashed")! : reconcileTerminalRegistryEvent(requested).event;
+    if (foregroundPublication) foregroundTerminalStage = "local-closeout";
     // Only the original launcher can seal prepared -> no-start. A crossed
     // boundary is never no-start. The selected adapter alone can separately
     // record a reaped, undispatched gate; a terminal status cannot do either.
@@ -1237,6 +1247,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       finalizePiReviewCandidate(activeReviewReservation, deployDir, true);
       activeReviewReservation = undefined;
     }
+    if (foregroundPublication) foregroundTerminalStage = undefined;
     return { ...outcome, authorityFailure: containmentFailure !== undefined };
   };
   const completeFailure = async (reason: string, exitCode = 1) => {
@@ -1455,7 +1466,6 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     try { modeCapabilities?.assertCurrent(); }
     catch { return completeFailure(new ModeCapabilityError("CAPABILITY_BINDING").message); }
 
-    let publishedPid: number | undefined;
     const publishPid = (pid: number): void => {
       if (!Number.isInteger(pid) || pid <= 0 || publishedPid !== undefined) return;
       emitPidEvent({ deploymentId, team: team.name, pid });
@@ -1501,6 +1511,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       assertDeployResumeMode(team, request.resume, mode);
       return start();
     }) : start());
+    foregroundResultReceived = !request.background && result.metadata?.["pending"] !== true;
     if (result.exitCode === 0) retainedResume?.assertCompleted();
     reviewRuntimeTerminated = result.metadata?.["cleanupVerified"] !== false && result.metadata?.["pending"] !== true;
     const rawExitCode = result.metadata?.["rawExitCode"];
@@ -1551,7 +1562,17 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     return afterForeground(outcome.status === "success"
       ? { status: "success" as const, team: request.team, mode: request.mode ?? null, deploymentId }
       : { status: "failed" as const, team: request.team, mode: request.mode ?? null, deploymentId, reason: outcome.reason });
-  } catch (error) { return crashFailure(error instanceof Error ? error.message : String(error)); }
+  } catch (error) {
+    if (foregroundTerminalStage) {
+      // A publication exception is not a new runtime outcome. In particular a
+      // local write failure must not replace a committed partial or success.
+      const reason = foregroundTerminalPublicationDiagnostic(foregroundTerminalStage);
+      try { appendActivity(createActivityEvent({ deployId: deploymentId, kind: "error", source: "pi", body: reason.split("\n", 1)[0]! }), env); }
+      catch { /* Local evidence may be unavailable; keep the diagnostic on the result. */ }
+      return { status: "failed", team: request.team, mode: request.mode ?? null, deploymentId, reason };
+    }
+    return crashFailure(error instanceof Error ? error.message : String(error));
+  }
 }
 
 async function adapterPreflight(adapter: RuntimeAdapter): Promise<void> {
