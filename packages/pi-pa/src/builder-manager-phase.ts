@@ -1,10 +1,10 @@
 import { lstatSync } from "node:fs";
 import {
-  captureRepositoryGitSnapshot, getDeployPaths, JsonWorkflowError, NativeExecutionEvidence, observeReadonlyRepositoryAuthority,
+  bindManagerBackgroundSupervisor, captureRepositoryGitSnapshot, getDeployPaths, JsonWorkflowError, NativeExecutionEvidence, observeReadonlyRepositoryAuthority,
   observeManagerPhaseCapacity, observeRetainedRepositoryTicketSlot, parseReviewEvidenceJson, ProtectedWorkflowStore, readCanonicalWorkflowArtifact,
   refreshTicketLinkedBranchHead, reserveForegroundBuilderPhaseCapacity, resolveRepoExecutionPath, withExecutionWorktreeAdmission,
   withPreparedTicketCapacity, withPreparedWorkflowLocks, workflowDigest, workflowObject,
-  type ExecutionWorktreeTransaction, type ForegroundBuilderPhaseIntent, type PreparedLockOwners, type PreparedTicketCapacityTransaction, type RepositoryTicketSlot,
+  type ExecutionWorktreeTransaction, type ForegroundBuilderPhaseIntent, type PreparedLockOwners, type PreparedTicketCapacityTransaction, type ProcessFingerprint, type RepositoryTicketSlot,
 } from "@pa-platform/pa-core";
 import type { ManagerCaller } from "./builder-manager.js";
 import { builderPhaseEvidenceRoot, createBuilderPhaseEvidenceRoot, readOriginalBuilderPhaseAttempt, verifyBuilderPhaseAssignment, type BuilderPhaseAssignment } from "./builder-phase-attempt.js";
@@ -108,11 +108,11 @@ function managerLocks(caller: ManagerCaller, worktreeRoot: string) {
 
 /** This is reuse of an already attributed checkout, not allocation or a
  * fallback to a similarly named checkout. The pair and roster precede Treehouse. */
-export function inspectManagerCheckout(caller: ManagerCaller, input: ManagerPackageInput, treehouse = new TreehouseClient()) {
+export function inspectManagerCheckout(caller: ManagerCaller, input: ManagerPackageInput, treehouse = new TreehouseClient(), retained?: RepositoryTicketSlot) {
   assertLive(caller);
   const approved = readApproved(caller, input), { pair } = approved;
   const accepted = lineage(caller, approved), previous = accepted.at(-1);
-  const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse);
+  const checkout = observeFreeTicketWorktree(pair.repo, pair.ticket, pair.repoRoot, treehouse, retained);
   if (!checkout || checkout.ticketSha256 !== pair.ticketSha256 || checkout.canonical.repoRoot !== pair.repoRoot
     || checkout.snapshot.branch !== pair.branch || checkout.snapshot.head !== (previous?.candidateSha ?? pair.initialSha)
     || checkout.baseSha !== pair.baseSha || previous && previous.checkoutSha256 !== checkoutIdentity(checkout.physical, checkout.lease)) return fail("manager-attributed-checkout", "checkout-owner");
@@ -237,6 +237,58 @@ export function reserveManagerDelegatedPhase(caller: ManagerCaller, input: Manag
   });
 }
 
+function verifyManagerBackgroundRequest(caller: ManagerCaller, input: ManagerPhaseInput, treehouse: TreehouseClient, slot?: RepositoryTicketSlot) {
+  assertLive(caller);
+  const observed = inspectManagerCheckout(caller, input, treehouse, slot);
+  const { approved, checkout, accepted } = observed;
+  const intent = pendingManagerDispatch(caller.owner, accepted.length), assignment = approved.roster[accepted.length];
+  if (!intent || !assignment || intent.deploymentId !== caller.actor.deploymentId || intent.generation !== caller.generation
+    || intent.requestId !== input.requestId || intent.phaseId !== input.phaseId || intent.phaseId !== assignment.phaseId
+    || intent.runId !== input.runId || intent.decisionId !== input.decisionId || intent.subjectSha256 !== input.subjectSha256
+    || intent.approval !== approved.approval || intent.assignmentSha256 !== hash(assignment) || intent.startSha !== checkout.snapshot.head
+    || intent.worktreeRoot !== checkout.physical.worktreeRoot || intent.checkoutSha256 !== checkoutIdentity(checkout.physical, checkout.lease)
+    || (slot && (slot.foregroundPhase?.managerBackground?.dispatchSha256 !== hash(intent) || slot.foregroundPhase.observationSha256 !== checkout.observationSha256))) {
+    return fail("manager-background-original-request");
+  }
+  assertLive(caller);
+  return { intent, observationSha256: checkout.observationSha256 };
+}
+
+/** Internal launcher seam. Only this exact retained request can reserve the
+ * same writer slot used by the direct lane. No process is started here. */
+export function reserveManagerBackgroundWorker(caller: ManagerCaller, input: ManagerPhaseInput, workerDeploymentId: string, treehouse = new TreehouseClient()) {
+  if (!/^d-[a-f0-9]{6}$/.test(workerDeploymentId) || workerDeploymentId === caller.actor.deploymentId) return fail("manager-background-worker-id");
+  assertLive(caller);
+  const key = caller.key;
+  const reservation = reserveForegroundBuilderPhaseCapacity({ canonicalRepoKey: key.repoKey, canonicalRepoRoot: key.repoRoot, ticket: key.ticket,
+    deploymentId: workerDeploymentId, deploymentDirectory: getDeployPaths(workerDeploymentId).deployDir }, () => {
+    const { intent, observationSha256 } = verifyManagerBackgroundRequest(caller, input, treehouse);
+    return { schemaVersion: "foreground-builder-phase/v1", requestId: intent.requestId, phaseId: intent.phaseId, worktreeRoot: intent.worktreeRoot,
+      startSha: intent.startSha, subjectSha256: intent.subjectSha256, assignmentSha256: intent.assignmentSha256, observationSha256,
+      initiatorSha256: hash(caller.actor), managerBackground: { deploymentId: caller.actor.deploymentId, generation: caller.generation,
+        dispatchSha256: hash(intent), process: caller.actor.process } };
+  });
+  if (reservation.status !== "acquired") return fail("manager-writer-capacity", "ticket-capacity-owner");
+  return reservation.slot;
+}
+
+/** The native caller supplies the supervisor sampled from its own stopped
+ * child. Re-read approval, checkout and original intent under the same mutex
+ * as the custody CAS. No resume signal or writer admission is issued here. */
+export function handoffManagerBackgroundWorker(caller: ManagerCaller, input: ManagerPhaseInput, expected: RepositoryTicketSlot,
+  supervisor: ProcessFingerprint, treehouse = new TreehouseClient()) {
+  const binding = expected.foregroundPhase?.managerBackground;
+  if (!binding || binding.deploymentId !== caller.actor.deploymentId || binding.generation !== caller.generation
+    || hash(binding.process) !== hash(caller.actor.process) || expected.foregroundPhase?.initiatorSha256 !== hash(caller.actor)
+    || expected.canonicalRepoRoot !== caller.key.repoRoot || expected.canonicalRepoKey !== caller.key.repoKey || expected.ticket !== caller.key.ticket) {
+    return fail("manager-background-original-request");
+  }
+  return bindManagerBackgroundSupervisor(expected, supervisor, () => {
+    const retained = observeRetainedRepositoryTicketSlot(caller.key.repoRoot, caller.key.ticket);
+    verifyManagerBackgroundRequest(caller, input, treehouse, retained);
+  });
+}
+
 /** Ordinary-shaped operations are adapters over the same worker effect owners.
  * A location in the descriptor is insufficient without current slot, exact
  * Manager generation, approved bytes, lease, and physical Git association. */
@@ -311,13 +363,21 @@ function originalObservation(caller: ManagerCaller, input: OriginalAttempt) {
   const { repoKey: repo, repoRoot, ticket } = caller.key;
   const slot = observeManagerPhaseCapacity(repoRoot, ticket);
   const accepted = readManagerLineage(caller.owner).find(row => row.deploymentId === input.deploymentId && row.requestId === input.requestId);
-  return { slot, accepted, delegated: () => readOriginalBuilderPhaseAttempt({ repo, ticket, ...input }) };
+  const dispatch = readManagerDispatches(caller.owner).find(row => row.deploymentId === input.deploymentId && row.requestId === input.requestId);
+  const origin = slot?.foregroundPhase?.managerBackground;
+  const background = slot && origin && dispatch && origin.deploymentId === input.deploymentId && origin.dispatchSha256 === hash(dispatch)
+    && origin.generation === dispatch.generation && slot.canonicalRepoRoot === repoRoot && slot.canonicalRepoKey === repo && slot.ticket === ticket
+    && slot.foregroundPhase?.requestId === input.requestId && slot.foregroundPhase.worktreeRoot === dispatch.worktreeRoot
+    && slot.foregroundPhase.startSha === dispatch.startSha && slot.foregroundPhase.assignmentSha256 === dispatch.assignmentSha256
+    ? { ...delegatedView(dispatch), workerDeploymentId: slot.deploymentId,
+      backgroundCustody: slot.backgroundSupervisor ? "supervisor-bound" as const : "manager-reserved" as const } : undefined;
+  return { slot, accepted, dispatch, background, delegated: () => readOriginalBuilderPhaseAttempt({ repo, ticket, ...input }) };
 }
 /** Read original acceptance or retained custody without replaying any effect. */
 export function readManagerOriginalAttempt(caller: ManagerCaller, input: OriginalAttempt) {
-  const { slot, accepted, delegated } = originalObservation(caller, input), phase = slot?.foregroundPhase;
+  const { slot, accepted, delegated, dispatch, background } = originalObservation(caller, input), phase = slot?.foregroundPhase;
   if (accepted) return acceptanceView(accepted, slot);
-  const dispatch = readManagerDispatches(caller.owner).find(row => row.deploymentId === input.deploymentId && row.requestId === input.requestId);
+  if (background) return background;
   if (!slot && dispatch) return delegatedView(dispatch);
   if (!slot || !phase?.managerGeneration || slot.deploymentId !== input.deploymentId || phase.requestId !== input.requestId) return delegated();
   return { outcome: "direct-writer-retained" as const, requestId: phase.requestId, deploymentId: slot.deploymentId, phaseId: phase.phaseId,
@@ -329,9 +389,9 @@ export function readManagerOriginalAttempt(caller: ManagerCaller, input: Origina
  * Keep the permit held until both the exact accepted head and ledger record
  * are durable; any intermediate observation is reconciliation, not a redo. */
 export function reconcileManagerOriginal(caller: ManagerCaller, input: OriginalAttempt, treehouse = new TreehouseClient()) {
-  const { slot: observed, accepted } = originalObservation(caller, input);
+  const { slot: observed, accepted, dispatch, background } = originalObservation(caller, input);
   if (accepted && acceptanceView(accepted, observed).custodyReleased) return acceptanceView(accepted, observed);
-  const dispatch = readManagerDispatches(caller.owner).find(row => row.deploymentId === input.deploymentId && row.requestId === input.requestId);
+  if (background) return background; // No background terminal settlement owner is registered yet.
   if (dispatch && !observed) return delegatedView(dispatch);
   const { host, slot, phase, approved, descriptor, owners } = openManagerOriginal(caller, treehouse, input);
   return withVerifiedBuilderPhaseHandback(host, true, (seal, scope) => {

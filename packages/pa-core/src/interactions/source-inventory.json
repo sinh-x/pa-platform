@@ -250,7 +250,7 @@
     "packages/pa-core/src/deploy/repository-isolation.ts": "58e09660d9c85276188dfd0d78f8f6bfc0eb568dd41efe85061c2d6251732618",
     "packages/pa-core/src/deploy/index.ts": "e1a53f0ada9dadd46703366c45d71610d0291dfbc6df86da2c8994c177b6eed2",
     "packages/pa-core/src/deploy/repository-ref-error.ts": "afade0e22ac0d217183835fc222c5bdd6afcfb85e865ca7e4116b4844b050b59",
-    "packages/pa-core/src/deploy/ticket-concurrency.ts": "9b49b1e4854c980a890aa57ed8820aa371f742528b5f6ea4ed3a91d920ab2e9f",
+    "packages/pa-core/src/deploy/ticket-concurrency.ts": "269dc7481e42fa65560c895627f8c5c124eb5afe14dd8bc00059f9a4182dddd6",
     "packages/pi-pa/src/process-identity.ts": "a88e64fd7dc459ef1b6c54a46d3491cd020d7f6c8c5abd48fc5ff1e7fc09455f",
     "packages/pa-core/src/agent-api/routes/local-review.ts": "974f5e12a06101ee59abe2dacb0433b2fe0139d47b53594d615983b5f7e55215",
     "packages/pa-core/src/agent-api/index.ts": "dfc3853c95ac77f4c73e10b739818a9b80439c26390d2bdebc8a8188384b0b3e",
@@ -259,6 +259,8 @@
     "packages/pa-core/src/documents/package-tools.ts": "ca31b220a7b9487dd1767d5fa7f8f6859985942921eef53ec39c347bc5a916f9",
     "packages/pi-pa/src/pi-extension/index.ts": "895c40bdadfe6dbc9ed2de3cbf80545dd1322299745d308bc7ac8008e385451e",
     "packages/pi-pa/src/pi-extension/builder-phase-worker.ts": "e8328304612fb5ebb6615a30c5906642705505cf97f7c747c17b941407ef9631",
+    "packages/pi-pa/src/builder-phase-attempt.ts": "d515db51ad9264d534868ce8c0f62cd2f52c37bbd76428f41ace2770cdc65436",
+    "packages/pi-pa/src/builder-phase-worker.ts": "b144913d04d4ca7b682d5d1de7bdad10789ea9c38d482364c8bb2de18aa4fc2f",
     "packages/pi-pa/src/pi-extension/private-release-tool.ts": "b9f8ec765b8890c23bbf186eb793e88a4a38a0eaad536abf4136e298a369cb0c",
     "packages/pi-pa/src/pi-extension/agent-context-ui.ts": "90398724583cca68e35399ec10b338d82e4e49054a2a13614bced1cdf992b0ac",
     "packages/pa-core/src/documents/content-review-contract.ts": "a6ada50618b3caca4e71192182d12d460da70a0e1f5ce64eddacd8f9eba396cc",
@@ -290,10 +292,10 @@
     "packages/pi-pa/src/native-execution-tools.ts": "34ce858633b756e6f77f8e4f51f91caf233c082eec0322c9a851202575e82ef7",
     "packages/pi-pa/src/builder-manager.ts": "13b5f44ed8724e10651bcf448ebb224ce41f4f87b93a1af8c54423817863f6f9",
     "packages/pi-pa/src/builder-manager-owner.ts": "5701b8312a3f99be47c7c8b5eb87c69be0edeed48f698378a4e0d7ff546e4d51",
-    "packages/pi-pa/src/builder-manager-phase.ts": "dab4888c327840295f195a856badd325ff6d954395a91c90e9a00720ec3ddc1c",
+    "packages/pi-pa/src/builder-manager-phase.ts": "7ef33e549b79568b3d2d1430791603c5e9c22b2227c7206e67cf27fd8510ad23",
     "packages/pi-pa/src/builder-manager-lineage.ts": "dcc57f0f303287e692522340f9b6e0d38ff61d0b0d65890c6740585ed45a4704",
     "packages/pi-pa/src/builder-manager-cli.ts": "939fbe9591b17993a88eb9b7f6a2b48064864148728f1bbab082bdbc3802b4e3",
-    "packages/pi-pa/src/pi-extension/builder-manager.ts": "52a96814bcc4c3d6446aba336a4aa2485888fbd2bb6b9046bb30469929254ca2",
+    "packages/pi-pa/src/pi-extension/builder-manager.ts": "b98e461af5bce2716ab59977a7021591006737f5db935e439f0cf3f554e95f6b",
     "packages/pi-pa/src/builder-manager-delegation.ts": "b5b7ea08ba764190ec6099c9800f506b0e7ae4a4537340c862f2a7971a073b89"
   }
 }

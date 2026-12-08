@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceForegroundBuilderPhaseDispatch, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
   NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
   withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
@@ -25,7 +25,7 @@ import { createManagerDeployDir, prepareBuilderManagerLaunch } from "../builder-
 import { readManagerDispatches } from "../builder-manager-delegation.js";
 import { runBuilderManagerStatus } from "../builder-manager-cli.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
-import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDelegatedPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
+import { handoffManagerBackgroundWorker, inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerBackgroundWorker, reserveManagerDelegatedPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile, type BuilderPhaseWorkerHost } from "../builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
@@ -259,6 +259,65 @@ test("delegated intent is retained once, starts nothing and blocks the direct wr
   assert.equal(f.git(f.checkout, "status", "--porcelain"), "");
   assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
   assert.throws(() => observeRetainedRepositoryTicketSlot(f.canonical, ticket), /retained ordinary capacity is absent or uncertain/);
+}, true, true, undefined, false, true));
+
+test("the exact background reservation transfers the same permit only to the stopped supervisor", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid), owner = new BuilderManagerOwner(key);
+  const caller = { key, actor, owner, generation: owner.acquire(actor, owner.expected(), () => {}).generation };
+  const input = { runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" };
+  const worker = "d-392002";
+  assert.throws(() => reserveManagerBackgroundWorker(caller, input, worker, f.treehouse), /manager-background-original-request/);
+  reserveManagerDelegatedPhase(caller, input, f.treehouse);
+  assert.throws(() => reserveManagerBackgroundWorker(caller, { ...input, requestId: "different" }, worker, f.treehouse), /manager-background-original-request/);
+  const slot = reserveManagerBackgroundWorker(caller, input, worker, f.treehouse);
+  assert.equal(slot.deploymentId, worker);
+  assert.deepEqual(slot.processFingerprint, actor.process);
+  assert.throws(() => reserveManagerBackgroundWorker(caller, input, "d-392003", f.treehouse), /manager-writer-capacity/);
+  const attempt = { deploymentId: actor.deploymentId, requestId: input.requestId };
+  const backgroundStatus = () => {
+    const status = readManagerOriginalAttempt(caller, attempt);
+    assert.ok("backgroundCustody" in status);
+    return status;
+  };
+  assert.equal(backgroundStatus().backgroundCustody, "manager-reserved");
+  assert.throws(() => advanceForegroundBuilderPhaseDispatch(slot, { state: "dispatching" }, () => {}), /transition unavailable/);
+  const child = spawn(process.execPath, ["-e", `process.kill(process.pid, "SIGSTOP");`], { detached: true, stdio: "ignore" });
+  const exit = once(child, "exit");
+  await once(child, "spawn");
+  try {
+    const state = () => {
+      const raw = readFileSync(`/proc/${child.pid}/stat`, "utf8");
+      return raw.slice(raw.lastIndexOf(")") + 2).split(" ")[0];
+    };
+    for (let i = 0; i < 200 && state() !== "T"; i++) await sleep(10);
+    assert.equal(state(), "T");
+    const supervisor = readProcessFingerprint(child.pid!)!;
+    assert.throws(() => handoffManagerBackgroundWorker(caller, input, slot, { ...supervisor, startTimeTicks: "0" }, f.treehouse), /not the original stopped child/);
+    assert.throws(() => handoffManagerBackgroundWorker({ ...caller, generation: "wrong" }, input, slot, supervisor, f.treehouse), /manager-background-original-request/);
+    const originalUat = readFileSync(f.uat);
+    writeFileSync(f.uat, "changed approval bytes\n");
+    assert.throws(() => handoffManagerBackgroundWorker(caller, input, slot, supervisor, f.treehouse));
+    assert.deepEqual(observeRetainedRepositoryTicketSlot(f.canonical, ticket), slot);
+    assert.equal(state(), "T");
+    writeFileSync(f.uat, originalUat);
+    const bound = handoffManagerBackgroundWorker(caller, input, slot, supervisor, f.treehouse);
+    assert.equal(bound.slotToken, slot.slotToken);
+    assert.equal(bound.repositoryPermit, slot.repositoryPermit);
+    assert.deepEqual(bound.foregroundPhase, slot.foregroundPhase);
+    assert.deepEqual(bound.processFingerprint, supervisor);
+    assert.deepEqual(handoffManagerBackgroundWorker(caller, input, slot, supervisor, f.treehouse), bound);
+    assert.equal(state(), "T"); // custody never releases the start gate
+    const observed = backgroundStatus();
+    assert.equal(observed.backgroundCustody, "supervisor-bound");
+    assert.equal(observed.executionAdmitted, false);
+    assert.equal(observed.custodyReleased, false);
+    assert.deepEqual(reconcileManagerOriginal(caller, attempt, f.treehouse), observed);
+  } finally { child.kill("SIGKILL"); await exit; }
+  assert.equal(backgroundStatus().backgroundCustody, "supervisor-bound");
+  assert.throws(() => reserveManagerDirectPhase(caller, input, f.treehouse), /manager-delegated-intent/);
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
 }, true, true, undefined, false, true));
 
 test("a delegated intent can follow an accepted direct phase at its original ordinal", async t => {

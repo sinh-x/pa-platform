@@ -19,9 +19,9 @@ function phaseDiagnostic(error?: unknown) {
 
 const delegateUnavailable = "Delegated Builder phase not started. No new writer hold was created.\n" + formatBoundedFiveFieldDiagnostic({
   condition: "The Manager cannot dispatch a delegated phase in this build",
-  source: "Selected Pi foreground worker launcher",
-  reason: "The Manager-to-worker terminal handoff is not available. Original attempts remain inspectable",
-  correction: "Ask the runtime maintainer to qualify the worker handoff. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
+  source: "Selected Pi background worker launcher",
+  reason: "The supervised background worker cannot yet be started and settled. Original attempts remain inspectable",
+  correction: "Ask the runtime maintainer to finish the background worker route. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
   resumeAction: "Inspect any original attempt before continuing. A new launch needs its own native admission once the worker route is available",
 });
 
