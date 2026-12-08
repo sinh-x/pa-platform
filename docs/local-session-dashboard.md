@@ -12,55 +12,11 @@ ppa sessions dashboard --port 8787
 
 Open the printed `http://127.0.0.1:8787/` address manually on the same host. Keep
 this foreground command running. The project landing page reads each source once; use **Refresh observations**
-for a new reading. The classic inventory is available at `/sessions-legacy` and
-uses **Refresh capture**. Ctrl-C closes only this listener, not any listed
-session. The page requires JavaScript; `ppa sessions` remains the plain-text/JSON
-alternative. No browser installation, external assets or new dependency is required.
-
-## Classic session inventory
-
-Deployment, ticket and repository-key filters are exact AND intersections. Filter
-edits apply only when Refresh is selected; the applied filters remain displayed
-with the last successful capture. **Include nonverified candidate diagnostics**
-matches `ppa sessions --all`. **Capture & exact filters** holds these controls,
-the applied filter values, capture timestamps and full coverage reasons.
-
-The selected ticket-first view uses responsive repository columns with one compact
-card per exact ticket association inside each repository. Multiple deployments on
-the same ticket share a card, not a location or process identity. Unknown/withheld
-repositories and no-ticket/withheld-ticket buckets stay explicit. A shared ticket
-ID in different repositories remains separate. The toolbar shows capture age and
-coverage; each card retains the counts of mapped, qualified, unknown, ambiguous
-and unmatched evidence represented by its sessions. Qualified never means unique.
-
-Expand **Sessions** to inspect team/process/location facts, then **Identifiers &
-evidence** for deployment, registry status, exact scoped HerdR IDs, PID and start
-time. Long tab labels are visually truncated only on the card; full labels remain
-in each session's details. Location paths are never inferred from repository or
-ticket grouping, and no activity or completion state is inferred from open/registry
-status. Repository columns are organizational groups, not workflow columns.
-
-**Search this capture** matches deployment, ticket, repository, team/mode and
-observed session/workspace/tab labels, case-insensitively. **Location** selects an
-evidence disposition. These filters and pagination act locally on the last saved
-capture, never collect again, and do not change its applied exact server filters.
-They remain in effect after refresh. The page distinguishes a filtered-empty view
-from a genuinely empty capture. Native details reset closed on a new render.
-
-Groups sort deterministically; each global page renders at most 100 sessions, not
-100 unbounded ticket cards. Pagination is hidden for a one-page result. A ticket
-spanning pages shows its total matching session count and an explicit continuation
-notice; Previous/Next reaches every matching row up to the shared 10,000-candidate
-collection limit. No group is silently truncated. Counts follow the current local
-view filters; capture coverage still describes the complete returned snapshot.
-
-The page marks captures at least 60 seconds old **stale** (a display age threshold,
-not a process-liveness verdict). During refresh, old rows are explicitly previous
-observations. Failed refreshes retain that same historical capture, filters and
-coverage; they do not become a new empty/current result. Server busy responses
-require waiting for the existing capture to settle. Missing registry evidence
-produces an unavailable view, never an implicit registry reset. Refresh can
-reobserve an exit or move, but the page cannot promise ongoing liveness.
+for a new reading. Ctrl-C closes only this listener, not any listed session.
+The page requires JavaScript and uses no external assets. The classic browser
+view was retired in PAP-399. Old `/sessions-legacy` bookmarks open the project
+dashboard. For candidate diagnostics or exact deployment, ticket and repository
+filters, use the read-only `ppa sessions --all` command and `ppa sessions --help`.
 
 ## Contract and capability map (PAP-286)
 
@@ -76,7 +32,6 @@ Existing surfaces reviewed:
 - Agent API: broader authenticated agent operations; not a dashboard transport.
 - `local-review-server.ts`: bounded loopback transport for review decisions, not a
   read-only inventory API. Its review/auth semantics must not leak into this feature.
-- No existing dashboard page provides this verified projection.
 
 Sinh selected the loopback/manual-refresh option during deployment d-9b3944 on
 2026-11-25. This design observation is not independent Review or UAT.
@@ -85,9 +40,13 @@ Sinh selected the loopback/manual-refresh option during deployment d-9b3944 on
 
 A dedicated foreground server binds only numeric `127.0.0.1` on an explicitly
 selected port. It never launches a browser. There is no separate user authentication:
-local OS users/processes that can connect to the port are trusted and can read the
-minimized inventory. Do not use this on an untrusted multi-user host, publish it,
-proxy it, forward the port or treat loopback as user isolation.
+local OS users/processes that can connect to the port are trusted. **The local
+project dashboard can display sensitive data** in Branch Details (including
+committed diff text and Git labels), Worktrees, ticket cards, attention and
+Ticket Summary, and recorded session objectives. These fields are bounded and
+rendered as literal text, not screened for sensitive content. Do not proxy,
+publish or forward the port, share dashboard output, or use the dashboard on an
+untrusted multi-user host. Loopback is not user isolation.
 
 Exact Host validation prevents DNS-rebinding names. Cross-origin Origin and
 Sec-Fetch-Site values are rejected. The JSON route also requires a custom request
@@ -95,8 +54,9 @@ header, so a cross-origin page cannot trigger collection through an image/form o
 simple request. There is no CORS/preflight grant. These checks constrain browsers;
 they are not authentication against local programs that can forge headers.
 
-Only GET is supported, with no request body, authorization credentials, control
-routes, file routes, terminal contents or scrollback. The static page, script and
+Reads use GET; only the separately guarded Worktrees status uses POST. No
+request body, authorization credentials, control or file routes, terminal
+contents or scrollback are supported. The static page, script and
 CSS ignore incidental browser cookies: cookies for `127.0.0.1` can come from other
 local ports. They are never used for identity, reflected, stored or set by this
 server. Do not clear unrelated browser cookies to use the dashboard. The inventory
@@ -109,28 +69,25 @@ projection. Ticket navigation keeps only the project/ticket URL and board
 coordinates in browser history. No dashboard payloads are stored there or in
 browser storage.
 
-## Screened objective metadata
+## Recorded session objectives (PAP-399)
 
-Sinh requested per-deployment objective previews on 2026-11-26 and selected compact
-card previews with longer screened text in details. This extends the dashboard
-reading scope only. The existing `ppa sessions` CLI and `GET /v1/sessions`
-`ppa-sessions/v1` contract remain objective-free and unchanged.
+In **Sessions**, each verified-open row with an admitted project association
+can show its own objective preview. Expand **Identifiers & evidence** for longer
+text. Even when two deployments share a ticket, each objective belongs to its
+own deployment and observation. These objectives can contain sensitive text;
+they do not verify current instructions or activity. A fresh capture with missing
+metadata or an exceeded response cap keeps valid session rows and reports
+objectives as unavailable. Historical rows do not display objective text.
+
+The `ppa sessions` CLI and `GET /v1/sessions` (`ppa-sessions/v1`) remain
+objective-free. The headless `GET /v1/dashboard` compatibility route retains
+its screened metadata and is not used by the project dashboard.
 
 `GET /v1/dashboard` returns `ppa-session-dashboard/v1`: `inventory` is the exact
 shared snapshot, and `objectives` contains a separate metadata capture start/end
 and a `byDeployment` map for only those captured deployment IDs. It uses the same
 custom header, Host/origin/cookie/body guards, capture admission slot, deadlines,
 no-store policy and response cap. No arbitrary objective-selection route exists.
-
-The page reads this dashboard envelope and shows one compact objective line for
-each deployment visible on the current ticket-card page, attributed by team and
-deployment ID. It does not combine objectives just because deployments share a
-ticket. The longer screened text is under **Identifiers & evidence**; an explicit
-marker indicates when even that bounded text is truncated. Withheld/unavailable
-states remain visible without any source prefix. Preview text uses text nodes,
-not executable markup, and objectives are not added to local search. Refresh
-failures retain objectives only with their original, labelled historical capture;
-a new deployment never inherits an earlier deployment's objective.
 
 Objective metadata comes from the existing registry's recorded objective, never
 process arguments, environment, terminal content or launch-file backfill. It is
@@ -141,22 +98,19 @@ preserves the inventory and produces an explicit unavailable state.
 The reader bounds selections to 10,000 exact IDs, 500 deployment IDs per SQL batch
 and 16,385 source bytes per streamed row. It reads BLOB bytes and decodes strict
 UTF-8 rather than using SQLite text slicing, which can hide content after NUL.
-Invalid UTF-8, inputs exceeding 4,096 JavaScript code units, and structured metadata
-are wholly withheld. Complete bounded
-input is screened before truncation, using built-in/local sensitive patterns and
-the existing secret masker; path/slash-bearing values, controls, JWT-looking or
-long opaque strings are also conservatively withheld. Screening/policy failure
-never falls back to raw text. Available text is normalized to one line, limited to
-1,024 code units, with a 180-unit preview and explicit truncation. Withheld and
-unavailable results contain no prefix or source value. This conservative screen
-can hide benign objectives and does not guarantee identification of all private
-natural-language content. Local-process trust remains unchanged; do not publish
-or forward this listener. No real objective text belongs in reports or logs.
+Both paths reject invalid UTF-8, disallowed controls, inputs exceeding 4,096
+JavaScript code units, and structured metadata without returning a partial source.
+Available text is normalized to one line, limited to 1,024 code units, with a
+180-unit preview and explicit truncation. Only the v1 compatibility projection
+continues to screen the complete bounded input using built-in and local patterns
+and the existing secret masker; screening failure never returns raw text. Keep
+real objectives out of reports or logs.
 
 ## Transport and refresh
 
-`GET /` and `GET /projects` serve the project dashboard. `GET /sessions-legacy`
-serves the classic page with `/dashboard.js` and `/dashboard.css`.
+`GET /` and `GET /projects` serve the sole browser dashboard. An exact, guarded
+`GET /sessions-legacy` without a query returns a fixed same-origin redirect to
+`/projects` without collecting. `/dashboard.js` and `/dashboard.css` are retired.
 `GET /v1/sessions` requires `X-PPA-Sessions: 1`. Allowed query parameters
 are `deployment`, `ticket`, `repo` and `all=true|false`, each once. Exact AND filters
 use the CLI validator; unknown or duplicate parameters fail before collection.
@@ -230,9 +184,11 @@ Overview shows exact counts where coverage allows, plus a bounded list of ticket
 with verified blockers. Sessions group by scoped workspace and tab identifiers.
 Tickets stay in their native stages and do not disappear when sessions end.
 
-The classic view is still available from the sidebar and at `/sessions-legacy`.
-`ppa sessions`, the v1 payloads, listener startup and the local trust model are
-unchanged. The dashboard uses the same GET-only browser guards, manual refresh
+Absolute capture, activity, Worktrees, branch and ticket timestamps use the
+viewer's local timezone and display a UTC/GMT offset. Underlying instants,
+ordering and elapsed-time calculations are unchanged. Unknown or invalid times
+are not inferred. `ppa sessions`, the v1 payloads, listener startup and the
+local trust model are unchanged. The dashboard uses the same GET-only browser guards, manual refresh
 and single read slot for `/v2/projects`, `/v2/project-sessions` and
 `/v2/project-tickets`. Tickets can be paged with exact project and revision keys;
 continuations read the latest in-memory revision without rescanning the store.
@@ -290,7 +246,7 @@ Back explains that it is showing current pages rather than restoring your place.
 Stage counts describe the whole board observation, not just the current page.
 Active and closed each have their own page and range. Cards show **Age** in
 completed 24-hour days since Created, not calendar days or time in the current
-stage. The detail's **Age since creation** uses the same UTC reference on a
+stage. The detail's **Age since creation** uses the same observation instant on a
 board-launched view; a direct link uses the exact ticket read time. Missing,
 ambiguous, invalid or future creation times give **Unknown**.
 
@@ -298,10 +254,9 @@ The ticket detail uses the same guarded local GET slot at `/v2/project-ticket`
 with exactly one canonical `project` and `ticket` selector. This reads only that
 record and its bounded direct blocker references, not the board revision. Wrong
 project, moved or missing records show not found; an uncertain read shows
-unavailable with an exact retry. Ordinary slashes in ticket prose (such as
-`before/after`) display as written. The dashboard still screens the whole field
-for apparent paths, URLs and sensitive content before clipping it, with separate
-not-recorded, withheld and unavailable states. Attachment and stored
+unavailable with an exact retry. Bounded ticket prose displays as text, not a
+link or markup, with separate not-recorded and unavailable states. Invalid or
+structured text is not displayed. Attachment and stored
 development references are metadata only, not file links or live Git state.
 Associated sessions are a separately timed, coverage-labelled observation matched
 on both project and ticket. No ticket fields or session state can be edited here.
@@ -342,9 +297,8 @@ names without replacing the diff scope. Use **Load more commits** or **Load
 more files** to continue a longer list.
 
 Open a file for numbered unified diff rows. **Load more diff** adds rows to the
-same observation. A file can have readable hunks with individual hunks withheld;
-if the text cannot be qualified as independent hunks, the entire diff stays
-withheld. Binary, unsupported, metadata-only and bounded-read states are separate.
+same observation. An invalid or oversized hunk may be omitted while other
+well-formed hunks are readable. An invalid or unparseable diff is unavailable. Binary, unsupported, metadata-only and bounded-read states are separate.
 If the ref or ticket association changes, refresh the same comparison; a missing
 ref, incomplete history or non-unique common ancestor is not zero.
 Uncommitted and staged changes are excluded. Dismissing the Worktrees pane
@@ -353,17 +307,17 @@ retrying, switching tabs and expanding diffs do not fetch, switch a checkout,
 edit files or modify worktree or lease state.
 
 The guarded GET at `/v2/project-branch` accepts an exact registered project and
-screened local branch name, plus the exact ticket when opened from Ticket Details.
+validated local branch name, plus the exact ticket when opened from Ticket Details.
 Continuation reads use an observation token with an exact branch-only commit
 selector or file index, not a caller path or Git revision expression. The listener
 bounds work to one branch request at a time with a best-effort eight-second Git
-read window, and rechecks repository, tips, screening and ticket identity before
+read window, and rechecks repository, tips and ticket identity before
 publishing. Pages contain up to 20 commits or 40 file rows. Each committed Git
 patch is read within a 2 MiB input budget, with numbered diff pages of at most
 260 rows and 32 KiB of row data. A hunk with a line over 4 KiB is not displayed.
-The server checks complete bounded hunks and the retained content together before
-publishing a page. This conservative screening can withhold benign text and cannot
-guarantee detection of every secret. Do not forward or publish the local listener.
+The server validates the structure and encoding of bounded Git text before
+publishing it. It does not screen admitted diff text or labels for sensitive
+content. Do not proxy, forward or share the local dashboard.
 
 ## Scope exclusions and qualification
 
@@ -399,7 +353,7 @@ focus and board position, and check the historical and lost-position notices
 when replacing the revision from another tab or reloading. Repeat at a narrow
 width; compare card age with Created and Age since creation in the detail. Check
 that a different project cannot show the ticket and that missing session evidence
-does not hide its facts. Record the candidate, viewport and UTC age reference.
+does not hide its facts. Record the candidate, viewport, viewer timezone and age reference.
 
 ### Branch comparison acceptance walkthrough (PAP-393)
 
@@ -421,7 +375,7 @@ commit, and include an unstaged or staged edit. Repeat at wide and narrow widths
    files are absent. Switch to **All
    file changes**, expand a net file and follow one of its commit links. If the
    fixture includes a reverted debug file, it should only appear in commit diffs.
-4. Expand a safe file and one expected to contain a withheld hunk or binary
+4. Expand a safe file and one expected to contain an invalid hunk or binary
    content. Try **Load more diff** on a long text file. Confirm that admitted
    text is literal and unavailable content does not remove other admitted hunks
    or the summary. With the fixture operator, remove the local branch ref, retry,

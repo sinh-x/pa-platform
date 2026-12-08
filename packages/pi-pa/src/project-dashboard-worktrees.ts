@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
-import { findSensitiveMatch, isCanonicalTicketId, loadDashboardRepositoryEntries, loadSensitivePatterns,
-  parseReviewEvidenceJson, readDashboardConfig, readDashboardProjects, readDashboardTicketIdentity,
-  readReviewEvidenceFile, screenDashboardBranchName, screenSessionObjective, type DashboardObservation } from "@pa-platform/pa-core";
+import { isCanonicalTicketId, isDashboardBranchName, loadDashboardRepositoryEntries,
+  parseReviewEvidenceJson, readDashboardProjects, readDashboardTicketIdentity,
+  readReviewEvidenceFile, type DashboardObservation } from "@pa-platform/pa-core";
 
 const MAX_STATE_BYTES = 1024 * 1024;
 const MAX_PROVIDER_BYTES = 128 * 1024;
@@ -89,15 +89,7 @@ export function worktreesReader(options: {
       if (!exactPath(root) || scope.state === "unavailable" || !scope.data.some(entry => entry.key === project)
         || Object.values(entries).filter(entry => entry.path === root).length !== 1
         || realpathSync(root) !== root || !lstatSync(root).isDirectory()) throw new Unavailable("project-unavailable");
-      const patterns = loadSensitivePatterns(undefined, readDashboardConfig);
-      const screen = (input: unknown, label: RegExp): string | null => {
-        if (typeof input !== "string" || input.length > 120 || !label.test(input) || findSensitiveMatch("content", input, patterns)) return null;
-        return input.split("/").every(part => {
-          const result = screenSessionObjective(part, patterns);
-          return result.state === "available" && result.preview === part;
-        }) ? input : null;
-      };
-      const branch = (input: unknown) => screenDashboardBranchName(input, patterns) ? input : null;
+      const branch = (input: unknown) => isDashboardBranchName(input) ? input : null;
       if (!live()) throw new Unavailable("provider-timeout");
       const raw = record(parseReviewEvidenceJson(await provider(root), "treehouse-dashboard", MAX_PROVIDER_BYTES));
       if (!live()) throw new Unavailable("provider-timeout");
@@ -148,10 +140,9 @@ export function worktreesReader(options: {
         const slot = typeof name === "string" ? byName.get(name) : undefined;
         if (typeof name !== "string" || seen.has(name) || !slot || slot.destroying === true) throw new Unavailable("pool-unavailable");
         seen.add(name);
-        const label = screen(name, /^[A-Za-z0-9_.-]{1,64}$/);
-        if (!label) { partial = true; continue; }
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) { partial = true; continue; }
         const status = STATES.includes(item.status as typeof STATES[number]) ? item.status as typeof STATES[number] : "unknown";
-        const row: WorktreeRow = { slot: label, status, branch: item.detached === true ? null : branch(item.branch), detached: item.detached === true, ticket: { state: "unknown" } };
+        const row: WorktreeRow = { slot: name, status, branch: item.detached === true ? null : branch(item.branch), detached: item.detached === true, ticket: { state: "unknown" } };
         data.rows.push(row);
         const holder = slot.lease_holder, leaseId = slot.lease_id;
         const noLease = (slot.leased === undefined || slot.leased === false) && [holder, leaseId, slot.leased_at].every(field => field === undefined || field === "");
@@ -163,7 +154,7 @@ export function worktreesReader(options: {
           || typeof holder !== "string" || !holder.startsWith(`pa:${project}:`) || holders.get(holder) !== 1
           || typeof slot.leased_at !== "string" || !Number.isFinite(Date.parse(slot.leased_at))) continue;
         const id = holder.slice(`pa:${project}:`.length);
-        if (!isCanonicalTicketId(id) || !screen(id, /^[A-Z0-9-]+$/) || joins++ >= MAX_TICKET_JOINS) continue;
+        if (!isCanonicalTicketId(id) || id.length > 120 || !/^[A-Z0-9-]+$/.test(id) || joins++ >= MAX_TICKET_JOINS) continue;
         const revision = ticketIdentity(project, id);
         if (revision !== null) matches.push({ row, id, revision });
       }

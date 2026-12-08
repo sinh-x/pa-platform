@@ -2,7 +2,7 @@
 // facts only enter the DOM through textContent, never through markup or URLs.
 export const TICKET_DETAIL_SCRIPT = String.raw`
 function ageLabel(created,asOf){
- const elapsed=Date.parse(asOf)-Date.parse(created);
+ const elapsed=instant(asOf)-instant(created);
  if(!Number.isFinite(elapsed)||elapsed<0)return 'Unknown';
  const days=Math.floor(elapsed/86400000);return days+(days===1?' day':' days');
 }

@@ -11,12 +11,13 @@ Open the printed local address yourself; no browser is launched.
 Initial page load captures once; Refresh observations reads fresh evidence.
 Opening or refreshing Worktrees may update Treehouse pool metadata for the
 selected repository. It does not acquire, return or repair worktrees.
-Exact deployment/ticket/repository filters, candidate diagnostics and grouping
-are available in the page. Open means alive, not actively working.
+The project dashboard shows verified-open sessions. Open means alive, not
+actively working. For nonverified candidate diagnostics, run ppa sessions --all.
 The page labels incomplete coverage and captures at least 60 seconds old as stale.
 Local OS processes are trusted: no separate user authentication. Browser Host,
 origin and custom-header checks are not protection from other local programs.
-Do not proxy, publish or forward this port, or use it on an untrusted shared host.
+Dashboard views can display sensitive data. Do not proxy or forward this port,
+share dashboard output, or use it on an untrusted shared host.
 No session controls, terminal content, session lifecycle reconciliation or registry writes.
 Press Ctrl-C to close only this dashboard server, not displayed sessions.`;
 

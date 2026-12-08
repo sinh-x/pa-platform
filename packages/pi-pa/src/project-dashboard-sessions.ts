@@ -1,4 +1,5 @@
-import { isCanonicalTicketId, loadDashboardRepositoryEntries, readDashboardProjects, type DashboardObservation } from "@pa-platform/pa-core";
+import { isCanonicalTicketId, loadDashboardRepositoryEntries, readDashboardProjects, readProjectDashboardObjectives,
+  type DashboardObservation, type ProjectDashboardText } from "@pa-platform/pa-core";
 import { captureDashboardSessionDetails } from "./session-capture.js";
 import type { HerdrActivityObservation, SessionLocation, SessionMapping } from "./session-herdr.js";
 import { defaultInventoryHost } from "./session-inventory.js";
@@ -15,6 +16,7 @@ interface DashboardSessionRow {
   activity: HerdrActivityObservation | null;
   placement: SessionMapping["state"];
   location: Pick<SessionLocation, "session" | "workspaceId" | "workspaceLabel" | "tabId" | "tabLabel"> | null;
+  objective?: ProjectDashboardText;
 }
 interface DashboardSessions {
   rows: DashboardSessionRow[];
@@ -22,7 +24,11 @@ interface DashboardSessions {
    * unavailable activity or topology observation is a separate limitation. */
   countsComplete: boolean;
   topologyComplete: boolean;
+  objectives: { state: "not-applicable" | "unavailable" } | { state: "observed"; observedAt: string };
 }
+
+export const DASHBOARD_RESPONSE_BYTES = 32 * 1024 * 1024;
+type SessionsObservation = DashboardObservation<DashboardSessions, string>;
 
 /** A separate owner read; errors here cannot replace a good ticket observation.
  * No CLI, HTTP, polling, control or persistence changes at this boundary. */
@@ -30,7 +36,9 @@ export async function readProjectDashboardSessions(
   host = { ...defaultInventoryHost(), repositories: loadDashboardRepositoryEntries },
   herdr?: Parameters<typeof captureDashboardSessionDetails>[1],
   timing?: Parameters<typeof captureDashboardSessionDetails>[2],
-): Promise<DashboardObservation<DashboardSessions, string>> {
+  { objectives = readProjectDashboardObjectives, current = () => true, responseBytes = DASHBOARD_RESPONSE_BYTES }:
+  { objectives?: typeof readProjectDashboardObjectives; current?: () => boolean; responseBytes?: number } = {},
+): Promise<SessionsObservation> {
   const startedAt = new Date().toISOString();
   try {
     let allowedProjects = new Set<string>();
@@ -60,9 +68,20 @@ export async function readProjectDashboardSessions(
     });
     const unscoped = rows.some(row => row.project === null);
     const reasons = [...new Set([...snapshot.coverage.reasons, ...processCoverage.reasons, ...(unscoped ? ["project-association-unverified"] : [])])].sort();
-    const data = { rows, countsComplete: processCoverage.complete && !unscoped, topologyComplete };
-    return reasons.length === 0 ? { state: "complete", data, capture: snapshot.capture }
+    const data: DashboardSessions = { rows, countsComplete: processCoverage.complete && !unscoped, topologyComplete, objectives: { state: "not-applicable" } };
+    const base: Exclude<SessionsObservation, { state: "unavailable" }> = reasons.length === 0 ? { state: "complete", data, capture: snapshot.capture }
       : { state: "partial", data, capture: snapshot.capture, reasons };
+    const ids = [...new Set(rows.filter(row => row.project !== null).map(row => row.deploymentId))];
+    if (!ids.length) return base;
+    const unavailable: typeof base = { ...base, data: { ...data, objectives: { state: "unavailable" } } };
+    if (!current()) return unavailable;
+    try {
+      const byId = objectives(ids);
+      if (!current() || ids.some(id => byId[id]?.state === "unavailable" && byId[id].reason === "metadata-unavailable")) return unavailable;
+      const observation: typeof base = { ...base, data: { ...data, objectives: { state: "observed", observedAt: new Date().toISOString() },
+        rows: rows.map(row => row.project === null ? row : { ...row, objective: byId[row.deploymentId] ?? { state: "unavailable", reason: "not-recorded" } }) } };
+      return Buffer.byteLength(JSON.stringify(observation)) <= Math.min(responseBytes, DASHBOARD_RESPONSE_BYTES) ? observation : unavailable;
+    } catch { return unavailable; }
   } catch {
     return { state: "unavailable", capture: { startedAt, endedAt: new Date().toISOString() }, reasons: ["session-capture-unavailable"] };
   }

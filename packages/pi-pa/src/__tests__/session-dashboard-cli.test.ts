@@ -45,7 +45,7 @@ test("real CLI dispatch keeps help/usage separate from list JSON", () => {
   for (const args of [["--help"], ["-h"], [], ["--json"], ["--port", "0"]]) {
     const result = spawnSync(process.execPath, ["--import", "tsx", "packages/pi-pa/src/cli.ts", "sessions", "dashboard", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", PA_REGISTRY_DB: "/nonexistent/dashboard-test.db" } });
     assert.equal(result.status, args[0] === "--help" || args[0] === "-h" ? 0 : 1);
-    if (result.status === 0) { assert.equal(result.stderr, ""); assert.match(result.stdout, /Usage: ppa sessions dashboard/); assert.match(result.stdout, /Opening or refreshing Worktrees may update Treehouse pool metadata/); }
+    if (result.status === 0) { assert.equal(result.stderr, ""); assert.match(result.stdout, /Usage: ppa sessions dashboard/); assert.match(result.stdout, /Opening or refreshing Worktrees may update Treehouse pool metadata/); assert.match(result.stdout, /For nonverified candidate diagnostics, run ppa sessions --all/); assert.match(result.stdout, /Dashboard views can display sensitive data/); assert.doesNotMatch(result.stdout, /\u001b/); }
     else { assert.equal(result.stdout, ""); assert.match(result.stderr, /Session dashboard not started/); }
   }
 });
@@ -63,7 +63,7 @@ test("real foreground CLI serves bundled assets without evidence, fails capture 
       child.once("exit", () => { clearTimeout(timer); reject(new Error("dashboard exited before listening")); });
     });
     const page = await fetch(`http://127.0.0.1:${port}/`); assert.equal(page.status, 200); assert.match(await page.text(), /projects\.js/);
-    const classic = await fetch(`http://127.0.0.1:${port}/sessions-legacy`); assert.equal(classic.status, 200); assert.match(await classic.text(), /<h1>Sessions<\/h1>/);
+    const bookmark = await fetch(`http://127.0.0.1:${port}/sessions-legacy`, { redirect: 'manual' }); assert.equal(bookmark.status, 302); assert.equal(bookmark.headers.get('location'), '/projects');
     const capture = await fetch(`http://127.0.0.1:${port}/v1/sessions`, { headers: { "X-PPA-Sessions": "1" } }); assert.equal(capture.status, 503); assert.deepEqual(await capture.json(), { error: "capture-unavailable" });
     assert.equal(stderr, ""); child.kill("SIGTERM"); assert.equal(await exited, 0);
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
