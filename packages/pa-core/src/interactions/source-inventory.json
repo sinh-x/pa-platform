@@ -218,7 +218,7 @@
     "packages/pi-pa/src/session-dashboard-cli.ts": "05dc90bcd3fb94e3f49ee21585057e36f33e800d0d1532abfed7041f4394e0b3",
     "packages/pi-pa/src/session-dashboard-server.ts": "597d31a0b6dda38d6d1871766bb9d535e8a5da387a5af9fbf633d9e409eea660",
     "packages/pi-pa/src/project-dashboard-page.ts": "9642a1c1f6134b8539941771d01563f0c1ea295a13ee03fc0c5c3f61abbb0e3e",
-    "packages/pi-pa/src/project-dashboard-branch-details.ts": "26248d0b9771bd5f72ac80b75fca9fe36fefd3271cb8306fa8a4f9218a085ee8",
+    "packages/pi-pa/src/project-dashboard-branch-details.ts": "1634789fe0faf4f4ecf8a6e620917565cd8f13038ffcea692417a6c9b034f211",
     "packages/pi-pa/src/project-dashboard-diff-hunks.ts": "ca8b2d329f347a98a8c315920b1d4a1b662df712e0673d7f1618374899ff1b12",
     "packages/pi-pa/src/project-dashboard-branch-review.ts": "6073ccb3eb741ab2987189506f50063accdb8de8063a77fd6f8d08a98ae51728",
     "packages/pi-pa/src/project-dashboard-branch-view.ts": "44b1ab42ac483d1c87e69bd77ca1bd6de29755327171862b391f7553dda9265f",

@@ -383,12 +383,14 @@ commit, and include an unstaged or staged edit. Repeat at wide and narrow widths
 5. Record commit, installed build, fixture, viewport, observer, and an actual
    disposition for each step. Keep human UAT and independent review separate.
 
-For automated source-build reproduction, run
-`scripts/dev/project-branch-browser-fixture.mjs` with an absolute Chrome binary
-and the confirmed interactive diff-review mockup mounted read-only in a disposable browser
-namespace. The runner uses the real built listener and disposable Git/ticket
-state with a synthetic Treehouse provider projection. Its screenshots and network
-counts do not qualify the installed wrapper or provider.
+For automated source-build verification of PAP-399, build the workspace and run
+`scripts/dev/pap-399-dashboard-browser-fixture.mjs` with Nix-store Chromium and
+Playwright Core `index.mjs` paths in a disposable `bwrap` network/PID namespace.
+See the fixture's required environment at the top of the script; use a read-only
+worktree mount and fresh `/tmp`. It tests the real built listener in two viewer
+timezones, with disposable Git, tickets and registry plus synthetic process,
+HerdR and Treehouse evidence. It does not qualify the installed wrapper or
+provider.
 
 Use synthetic evidence only. A screenshot or automated browser run does not
 record these operator results.

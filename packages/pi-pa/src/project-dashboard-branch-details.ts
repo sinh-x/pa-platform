@@ -200,7 +200,7 @@ async function logPage(git: Git, tips: { base: string; head: string },
     }
     if (!Number.isSafeInteger(added) || !Number.isSafeInteger(deleted)) throw new Unavailable();
     if (path === undefined || match) commits.push({ oid, id: oid.slice(0, 12), subject: gitLabel(subject),
-      author: gitLabel(author), date: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(date)
+      author: gitLabel(author), date: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(date)
         && Number.isFinite(Date.parse(date)) ? new Date(date).toISOString() : null,
       files: limited ? null : totalFiles, added: limited ? null : added, deleted: limited ? null : deleted, binary: limited ? null : binary });
   }
