@@ -288,10 +288,11 @@
     "packages/pi-pa/src/native-execution-administration.ts": "fd52ee67f4bcc00cbe9b223faae7f7639e86fd686b5e25c0d13f87cb44d0c41f",
     "packages/pi-pa/src/native-execution-tools.ts": "34ce858633b756e6f77f8e4f51f91caf233c082eec0322c9a851202575e82ef7",
     "packages/pi-pa/src/builder-manager.ts": "13b5f44ed8724e10651bcf448ebb224ce41f4f87b93a1af8c54423817863f6f9",
-    "packages/pi-pa/src/builder-manager-owner.ts": "3183d2cce3cf52fcf04d095ac475988196bbbd153362e62e85494f76dfb5ad8a",
-    "packages/pi-pa/src/builder-manager-phase.ts": "c09ac339ca82f05c8b4b5755e57a1d66a14eb31223c572d523f43d39748515a6",
+    "packages/pi-pa/src/builder-manager-owner.ts": "5701b8312a3f99be47c7c8b5eb87c69be0edeed48f698378a4e0d7ff546e4d51",
+    "packages/pi-pa/src/builder-manager-phase.ts": "8c63edd3e33115af9d29734ded92014b3733a3a7ee0a6f69eba40f3cd6b1d8af",
     "packages/pi-pa/src/builder-manager-lineage.ts": "dcc57f0f303287e692522340f9b6e0d38ff61d0b0d65890c6740585ed45a4704",
     "packages/pi-pa/src/builder-manager-cli.ts": "939fbe9591b17993a88eb9b7f6a2b48064864148728f1bbab082bdbc3802b4e3",
-    "packages/pi-pa/src/pi-extension/builder-manager.ts": "dd3f520c788b7debd88bfef33d7f06e96386da5bf06aeac9cc67b81e840e8102"
+    "packages/pi-pa/src/pi-extension/builder-manager.ts": "9afcf3dc0c3ce9cd209807dd19c83cb9b284cfb84bbf605fbbbac0ec3cf2c4ea",
+    "packages/pi-pa/src/builder-manager-delegation.ts": "4b48f5249cda52f22e88e15409f38c8ecabb1d7bd4e09810e90dbf0f56866da4"
   }
 }

@@ -21,9 +21,10 @@ import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOrigin
 import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
 import { createManagerDeployDir, prepareBuilderManagerLaunch } from "../builder-manager.js";
+import { readManagerDispatches } from "../builder-manager-delegation.js";
 import { runBuilderManagerStatus } from "../builder-manager-cli.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
-import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase } from "../builder-manager-phase.js";
+import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDelegatedPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile } from "../builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
@@ -202,6 +203,55 @@ test("successor reconciles one checked Manager commit and starts the next phase 
     assert.equal(f.git(f.checkout, "rev-list", "--count", `${f.selector.startSha}..HEAD`), "1");
   }, true, true, fixtureNode, false, true);
 });
+
+test("delegated intent is retained once, starts nothing and blocks the direct writer", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
+  const caller = { actor, owner, generation, key };
+  const input = { runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" };
+  const ticketBytes = readFileSync(f.ticketPath), canonicalHead = f.git(f.canonical, "rev-parse", "HEAD");
+  assert.throws(() => reserveManagerDelegatedPhase(caller, { ...input, phaseId: "phase-two" }, f.treehouse), /manager-phase-order/);
+  assert.throws(() => reserveManagerDelegatedPhase(caller, { ...input, subjectSha256: "0".repeat(64) }, f.treehouse));
+  const intent = reserveManagerDelegatedPhase(caller, input, f.treehouse);
+  assert.equal(intent.outcome, "delegated-dispatch-retained");
+  assert.equal(intent.executionAdmitted, false);
+  assert.equal(intent.custodyReleased, false);
+  assert.equal(intent.workerLauncher, "unavailable");
+  assert.deepEqual(reserveManagerDelegatedPhase(caller, input, f.treehouse), intent);
+  const retained = readManagerDispatches(owner);
+  assert.equal(retained.length, 1);
+  assert.equal(retained[0]!.phaseId, "phase-one");
+  assert.equal(retained[0]!.startSha, f.selector.startSha);
+  assert.throws(() => reserveManagerDelegatedPhase(caller, { ...input, requestId: "delegate-retry" }, f.treehouse));
+  assert.throws(() => reserveManagerDirectPhase(caller, { ...input, requestId: "direct-after-delegate" }, f.treehouse), /manager-delegated-intent/);
+  const attempt = { deploymentId: actor.deploymentId, requestId: input.requestId };
+  assert.deepEqual(readManagerOriginalAttempt(caller, attempt), intent);
+  assert.deepEqual(reconcileManagerOriginal(caller, attempt, f.treehouse), intent);
+  assert.deepEqual(readFileSync(f.ticketPath), ticketBytes);
+  assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), canonicalHead);
+  assert.equal(f.git(f.canonical, "status", "--porcelain"), "");
+  assert.equal(f.git(f.checkout, "status", "--porcelain"), "");
+  assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
+  assert.throws(() => observeRetainedRepositoryTicketSlot(f.canonical, ticket), /retained ordinary capacity is absent or uncertain/);
+}, true, true, undefined, false, true));
+
+test("a live direct slot refuses a delegate request without touching either record", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
+  const caller = { actor, owner, generation, key };
+  const input = { runId, decisionId, subjectSha256, requestId: "direct-first", phaseId: "phase-one" };
+  mkdirSync(dirname(getDeployPaths(actor.deploymentId).deployDir), { recursive: true });
+  createManagerDeployDir(actor.deploymentId);
+  reserveManagerDirectPhase(caller, input, f.treehouse);
+  const slotBefore = observeRetainedRepositoryTicketSlot(f.canonical, ticket);
+  assert.throws(() => reserveManagerDelegatedPhase(caller, { ...input, requestId: "delegate-second" }, f.treehouse), /manager-writer-held/);
+  assert.deepEqual(observeRetainedRepositoryTicketSlot(f.canonical, ticket), slotBefore);
+  assert.deepEqual(readManagerDispatches(owner), []);
+}, true, true, undefined, false, true));
 
 test("a retained delegated slot prevents Manager direct reservation", async () => withFixture(async f => {
   const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;

@@ -196,10 +196,18 @@ export class BuilderManagerOwner {
   }
   /** Called under the existing capacity transaction when creating the ledger. */
   phaseLedger(create = false): ProtectedWorkflowStore | undefined {
-    const path = join(this.#path, "phases");
+    return this.#ledger("phases", create);
+  }
+  /** Delegated dispatch intents only. Separate chain so acceptance parsing is
+   * never weakened by an intent record. */
+  dispatchLedger(create = false): ProtectedWorkflowStore | undefined {
+    return this.#ledger("dispatches", create);
+  }
+  #ledger(name: "phases" | "dispatches", create: boolean): ProtectedWorkflowStore | undefined {
+    const path = join(this.#path, name);
     if (create) {
       if (!this.#store(false)) return deny();
-      return new ProtectedWorkflowStore(ensureChild(this.#path, "phases"));
+      return new ProtectedWorkflowStore(ensureChild(this.#path, name));
     }
     if (!this.#store(false)) return;
     try { lstatSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return; throw err; }
