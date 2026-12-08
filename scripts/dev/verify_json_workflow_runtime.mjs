@@ -30,7 +30,10 @@ try {
   const manifest = JSON.parse(configRead("workflows/manifest.json")), fixtures = JSON.parse(configRead("workflows/fixtures-v1.json")), template = JSON.parse(configRead("contracts/templates-v1.json"));
   if (!manifest.bindings?.length || !manifest.definitions?.length || !fixtures.fixtures?.length) block("WORKFLOW_SELECTED_CONTENT_REQUIRED");
   for (const definition of manifest.definitions) configRead(definition.file);
-  for (const fixture of fixtures.fixtures) { configRead(fixture.requirementsFile); configRead(fixture.uatFile); }
+  for (const fixture of fixtures.fixtures) {
+    configRead(fixture.requirementsFile); configRead(fixture.uatFile);
+    if (Object.hasOwn(fixture, "reportFile")) configRead(fixture.reportFile);
+  }
   for (const producer of template.entries) configRead(producer.source.path);
   const coreBinding = join(installed.share, `native-addons/node-${process.versions.node.split('.')[0]}/better_sqlite3.node`);
   const piBinding = join(installed.share, "native-addons/pi-node-24/better_sqlite3.node");
@@ -63,7 +66,7 @@ try {
   if (JSON.stringify(verifyModules(root, installed)) !== JSON.stringify(modules) || discoverInstalled().physical !== installed.physical || provenance(installed, sourceSha).sha256 !== metadata.sha256) block("WORKFLOW_INSTALLED_IDENTITY_DRIFT");
   const imports = physicalFile(audit, 32 * 1024 * 1024).toString("utf8").trim().split("\n").map(line => JSON.parse(line));
   const actualModules = new Set(imports.map(row => row.path));
-  for (const required of ["packages/pa-core/dist/workflows/service.js", "packages/pa-core/dist/deploy/execution-custody.js", "packages/pi-pa/dist/deploy.js", "packages/pi-pa/dist/workflow-resume.js", "packages/pi-pa/dist/workflow-source.js", "packages/pi-pa/dist/adapter.js"]) if (!actualModules.has(join(installed.share, required))) block("WORKFLOW_REQUIRED_INSTALLED_IMPORT_MISSING");
+  for (const required of ["packages/pa-core/dist/workflows/service.js", "packages/pa-core/dist/deploy/execution-custody.js", "packages/pi-pa/dist/deploy.js", "packages/pi-pa/dist/workflow-resume.js", "packages/pi-pa/dist/workflow-source.js", "packages/pi-pa/dist/adapter.js", "packages/pi-pa/dist/workflow-manager.js", "packages/pi-pa/dist/workflow-native.js"]) if (!actualModules.has(join(installed.share, required))) block("WORKFLOW_REQUIRED_INSTALLED_IMPORT_MISSING");
   passed([{ id: "isolation-accounting", status: "passed", observations: originalResources.size + Object.keys(entry.resources).length, sourceUnchanged: true, configUnchanged: true,
     livePolicyMutated: false, liveResourcesAllocated: false, disposableRoot: evidenceRoot }]);
   if (cases.some(row => row.status !== "passed")) block("WORKFLOW_REQUIRED_CASE_OMITTED");

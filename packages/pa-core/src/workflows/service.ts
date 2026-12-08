@@ -218,7 +218,7 @@ export function workflowPackageReview(state: WorkflowState) {
   const cancelled = recoverableCancelledDecision(state);
   const outcome = decision ? state.revoked.includes(decision.decisionId) ? "revoked" : decision.outcome : "not-captured";
   const recovery = outcome === "cancelled" ? cancelled ? {
-    available: true, correctionOwner: "operator", nextAction: "Ask the operator explicitly through pa_decision recover in the authenticated foreground requirements coordinator or supported continuation. A fresh same-role session must first request native adoption with inactive-owner proof and operator consent; never auto-retry.",
+    available: true, correctionOwner: "operator", nextAction: "Ask the operator explicitly through pa_decision recover in the original authenticated foreground coordinator or supported continuation. A fresh same-role session must first request native adoption with inactive-owner proof and operator consent; never auto-retry.",
     request: { action: "recover", revision: state.revision, decisionId: cancelled.decisionId, subjectSha256: state.subjectSha256 },
   } : { available: false, correctionOwner: "workflow-owner", nextAction: "Cancellation retained. Recovery bounds/resources/state do not permit recapture; preserve history and ask the workflow owner. Do not create a duplicate run or fabricate a subject revision." } : null;
   return { outcome, decisionId: decision?.decisionId ?? null, approved: outcome === "approved", recovery };

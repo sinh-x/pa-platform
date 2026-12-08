@@ -69,6 +69,8 @@ test("selected Analyst rejects the wrong recipient, extra grants and config drif
   const ticket = f.ticketBytes();
   await assert.rejects(mutatePiWorkflow(f.admit({ ...f.bundle, route: { team: "builder", mode: "orchestrator" } }), f.context), /analyst-v2-handoff-contract/);
   await assert.rejects(mutatePiWorkflow(f.admit({ ...f.bundle, requestedPermissions: [...f.bundle.requestedPermissions, "source.edit-scoped"] }), f.context), /analyst-v2-handoff-contract/);
+  await assert.rejects(mutatePiWorkflow(f.admit({ ...f.bundle, repository: { ...f.bundle.repository, root: f.checkout } }), f.context), /ticket-repository/);
+  await assert.rejects(mutatePiWorkflow(f.admit({ ...f.bundle, ticket: "EX-2", handoff: { ...f.bundle.handoff, branch: "feature/EX-2-other" } }), f.context), /ticket-repository/);
   f.config.write("docs/analyze.md", "A different immutable selection.\n"); f.config.commit();
   await assert.rejects(mutatePiWorkflow(f.admit(), f.context), /analyst-launch-config/);
   assert.deepEqual(f.journal.runs("example", f.ticket), []);
@@ -141,6 +143,26 @@ test("native Analyst captures the frozen staged trio, publishes through the orig
   assert.deepEqual(readFileSync(f.reportPath), f.html); assert.match(readFileSync(uat, "utf8"), /Status: Not run/);
   appendRegistryEvent({ event: "completed", deployment_id: f.id, team: "analyst", timestamp: new Date().toISOString(), status: "success" });
   assert.throws(() => authenticatePiWorkflowCaller(f.context), /analyst-foreground-identity/);
+}));
+
+test("Analyst revision retains original approval but requires fresh capture for new exact subject", () => withAnalystWorkflow(async f => {
+  f.stage();
+  const { runId } = (await mutatePiWorkflow(f.admit(), f.context)).result as { runId: string }, status = () => f.service.status(runId);
+  await mutatePiWorkflow({ action: "capture", revision: status().revision, stepId: "approve" }, f.context);
+  const prior = status(), revised = { ...f.bundle, subjectId: "package-two", revision: 2 };
+  const revise = (subject: typeof revised) => mutatePiWorkflow({ action: "revise", revision: prior.revision, producer: f.producer(subject) }, f.context);
+  await assert.rejects(revise({ ...revised, report: { ...revised.report!, sha256: "d".repeat(64) } }), /analyst-frozen-report/);
+  f.stage(revised);
+  f.config.write("docs/analyze.md", "A newer compatible committed selection.\n"); f.config.commit();
+  await revise(revised);
+  const state = status();
+  assert.equal(state.runId, prior.runId); assert.notEqual(state.subjectSha256, prior.subjectSha256);
+  assert.equal(state.configRevision, prior.configRevision); assert.deepEqual(state.decisions, prior.decisions);
+  await assert.rejects(mutatePiWorkflow({ action: "request-step", revision: state.revision, stepId: "publish" }, f.context), /WORKFLOW_AUTHORITY/);
+  const capture = await mutatePiWorkflow({ action: "capture", revision: state.revision, stepId: "approve" }, f.context);
+  assert.equal(capture.ok, true); assert.equal(status().decisions.length, 2);
+  assert.equal(status().decisions[1]!.subjectSha256, state.subjectSha256);
+  assert.deepEqual(readFileSync(f.reportPath), f.html);
 }));
 
 test("pinned current Manager launch observes the v2 pair and independently provisioned checkout without execution", () => withAnalystWorkflow(async f => {

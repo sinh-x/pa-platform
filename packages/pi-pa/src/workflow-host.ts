@@ -146,6 +146,8 @@ export async function mutatePiWorkflow(request: PiWorkflowMutation, context: PiW
     subject = produceWorkflowSubject(selection, Buffer.from(request.producer), { ...(request.action === "revise" ? pinnedTemplates : {}), team: caller.team, mode: caller.mode }).subject;
     if (analystDefinition) {
       assertAnalystHandoff(analystDefinition, subject);
+      if (subject.ticket !== caller.ticket || subject.repository.key !== caller.repoKey || subject.repository.root !== caller.repoRoot)
+        throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "ticket-repository", "repository-owner");
       if (analystExportPaths(subject).producer !== caller.deploymentId)
         throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "analyst-export-producer", "report-owner");
       if (request.action === "revise" && state?.subject.report?.ref === subject.report!.ref && state.subject.report.sha256 !== subject.report!.sha256)
