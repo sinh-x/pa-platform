@@ -3,7 +3,7 @@ import type { Socket } from "node:net";
 import { isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
-import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "./session-dashboard-page.js";
+import { DASHBOARD_RESPONSE_BYTES } from "./project-dashboard-sessions.js";
 import { parseSessionsArgs } from "./session-cli.js";
 import { projectDashboardData, PROJECT_DATA_ROUTES, PROJECT_WORKTREES_ROUTE, type ProjectDashboardReaders } from "./project-dashboard-data.js";
 import { worktreesReader } from "./project-dashboard-worktrees.js";
@@ -11,14 +11,12 @@ import { branchDetailsReader, parseBranchSelection, PROJECT_BRANCH_ROUTE } from 
 import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
 import type { SessionFilters } from "./session-inventory.js";
 
-export const DASHBOARD_LIMITS = { sockets: 16, headerBytes: 8192, headerMs: 2000, overallMs: 15_000, responseBytes: 32 * 1024 * 1024 } as const;
-export interface DashboardAssets { html: string; script: string; css: string }
+export const DASHBOARD_LIMITS = { sockets: 16, headerBytes: 8192, headerMs: 2000, overallMs: 15_000, responseBytes: DASHBOARD_RESPONSE_BYTES } as const;
 export interface DashboardServerOptions {
   /** Zero is test-only; the CLI requires an explicit port from 1 through 65535. */
   port: number;
   capture?: typeof captureSessions;
   objectivePreviews?: typeof readSessionObjectivePreviews;
-  assets?: DashboardAssets;
   projectReaders?: ProjectDashboardReaders;
   worktrees?: ReturnType<typeof worktreesReader>;
   branchDetails?: ReturnType<typeof branchDetailsReader>;
@@ -61,7 +59,6 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const headerMs = deadline(options.deadlines?.headerMs, DASHBOARD_LIMITS.headerMs);
   const overallMs = deadline(options.deadlines?.overallMs, DASHBOARD_LIMITS.overallMs);
   const capture = options.capture ?? captureSessions;
-  const assets = options.assets ?? { html: DASHBOARD_HTML, script: DASHBOARD_SCRIPT, css: DASHBOARD_CSS };
   const projectData = projectDashboardData(options.projectReaders);
   const worktrees = options.worktrees ?? worktreesReader();
   const branchDetails = options.branchDetails ?? branchDetailsReader();
@@ -86,11 +83,11 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     request.socket.emit("dashboard-request");
     request.on("error", () => request.socket.destroy());
     response.on("error", () => request.socket.destroy());
-    const send = (status: number, body: string, type = "application/json; charset=utf-8") => {
+    const send = (status: number, body: string, type = "application/json; charset=utf-8", extra?: { Location: "/projects" }) => {
       if (response.destroyed || response.headersSent) return;
       // Synchronous local reads can delay timers; never publish their late result.
       if (performance.now() >= (expiresAt.get(request.socket) ?? 0)) { request.socket.destroy(); return; }
-      response.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": type, "Content-Length": Buffer.byteLength(body), Connection: "close" });
+      response.writeHead(status, { ...SECURITY_HEADERS, ...extra, "Content-Type": type, "Content-Length": Buffer.byteLength(body), Connection: "close" });
       response.end(body);
     };
     const reject = (status: number, code: string) => send(status, JSON.stringify({ error: code }));
@@ -114,9 +111,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (!worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
-      else if (path === "/sessions-legacy") send(200, assets.html, "text/html; charset=utf-8");
-      else if (path === "/dashboard.js") send(200, assets.script, "text/javascript; charset=utf-8");
-      else if (path === "/dashboard.css") send(200, assets.css, "text/css; charset=utf-8");
+      else if (path === "/sessions-legacy") send(302, "", "text/plain; charset=utf-8", { Location: "/projects" });
       else if (path === "/projects.js") send(200, PROJECT_SCRIPT, "text/javascript; charset=utf-8");
       else if (path === "/projects.css") send(200, PROJECT_CSS, "text/css; charset=utf-8");
       else reject(404, "route");

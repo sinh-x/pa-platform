@@ -3,29 +3,33 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readDashboardProjects, readDashboardTicket, readDashboardTickets } from "@pa-platform/pa-core";
+import { readDashboardProjects, readProjectDashboardTicket, readProjectDashboardTickets } from "@pa-platform/pa-core";
+import { DISPLAY_MARKUP } from "./fixtures/dashboard-display.js";
 import { startSessionDashboard } from "../session-dashboard-server.js";
 import { worktreesReader } from "../project-dashboard-worktrees.js";
 
-test("project landing and bounded scoped pages use the local listener; the classic dashboard remains available", async t => {
+test("the sole project dashboard serves exact details, attention and revision-bound pages", async t => {
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
   let reads = 0, exactReads = 0;
-  for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: "Widget ticket" }));
+  for (let i = 1; i < 35; i++) writeFileSync(join(dir, `DEMO-${i}.json`), JSON.stringify({ id: `DEMO-${i}`, project: "widget-lab", status: "idea", title: i === 34 ? DISPLAY_MARKUP : "Widget ticket",
+    ...(i === 34 && { blockedBy: ["DEMO-1"], description: "Open https://fixture.example.invalid as text.", doc_refs: [{ path: "/private/attachment" }] }) }));
   for (let i = 1; i < 35; i++) writeFileSync(join(dir, `CLOSED-${i}.json`), JSON.stringify({ id: `CLOSED-${i}`, project: "widget-lab", status: "done", title: "Historical ticket" }));
   writeFileSync(join(dir, "ARC-1.json"), JSON.stringify({ id: "ARC-1", project: "archive-lab", status: "done", title: "Archive ticket" }));
   const server = await startSessionDashboard({ port: 0, projectReaders: {
     projects: () => readDashboardProjects(() => ({ "widget-lab": { path: "/private/widget" }, "archive-lab": { path: "/private/archive" } })),
-    tickets: () => { reads++; return readDashboardTickets(dir); },
-    ticket: (project, id) => { exactReads++; return readDashboardTicket(project, id, dir); },
+    tickets: () => { reads++; return readProjectDashboardTickets(dir); },
+    ticket: (project, id) => { exactReads++; return readProjectDashboardTicket(project, id, dir); },
     sessions: async () => ({ state: "unavailable", reasons: ["fixture-unavailable"], capture: { startedAt: "2026-12-03T00:00:00Z", endedAt: "2026-12-03T00:00:00Z" } }),
   } });
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); });
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
   const read = (path: string) => fetch(base + path, { headers: { "X-PPA-Sessions": "1" }, credentials: "omit" });
-  assert.match(await (await fetch(base + "/")).text(), /\/projects\.js/);
-  assert.match(await (await fetch(base + "/projects")).text(), /\/projects\.js/);
-  assert.match(await (await fetch(base + "/sessions-legacy")).text(), /\/dashboard\.js/);
+  for (const path of ["/", "/projects"]) {
+    const html = await (await fetch(base + path)).text();
+    assert.match(html, /\/projects\.js/);
+    assert.doesNotMatch(html, /sessions-legacy/);
+  }
   assert.equal((await fetch(base + "/v2/project-tickets")).status, 403);
   assert.equal((await fetch(base + "/v2/project-tickets", { method: "POST", headers: { "X-PPA-Sessions": "1" } })).status, 405);
   const exact = '/v2/project-ticket?project=widget-lab&ticket=DEMO-34';
@@ -40,7 +44,10 @@ test("project landing and bounded scoped pages use the local listener; the class
   assert.equal(exactReads, 0);
   const result = await read(exact);
   assert.equal(result.status, 200); assert.equal(result.headers.get('cache-control'), 'no-store');
-  assert.deepEqual((await result.json() as { data: { title: unknown } }).data.title, { state: 'available', text: 'Widget ticket', truncated: false });
+  const detail = await result.json() as { data: { title: unknown; description: unknown } };
+  assert.deepEqual(detail.data.title, { state: 'available', text: DISPLAY_MARKUP, truncated: false });
+  assert.deepEqual(detail.data.description, { state: 'available', text: 'Open https://fixture.example.invalid as text.', truncated: false });
+  assert.doesNotMatch(JSON.stringify(detail), /\/private\/attachment/);
   const mismatch = await read(exact.replace('widget-lab', 'archive-lab'));
   assert.equal(mismatch.status, 404);
   assert.deepEqual(await mismatch.json(), { error: 'ticket-not-found' });
@@ -57,6 +64,7 @@ test("project landing and bounded scoped pages use the local listener; the class
   assert.equal(index.data.totals["widget-lab"]?.outstanding, 34);
   assert.equal(index.data.totals["archive-lab"]?.outstanding, 0);
   assert.doesNotMatch(JSON.stringify(index), /private\/|Widget ticket|Archive ticket/);
+  assert.ok(JSON.stringify(index).includes(DISPLAY_MARKUP), 'attention row title');
   const query = `revision=${index.data.revision}`;
   const path = `/v2/project-tickets?project=widget-lab&${query}`;
   const page = await (await read(`${path}&group=active`)).json() as { rows: Array<{ project: string; id: string }>; next: { offset: number; group: string }; observedStages: { idea: number; done: number } };
@@ -73,6 +81,7 @@ test("project landing and bounded scoped pages use the local listener; the class
   const closedNext = await (await read(`${path}&group=closed&offset=${closed.next.offset}`)).json() as typeof page;
   assert.deepEqual(closedNext.rows.map(row => row.id), ["CLOSED-33", "CLOSED-34"]);
   assert.deepEqual(next.rows.map(row => row.id), ["DEMO-33", "DEMO-34"]);
+  assert.ok(JSON.stringify(next.rows[1]).includes(DISPLAY_MARKUP), 'continued card title');
   assert.equal(reads, 1);
   assert.equal((await read(`/v2/project-tickets?project=archive-lab&${query}&offset=32`)).status, 400);
   assert.equal((await read(`/v2/project-tickets?project=unknown&${query}`)).status, 404);

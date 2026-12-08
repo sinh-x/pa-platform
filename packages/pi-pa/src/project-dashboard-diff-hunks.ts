@@ -1,27 +1,14 @@
-import { findSensitiveMatch, maskSecrets, type SensitivePatternSet } from "@pa-platform/pa-core";
-
-const controls = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/u;
-const email = /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
-const locator = /\b[a-z][a-z\d+.-]*:\/\/|\bwww\.|(?:^|[\s"'`=(:{[,])(?:[a-z]:[/\\]|~\/|\.\.?\/|\/\/|\/(?![\s*/]))[\w.%$~\\-]/im;
-const opaque = /\b[A-Za-z0-9_-]{32,}\b/;
+export const unsafeGitControls = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/u;
 const PAGE_BYTES = 32 * 1024;
 const PAGE_ROWS = 260;
 
 export const decodeGitText = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-export function privateGitText(text: string, patterns: SensitivePatternSet, gitHeaders = false) {
-  // Git's generated absent-file marker is not a private path. The exemption is
-  // header-only; raw header bytes still go through configured content screening.
-  const inspected = gitHeaders ? text.replace(/^(?:(?:---|\+\+\+) \/dev\/null$|Binary files \/dev\/null and |Binary files [^\n]* and \/dev\/null differ$)/gm, "") : text;
-  return controls.test(text) || email.test(text) || locator.test(inspected)
-    || maskSecrets(text) !== text || Boolean(findSensitiveMatch("content", text, patterns));
-}
 
 type HunkRow = { kind: "hunk" | "note"; text: string }
   | { kind: "add" | "delete" | "context"; old: number | null; new: number | null; text: string };
-type Row = HunkRow | { kind: "withheld" | "limited" };
+type Row = HunkRow | { kind: "invalid" | "limited" };
 export type PatchPage = { state: "available"; rows: Row[]; next: number | null }
-  | { state: "binary" | "withheld" | "limited" | "unsupported" | "metadata" };
-type SafeHunk = { kind: "safe"; text: string; old: string; next: string } | { kind: "withheld" | "limited" };
+  | { state: "binary" | "invalid" | "limited" | "unsupported" | "metadata" };
 const heading = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
 const noNewline = "\\ No newline at end of file";
 
@@ -44,42 +31,29 @@ function* hunkRows(text: string): Generator<HunkRow> {
   if (remainingOld !== 0 || remainingNext !== 0) throw new Error("Invalid hunk length");
 }
 
-function screenHunk(text: string, patterns: SensitivePatternSet): SafeHunk {
+function hunkState(text: string): "valid" | "invalid" | "limited" {
+  if (unsafeGitControls.test(text)) return "invalid";
+  if (text.split("\n").some(line => Buffer.byteLength(line) > 4096)) return "limited";
   try {
-    const sides = { old: [] as string[], next: [] as string[] };
-    for (const row of hunkRows(text)) {
-      if (row.kind === "hunk" && opaque.test(row.text.slice(row.text.indexOf("@@", 2) + 2))) return { kind: "withheld" };
-      if (row.kind === "hunk" || row.kind === "note") continue;
-      if (row.kind !== "add") sides.old.push(row.text);
-      if (row.kind !== "delete") sides.next.push(row.text);
-    }
-    const old = sides.old.join("\n"), next = sides.next.join("\n");
-    if ([text, old, next].some(t => privateGitText(t, patterns)) || [old, next].some(t => opaque.test(t))) return { kind: "withheld" };
-    if (text.split("\n").some(line => Buffer.byteLength(line) > 4096)) return { kind: "limited" };
-    return { kind: "safe", text, old, next };
-  } catch { return { kind: "withheld" }; }
+    for (const _ of hunkRows(text)) { /* Validate row syntax and counts before exposing any part. */ }
+    return "valid";
+  } catch { return "invalid"; }
 }
 
-/** Decode and screen the complete bounded candidate before releasing any page.
- * Independently screened hunks can be omitted, but aggregate raw and marker-free
- * screening catches patterns spanning hunks. When a match cannot be localized
- * safely, withhold the whole candidate, not an arbitrary preview prefix. */
-export function projectGitPatch(bytes: Buffer, patterns: SensitivePatternSet, offset: number): PatchPage | null {
+/** Validate the complete bounded candidate before releasing any page. */
+export function projectGitPatch(bytes: Buffer, offset: number): PatchPage | null {
   let text: string;
-  try { text = decodeGitText(bytes).replace(/\n$/, ""); } catch { return { state: "withheld" }; }
+  try { text = decodeGitText(bytes).replace(/\n$/, ""); } catch { return { state: "invalid" }; }
   if (!text) return { state: "unsupported" };
   const [header, ...body] = text.split(/\n(?=@@ )/);
-  if (!header || privateGitText(header, patterns, true)) return { state: "withheld" };
+  if (!header || unsafeGitControls.test(header)) return { state: "invalid" };
   if (!body.length) return { state: /^Binary files .* differ$/m.test(header) ? "binary" : "metadata" };
-  const hunks = body.map(hunk => screenHunk(hunk, patterns));
-  const safe = hunks.filter(h => h.kind === "safe");
-  if (!safe.length) return { state: hunks.some(h => h.kind === "withheld") ? "withheld" : "limited" };
-  if (privateGitText([header, ...safe.map(h => h.text)].join("\n"), patterns, true)
-    || [safe.map(h => h.old).join("\n"), safe.map(h => h.next).join("\n")].some(t => privateGitText(t, patterns) || opaque.test(t))) return { state: "withheld" };
+  const hunks = body.map(text => ({ text, kind: hunkState(text) }));
+  if (!hunks.some(h => h.kind === "valid")) return { state: hunks.some(h => h.kind === "invalid") ? "invalid" : "limited" };
   let index = 0, size = 0;
   const rows: Row[] = [];
   for (const h of hunks) {
-    const source = h.kind === "safe" ? hunkRows(h.text) : [{ kind: h.kind }];
+    const source = h.kind === "valid" ? hunkRows(h.text) : [{ kind: h.kind }];
     for (const row of source) {
       const at = index++;
       if (at < offset) continue;

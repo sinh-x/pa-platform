@@ -7,8 +7,9 @@ import { captureSessions, type SessionSnapshot } from "../session-capture.js";
 import { DASHBOARD_LIMITS, parseDashboardQuery, startSessionDashboard } from "../session-dashboard-server.js";
 import type { InventoryHost } from "../session-inventory.js";
 import type { HerdrSource } from "../session-herdr-source.js";
-import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "../session-dashboard-page.js";
-import { loadSensitivePatterns, screenSessionObjective } from "@pa-platform/pa-core";
+import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "../project-dashboard-page.js";
+import { screenSessionObjective } from "@pa-platform/pa-core";
+import { DISPLAY_MARKUP, dashboardFixturePatterns } from "./fixtures/dashboard-display.js";
 
 const fp = { pid: 42, startTimeTicks: "123", bootId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" };
 function fixture(): InventoryHost {
@@ -44,13 +45,12 @@ test("HTTP and CLI capture are factually identical, fresh, minimized and exact-f
     assert.equal(JSON.parse((await get(server, "/v1/sessions?ticket=PAP-287")).body).rows.length, 0);
     host.candidates = () => ({ complete: true, candidates: [] });
     assert.equal(JSON.parse((await get(server)).body).rows.length, 0); assert.equal(reads, 3);
-    const page = await get(server, "/sessions-legacy"); assert.equal(page.status, 200); assert.match(page.headers["content-type"]!, /text\/html/); assert.equal(page.body, DASHBOARD_HTML);
-    assert.equal((await get(server, "/dashboard.js")).body, DASHBOARD_SCRIPT); assert.equal((await get(server, "/dashboard.css")).body, DASHBOARD_CSS); assert.equal(reads, 3);
+    assert.equal((await get(server, "/projects")).body, PROJECT_HTML); assert.equal(reads, 3);
   } finally { await close(server); }
 });
 test("dashboard envelope adds only screened metadata for captured IDs; inventory v1 remains unchanged", async () => {
   const snapshot = await captureSessions({}, fixture(), herdr); let metadataReads = 0;
-  const patterns = loadSensitivePatterns("/nonexistent/objective-fixture-policy.yaml"); let rawObjective = "Build the dashboard view";
+  const patterns = dashboardFixturePatterns(); let rawObjective = "Build the dashboard view";
   const server = await startSessionDashboard({ port: 0, capture: async () => snapshot, objectivePreviews: ids => {
     metadataReads++; assert.deepEqual(ids, ["d-000001"]);
     return { "d-000001": screenSessionObjective(rawObjective, patterns), "d-000002": { state: "available", preview: "unrelated", text: "unrelated", truncated: false } };
@@ -61,9 +61,9 @@ test("dashboard envelope adds only screened metadata for captured IDs; inventory
     const data = JSON.parse(enriched.body); assert.equal(data.schemaVersion, "ppa-session-dashboard/v1"); assert.deepEqual(data.inventory, snapshot);
     assert.equal(data.objectives.byDeployment["d-000001"].preview, rawObjective); assert.deepEqual(Object.keys(data.objectives.byDeployment), ["d-000001"]);
     assert.ok(Number.isFinite(Date.parse(data.objectives.capture.endedAt))); assert.equal(enriched.headers["cache-control"], "no-store");
-    rawObjective = "password=" + "synthetic-sensitive-value";
+    rawObjective = DISPLAY_MARKUP;
     const withheld = await get(server, "/v1/dashboard"); assert.equal(JSON.parse(withheld.body).objectives.byDeployment["d-000001"].state, "withheld");
-    assert.ok(!withheld.body.includes("synthetic-sensitive-value")); assert.equal(metadataReads, 2);
+    assert.ok(!withheld.body.includes(DISPLAY_MARKUP)); assert.equal(metadataReads, 2);
   } finally { await close(server); }
 });
 test("dashboard metadata failure preserves inventory; all data guards and shared capture admission remain", async () => {
@@ -78,13 +78,33 @@ test("dashboard metadata failure preserves inventory; all data guards and shared
     assert.ok(!JSON.stringify(result).includes("private objective"));
   } finally { held.resolve(snapshot); await close(server); }
 });
+test("only the guarded exact classic bookmark redirects; the retired assets never collect", async () => {
+  let calls = 0;
+  const unexpected = () => { calls++; throw new Error('must not collect'); };
+  const server = await startSessionDashboard({ port: 0, capture: unexpected, objectivePreviews: unexpected,
+    projectReaders: { projects: unexpected, tickets: unexpected, ticket: unexpected, sessions: unexpected }, worktrees: unexpected, branchDetails: unexpected });
+  try {
+    const redirect = await get(server, '/sessions-legacy', { Cookie: 'local=synthetic', 'Sec-Fetch-Site': 'none' });
+    assert.equal(redirect.status, 302); assert.equal(redirect.headers.location, '/projects'); assert.equal(redirect.body, '');
+    assert.equal(redirect.headers['cache-control'], 'no-store'); assert.equal(redirect.headers['set-cookie'], undefined);
+    for (const path of ['/sessions-legacy?', '/sessions-legacy?repo=other', '/sessions-legacy/', '/dashboard.js', '/dashboard.css']) {
+      const retired = await get(server, path); assert.equal(retired.status, 404, path); assert.equal(retired.headers.location, undefined);
+    }
+    for (const [headers, method, status] of [[{ Origin: 'https://untrusted.example' }, 'GET', 403],
+      [{ 'Sec-Fetch-Site': 'same-site' }, 'GET', 403], [{ Authorization: 'synthetic' }, 'GET', 400],
+      [{ 'Content-Length': '1' }, 'GET', 400], [{}, 'POST', 405]] as const) {
+      assert.equal((await get(server, '/sessions-legacy', headers, method)).status, status);
+    }
+    assert.equal(calls, 0);
+  } finally { await close(server); }
+});
 test("browser navigation and static assets ignore ambient cookies without relaxing data or origin guards", async () => {
   let reads = 0;
   const snapshot = await captureSessions({}, fixture(), herdr);
   const server = await startSessionDashboard({ port: 0, capture: async () => { reads++; return snapshot; } });
   const cookie = "unrelated-local-service=synthetic-fixture";
   try {
-    for (const [path, body, site] of [["/sessions-legacy", DASHBOARD_HTML, "none"], ["/dashboard.js", DASHBOARD_SCRIPT, "same-origin"], ["/dashboard.css", DASHBOARD_CSS, "same-origin"]] as const) {
+    for (const [path, body, site] of [["/projects", PROJECT_HTML, "none"], ["/projects.js", PROJECT_SCRIPT, "same-origin"], ["/projects.css", PROJECT_CSS, "same-origin"]] as const) {
       const result = await get(server, path, { Cookie: cookie, "Sec-Fetch-Site": site });
       assert.equal(result.status, 200, path); assert.equal(result.body, body);
       assert.equal(result.headers["cache-control"], "no-store"); assert.equal(result.headers["set-cookie"], undefined);

@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDb, getDb } from "../registry/db.js";
-import { OBJECTIVE_PREVIEW_LIMIT, OBJECTIVE_SOURCE_LIMIT, OBJECTIVE_TEXT_LIMIT, readSessionObjectivePreviews, screenSessionObjective } from "../registry/session-objectives.js";
+import { OBJECTIVE_PREVIEW_LIMIT, OBJECTIVE_SOURCE_LIMIT, OBJECTIVE_TEXT_LIMIT, readProjectDashboardObjectives, readSessionObjectivePreviews, screenSessionObjective } from "../registry/session-objectives.js";
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
 const patterns = loadSensitivePatterns("/nonexistent/objective-fixture-policy.yaml");
 
@@ -35,6 +35,9 @@ test("exact existing-only registry reads are fresh, exclude other runtimes, neve
     const db = getDb();
     const add = db.prepare("INSERT INTO deployments (deployment_id, team, runtime, binary, objective) VALUES (?, 'fixture', ?, ?, ?)");
     add.run("d-000001", "pi", "ppa", "Build the session dashboard"); add.run("d-000002", "pi", "ppa", "password=" + "synthetic-value");
+    writeFileSync(join(root, "sensitive-patterns.yaml"), "contents: ['restricted note']\n");
+    add.run("d-000007", "pi", "ppa", "<b>restricted note</b>");
+    add.run("d-000008", "pi", "ppa", "[structured fixture]");
     add.run("d-000003", "pi", "ppa", "Build dashboard. ".repeat(400)); add.run("d-000004", "pi", "ppa", null); add.run("d-000005", "pi", "ppa", "Build views" + "\u0000" + "hidden control suffix"); add.run("d-000006", "pi", "ppa", Buffer.from([0xc3, 0x28])); add.run("d-ffffff", "opencode", "opa", "Do not show this objective");
     db.pragma("wal_checkpoint(TRUNCATE)"); closeDb();
     const before = readFileSync(process.env.PA_REGISTRY_DB), result = readSessionObjectivePreviews(["d-000001", "d-000002", "d-000003", "d-000004", "d-000005", "d-000006", "d-ffffff"]);
@@ -42,6 +45,12 @@ test("exact existing-only registry reads are fresh, exclude other runtimes, neve
     assert.equal(result["d-000005"]!.state, "withheld"); assert.equal(result["d-000006"]!.state, "withheld");
     assert.equal(result["d-000004"]!.state, "unavailable"); assert.equal(result["d-ffffff"]!.state, "unavailable");
     assert.ok(!JSON.stringify(result).includes("synthetic-value")); assert.ok(!JSON.stringify(result).includes("Do not show")); assert.deepEqual(readFileSync(process.env.PA_REGISTRY_DB), before);
+    const literal = readProjectDashboardObjectives(["d-000003", "d-000004", "d-000005", "d-000006", "d-000007", "d-000008", "d-ffffff"]);
+    assert.deepEqual(literal["d-000007"], { state: "available", text: "<b>restricted note</b>", preview: "<b>restricted note</b>", truncated: false });
+    assert.equal(readSessionObjectivePreviews(["d-000007"])["d-000007"]?.state, "withheld");
+    for (const id of ["d-000003", "d-000005", "d-000006", "d-000008"]) assert.deepEqual(literal[id], { state: "unavailable", reason: "invalid-text" });
+    for (const id of ["d-000004", "d-ffffff"]) assert.deepEqual(literal[id], { state: "unavailable", reason: "not-recorded" });
+    assert.deepEqual(readFileSync(process.env.PA_REGISTRY_DB), before);
     // Backup the disposable fixture before changing its existing data.
     copyFileSync(process.env.PA_REGISTRY_DB, join(root, "before-update.db"));
     getDb().prepare("UPDATE deployments SET objective = ? WHERE deployment_id = ?").run("Check changed dashboard text", "d-000001");
@@ -51,5 +60,5 @@ test("exact existing-only registry reads are fresh, exclude other runtimes, neve
   } finally { closeDb(); if (prior === undefined) delete process.env.PA_REGISTRY_DB; else process.env.PA_REGISTRY_DB = prior; if (config === undefined) delete process.env.PA_PLATFORM_CONFIG; else process.env.PA_PLATFORM_CONFIG = config; rmSync(root, { recursive: true, force: true }); }
 });
 test("objective selection rejects invalid IDs and over-limit requests without path interpolation", () => {
-  for (const ids of [["../private"], ["d-000001'"], Array(10001).fill("d-000001")]) assert.throws(() => readSessionObjectivePreviews(ids), /Invalid objective selection/);
+  for (const ids of [["../private"], ["d-000001'"], Array(10001).fill("d-000001")]) for (const read of [readSessionObjectivePreviews, readProjectDashboardObjectives]) assert.throws(() => read(ids), /Invalid objective selection/);
 });

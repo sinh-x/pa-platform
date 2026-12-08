@@ -25,7 +25,7 @@ function fixture(t: TestContext) {
   return { dir, root, first, second, rows, output, write };
 }
 
-test("scoped pool facts and lease joins publish only established and screened values", async t => {
+test("scoped pool facts and lease joins publish only structurally valid and verified values", async t => {
   const { root, first, second, output, write } = fixture(t);
   const stateSha256 = write([first, second]);
   let calls = 0, queries = 0;
@@ -111,7 +111,7 @@ test("incompatible or ambiguous evidence never falls back to legacy status", asy
   assert.deepEqual(ambiguous.reasons, ["pool-unavailable"]);
 });
 
-test("absent, empty, unsupported statuses and withheld labels stay distinct", async t => {
+test("absent, empty, unsupported statuses and invalid labels stay distinct", async t => {
   const { root, first, second, output, write } = fixture(t);
   let value: unknown = { ...output, presence: "absent", rows: [], base: "Unknown/$private" };
   const read = worktreesReader({ repositories: () => ({ docs: { path: root } }), provider: async () => Buffer.from(JSON.stringify(value)) });
@@ -130,6 +130,6 @@ test("absent, empty, unsupported statuses and withheld labels stay distinct", as
   const partial = await read("docs", () => true);
   assert.equal(partial.state, "partial");
   assert.equal(partial.data.rows.length, 1);
-  assert.equal(partial.data.rows[0]?.branch, null);
+  assert.equal(partial.data.rows[0]?.branch, "abcdefghijklmnopqrstuvwxyzabcdef");
   assert.equal(partial.data.rows[0]?.status, "unknown");
 });

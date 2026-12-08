@@ -2,8 +2,8 @@ import { TICKET_DETAIL_CSS, TICKET_DETAIL_SCRIPT } from "./project-dashboard-tic
 import { BRANCH_DETAILS_CSS, BRANCH_DETAILS_SCRIPT } from "./project-dashboard-branch-view.js";
 
 export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
-<a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><h2>Projects with open sessions</h2><div id="sidebar"></div><p><a href="/sessions-legacy">Classic session dashboard</a></p></aside>
-<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local to this host · Worktrees may update Treehouse pool metadata</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
+<a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><h2>Projects with open sessions</h2><div id="sidebar"></div></aside>
+<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local only · May display sensitive data. Do not proxy, forward, or share. Worktrees may update Treehouse pool metadata.</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
 
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
@@ -54,12 +54,18 @@ const howMany=(project,ticket)=>ticketSessions.get(ticketKey(project,ticket))||0
 const sessionCount=project=>sessionView()?.countsComplete?scoped(project).length:null;
 const ticketCount=project=>displayed('tickets')?.data?.totals?.[project]?.outstanding??null;
 const countText=n=>n===null?'Unknown':String(n);
-const stamp=at=>at?new Date(at).toLocaleString(undefined,{timeZone:'UTC',timeZoneName:'short'}):'Time unknown';
+function instant(at){
+ if(typeof at!=='string'||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(at))return NaN;
+ const day=new Date(at.slice(0,10)+'T00:00:00Z');
+ return Number.isFinite(+day)&&day.toISOString().slice(0,10)===at.slice(0,10)?Date.parse(at):NaN;
+}
+const localClock=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'shortOffset'});
+function stamp(at){const ms=instant(at);return Number.isFinite(ms)?localClock.format(ms):'Time unknown';}
 function sourceStatus(key,title){
  const last=displayed(key),current=sources[key],capture=last?.capture?.endedAt;
  if(!current)return title+': not yet read';
  if(current.state==='unavailable')return title+': unavailable'+(capture?' · historical observation from '+stamp(capture):'');
- const age=capture?Math.max(0,Math.floor((Date.now()-Date.parse(capture))/60000)):null;
+ const age=capture?Math.max(0,Math.floor((Date.now()-instant(capture))/60000)):null;
  return title+': '+current.state+' · '+stamp(capture)+(age!==null&&age>=1?' · stale ('+age+'m old)':'');
 }
 const historical=key=>sources[key]?.state==='unavailable'&&lastComplete[key];
@@ -153,10 +159,22 @@ function sessionCard(row){
  const n=node('article',undefined,'card'),heading=node('div',undefined,'row spread');
  heading.append(node('h4',[row.team,row.mode].filter(Boolean).join(' / ')||'Session'),badge(row.activity?row.activity.state[0].toUpperCase()+row.activity.state.slice(1):'Activity unknown'));
  const states=node('p',undefined,'row');states.append(badge('Verified-open'),node('strong',elapsed(row.elapsedMinutes)),badge({mapped:'Mapped',qualified:'Location qualified',unmatched:'Unmatched',unknown:'Location unknown',ambiguous:'Ambiguous'}[row.placement]));
- n.append(heading,states,node('p',(row.ticket||'No verified ticket')+' · '+row.deploymentId,'muted'),disclosure('Identifiers & evidence',node('p','Registry: '+(row.registryStatus||'unknown')),node('p','Activity observed: '+stamp(row.activity?.observedAt))));return n;
+ n.append(heading,states,node('p',(row.ticket||'No verified ticket')+' · '+row.deploymentId,'muted'));
+ const facts=disclosure('Identifiers & evidence',node('p','Registry: '+(row.registryStatus||'unknown')),node('p','Activity observed: '+stamp(row.activity?.observedAt)));
+ const objective=historical('sessions')?null:row.objective;
+ if(objective?.state==='available'){
+  const more=objective.text.length>objective.preview.length||objective.truncated;
+  n.append(node('p','Objective: '+objective.preview+(more?'…':''),'session-objective'));
+  facts.append(node('p','Recorded objective: '+objective.text+(objective.truncated?' [display text truncated]':''),'session-objective'));
+ }else if(objective)n.append(node('p',objective.reason==='not-recorded'?'No objective recorded.':'Recorded objective unavailable.','muted'));
+ n.append(facts);return n;
 }
 function sessions(project){
  const rows=scoped(project.key), size=100;
+ const metadata=sessionView()?.objectives;
+ if(historical('sessions'))view.append(node('p','Objective previews are not shown for historical sessions.','muted'));
+ else if(metadata?.state==='observed')view.append(node('p','Recorded objectives observed '+stamp(metadata.observedAt)+' · Not evidence of activity','muted'));
+ else if(metadata?.state==='unavailable')view.append(node('p','Recorded objectives are unavailable; session observations are still shown.','muted'));
  if(!rows.length){view.append(node('p',sessionView()?.countsComplete?'No verified-open sessions observed.':'No verified-open sessions in the available observations.'));return;}
  const groups=new Map(),unplaced=[];
  for(const row of rows.slice(sessionOffset,sessionOffset+size)){
@@ -269,7 +287,7 @@ function worktrees(){
  setup.append(node('p','Pool: '+(data.presence==='present'?'Observed':'Not observed')),node('p','Effective base branch: '+(data.base||'Unknown')+(data.baseOrigin==='configured'?' (configured)':data.baseOrigin==='repository-default'?' (repository default)':'')),
   node('p','Configured slot limit: '+countText(data.maxTrees)));
  const updateAge=()=>{
-  const end=result.capture?.endedAt, age=Date.now()-Date.parse(end);
+  const end=result.capture?.endedAt, age=Date.now()-instant(end);
   capture.textContent='Observed '+stamp(end)+' · '+(result.state==='partial'?'Partial coverage':'Complete sample')+(age>=60000?' · Stale: previous observation; rows and tickets are not current.':'');
   if(Number.isFinite(age)&&age<60000)worktreeAgeTimer=setTimeout(updateAge,Math.max(1,60000-age));
  };
@@ -578,4 +596,5 @@ main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 4
 .standalone-ticket :is(.toolbar,#status){display:none}
 @media(max-width:1200px){.board{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:730px){.board,.board[aria-label^=Closed]{grid-template-columns:minmax(0,1fr)}}
+.session-objective{overflow-wrap:anywhere;margin:.4rem 0}
 ${TICKET_DETAIL_CSS}\n${BRANCH_DETAILS_CSS}`;

@@ -767,7 +767,9 @@ test("PAP-393 branch comparison adds no CLI or native form and does not mask Wor
   assert.equal(dashboard.targetDisposition, "operator-only");
   assert.equal(dashboard.nativeBinding, null);
   assert.equal(dashboard.delegationBinding, null);
-  assert.match(dashboard.reason, /guarded GET.*screened committed patches.*cannot fetch/);
+  assert.match(dashboard.reason, /guarded GET.*bounded committed patches.*cannot fetch/);
+  assert.match(dashboard.reason, /can display sensitive data.*Do not proxy, forward or share/);
+  assert.match(dashboard.reason, /Both v1 JSON routes and the inventory CLI are unchanged/);
   assert.match(dashboard.reason, /Worktrees status POST may reconcile existing Treehouse pool metadata/);
 });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ProcessFingerprint } from "@pa-platform/pa-core";
+import { projectDashboardText, type ProcessFingerprint } from "@pa-platform/pa-core";
+import { DISPLAY_MARKUP } from "./fixtures/dashboard-display.js";
 import { readProjectDashboardSessions } from "../project-dashboard-sessions.js";
 import { captureSessions } from "../session-capture.js";
 import { readSessionElapsedClock, sessionElapsedMinutes, type SessionElapsedClock } from "../session-elapsed.js";
@@ -55,7 +56,47 @@ test("scoped workspace IDs stay distinct; stable activity and elapsed are separa
   assert.doesNotMatch(JSON.stringify(view), /private|canonical|fingerprint|candidatePid|startTimeTicks|bootId|reportedFolder/);
   const legacy = await captureSessions({}, host, herdr);
   assert.equal(legacy.schemaVersion, "ppa-sessions/v1");
-  assert.doesNotMatch(JSON.stringify(legacy), /elapsedMinutes|activity|reportedAgent/);
+  assert.doesNotMatch(JSON.stringify(legacy), /elapsedMinutes|activity|reportedAgent|objective/);
+});
+
+test("objectives enrich only same-capture, project-eligible verified IDs and never replace base rows", async () => {
+  const { host, herdr } = fixture(), original = host.candidates();
+  const [first, second, unscoped] = original.candidates;
+  const third = { ...unscoped!, repositoryRoot: "/off-catalogue/fixture" };
+  host.candidates = () => ({ ...original, candidates: [first!, second!, third, { ...third, candidatePid: 45, deploymentId: "d-000003", repositoryRoot: first!.repositoryRoot }] });
+  const process = host.process;
+  host.process = pid => pid === 45 ? { kind: "exited" } : process(pid);
+  const preview = projectDashboardText(`${DISPLAY_MARKUP} first ${"fixture ".repeat(200)}`);
+  const other = projectDashboardText(`${DISPLAY_MARKUP} second`);
+  const calls: string[][] = [];
+  const objectives = (ids: string[]) => {
+    calls.push(ids);
+    return { "d-000000": preview, "d-000001": other, "d-000002": other, "d-000003": other, "d-ffffff": other };
+  };
+  const view = await readProjectDashboardSessions(host, herdr, timing, { objectives });
+  assert.equal(view.state, "partial");
+  assert.deepEqual(calls, [["d-000000", "d-000001"]]);
+  assert.equal(view.data.objectives.state, "observed");
+  assert.equal(view.data.rows[0]?.ticket, view.data.rows[1]?.ticket);
+  assert.deepEqual(view.data.rows.map(row => row.objective), [preview, other, undefined]);
+  assert.ok(preview.state === "available");
+  assert.deepEqual([preview.preview.length, preview.text.length, preview.truncated], [180, 1024, true]);
+  for (const options of [{ objectives: () => { throw new Error(); } }, { objectives, responseBytes: 1800 }]) {
+    const limited = await readProjectDashboardSessions(host, herdr, timing, options);
+    assert.equal(limited.state, "partial");
+    assert.deepEqual(limited.data.objectives, { state: "unavailable" });
+    assert.deepEqual(limited.data.rows, view.data.rows.map(({ objective: _, ...row }) => row));
+    assert.equal(limited.data.countsComplete, view.data.countsComplete);
+    assert.ok(Buffer.byteLength(JSON.stringify(limited)) <= 1800);
+  }
+  host.candidates = () => ({ ...original, candidates: [{ ...first!, repositoryRoot: third.repositoryRoot }, second!, third] });
+  const refreshed = await readProjectDashboardSessions(host, herdr, timing, { objectives });
+  assert.equal(refreshed.state, "partial");
+  assert.deepEqual(calls.at(-1), ["d-000001"]);
+  assert.ok(!refreshed.data.rows.find(row => row.deploymentId === "d-000000")?.objective);
+  const count = calls.length;
+  await readProjectDashboardSessions(host, herdr, timing, { objectives, current: () => false });
+  assert.equal(calls.length, count);
 });
 
 test("changed pane, changed/missing reports and duplicate process matches do not inherit activity", async () => {

@@ -1,12 +1,12 @@
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, isCanonicalTicketId, isDashboardProjectKey, readDashboardProjects,
-  readDashboardTicket, readDashboardTickets, type DashboardTicketRevision } from "@pa-platform/pa-core";
+  readProjectDashboardTicket, readProjectDashboardTickets, type DashboardTicketRevision } from "@pa-platform/pa-core";
 import { readProjectDashboardSessions } from "./project-dashboard-sessions.js";
 
 export interface ProjectDashboardReaders {
   projects?: typeof readDashboardProjects;
-  tickets?: typeof readDashboardTickets;
-  ticket?: typeof readDashboardTicket;
-  sessions?: typeof readProjectDashboardSessions;
+  tickets?: typeof readProjectDashboardTickets;
+  ticket?: typeof readProjectDashboardTicket;
+  sessions?: (current: () => boolean) => ReturnType<typeof readProjectDashboardSessions>;
 }
 export const PROJECT_WORKTREES_ROUTE = "/v2/project-worktrees";
 
@@ -18,9 +18,9 @@ export const PROJECT_DATA_ROUTES = new Set(["/v2/projects", "/v2/project-session
 export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
   let latest: { data: DashboardTicketRevision; projects: Set<string> } | undefined;
   const projects = readers.projects ?? readDashboardProjects;
-  const tickets = readers.tickets ?? readDashboardTickets;
-  const ticket = readers.ticket ?? readDashboardTicket;
-  const sessions = readers.sessions ?? readProjectDashboardSessions;
+  const tickets = readers.tickets ?? readProjectDashboardTickets;
+  const ticket = readers.ticket ?? readProjectDashboardTicket;
+  const sessions = readers.sessions ?? (current => readProjectDashboardSessions(undefined, undefined, undefined, { current }));
   return async (path: string, query: string | undefined, current: () => boolean): Promise<{ status: number; body: unknown }> => {
     const failure = (status: number, error: string) => ({ status, body: { error } });
     if (path === "/v2/project-ticket") {
@@ -49,7 +49,7 @@ export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
       return page ? { status: 200, body: page } : failure(400, "continuation");
     }
     if (path === "/v2/projects") return { status: 200, body: projects() };
-    if (path === "/v2/project-sessions") return { status: 200, body: await sessions() };
+    if (path === "/v2/project-sessions") return { status: 200, body: await sessions(current) };
     const scope = projects(), snapshot = tickets();
     const { state, capture } = snapshot;
     if (state === "unavailable") return { status: 200, body: { state, capture, reasons: snapshot.reasons } };

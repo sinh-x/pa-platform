@@ -2,21 +2,15 @@ import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { findSensitiveMatch, isCanonicalTicketId, isDashboardProjectKey, loadDashboardRepositoryEntries,
-  loadSensitivePatterns, readDashboardConfig, readDashboardProjects, readDashboardTicket,
-  readDashboardTicketIdentity, screenDashboardBranchName, screenDashboardTicketProse, screenSessionObjective,
-  type SensitivePatternSet } from "@pa-platform/pa-core";
-import { decodeGitText as decode, privateGitText, projectGitPatch, type PatchPage } from "./project-dashboard-diff-hunks.js";
+import { isCanonicalTicketId, isDashboardBranchName, isDashboardProjectKey, loadDashboardRepositoryEntries,
+  OBJECTIVE_PREVIEW_LIMIT, OBJECTIVE_SOURCE_LIMIT, readDashboardProjects, readProjectDashboardTicket,
+  readDashboardTicketIdentity } from "@pa-platform/pa-core";
+import { decodeGitText as decode, projectGitPatch, unsafeGitControls, type PatchPage } from "./project-dashboard-diff-hunks.js";
 
 export const PROJECT_BRANCH_ROUTE = "/v2/project-branch";
 const LIMIT = { ms: 8_000, files: 40, commits: 20, names: 2 * 1024 * 1024, log: 2 * 1024 * 1024, patch: 2 * 1024 * 1024 } as const;
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const simplePath = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
-export function isDashboardBranchName(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 120 && simplePath.test(value)
-    && !value.includes("..") && !value.startsWith("-") && value !== "HEAD" && !value.endsWith(".")
-    && value.split("/").every(part => !part.startsWith(".") && !part.endsWith(".lock"));
-}
 
 type Reason = "project-unavailable" | "ticket-link-unavailable" | "branch-missing" | "base-missing"
   | "history-incomplete" | "no-common-base" | "ambiguous-base" | "observation-changed" | "read-unavailable" | "limit";
@@ -50,12 +44,6 @@ export function parseBranchSelection(query: string | undefined): Selection | nul
   return null;
 }
 
-function screenLabel(value: string, patterns: SensitivePatternSet) {
-  return !findSensitiveMatch("content", value, patterns) && value.split("/").every(part => {
-    const checked = screenSessionObjective(part, patterns);
-    return checked.state === "available" && checked.preview === part;
-  });
-}
 /** Fixed local commands only. No inherited Git settings, helpers, network, replacement
  * objects, grafts, text converters, working-tree attributes, or caller-provided options. */
 function gitRead(root: string, remaining: () => number, current: () => boolean) {
@@ -107,7 +95,7 @@ async function exactTip(git: Git, ref: string) {
   if (!OID.test(oid) || line(await success(git, ["cat-file", "-t", oid])) !== "commit") throw new Unavailable();
   return oid;
 }
-async function readTips(git: Git, branch: string, develop: string | undefined, main: string | undefined, patterns: SensitivePatternSet) {
+async function readTips(git: Git, branch: string, develop: string | undefined, main: string | undefined) {
   const head = await exactTip(git, `refs/heads/${branch}`);
   if (!head) throw new Unavailable("branch-missing");
   let name = develop;
@@ -119,7 +107,7 @@ async function readTips(git: Git, branch: string, develop: string | undefined, m
     const advertised = target.startsWith("refs/remotes/origin/") ? target.slice("refs/remotes/origin/".length) : "";
     name = isDashboardBranchName(advertised) ? advertised : "develop";
   }
-  if (!screenDashboardBranchName(name, patterns)) throw new Unavailable();
+  if (!isDashboardBranchName(name)) throw new Unavailable();
   const tracking = await exactTip(git, `refs/remotes/origin/${name}`);
   const base = tracking ?? await exactTip(git, `refs/heads/${name}`);
   if (!base) throw new Unavailable("base-missing");
@@ -134,7 +122,7 @@ const diff = (range: Range, flags: string[], path?: string) => [`--attr-source=$
   ...(range.parent === null ? ["diff-tree", "--root", "--no-commit-id", "-r"] : ["diff"]), ...diffFlags, ...flags,
   ...(range.parent === null ? [range.head] : [range.parent, range.head]), "--", ...(path === undefined ? [] : [path])];
 
-async function files(git: Git, range: Range, patterns: SensitivePatternSet, offset = 0, path?: string, size: number = LIMIT.files) {
+async function files(git: Git, range: Range, offset = 0, path?: string, size: number = LIMIT.files) {
   const records = (await success(git, diff(range, ["--raw", "-z"], path), LIMIT.names)).toString("latin1").split("\0");
   if (records.pop() !== "" || records.length % 2 !== 0) throw new Unavailable();
   const total = records.length / 2;
@@ -144,24 +132,23 @@ async function files(git: Git, range: Range, patterns: SensitivePatternSet, offs
     const [, before, after, change] = /^:(\d{6}) (\d{6}) [a-f0-9]+ [a-f0-9]+ ([ADMT])$/.exec(records[index * 2]!) ?? [];
     if (!before || !after || !change) throw new Unavailable();
     const name = records[index * 2 + 1]!;
-    if (name.length > 240 || !simplePath.test(name) || name.split("/").some(p => p === "." || p === "..")
-      || !screenLabel(name, patterns) || findSensitiveMatch("path", name, patterns)
-      || name.split("/").some(part => findSensitiveMatch("filename", part, patterns))) continue;
+    if (name.length > 240 || !simplePath.test(name)
+      || name.split("/").some(p => p === "." || p === ".." || p.length > OBJECTIVE_PREVIEW_LIMIT)) continue;
     rows.push({ index, path: name, change, preview: [before, after].every(m => ["000000", "100644", "100755"].includes(m)) });
   }
   return { rows, incomplete: rows.length !== end - offset, next: end < total ? end : null };
 }
 
-async function readPatch(git: Git, range: Range, selected: File, patterns: SensitivePatternSet, offset: number): Promise<PatchPage> {
+async function readPatch(git: Git, range: Range, selected: File, offset: number): Promise<PatchPage> {
   if (!selected.preview) return { state: "unsupported" };
   try {
     // Literal pathspecs also match descendants. Refuse mixed identity when a
     // file was replaced by a directory or vice versa.
-    const exact = await files(git, range, patterns, 0, selected.path);
+    const exact = await files(git, range, 0, selected.path);
     if (exact.incomplete || exact.next !== null || exact.rows.length !== 1 || exact.rows[0]?.path !== selected.path) return { state: "unsupported" };
     const raw = await success(git, diff(range, ["--no-indent-heuristic", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/",
       "--line-prefix=", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ", "--patch"], selected.path), LIMIT.patch);
-    const page = projectGitPatch(raw, patterns, offset);
+    const page = projectGitPatch(raw, offset);
     if (!page || (offset !== 0 && page.state !== "available")) throw new Unavailable("observation-changed");
     return page;
   } catch (error) {
@@ -172,14 +159,15 @@ async function readPatch(git: Git, range: Range, selected: File, patterns: Sensi
 
 type Commit = { oid: string; id: string; author: string | null; date: string | null; subject: string | null;
   files: number | null; added: number | null; deleted: number | null; binary: number | null };
-function screenedProse(bytes: string, patterns: SensitivePatternSet) {
+function gitLabel(bytes: string) {
   try {
-    const text = decode(Buffer.from(bytes, "latin1")), screened = screenDashboardTicketProse(text, patterns);
-    return screened.state === "available" && !privateGitText(text, patterns) ? screened.preview : null;
+    const text = decode(Buffer.from(bytes, "latin1"));
+    if (text.length > OBJECTIVE_SOURCE_LIMIT || /^[\s]*[\[{]/.test(text) || unsafeGitControls.test(text)) return null;
+    return text.replace(/\s+/g, " ").trim().slice(0, OBJECTIVE_PREVIEW_LIMIT).replace(/[\uD800-\uDBFF]$/u, "") || null;
   } catch { return null; }
 }
 
-async function logPage(git: Git, tips: { base: string; head: string }, patterns: SensitivePatternSet,
+async function logPage(git: Git, tips: { base: string; head: string },
   skip: number, count: number, path?: string): Promise<{ commits: Commit[]; visited: number; limited: boolean }> {
   if (!count) return { commits: [], visited: 0, limited: false };
   const args = [`--attr-source=${tips.head}`, "log", "--topo-order", "--no-notes", "--no-show-signature", "--no-decorate",
@@ -211,8 +199,8 @@ async function logPage(git: Git, tips: { base: string; head: string }, patterns:
       else { added += Number(stat[1]); deleted += Number(stat[2]); }
     }
     if (!Number.isSafeInteger(added) || !Number.isSafeInteger(deleted)) throw new Unavailable();
-    if (path === undefined || match) commits.push({ oid, id: oid.slice(0, 12), subject: screenedProse(subject, patterns),
-      author: screenedProse(author, patterns), date: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(date)
+    if (path === undefined || match) commits.push({ oid, id: oid.slice(0, 12), subject: gitLabel(subject),
+      author: gitLabel(author), date: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(date)
         && Number.isFinite(Date.parse(date)) ? new Date(date).toISOString() : null,
       files: limited ? null : totalFiles, added: limited ? null : added, deleted: limited ? null : deleted, binary: limited ? null : binary });
   }
@@ -233,13 +221,11 @@ async function selectedRange(git: Git, tips: { base: string; head: string }, oid
 
 export function branchDetailsReader(options: {
   repositories?: typeof loadDashboardRepositoryEntries;
-  ticket?: typeof readDashboardTicket;
+  ticket?: typeof readProjectDashboardTicket;
   ticketIdentity?: typeof readDashboardTicketIdentity;
-  patterns?: () => SensitivePatternSet;
 } = {}) {
   const repositories = options.repositories ?? loadDashboardRepositoryEntries;
-  const ticket = options.ticket ?? readDashboardTicket, identity = options.ticketIdentity ?? readDashboardTicketIdentity;
-  const patternsFor = options.patterns ?? (() => loadSensitivePatterns(undefined, readDashboardConfig));
+  const ticket = options.ticket ?? readProjectDashboardTicket, identity = options.ticketIdentity ?? readDashboardTicketIdentity;
   const key = randomBytes(32); // per-listener, stateless continuation identities
   return async ({ project, branch, ticket: id, read }: Selection, current: () => boolean) => {
     const deadline = performance.now() + LIMIT.ms, startedAt = new Date().toISOString();
@@ -266,8 +252,8 @@ export function branchDetailsReader(options: {
       } catch { throw new Unavailable("project-unavailable"); }
     };
     try {
-      const repo = scope(), patterns = patternsFor();
-      if (!screenDashboardBranchName(branch, patterns)) throw new Unavailable();
+      if (!isDashboardBranchName(branch)) throw new Unavailable();
+      const repo = scope();
       const revision = id === undefined ? null : identity(project, id);
       if (id !== undefined) {
         const detail = revision && ticket(project, id);
@@ -280,7 +266,7 @@ export function branchDetailsReader(options: {
         if (line(await success(git, ["rev-parse", "--is-shallow-repository"])) !== "false") throw new Unavailable("history-incomplete");
       };
       await completeHistory();
-      const tips = await readTips(git, branch, repo.develop, repo.main, patterns);
+      const tips = await readTips(git, branch, repo.develop, repo.main);
       const merge = await git(["merge-base", "--all", tips.base, tips.head]);
       if (merge.code === 1) throw new Unavailable("no-common-base");
       if (merge.code !== 0) throw new Unavailable("history-incomplete");
@@ -289,15 +275,13 @@ export function branchDetailsReader(options: {
       if (ancestors.length !== 1) throw new Unavailable("ambiguous-base");
       const ancestor = ancestors[0]!;
       const net = { parent: ancestor, head: tips.head, attributes: tips.head };
-      const policy = (set: SensitivePatternSet) => JSON.stringify(set.patterns.map(p => [p.inputClass, p.regex.source, p.regex.flags]));
-      const initialPolicy = policy(patterns);
-      const observation = createHmac("sha256", key).update(JSON.stringify([project, branch, id, revision, repo, tips, ancestor, initialPolicy])).digest("hex");
+      const observation = createHmac("sha256", key).update(JSON.stringify([project, branch, id, revision, repo, tips, ancestor])).digest("hex");
       if (read && observation !== read.observation) throw new Unavailable("observation-changed");
       const recheck = async () => {
         try {
           await completeHistory();
-          if (JSON.stringify(await readTips(git, branch, repo.develop, repo.main, patterns)) !== JSON.stringify(tips)
-            || JSON.stringify(scope()) !== JSON.stringify(repo) || policy(patternsFor()) !== initialPolicy
+          if (JSON.stringify(await readTips(git, branch, repo.develop, repo.main)) !== JSON.stringify(tips)
+            || JSON.stringify(scope()) !== JSON.stringify(repo)
             || (id !== undefined && identity(project, id) !== revision) || !current() || performance.now() >= deadline) throw new Error();
         } catch { throw new Unavailable("observation-changed"); }
       };
@@ -306,18 +290,18 @@ export function branchDetailsReader(options: {
         const range = commit ? await selectedRange(git, tips, commit) : net;
         const identity = { observation, offset: read.offset, commit };
         if (read.view === "files") {
-          const page = await files(git, range, patterns, read.offset);
+          const page = await files(git, range, read.offset);
           await recheck();
           return { state: "files" as const, ...identity, page };
         }
-        const selected = (await files(git, range, patterns, read.file, undefined, 1)).rows[0];
+        const selected = (await files(git, range, read.file, undefined, 1)).rows[0];
         if (!selected || selected.index !== read.file) throw new Unavailable("observation-changed");
         if (read.view === "patch") {
-          const patch = await readPatch(git, range, selected, patterns, read.offset);
+          const patch = await readPatch(git, range, selected, read.offset);
           await recheck();
           return { state: "patch" as const, ...identity, file: read.file, patch };
         }
-        const page = await logPage(git, tips, patterns, read.offset, LIMIT.commits, selected.path);
+        const page = await logPage(git, tips, read.offset, LIMIT.commits, selected.path);
         await recheck();
         return { state: "touches" as const, ...identity, file: read.file, commits: page.commits,
           next: page.visited === LIMIT.commits ? read.offset + page.visited : null };
@@ -329,7 +313,7 @@ export function branchDetailsReader(options: {
       const offset = read?.offset ?? 0;
       if (offset > 0 && offset >= ahead) throw new Unavailable("observation-changed");
       const perPage = Math.min(ahead - offset, LIMIT.commits);
-      const { commits, limited, visited } = await logPage(git, tips, patterns, offset, perPage);
+      const { commits, limited, visited } = await logPage(git, tips, offset, perPage);
       if (visited !== perPage) throw new Unavailable("history-incomplete");
       const commitsNext = offset + perPage < ahead ? offset + perPage : null;
       const commitsIncomplete = limited || commits.some(row => row.subject === null);
@@ -338,7 +322,7 @@ export function branchDetailsReader(options: {
         return { state: "commits" as const, observation, offset, commits, next: commitsNext, incomplete: commitsIncomplete };
       }
       let fileList;
-      try { fileList = await files(git, net, patterns); }
+      try { fileList = await files(git, net); }
       catch (error) {
         if (!(error instanceof Unavailable) || error.reason !== "limit") throw error;
         fileList = { rows: [], incomplete: true, next: null };
