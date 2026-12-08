@@ -62,7 +62,13 @@ test('only duplicate runs of the exact PR head share a key; stale reruns cannot 
 
 test('develop integration selects the fast suite; release main selects the full code inventory', () => {
   assert.equal(steps.lane.run, 'bash scripts/dev/select-ci-suite.sh');
-  assert.equal(job.steps[0], steps.lane, 'lane selection cannot depend on a checked-out tree or earlier failures');
+  // The selector is a repository file: it must run after checkout, and before
+  // expensive or infrastructure work, or it exits 127 in an empty workspace.
+  const laneIndex = job.steps.indexOf(steps.lane);
+  assert.equal(job.steps[laneIndex - 1], steps.checkout, 'lane selection needs the checked-out selector script');
+  assert.equal(job.steps[0], steps.checkout);
+  assert.ok(laneIndex < job.steps.indexOf(steps['fish-provision']), 'lane selection must precede infrastructure provisioning');
+  assert.ok(laneIndex < job.steps.indexOf(steps['code-tests']) && laneIndex < job.steps.indexOf(steps['fast-tests']));
   assert.equal(steps.lane.env.EVENT_NAME, '${{ github.event_name }}');
   assert.equal(steps.lane.env.BASE_REF, '${{ github.event.pull_request.base.ref }}');
   assert.equal(steps.lane.env.REF_NAME, '${{ github.ref_name }}');

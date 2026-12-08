@@ -28,17 +28,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      # Cheap, repository-free selection so the summary can always name the
-      # required suite, including when a later infrastructure step fails.
-      - name: Select required code suite for this event
-        id: lane
-        timeout-minutes: 1
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          REF_NAME: ${{ github.ref_name }}
-        run: bash scripts/dev/select-ci-suite.sh
-
       - name: Repository checkout
         uses: actions/checkout@v4
         id: checkout
@@ -47,6 +36,18 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+
+      # One selector implementation, shared with the contract tests. It runs
+      # before any source or infrastructure work; an unreadable checkout fails
+      # closed with the lane unverified rather than silently running a weaker suite.
+      - name: Select required code suite for this event
+        id: lane
+        timeout-minutes: 1
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash scripts/dev/select-ci-suite.sh
 
       # Fail fast on infrastructure, before spending minutes on source tests.
       - name: Provision pinned fish (bounded infrastructure recovery)

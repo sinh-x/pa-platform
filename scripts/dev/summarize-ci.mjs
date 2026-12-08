@@ -5,8 +5,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const stages = Object.freeze([
-  ['lane', 'Required code suite selection', 'Selection'],
   ['checkout', 'Repository checkout', 'Infrastructure'],
+  ['lane', 'Required code suite selection', 'Selection'],
   ['fish-provision', 'Pinned fish provisioning', 'Infrastructure'],
   ['pnpm', 'pnpm setup', 'Infrastructure'],
   ['node', 'Node/cache setup', 'Infrastructure'],
