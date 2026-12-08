@@ -63,7 +63,7 @@ Core files remain serial, including the unchanged 500 ms dashboard p95 assertion
 Do not run timing qualification alongside builds or other test lanes. No parallel
 portable lane is enabled by this change.
 
-## Opt-in develop-fast prototype (PAP-357)
+## Develop-integration fast lane (PAP-357 / PAP-360)
 
 From the repository root, with the normal Node/pnpm toolchain and dependencies:
 
@@ -80,12 +80,11 @@ runtime-host source suite. Core and Pi source tests stay serial. Each stage uses
 a disposable test environment. A failed stage stops the run; later stages are
 not verified. Existing skips are reported by their test suites.
 
-The prototype prints selected, deferred and manual-integration counts separately.
-Ordinary `test:code` still discovers and runs the full code inventory in hosted
-CI. PAP-360 adds a separate advisory `CI / fast-shadow` job with the same common
-hosted steps and exact inventory accounting; it does not change the full merge
-requirement. See [fast CI gate](fast-ci-gate.md) for phase, trust and cutover
-boundaries. `test:develop-fast` does not run the
+The command prints selected, deferred and manual-integration counts separately.
+Hosted `CI / test` runs this suite for `develop` integration and records the
+deferred inventory in its job summary; the release lane (PR or push to `main`)
+keeps the full `test:code` inventory. See [CI test lanes](fast-ci-gate.md) for the
+lane matrix and obligations. `test:develop-fast` does not run the
 complete common CI checks or certify release, manual, installed or human
 qualification. Use `test:code` for the deferred code tests and the applicable
 manual gates separately. Do not call internal `:run` scripts directly.

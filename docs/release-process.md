@@ -216,6 +216,20 @@ repository and requires no operator-configuration repository or access token. Th
 pairing fixture lane exercises repository-owned disposable test data; it does not
 fetch or validate an external checkout.
 
+`CI / test` runs one of two code suites, chosen from the event:
+
+- `develop` integration (`pull_request` targeting `develop`, or a push to
+  `develop`) runs the selected fast suite (`pnpm run test:develop-fast`). The
+  deferred code inventory is **not** run there and is not certified by it.
+- The release lane (`pull_request` targeting `main`, or a push to `main`) keeps
+  the full code inventory (`pnpm run test:code`, 49m30s observed on PR #250).
+
+The job id and check context stay `test` for both lanes. Before merging a release
+PR to `main`, confirm the run actually executed the full lane; a green
+`develop`-lane result does not satisfy the release gate. See
+[CI test lanes](fast-ci-gate.md) for the matrix, deferred-coverage obligations and
+retained risks.
+
 A green hosted run is not proof of compatibility with an actual selected
 operator configuration. Exact operator-local configuration pairing and real
 installed/foreground/browser/human qualification remain separate evidence; they
