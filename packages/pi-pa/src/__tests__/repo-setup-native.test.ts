@@ -239,7 +239,7 @@ test("repo setup native host refuses overlapping live/uncertain foreground deplo
   }
 }));
 
-test("repo setup route is ticketless Pi CLI primary-only and cannot become builder/OpenCode/API/background/override launch", () => fixture(f => {
+test("repo setup route is ticketless Pi CLI primary-only and cannot become builder/retired-runtime/API/background/override launch", () => fixture(f => {
   const teamConfig = { name: "repo-setup", description: "Fixture", objective: "Bounded setup", agents: [], default_mode: "setup", deploy_modes: [{ id: "setup", label: "Setup", require_ticket: false }] };
   const options = { request: { team: "repo-setup" } as DeployRequest, teamConfig, runtime: "pi" as const, deploymentId: "d-123abc", deploymentDir: f.dir, activityLogPath: join(f.dir, "activity.jsonl"), environment: {}, timeoutSeconds: 60, cwd: f.repo };
   const plan = resolveExecutionPlan(options); assert.equal(plan.ticketRequired, false); assert.equal(plan.repositoryAdmission.access, "non-locking");
@@ -247,7 +247,7 @@ test("repo setup route is ticketless Pi CLI primary-only and cannot become build
   for (const request of [{ ticket: "EX-1" }, { background: true }, { force: true }, { resume: "d-123abc" }, { objective: "Do arbitrary source work" }, { invocationChannel: "agent-api" as const }, { ticketWorktree: true }]) {
     assert.throws(() => resolveExecutionPlan({ ...options, request: { ...options.request, ...request } }), /repo-setup/);
   }
-  assert.throws(() => resolveExecutionPlan({ ...options, runtime: "opencode" }), /repo-setup/);
+  assert.throws(() => resolveExecutionPlan({ ...options, runtime: "opencode" } as never), /runtime is retired/);
 }));
 
 test("repo setup managed-agent guard denies shell/editor/approval/workflow/child/wrapper tools, including malformed framing", async () => {
