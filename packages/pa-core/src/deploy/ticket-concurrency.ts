@@ -10,6 +10,7 @@ import { assertExecutionWorktreeOwner, observeReadonlyRepositoryAuthority, proce
 import { queryReadonlyDeploymentEvents, queryReadonlyHelperRegistry } from "../registry/index.js";
 import { parseIdlePreparationReservation, type IdlePreparationReservation } from "./execution-custody.js";
 import { authenticateNativeExecutionRestart, assertNativeRestartProcessDead, type NativeExecutionRestartSource } from "./execution-restart.js";
+import { inspectRetainedProcess } from "../operations/recovery-inspection.js";
 
 export const MAX_REPOSITORY_TICKET_SLOTS = 4;
 export const MAX_REPOSITORY_TICKET_SLOT_BYTES = 64 * 1024;
@@ -316,9 +317,16 @@ export function bindManagerBackgroundSupervisor(expected: RepositoryTicketSlot, 
  * runs synchronously under the existing capacity mutex and cannot replace the
  * slot or replay an ambiguous spawn. A child binding is NOT proof of release. */
 export function advanceForegroundBuilderPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
+  return advanceBuilderDispatch(expected, next, false, verify);
+}
+export function advanceManagerBackgroundPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
+  return advanceBuilderDispatch(expected, next, true, verify);
+}
+function advanceBuilderDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, background: boolean, verify: () => void): RepositoryTicketSlot {
   return withTicketMutex(expected.canonicalRepoRoot, () => {
     const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
-    if (!isForegroundDispatch(next) || !slot.foregroundPhase || slot.foregroundPhase.managerGeneration || slot.foregroundPhase.managerBackground || JSON.stringify(slot) !== JSON.stringify(expected)
+    if (!isForegroundDispatch(next) || !slot.foregroundPhase || slot.foregroundPhase.managerGeneration || Boolean(slot.foregroundPhase.managerBackground) !== background
+      || (background && (!slot.backgroundSupervisor || !fingerprintsEqual(slot.backgroundSupervisor, slot.processFingerprint))) || JSON.stringify(slot) !== JSON.stringify(expected)
       || slot.processFingerprint.pid !== process.pid || !fingerprintsEqual(slot.processFingerprint, readProcessFingerprint(process.pid))
       || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : next.state === "child-bound"
         ? slot.foregroundDispatch?.state !== "dispatching" : slot.foregroundDispatch?.state !== "child-bound"
@@ -542,7 +550,7 @@ function isSlot(value: unknown): value is RepositoryTicketSlot {
     && (row.foregroundPhase === undefined || row.materializationIntent === undefined && isForegroundPhase(row.foregroundPhase)
       && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot)
     && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && !row.foregroundPhase.managerGeneration
-      && !row.foregroundPhase.managerBackground && isForegroundDispatch(row.foregroundDispatch))
+      && (!row.foregroundPhase.managerBackground || row.backgroundSupervisor !== undefined) && isForegroundDispatch(row.foregroundDispatch))
     && (row.foregroundPhase?.managerBackground ? row.foregroundPhase.managerBackground.deploymentId !== row.deploymentId
       && (row.backgroundSupervisor === undefined ? fingerprintsEqual(row.foregroundPhase.managerBackground.process, row.processFingerprint as ProcessFingerprint)
         : isFingerprint(row.backgroundSupervisor) && row.backgroundSupervisor.pid !== row.foregroundPhase.managerBackground.process.pid
@@ -627,6 +635,7 @@ export interface PreparedTicketCapacityTransaction {
   /** Retained ordinary direct custody only; no allocation, token/permit reset or prepared adoption. */
   /** Release only the exact direct slot after its native original-attempt owner seals verified terminal evidence. */
   readonly settleManagerDirect: (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void) => void;
+  readonly settleManagerBackground: (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void) => void;
   readonly handoffExecution: (expected: RepositoryTicketSlot, source: NativeExecutionRestartSource, worktreeOwner: ExecutionWorktreeTransaction) => RepositoryTicketSlot;
   readonly inventory: () => readonly (RepositoryTicketSlot | IdlePreparationReservation)[];
   readonly reserve: (input: {
@@ -706,18 +715,22 @@ export function withPreparedTicketCapacity<T>(options: {
       syncPreparedCapacityDirectory(root);
       return Object.freeze(rows);
     };
-    const transaction = Object.freeze<PreparedTicketCapacityTransaction>({
-      inventory,
-      settleManagerDirect(expected, worktreeOwner, verify) {
+    const settle = (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void, background: boolean) => {
         assertActive();
         const phase = expected.foregroundPhase;
-        if (!phase?.managerGeneration || expected.foregroundDispatch || expected.canonicalRepoRoot !== root || expected.canonicalRepoKey !== key) throw new Error("direct Manager capacity identity conflicts");
+        if (!phase || expected.canonicalRepoRoot !== root || expected.canonicalRepoKey !== key
+          || (background ? !phase.managerBackground || !expected.backgroundSupervisor || expected.foregroundDispatch?.state !== "exit-observed"
+            || expected.foregroundDispatch.exitCode !== 0 : !phase.managerGeneration || expected.foregroundDispatch)) throw new Error("Manager capacity identity conflicts");
         const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, phase.worktreeRoot);
         const path = repositoryTicketSlotPath(root, expected.ticket);
         const sameSlot = () => JSON.stringify(readSlot(path)) === JSON.stringify(expected);
         const free = () => {
           const custody = observeReadonlyRepositoryAuthority(gitDir);
-          return !custody.owner && !custody.borrower && !custody.implement && !custody.review;
+          if (custody.owner || custody.borrower || custody.implement || custody.review) return false;
+          if (!background) return true;
+          const dispatch = expected.foregroundDispatch;
+          return dispatch?.state === "exit-observed" && [expected.backgroundSupervisor!, dispatch.supervisor, dispatch.child].every(process =>
+            process.bootId === phase.managerBackground!.process.bootId && inspectRetainedProcess(process) === "dead");
         };
         if (!sameSlot() || !free()) throw new Error("direct Manager original writer custody conflicts");
         // Only a trusted native verifier can seal terminal evidence under these
@@ -726,7 +739,11 @@ export function withPreparedTicketCapacity<T>(options: {
         unlinkSync(path);
         syncPreparedCapacityDirectory(root);
         if (readSlot(path) !== undefined) throw new Error("direct Manager release readback could not be verified");
-      },
+    };
+    const transaction = Object.freeze<PreparedTicketCapacityTransaction>({
+      inventory,
+      settleManagerDirect: (expected, worktree, verify) => settle(expected, worktree, verify, false),
+      settleManagerBackground: (expected, worktree, verify) => settle(expected, worktree, verify, true),
       handoffExecution(expected, source, worktreeOwner) {
         assertActive();
         const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, source.binding.worktreeRoot);

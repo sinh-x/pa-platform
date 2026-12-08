@@ -508,6 +508,7 @@ test("managed Pi skills and protected-review extensions retain independent launc
   assert.match(host, /if \(manager\) \{ extension\.registerSelectedBuilderManager\(pi, lifecycle\); return; \}/);
   assert.match(adapter, /args\.unshift\("--pa-builder-phase-worker"\);\s*args\.push\("--no-tools", "--no-extensions"/);
   assert.match(host, /if \(phaseWorker\) \{ extension\.registerSelectedBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
+  assert.match(host, /if \(backgroundWorker\) \{ extension\.registerSelectedBackgroundBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
   assert.match(adapter, /skills: hasModeResources\(plan\?\.modeCapabilityBinding\) \? \[\] : plan\?\.skills\.map\(\(skill\) => skill\.path\) \?\? \[\]/);
   const capabilities = readFileSync(resolve(root, "packages/pa-core/src/mode-capabilities.ts"), "utf8");
   assert.match(capabilities, /return binding\?\.schemaVersion === "pa-mode-capability-binding\/v2" \|\| binding\?\.schemaVersion === "pa-mode-capability-binding\/v3";/);
@@ -516,8 +517,8 @@ test("managed Pi skills and protected-review extensions retain independent launc
 test("Manager discovery does not grant launch, allocation, checks, or reconciliation", () => {
   assert.equal(operation("deploy.manager").targetDisposition, "operator-only");
   assert.equal(operation("pi.builder-manager.status").effectClass, "read");
-  assert.equal(operation("manager.native.delegate").targetDisposition, "intentionally-unsupported");
-  assert.equal(operation("manager.native.delegate").effectClass, "read");
+  assert.equal(operation("manager.native.delegate").effectClass, "launch");
+  assert.equal(operation("manager.native.delegate").nativeBinding, null);
   for (const [action, effect] of [["reserve-direct", "resource"], ["check", "launch"], ["reconcile", "write"]] as const) {
     const row = operation(`manager.native.${action}`);
     assert.deepEqual(row.nativeForms, [`pa_builder_manager:${action}`]);

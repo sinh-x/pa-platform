@@ -320,6 +320,104 @@ test("the exact background reservation transfers the same permit only to the sto
   assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
 }, true, true, undefined, false, true));
 
+test("a detached background worker commits and checks once while its Manager remains available", { timeout: 40_000 }, async t => {
+  const fixtureNode = realpathSync(process.execPath);
+  try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }
+  catch { return t.skip("bubblewrap namespace unavailable"); }
+  await withFixture(async f => {
+    const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+    const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+    const actor = sampleManagerActor("d-392001", "same-session", process.pid), owner = new BuilderManagerOwner(key);
+    const caller = { key, actor, owner, generation: owner.acquire(actor, owner.expected(), () => {}).generation };
+    const input = { runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" };
+    const original = { deploymentId: actor.deploymentId, requestId: input.requestId }, workerId = "d-392004";
+    const fixtureTreehouse = join(f.root, "treehouse");
+    const treehouseStatus = JSON.stringify([{ path: f.checkout, status: "leased", leased: true, lease_id: f.selector.leaseId, lease_holder: `pa:${repo}:${ticket}` }]);
+    writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.3\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
+    mkdirSync(dirname(getDeployPaths(workerId).deployDir), { recursive: true });
+    const dir = createManagerDeployDir(workerId);
+    mkdirSync(join(dir, "builder-phase"), { mode: 0o700 });
+    reserveManagerDelegatedPhase(caller, input, f.treehouse);
+    const reserved = reserveManagerBackgroundWorker(caller, input, workerId, f.treehouse);
+    const loader = import.meta.resolve("tsx"), background = new URL("../builder-manager-background.ts", import.meta.url).href;
+    const phase = new URL("../builder-manager-phase.ts", import.meta.url).href, worker = new URL("../builder-phase-worker.ts", import.meta.url).href;
+    const core = import.meta.resolve("@pa-platform/pa-core");
+    const source = `
+      process.kill(process.pid, 'SIGSTOP');
+      const phase = await import(${JSON.stringify(phase)}), worker = await import(${JSON.stringify(worker)});
+      const host = phase.openManagerBackgroundWorkerHost({ cwd: process.cwd() });
+      const before = worker.accessBuilderPhaseFile(host, 'tracked.txt');
+      worker.accessBuilderPhaseFile(host, 'tracked.txt', { expectedSha256: before.sha256, content: 'background checked\\n' });
+      worker.builderPhaseWorkerEffects.commit(host);
+      if ((await worker.builderPhaseWorkerEffects.check(host)).outcome !== 'passed') throw new Error('fixture check failed');
+      worker.builderPhaseWorkerEffects.handback(host, true);
+    `;
+    const wrapper = `
+      const p = require('node:child_process').spawn(process.execPath, ['--import', ${JSON.stringify(loader)}, '--input-type=module', '-e', ${JSON.stringify(source)}], { stdio: 'inherit' });
+      p.once('exit', (code) => process.exit(code ?? 1));
+    `;
+    const script = `
+      process.kill(process.pid, 'SIGSTOP');
+      const { spawn } = await import('node:child_process');
+      const { readFileSync } = await import('node:fs');
+      const { readProcessFingerprint } = await import(${JSON.stringify(core)});
+      const { runBoundManagerBackground } = await import(${JSON.stringify(background)});
+      await runBoundManagerBackground({
+        spawnWorker: (args, cwd) => {
+          if (args[0] !== '--pa-builder-background-worker' || args[1] !== '--print') throw new Error('unexpected worker envelope');
+          return spawn(process.execPath, ['-e', ${JSON.stringify(wrapper)}], { cwd, stdio: 'inherit' });
+        },
+        async awaitChild(parent) {
+          for (let i = 0; i < 400; i++) {
+            const candidate = Number(readFileSync('/proc/' + parent + '/task/' + parent + '/children', 'utf8').trim());
+            if (candidate && /^State:\\s+T/m.test(readFileSync('/proc/' + candidate + '/status', 'utf8'))) {
+              return { pid: candidate, fingerprint: readProcessFingerprint(candidate), supervisor: readProcessFingerprint(parent), release: () => process.kill(candidate, 'SIGCONT') };
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          throw new Error('fixture worker never stopped');
+        },
+      });
+    `;
+    const supervisor = spawn(process.execPath, ["--import", loader, "--input-type=module", "-e", script], { cwd: f.checkout, detached: true, stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, PA_TEAM: "builder", PA_MODE: "implement", PA_PI_EXECUTION_MODE: "background", PA_DEPLOYMENT_ID: workerId, PA_DEPLOYMENT_DIR: dir,
+        PA_TICKET_ID: ticket, PA_REPO_KEY: repo, PA_REPO_ROOT: f.canonical, PA_REPO: f.checkout, PA_WORKTREE_ROOT: f.checkout, PA_TREEHOUSE_BINARY: fixtureTreehouse,
+        PA_PROVIDER: "fixture", PA_MODEL: "fixture" } });
+    const closed = once(supervisor, "close");
+    const errors: Buffer[] = [];
+    supervisor.stderr!.on("data", (chunk: Buffer) => errors.push(chunk));
+    try {
+      await once(supervisor, "spawn");
+      const pid = supervisor.pid!;
+      for (let i = 0; i < 200 && !/^State:\s+T/m.test(readFileSync(`/proc/${pid}/status`, "utf8")); i++) await sleep(10);
+      const bound = handoffManagerBackgroundWorker(caller, input, reserved, readProcessFingerprint(pid)!, f.treehouse);
+      assert.equal(bound.backgroundSupervisor?.pid, pid);
+      assert.equal(supervisor.kill("SIGCONT"), true);
+      assert.equal(caller.owner.status(actor).state, "bound-to-caller");
+      assert.equal(reconcileManagerOriginal(caller, original, f.treehouse).executionAdmitted, false);
+      assert.throws(() => reserveManagerDirectPhase(caller, { ...input, requestId: "competing-direct" }, f.treehouse), /manager-delegated-intent/);
+      const [code, signal] = await closed;
+      assert.equal(code, 0, Buffer.concat(errors).toString()); assert.equal(signal, null);
+      const seen = readManagerOriginalAttempt(caller, original);
+      assert.ok("workerStage" in seen);
+      assert.equal(seen.workerStage, "exit-observed");
+      assert.equal(seen.custodyReleased, false);
+      // Neither a zero exit nor the old check receipt blesses a drifted worktree.
+      const unrelated = join(f.checkout, "outside.txt");
+      writeFileSync(unrelated, "unrelated work\n");
+      assert.throws(() => reconcileManagerOriginal(caller, original, f.treehouse));
+      assert.deepEqual(readManagerOriginalAttempt(caller, original), seen);
+      rmSync(unrelated);
+      const accepted = reconcileManagerOriginal(caller, original, f.treehouse);
+      assert.equal(accepted.outcome, "accepted");
+      assert.deepEqual(reconcileManagerOriginal(caller, original, f.treehouse), accepted);
+      assert.equal(f.git(f.checkout, "rev-list", "--count", `${f.selector.startSha}..HEAD`), "1");
+      assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), f.selector.startSha);
+      assert.equal(f.store.get(ticket)?.linkedBranches[0]?.headSha, f.git(f.checkout, "rev-parse", "HEAD"));
+    } finally { if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGKILL"); await closed; }
+  }, true, true, fixtureNode, false, true);
+});
+
 test("a delegated intent can follow an accepted direct phase at its original ordinal", async t => {
   const fixtureNode = realpathSync(process.execPath);
   try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }

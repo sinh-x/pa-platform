@@ -1,13 +1,14 @@
 import { lstatSync } from "node:fs";
 import {
   bindManagerBackgroundSupervisor, captureRepositoryGitSnapshot, getDeployPaths, JsonWorkflowError, NativeExecutionEvidence, observeReadonlyRepositoryAuthority,
-  observeManagerPhaseCapacity, observeRetainedRepositoryTicketSlot, parseReviewEvidenceJson, ProtectedWorkflowStore, readCanonicalWorkflowArtifact,
+  observeManagerPhaseCapacity, observeRetainedRepositoryTicketSlot, parseReviewEvidenceJson, ProtectedWorkflowStore, queryReadonlyDeploymentEvents,
+  queryReadonlyDeploymentStatus, readCanonicalWorkflowArtifact, readProcessFingerprint, processIsWithinFingerprintLineage,
   refreshTicketLinkedBranchHead, reserveForegroundBuilderPhaseCapacity, resolveRepoExecutionPath, withExecutionWorktreeAdmission,
   withPreparedTicketCapacity, withPreparedWorkflowLocks, workflowDigest, workflowObject,
   type ExecutionWorktreeTransaction, type ForegroundBuilderPhaseIntent, type PreparedLockOwners, type PreparedTicketCapacityTransaction, type ProcessFingerprint, type RepositoryTicketSlot,
 } from "@pa-platform/pa-core";
 import type { ManagerCaller } from "./builder-manager.js";
-import { builderPhaseEvidenceRoot, createBuilderPhaseEvidenceRoot, readOriginalBuilderPhaseAttempt, verifyBuilderPhaseAssignment, type BuilderPhaseAssignment } from "./builder-phase-attempt.js";
+import { builderPhaseEvidenceRoot, builderPhaseLaunchNote, createBuilderPhaseEvidenceRoot, readOriginalBuilderPhaseAttempt, verifyBuilderPhaseAssignment, type BuilderPhaseAssignment } from "./builder-phase-attempt.js";
 import { withVerifiedBuilderPhaseHandback } from "./builder-phase-checks.js";
 import { publishManagerAcceptance, readManagerLineage, type AcceptedManagerPhase } from "./builder-manager-lineage.js";
 import { pendingManagerDispatch, publishManagerDispatch, readManagerDispatches, type ManagerDispatchIntent } from "./builder-manager-delegation.js";
@@ -15,6 +16,8 @@ import { readBuilderPhasePackage, type BuilderPhasePackageSelector } from "./bui
 import type { BuilderPhaseWorkerHost } from "./builder-phase-worker.js";
 import { observeFreeTicketWorktree } from "./ticket-worktree-recovery.js";
 import { TreehouseClient } from "./treehouse.js";
+import { BuilderManagerOwner, type ManagerTicket } from "./builder-manager-owner.js";
+import { readPiProcessIdentity } from "./process-identity.js";
 
 const hash = (value: unknown) => workflowDigest(JSON.stringify(value));
 const id = /^[a-z][a-z0-9.-]{0,127}$/;
@@ -67,7 +70,7 @@ export function readManagerPhaseRoster(requirements: Uint8Array, scope: ReturnTy
     return fail("manager-phase-roster", "document-owner");
   }
 }
-function readApproved(caller: ManagerCaller, input: ManagerPackageInput) {
+function readApproved(caller: Pick<ManagerCaller, "key">, input: ManagerPackageInput) {
   const selector = { repo: caller.key.repoKey, ticket: caller.key.ticket, runId: input.runId, subjectSha256: input.subjectSha256, decisionId: input.decisionId };
   const pair = readBuilderPhasePackage(selector, true);
   if (pair.repoRoot !== caller.key.repoRoot) return fail("manager-approved-repository", "document-owner");
@@ -85,13 +88,13 @@ function checkoutIdentity(physical: { worktreeRoot: string; gitDir: string; gitC
     return [path, stat.dev, stat.ino];
   }), lease.leaseId, lease.leaseHolder]);
 }
-function lineage(caller: ManagerCaller, approved: ReturnType<typeof readApproved>) {
+function lineage(caller: Pick<ManagerCaller, "owner">, approved: ReturnType<typeof readApproved>) {
   const rows = readManagerLineage(caller.owner);
   if (rows.some((row, index) => row.approval !== approved.approval || row.subjectSha256 !== approved.pair.subjectSha256
     || row.phaseId !== approved.roster[index]?.phaseId || index === 0 && row.startSha !== approved.pair.initialSha)) return fail("manager-accepted-lineage");
   return rows;
 }
-function managerLocks(caller: ManagerCaller, worktreeRoot: string) {
+function managerLocks(caller: Pick<ManagerCaller, "key">, worktreeRoot: string) {
   let capacity: PreparedTicketCapacityTransaction | undefined, worktree: ExecutionWorktreeTransaction | undefined;
   const locks: PreparedLockOwners = {
     repository: run => withPreparedTicketCapacity({ canonicalRepoKey: caller.key.repoKey, canonicalRepoRoot: caller.key.repoRoot }, current => {
@@ -289,6 +292,85 @@ export function handoffManagerBackgroundWorker(caller: ManagerCaller, input: Man
   });
 }
 
+export function inspectBackgroundPhase(key: ManagerTicket, slot: RepositoryTicketSlot, treehouse: TreehouseClient, clean = false) {
+  const phase = slot.foregroundPhase, origin = phase?.managerBackground;
+  if (!phase || !origin || !slot.backgroundSupervisor || slot.canonicalRepoKey !== key.repoKey || slot.canonicalRepoRoot !== key.repoRoot || slot.ticket !== key.ticket
+    || slot.deploymentDirectory !== getDeployPaths(slot.deploymentId).deployDir
+    || hash(observeRetainedRepositoryTicketSlot(key.repoRoot, key.ticket)) !== hash(slot)) return fail("manager-background-slot");
+  const caller = { key, owner: new BuilderManagerOwner(key) };
+  const intent = readManagerDispatches(caller.owner).find(row => row.deploymentId === origin.deploymentId && row.requestId === phase.requestId);
+  if (!intent || hash(intent) !== origin.dispatchSha256 || intent.generation !== origin.generation || intent.worktreeRoot !== phase.worktreeRoot
+    || intent.startSha !== phase.startSha || intent.subjectSha256 !== phase.subjectSha256 || intent.assignmentSha256 !== phase.assignmentSha256) return fail("manager-background-original-request");
+  const approved = readApproved(caller, intent), rows = lineage(caller, approved), assignment = approved.roster[intent.ordinal];
+  if (!assignment || hash(assignment) !== intent.assignmentSha256 || approved.approval !== intent.approval
+    || rows.length < intent.ordinal || rows.length > intent.ordinal + 1 || (rows[intent.ordinal - 1]?.candidateSha ?? approved.pair.initialSha) !== phase.startSha
+    || rows[intent.ordinal] && rows[intent.ordinal]?.slotSha256 !== hash(slot)) return fail("manager-background-approved-phase");
+  const physical = resolveRepoExecutionPath(undefined, phase.worktreeRoot, { allowLinkedWorktreeCwd: true });
+  if (physical.repoKey !== key.repoKey || physical.repoRoot !== key.repoRoot || physical.worktreeKind !== "linked" || physical.worktreeRoot !== phase.worktreeRoot
+    || physical.gitCommonDir !== key.gitCommonDir || phase.worktreeRoot === key.repoRoot) return fail("manager-background-worktree");
+  const lease = treehouse.authenticatePrepared(key.repoRoot, key.repoKey, key.ticket, phase.worktreeRoot);
+  const custody = observeReadonlyRepositoryAuthority(physical.gitDir);
+  if (custody.owner || custody.borrower || custody.implement || custody.review || lease.leaseHolder !== slot.slotId
+    || checkoutIdentity(physical, lease) !== intent.checkoutSha256 || captureRepositoryGitSnapshot(phase.worktreeRoot).branch !== approved.pair.branch) return fail("manager-background-worktree");
+  if (clean) {
+    const checkout = observeFreeTicketWorktree(key.repoKey, key.ticket, key.repoRoot, treehouse, slot);
+    if (!checkout || checkout.observationSha256 !== phase.observationSha256 || checkout.snapshot.head !== phase.startSha
+      || checkout.baseSha !== approved.pair.baseSha || checkout.ticketSha256 !== approved.pair.ticketSha256) return fail("manager-background-start-drift");
+  }
+  return { phase, origin, intent, approved, assignment, physical, lease };
+}
+
+export function readManagerBackgroundRegistry(slot: RepositoryTicketSlot, observed: ReturnType<typeof inspectBackgroundPhase>, pid: number | undefined, terminal = false): void {
+  const starts = queryReadonlyDeploymentEvents(slot.deploymentId).filter(row => row.event === "started"), start = starts[0];
+  const status = queryReadonlyDeploymentStatus(slot.deploymentId), { phase, lease, approved } = observed;
+  if (starts.length !== 1 || !start || !status || start.note !== builderPhaseLaunchNote(slot.deploymentId, phase)
+    || (terminal ? status.status !== "success" : status.status !== "running") || (status.pid ?? undefined) !== pid
+    || [start, status].some(row => row.team !== "builder" || row.mode !== "implement" || row.runtime !== "pi" || row.binary !== "ppa"
+      || row.builder_authority !== "manager-background-phase" || row.rogue_one || row.fallback || row.resumed_from_deployment_id || row.parent_deployment_id
+      || row.repo !== phase.worktreeRoot || row.worktree_root !== phase.worktreeRoot || row.repo_root !== slot.canonicalRepoRoot || row.ticket_id !== slot.ticket
+      || row.branch_head_sha !== phase.startSha || row.branch_base_sha !== approved.pair.baseSha || row.treehouse_path !== phase.worktreeRoot
+      || row.treehouse_lease_id !== lease.leaseId || row.treehouse_lease_holder !== lease.leaseHolder || row.ticket_slot_id !== slot.slotId
+      || row.repository_permit !== slot.repositoryPermit)) return fail("manager-background-registry");
+  if (pid !== undefined && hash(readPiProcessIdentity(slot.deploymentId, slot.deploymentDirectory)) !== hash(slot.foregroundDispatch?.state === "child-bound" || slot.foregroundDispatch?.state === "exit-observed" ? slot.foregroundDispatch.child : readProcessFingerprint(pid))) return fail("manager-background-incarnation");
+}
+
+function openBackgroundEffects(key: ManagerTicket, slot: RepositoryTicketSlot, treehouse: TreehouseClient, recovery: boolean) {
+  const original = inspectBackgroundPhase(key, slot, treehouse), dispatch = slot.foregroundDispatch;
+  if (!dispatch || dispatch.state === "dispatching" || (recovery ? dispatch.state !== "exit-observed" || dispatch.exitCode !== 0 : dispatch.state !== "child-bound")) return fail("manager-background-terminal-state");
+  const { physical, phase, intent, assignment, approved } = original;
+  const { locks, owners } = managerLocks({ key }, phase.worktreeRoot);
+  const root = builderPhaseEvidenceRoot(slot.deploymentDirectory), store = new ProtectedWorkflowStore(root);
+  const binding = Object.freeze({ deploymentId: slot.deploymentId, attemptSha256: attemptId(slot), worktreeRoot: phase.worktreeRoot,
+    gitDir: physical.gitDir, gitCommonDir: physical.gitCommonDir, branch: approved.pair.branch, startSha: phase.startSha, paths: assignment.paths,
+    managerTrace: Object.freeze({ phaseId: phase.phaseId, ordinal: intent.ordinal, subjectSha256: phase.subjectSha256 }) });
+  const authenticate = () => {
+    if (!recovery && (process.pid !== dispatch.child.pid || hash(readProcessFingerprint(process.pid)) !== hash(dispatch.child)
+      || !processIsWithinFingerprintLineage(dispatch.child.pid, dispatch.supervisor) || !processIsWithinFingerprintLineage(dispatch.supervisor.pid, slot.backgroundSupervisor!))) return fail("manager-background-worker");
+    const now = inspectBackgroundPhase(key, slot, treehouse);
+    if (hash(now.physical) !== hash(physical) || now.approved.approval !== approved.approval || hash(now.assignment) !== hash(assignment)) return fail("manager-background-worker-drift");
+    readManagerBackgroundRegistry(slot, now, dispatch.child.pid, recovery);
+    return binding;
+  };
+  authenticate();
+  const host: BuilderPhaseWorkerHost = { locks, store, authenticate, evidence: new NativeExecutionEvidence(store, root, locks),
+    assignment: () => { authenticate(); return { bindingSha256: hash(binding), package: approved.selector, checks: assignment.checks }; },
+    description: () => { authenticate(); return { phaseId: phase.phaseId, paths: binding.paths, checks: assignment.checks }; } };
+  return { host, owners, original };
+}
+
+/** The selected headless factory calls this only with the current child CWD. */
+export function openManagerBackgroundWorkerHost(context: unknown, treehouse = new TreehouseClient()): BuilderPhaseWorkerHost {
+  const env = process.env, cwd = process.cwd();
+  if ((context as { cwd?: unknown } | null)?.cwd !== cwd || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement" || env.PA_PI_EXECUTION_MODE !== "background"
+    || typeof env.PA_TICKET_ID !== "string" || !/^[A-Z][A-Z0-9]*-[0-9]{1,12}$/.test(env.PA_TICKET_ID) || env.PA_REPO !== cwd || env.PA_WORKTREE_ROOT !== cwd) return fail("manager-background-worker");
+  const root = resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true });
+  if (root.worktreeKind !== "linked" || root.worktreeRoot !== cwd || env.PA_REPO_ROOT !== root.repoRoot || env.PA_REPO_KEY !== root.repoKey) return fail("manager-background-worker");
+  const key = { repoKey: root.repoKey, repoRoot: root.repoRoot, gitCommonDir: root.gitCommonDir, ticket: env.PA_TICKET_ID };
+  const slot = observeRetainedRepositoryTicketSlot(key.repoRoot, key.ticket);
+  if (env.PA_DEPLOYMENT_ID !== slot.deploymentId || env.PA_DEPLOYMENT_DIR !== slot.deploymentDirectory || slot.foregroundPhase?.worktreeRoot !== cwd) return fail("manager-background-worker");
+  return openBackgroundEffects(key, slot, treehouse, false).host;
+}
+
 /** Ordinary-shaped operations are adapters over the same worker effect owners.
  * A location in the descriptor is insufficient without current slot, exact
  * Manager generation, approved bytes, lease, and physical Git association. */
@@ -352,7 +434,7 @@ function openManagerOriginal(caller: ManagerCaller, treehouse: TreehouseClient, 
 
 function acceptanceView(row: AcceptedManagerPhase, retained?: RepositoryTicketSlot) {
   const held = retained !== undefined && (hash(retained) === row.slotSha256
-    || retained.deploymentId === row.deploymentId && retained.foregroundPhase?.requestId === row.requestId);
+    || (retained.foregroundPhase?.managerBackground?.deploymentId ?? retained.deploymentId) === row.deploymentId && retained.foregroundPhase?.requestId === row.requestId);
   return { outcome: held ? "acceptance-recorded-release-pending" as const : "accepted" as const,
     requestId: row.requestId, deploymentId: row.deploymentId, phaseId: row.phaseId, startSha: row.startSha,
     candidateSha: row.candidateSha, handbackSha256: row.handbackSha256, custodyReleased: !held, executionAdmitted: false as const };
@@ -370,7 +452,9 @@ function originalObservation(caller: ManagerCaller, input: OriginalAttempt) {
     && slot.foregroundPhase?.requestId === input.requestId && slot.foregroundPhase.worktreeRoot === dispatch.worktreeRoot
     && slot.foregroundPhase.startSha === dispatch.startSha && slot.foregroundPhase.assignmentSha256 === dispatch.assignmentSha256
     ? { ...delegatedView(dispatch), workerDeploymentId: slot.deploymentId,
-      backgroundCustody: slot.backgroundSupervisor ? "supervisor-bound" as const : "manager-reserved" as const } : undefined;
+      backgroundCustody: slot.backgroundSupervisor ? "supervisor-bound" as const : "manager-reserved" as const,
+      workerLauncher: "supervised-background" as const, workerStage: slot.foregroundDispatch?.state ?? "not-started",
+      ...(slot.foregroundDispatch?.state === "exit-observed" ? { workerExitCode: slot.foregroundDispatch.exitCode } : {}) } : undefined;
   return { slot, accepted, dispatch, background, delegated: () => readOriginalBuilderPhaseAttempt({ repo, ticket, ...input }) };
 }
 /** Read original acceptance or retained custody without replaying any effect. */
@@ -391,7 +475,32 @@ export function readManagerOriginalAttempt(caller: ManagerCaller, input: Origina
 export function reconcileManagerOriginal(caller: ManagerCaller, input: OriginalAttempt, treehouse = new TreehouseClient()) {
   const { slot: observed, accepted, dispatch, background } = originalObservation(caller, input);
   if (accepted && acceptanceView(accepted, observed).custodyReleased) return acceptanceView(accepted, observed);
-  if (background) return background; // No background terminal settlement owner is registered yet.
+  if (background && observed) {
+    if (observed.foregroundDispatch?.state !== "exit-observed" || observed.foregroundDispatch.exitCode !== 0) return background;
+    const { host, owners, original } = openBackgroundEffects(caller.key, observed, treehouse, true);
+    const { origin, intent, approved, phase } = original;
+    const verifyManager = () => {
+      assertLive(caller);
+      caller.owner.assertOriginalWriter(caller.actor, origin.generation, origin.deploymentId, phase.initiatorSha256, origin.process);
+    };
+    verifyManager();
+    return withVerifiedBuilderPhaseHandback(host, false, (seal, scope) => {
+      const { capacity, worktree } = owners();
+      if (seal.attemptSha256 !== attemptId(observed) || seal.subjectSha256 !== phase.subjectSha256 || seal.startSha !== phase.startSha) return fail("manager-background-original-handback");
+      const row: AcceptedManagerPhase = { schemaVersion: "pa-builder-manager-acceptance/v1", ordinal: intent.ordinal, phaseId: phase.phaseId,
+        requestId: phase.requestId, deploymentId: origin.deploymentId, approval: approved.approval, subjectSha256: seal.subjectSha256,
+        slotSha256: hash(observed), checkoutSha256: intent.checkoutSha256, startSha: seal.startSha, candidateSha: seal.candidateSha, handbackSha256: seal.recordSha256 };
+      capacity.settleManagerBackground(observed, worktree, () => {
+        verifyManager(); host.authenticate();
+        refreshTicketLinkedBranchHead({ canonicalRepoKey: caller.key.repoKey, canonicalRepoRoot: caller.key.repoRoot, ticketId: caller.key.ticket,
+          worktreeRoot: phase.worktreeRoot, actor: "ppa/builder-manager", preparedCapacityOwner: capacity, authenticateHeadRefresh: verifyManager,
+          settlement: { branch: approved.pair.branch, baseSha: approved.pair.baseSha, expectedHeadSha: phase.startSha, headSha: seal.candidateSha } });
+        host.authenticate();
+        publishManagerAcceptance(caller.owner, scope, row);
+      });
+      return acceptanceView(row);
+    });
+  }
   if (dispatch && !observed) return delegatedView(dispatch);
   const { host, slot, phase, approved, descriptor, owners } = openManagerOriginal(caller, treehouse, input);
   return withVerifiedBuilderPhaseHandback(host, true, (seal, scope) => {

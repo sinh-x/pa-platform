@@ -3,6 +3,7 @@ import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platfor
 import { authenticateManagerCaller, managerDiagnostic } from "../builder-manager.js";
 import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile, builderPhaseWorkerEffects } from "../builder-phase-worker.js";
+import { dispatchManagerBackground } from "../builder-manager-background.js";
 import type { PiRuntime } from "./index.js";
 
 function phaseDiagnostic(error?: unknown) {
@@ -18,10 +19,10 @@ function phaseDiagnostic(error?: unknown) {
 }
 
 const delegateUnavailable = "Delegated Builder phase not started. No new writer hold was created.\n" + formatBoundedFiveFieldDiagnostic({
-  condition: "The Manager cannot dispatch a delegated phase in this build",
+  condition: "The Manager cannot dispatch a delegated phase without the selected bundled Pi",
   source: "Selected Pi background worker launcher",
-  reason: "The supervised background worker cannot yet be started and settled. Original attempts remain inspectable",
-  correction: "Ask the runtime maintainer to finish the background worker route. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
+  reason: "This process could not establish the selected bundled runtime for the supervised worker. Original attempts remain inspectable",
+  correction: "Ask the runtime maintainer to verify the installed bundled worker route. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
   resumeAction: "Inspect any original attempt before continuing. A new launch needs its own native admission once the worker route is available",
 });
 
@@ -49,7 +50,7 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   const original = { deploymentId: Type.String({ pattern: "^d-[a-f0-9]{6}$" }), requestId: identifier };
   const actionSchema = <T extends string>(action: T) => Type.Object({ action: Type.Literal(action) }, { additionalProperties: false });
   pi.registerTool({ name, label: "Builder Manager", executionMode: "sequential",
-    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by ordered phase ID and original request ID. Delegated launch is unavailable and creates no new hold. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
+    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by ordered phase ID and original request ID. Delegate one exact phase to the supervised background Builder. Use attempt to read its durable progress; the Manager remains available while it works. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
     parameters: Type.Union([
       actionSchema("status"), actionSchema("assignment"), actionSchema("commit"), actionSchema("check"), actionSchema("read-checks"),
       actionSchema("handback"), actionSchema("read-handback"),
@@ -78,7 +79,7 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
           return content(reserveManagerDirectPhase(caller, input as unknown as ManagerPhaseInput));
         }
         if (input.action === "delegate" && keys === "action,decisionId,phaseId,requestId,runId,subjectSha256") {
-          return blocked(delegateUnavailable);
+          return content(await dispatchManagerBackground(caller, input as unknown as ManagerPhaseInput));
         }
         if (keys === "action,deploymentId,requestId" && typeof input.deploymentId === "string" && typeof input.requestId === "string") {
           const attempt = { deploymentId: input.deploymentId, requestId: input.requestId };
@@ -98,7 +99,9 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
         if (input.action === "read-checks") return content(builderPhaseWorkerEffects.readChecks(host));
         if (input.action === "handback" || input.action === "read-handback") return content(builderPhaseWorkerEffects.handback(host, input.action === "handback"));
         return blocked(phaseDiagnostic());
-      } catch (error) { return blocked(phaseDiagnostic(error)); } finally { busy = false; }
+      } catch (error) {
+        return blocked(error instanceof JsonWorkflowError && error.gateId === "manager-background-selected-host" ? delegateUnavailable : phaseDiagnostic(error));
+      } finally { busy = false; }
     },
   });
 }

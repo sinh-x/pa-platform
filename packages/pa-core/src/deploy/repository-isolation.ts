@@ -79,7 +79,7 @@ export function assertRepositoryIsolationResumeAvailable(deploymentId?: string, 
       // protected execution; an unrecognized revision is not a safe downgrade.
       if (prior.note?.startsWith("requirements-document-") || prior.note?.startsWith("readonly-document-policy/")
         || prior.note?.startsWith("organizer/") || prior.note?.startsWith("organizer-review/")
-        || prior.note?.startsWith("builder-manager/") || prior.note?.startsWith("foreground-builder-phase/")
+        || prior.note?.startsWith("builder-manager/") || prior.note?.startsWith("foreground-builder-phase/") || prior.note?.startsWith("manager-background-phase/")
         || prior.team === "builder" && prior.mode === "manager") throw new RepositoryIsolationUnavailableError();
       if (prior.binding !== undefined) {
         if (Buffer.byteLength(prior.binding) > MODE_CAPABILITY_MAX_BYTES) throw new RepositoryIsolationUnavailableError();
