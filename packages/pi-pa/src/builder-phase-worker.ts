@@ -36,7 +36,7 @@ export function openNativeBuilderPhaseWorker(context: unknown): BuilderPhaseWork
   const treehouse = new TreehouseClient();
   const readSlot = () => observeRetainedRepositoryTicketSlot(repoRoot, ticket);
   const slot = readSlot(), intent = slot.foregroundPhase;
-  if (!intent || slot.foregroundDispatch?.state !== "child-bound") return deny("phase-worker-capacity");
+  if (!intent || intent.managerBackground || slot.foregroundDispatch?.state !== "child-bound") return deny("phase-worker-capacity");
   const { child, supervisor } = slot.foregroundDispatch;
   const note = builderPhaseLaunchNote(deploymentId, intent), descriptorName = builderPhaseDescriptorName(deploymentId, intent);
   const locks = builderPhaseLocks(repoKey, repoRoot, worktreeRoot);

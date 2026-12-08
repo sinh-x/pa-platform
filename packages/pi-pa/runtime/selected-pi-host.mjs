@@ -115,6 +115,23 @@ async function run() {
       return;
     }
     const probe = args.length === 1 && args[0] === "--version";
+    // The fixed extension path remains mandatory. This private marker selects
+    // fewer tools and never proves Manager identity; the factory reauthenticates
+    // the exact selected child, registry, session and protected generation.
+    const manager = args[0] === "--pa-builder-manager";
+    const phaseWorker = args[0] === "--pa-builder-phase-worker";
+    const backgroundWorker = args[0] === "--pa-builder-background-worker";
+    const scopedBuilder = manager || phaseWorker || backgroundWorker;
+    const managerRole = process.env.PA_TEAM === "builder" && process.env.PA_MODE === "manager";
+    if (!probe) requireFact(manager === managerRole);
+    if (scopedBuilder) {
+      args.shift();
+      requireFact(process.env.PA_PI_EXECUTION_MODE === (backgroundWorker ? "background" : "foreground")
+        && (!(phaseWorker || backgroundWorker) || process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement")
+        && ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag))
+        && (!backgroundWorker || args[0] === "--print" && args[1] === "--mode" && args[2] === "json")
+        && !(backgroundWorker ? args.slice(3) : args).some(arg => /^(?:--(?:mode|print|skill|pa-builder-manager|pa-builder-phase-worker|pa-builder-background-worker)(?:=|$)|-p$)/.test(arg)), "SCOPED_BUILDER_ARGUMENTS");
+    } else requireFact(!args.some(arg => ["--pa-builder-manager", "--pa-builder-phase-worker", "--pa-builder-background-worker"].includes(arg)));
     const launchArgs = [];
     let extensionCount = 0;
     for (let index = 0; index < args.length; index++) {
@@ -144,6 +161,9 @@ async function run() {
       try {
         binding.assertStable();
         const lifecycle = extension.createPiSessionLifecycle(); lifecycles.add(lifecycle);
+        if (manager) { extension.registerSelectedBuilderManager(pi, lifecycle); return; }
+        if (phaseWorker) { extension.registerSelectedBuilderPhaseWorker(pi, lifecycle); return; }
+        if (backgroundWorker) { extension.registerSelectedBackgroundBuilderPhaseWorker(pi, lifecycle); return; }
         const owner = new publication.ReadPublicationOwner(); owners.add(owner);
         lifecycle.addShutdownStep(() => owner.revoke());
         const read = owner.createTool(host.createReadToolDefinition, (path, patterns, signal) => {
@@ -174,8 +194,8 @@ async function run() {
     let initialArgs;
     try { initialArgs = prompt.consumePiPromptArgs(launchArgs, process.env.PA_DEPLOYMENT_DIR); }
     catch { requireFact(false, "PROMPT_INPUT"); }
-    try { await host.main(initialArgs, { extensionFactories: [factory], paReadPublication: publish, paExtensionPathFilter,
-      paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }); }
+    try { await host.main(initialArgs, { extensionFactories: [factory], paExtensionPathFilter,
+      ...(scopedBuilder ? {} : { paReadPublication: publish, paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }) }); }
     catch (error) { throw factoryFailure ?? error; }
   } finally {
     active = false;

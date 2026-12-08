@@ -18,6 +18,7 @@ import { normalizePiRuntimeConfig } from "./runtime-normalization.js";
 import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import type { BuilderPhaseDispatchGate } from "./builder-phase-attempt.js";
+import { managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
 import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, usesBundledPi, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
@@ -201,6 +202,11 @@ export class PiAdapter implements RuntimeAdapter {
   private readonly secretValues: string[];
   private readonly supervision: PiSupervisionOptions;
   private readonly protectedValidationLaunches = new Map<string, PiProtectedValidationLaunch>();
+  private readonly builderManagerLaunches = new Set<string>();
+  registerBuilderManagerLaunch(deploymentId: string): void {
+    if (this.builderManagerLaunches.has(deploymentId)) throw new Error(managerDiagnostic("launch"));
+    this.builderManagerLaunches.add(deploymentId);
+  }
   private readonly builderPhaseDispatches = new Map<string, BuilderPhaseDispatchGate | "consumed">();
 
   /** Protected launcher only. A phase never uses fallback or injected Pi. */
@@ -289,12 +295,14 @@ export class PiAdapter implements RuntimeAdapter {
     if (phaseDispatch) this.builderPhaseDispatches.set(opts.deployId, "consumed");
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
+    const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
+    const manager = managerRegistered || selectsBuilderManager(plan?.team, plan?.mode) || [this.env, opts.env, env].some(value => selectsBuilderManager(value?.PA_TEAM, value?.PA_MODE));
     let id: string;
     // Every identity source is restrictive: an environment overlay cannot erase
     // a protected immutable plan, and a direct/legacy resume needs native scope.
     // No probe, prompt snapshot, runtime process or output file precedes this.
     try {
-      const selection = assertRepositoryIsolationIngressAvailable([this.env, opts.env, env], plan, opts.mode === "foreground");
+      const selection = assertRepositoryIsolationIngressAvailable([this.env, opts.env, env], plan, opts.mode === "foreground", managerRegistered);
       if (resumeId !== undefined) {
         if (!resumedFromDeploymentId) throw new RepositoryIsolationUnavailableError();
         assertRepositoryIsolationResumeAvailable(resumedFromDeploymentId, "pi", selection);
@@ -312,10 +320,15 @@ export class PiAdapter implements RuntimeAdapter {
         if (this.freshSessionIds.get(id) !== "reserved") throw new RepositoryIsolationUnavailableError();
         this.freshSessionIds.set(id, "consumed");
       }
-    } catch (error) { return failure(error instanceof RepositoryIsolationUnavailableError ? error.message : new RepositoryIsolationUnavailableError().message); }
+    } catch (error) { return failure(manager ? managerDiagnostic("launch") : error instanceof RepositoryIsolationUnavailableError ? error.message : new RepositoryIsolationUnavailableError().message); }
     let selectedHost;
     try {
       selectedHost = resolveSelectedPiLaunch();
+      if (manager && (!managerRegistered || !selectedHost || launchBoundary || !opts.beforeRuntimeStart || !opts.onPid || this.runCommand || this.supervision.spawnPty
+        || resumeId !== undefined || opts.mode !== "foreground" || opts.repositoryLease || opts.repositoryBorrower || phaseDispatch
+        || plan?.team !== "builder" || plan.mode !== "manager" || plan.rogue_one || plan.treehouse || plan.reviewCheckout || plan.ticketWorktreeSelection
+        || plan.repositoryAdmission.ownershipIntent !== "none" || plan.repositoryKind !== "primary" || !plan.ticket || plan.trustedExtension
+        || env.PA_TEAM !== "builder" || env.PA_MODE !== "manager" || env.PA_PI_EXECUTION_MODE !== "foreground")) return failure(managerDiagnostic("launch"));
       if (phaseDispatch && (!selectedHost || launchBoundary || resumeId !== undefined || opts.mode !== "foreground"
         || this.runCommand || this.supervision.spawnPty || !opts.beforeRuntimeStart || !opts.onPid || opts.repositoryBorrower
         || plan?.team !== "builder" || plan.mode !== "implement" || plan.repoRoot !== phaseDispatch.repoRoot
@@ -378,10 +391,15 @@ export class PiAdapter implements RuntimeAdapter {
       if (plan.reviewCheckout || protectedValidationLaunch) args.push("--no-extensions");
       // V2/V3 resources are already hash-bound. Never reopen mutable skill
       // paths or promote reference-only methods through Pi's native loader.
-      if (!hasModeResources(plan.modeCapabilityBinding)) {
+      if (!manager && !phaseDispatch && !hasModeResources(plan.modeCapabilityBinding)) {
         for (const skill of plan.skills) args.push("--skill", skill.path);
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
+    }
+    if (manager) {
+      args.unshift("--pa-builder-manager");
+      args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
     }
     if (phaseDispatch) {
       if (plan?.trustedExtension || env.PA_PI_EXECUTION_MODE !== "foreground" || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement"
@@ -389,8 +407,9 @@ export class PiAdapter implements RuntimeAdapter {
         || dirname(opts.primerPath) !== getDeployPaths(opts.deployId).deployDir) return failure(selectedPiLaunchError("startup").message);
       // Explicit worker only: profile extensions, skills, shell tools and MCP
       // do not receive the phase permit. Ordinary Implement is unaffected.
+      args.unshift("--pa-builder-phase-worker");
       args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
-        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/builder-phase-worker.js"));
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
     }
     const piEnv = piRegistryEnvironment(env);
     if (interactive) clearPiTerminalStatus(dirname(opts.primerPath));
@@ -410,7 +429,7 @@ export class PiAdapter implements RuntimeAdapter {
     const result = this.runCommand
       ? await finishPiPromptLifecycle(Promise.resolve().then(() => { launchBoundary?.attempting(); return this.runCommand!(args, { cwd, env: piEnv }); }), args, dirname(opts.primerPath))
       : interactive
-        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, launchBoundary, phaseDispatch)
+        ? await runPiForeground(args, cwd, piEnv, opts, id, secrets, this.supervision, startup, launchBoundary, phaseDispatch, manager)
         : opts.mode === "background"
           ? await launchPiBackgroundRunner({ cwd, env, opts, id, model: normalized.model, provider: normalized.provider, secrets, supervision: this.supervision, protectedValidationLaunch, startup })
           : await runPiManagedProcess(args, cwd, piEnv, opts, id, secrets, this.supervision, startup);
@@ -1294,7 +1313,7 @@ function boundedRunnerDiagnostic(error: unknown, _secrets: string[]): string { r
 
 function readableIsFlowing(input: NodeJS.ReadStream): boolean { return input.readableFlowing === true; }
 
-async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, launchBoundary?: Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>, phaseDispatch?: BuilderPhaseDispatchGate): Promise<PiCommandResult> {
+async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessEnv, opts: SpawnOpts, id: string, secrets: string[], supervision: PiSupervisionOptions, startup?: PiStartupContext, launchBoundary?: Pick<PiLaunchLifecycle, "attempting"> & Partial<Pick<PiLaunchLifecycle, "bindSelectedGate">>, phaseDispatch?: BuilderPhaseDispatchGate, manager = false): Promise<PiCommandResult> {
   const deployDir = dirname(opts.primerPath);
   let terminalAtLaunch: ReturnType<typeof readPiTerminalStatus>;
   let selected: ReturnType<typeof resolveSelectedPiLaunch>;
@@ -1317,8 +1336,8 @@ async function runPiForeground(args: string[], cwd: string, env: NodeJS.ProcessE
     herdrExitCleanup = herdr.relay;
     // Neither an injected PTY nor the fallback gate can produce selected
     // closure. They still cross the original durable attempt fence.
-    journalGate = Boolean(selected && (launchBoundary?.bindSelectedGate || phaseDispatch) && !supervision.spawnPty);
-    if (phaseDispatch && !journalGate) throw selectedPiLaunchError("startup");
+    journalGate = Boolean(selected && (launchBoundary?.bindSelectedGate || phaseDispatch || manager) && !supervision.spawnPty);
+    if ((phaseDispatch || manager) && !journalGate) throw selectedPiLaunchError("startup");
     phaseDispatch?.publishWorkerDescriptor();
     phaseDispatch?.beforeSpawn();
     launchBoundary?.attempting();

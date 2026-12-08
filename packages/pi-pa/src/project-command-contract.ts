@@ -163,13 +163,13 @@ export class ProjectCommandContract {
   }
   /** Result verification only: validate the exact current command/input bytes
    * without namespace probes or constructing a dispatch program. */
-  static inspectWorktree(repoKey: string, repoRoot: string, worktreeRoot: string, required?: readonly string[], host = nativeSource): { sha256: string; checks: readonly ProjectCheck[]; inputIdentity(check: ProjectCheck): string } | null {
+  static inspectWorktree(repoKey: string, repoRoot: string, worktreeRoot: string, required?: readonly string[], host = nativeSource): { sha256: string; checks: readonly ProjectCheck[]; inputIdentity(check: ProjectCheck): string; expectedProgram(check: ProjectCheck): ReturnType<ProjectCommandContract["program"]> } | null {
     const repo = loadRepoEntry(repoKey);
     if (!repo || repo.path !== repoRoot || repoRoot === worktreeRoot || realpathSync(repoRoot) !== repoRoot || realpathSync(worktreeRoot) !== worktreeRoot) throw invalid();
     const local = commandSource(repoKey, repoRoot, worktreeRoot, repo.projectCommands !== undefined, host);
     if (!repo.projectCommands && !local) return null;
     const observed = new ProjectCommandContract(repoKey, repoRoot, worktreeRoot, repo.projectCommands ?? null, true, local, required, host);
-    return { sha256: observed.sha256, checks: observed.checks, inputIdentity: check => observed.inputIdentity(check) };
+    return { sha256: observed.sha256, checks: observed.checks, inputIdentity: check => observed.inputIdentity(check), expectedProgram: check => observed.program(check, bubblewrap()) };
   }
   static resolve(repoKey: string, repoRoot: string, worktreeRoot: string, required?: readonly string[], host = nativeSource): ProjectCommandContract | null {
     const repo = loadRepoEntry(repoKey);
@@ -207,9 +207,11 @@ export class ProjectCommandContract {
       ...[...new Set(check ? [...check.readPaths, ...check.prerequisites.map((source) => source.path)] : [])].flatMap((input) => ["--ro-bind", join(this.worktreeRoot, input), join(this.worktreeRoot, input)]),
       "--remount-ro", this.worktreeRoot, "--chdir", this.worktreeRoot, "--clearenv"];
   }
-  program(check: ProjectCheck): { executable: string; argv: readonly string[]; environment: Readonly<Record<string, string>> } {
+  /** Native construction only. The optional executable comes from the same
+   * trusted resolver for observation, not from the retained frame or tool. */
+  program(check: ProjectCheck, executable = this.#bwrap): { executable: string; argv: readonly string[]; environment: Readonly<Record<string, string>> } {
     this.assertCurrent(); if (!this.checks.includes(check)) throw invalid();
     const environment = { CI: "true", LANG: "C.UTF-8", TZ: "UTC", HOME: "/tmp/pa-check-home", PATH: dirname(check.executable), ...check.environment };
-    return { executable: this.#bwrap, argv: [...this.#sandbox(check), ...Object.entries(environment).flatMap(([key, value]) => ["--setenv", key, value]), "--", check.executable, ...check.argv], environment };
+    return { executable, argv: [...this.#sandbox(check), ...Object.entries(environment).flatMap(([key, value]) => ["--setenv", key, value]), "--", check.executable, ...check.argv], environment };
   }
 }

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { RepositoryRefError } from "./repository-ref-error.js";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
@@ -10,6 +10,7 @@ import { assertExecutionWorktreeOwner, observeReadonlyRepositoryAuthority, proce
 import { queryReadonlyDeploymentEvents, queryReadonlyHelperRegistry } from "../registry/index.js";
 import { parseIdlePreparationReservation, type IdlePreparationReservation } from "./execution-custody.js";
 import { authenticateNativeExecutionRestart, assertNativeRestartProcessDead, type NativeExecutionRestartSource } from "./execution-restart.js";
+import { inspectRetainedProcess } from "../operations/recovery-inspection.js";
 
 export const MAX_REPOSITORY_TICKET_SLOTS = 4;
 export const MAX_REPOSITORY_TICKET_SLOT_BYTES = 64 * 1024;
@@ -37,6 +38,8 @@ export interface RepositoryTicketSlot {
   readonly foregroundPhase?: ForegroundBuilderPhaseIntent;
   /** Dispatch is fenced before spawn. A missing child is not a no-start proof. */
   readonly foregroundDispatch?: ForegroundBuilderPhaseDispatch;
+  /** Detached owner of a Manager background phase. This is custody, not a worker start. */
+  readonly backgroundSupervisor?: ProcessFingerprint;
 }
 export type ForegroundBuilderPhaseDispatch = Readonly<{ state: "dispatching" }>
   | Readonly<{ state: "child-bound"; child: ProcessFingerprint; supervisor: ProcessFingerprint }>
@@ -51,6 +54,10 @@ export interface ForegroundBuilderPhaseIntent {
   readonly assignmentSha256: string;
   readonly observationSha256: string;
   readonly initiatorSha256: string;
+  /** Present only for a same-session Manager writer, never a child dispatch. */
+  readonly managerGeneration?: string;
+  /** Original Manager and exact retained request, never an environment grant. */
+  readonly managerBackground?: Readonly<{ deploymentId: string; generation: string; dispatchSha256: string; process: ProcessFingerprint }>;
 }
 export interface OrdinaryMaterializationIntent {
   readonly schemaVersion: "ordinary-materialization/v1";
@@ -112,6 +119,17 @@ export function observeRetainedRepositoryTicketSlot(canonicalRepoRoot: string, t
   const slot = readSlot(path);
   if (!slot) throw new Error("retained ordinary capacity is absent or uncertain");
   return Object.freeze({ ...slot, processFingerprint: Object.freeze({ ...slot.processFingerprint }) });
+}
+/** Existing read-only snapshot for Manager attempt readback. Only genuine absence
+ * is empty; prepared, incompatible and malformed evidence remain conflicting. */
+export function observeManagerPhaseCapacity(canonicalRepoRoot: string, ticket: string): RepositoryTicketSlot | undefined {
+  let path: string;
+  try { path = executionSlotPath(canonicalRepoRoot, ticket, false); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  if (path.endsWith(".prepared.json")) throw new Error("Manager capacity conflicts with prepared custody");
+  const slot = readSlot(path);
+  if (slot === null) throw new Error("Manager capacity evidence is invalid");
+  return slot;
 }
 export function authenticateRepositoryTicketSlot(options: {
   canonicalRepoKey: string;
@@ -235,7 +253,10 @@ function acquireTicketCapacity(options: RepositoryTicketSlotRequest, foreground?
       throw new Error(`ticket-concurrency: cannot verify process start fingerprint for PID ${pid}`);
     }
     const phase = foreground ? structuredClone(foreground()) : undefined;
-    if (foreground && (!isForegroundPhase(phase) || phase.worktreeRoot === root)) throw new Error("invalid foreground phase reservation");
+    if (foreground && (!isForegroundPhase(phase) || phase.worktreeRoot === root || phase.managerBackground
+      && (phase.managerBackground.deploymentId === options.deploymentId || !fingerprintsEqual(phase.managerBackground.process, fingerprint)))) {
+      throw new Error("invalid phase reservation");
+    }
     const slot: RepositoryTicketSlot = Object.freeze({
       schemaVersion: 1,
       slotToken: required(dependencies.createToken(), "slot token"),
@@ -260,13 +281,52 @@ function acquireTicketCapacity(options: RepositoryTicketSlotRequest, foreground?
   });
 }
 
+/** The original Manager binds a stopped, direct supervisor child before it
+ * can do any worker setup. CAS keeps the same slot, permit and intent occupied.
+ * Binding alone never resumes the child and cannot release a retained phase. */
+export function bindManagerBackgroundSupervisor(expected: RepositoryTicketSlot, supervisor: ProcessFingerprint, verify: () => void): RepositoryTicketSlot {
+  return withTicketMutex(expected.canonicalRepoRoot, () => {
+    const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
+    const manager = slot.foregroundPhase?.managerBackground;
+    if (!manager || slot.foregroundDispatch || expected.backgroundSupervisor || !fingerprintsEqual(expected.processFingerprint, manager.process)
+      || manager.process.pid !== process.pid || !fingerprintsEqual(manager.process, readProcessFingerprint(process.pid))
+      || supervisor.pid === process.pid || !isFingerprint(supervisor) || supervisor.bootId !== manager.process.bootId) throw new Error("background phase original Manager unavailable");
+    const child = Object.freeze({ ...supervisor });
+    const next = { ...expected, processFingerprint: child, backgroundSupervisor: child };
+    const identical = JSON.stringify(slot) === JSON.stringify(next);
+    if (!identical && JSON.stringify(slot) !== JSON.stringify(expected)) throw new Error("background phase custody compare-and-swap failed");
+    const assertStopped = () => {
+      const stat = readFileSync(`/proc/${child.pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (fields[0] !== "T" || Number(fields[1]) !== process.pid || !fingerprintsEqual(child, readProcessFingerprint(child.pid))) {
+        throw new Error("background phase supervisor is not the original stopped child");
+      }
+    };
+    assertStopped();
+    if (verify() !== undefined) throw new Error("background phase custody verification must be synchronous");
+    assertStopped();
+    if (!identical) replaceAtomic(repositoryTicketSlotPath(slot.canonicalRepoRoot, slot.ticket), next, randomUUID);
+    else syncPreparedCapacityDirectory(slot.canonicalRepoRoot);
+    const readback = observeRetainedRepositoryTicketSlot(slot.canonicalRepoRoot, slot.ticket);
+    if (JSON.stringify(readback) !== JSON.stringify(next)) throw new Error("background phase custody readback unavailable");
+    return readback;
+  });
+}
+
 /** The original launcher alone may cross each dispatch edge once. The verifier
  * runs synchronously under the existing capacity mutex and cannot replace the
  * slot or replay an ambiguous spawn. A child binding is NOT proof of release. */
 export function advanceForegroundBuilderPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
+  return advanceBuilderDispatch(expected, next, false, verify);
+}
+export function advanceManagerBackgroundPhaseDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, verify: () => void): RepositoryTicketSlot {
+  return advanceBuilderDispatch(expected, next, true, verify);
+}
+function advanceBuilderDispatch(expected: RepositoryTicketSlot, next: ForegroundBuilderPhaseDispatch, background: boolean, verify: () => void): RepositoryTicketSlot {
   return withTicketMutex(expected.canonicalRepoRoot, () => {
     const slot = observeRetainedRepositoryTicketSlot(expected.canonicalRepoRoot, expected.ticket);
-    if (!isForegroundDispatch(next) || !slot.foregroundPhase || JSON.stringify(slot) !== JSON.stringify(expected)
+    if (!isForegroundDispatch(next) || !slot.foregroundPhase || slot.foregroundPhase.managerGeneration || Boolean(slot.foregroundPhase.managerBackground) !== background
+      || (background && (!slot.backgroundSupervisor || !fingerprintsEqual(slot.backgroundSupervisor, slot.processFingerprint))) || JSON.stringify(slot) !== JSON.stringify(expected)
       || slot.processFingerprint.pid !== process.pid || !fingerprintsEqual(slot.processFingerprint, readProcessFingerprint(process.pid))
       || (next.state === "dispatching" ? slot.foregroundDispatch !== undefined : next.state === "child-bound"
         ? slot.foregroundDispatch?.state !== "dispatching" : slot.foregroundDispatch?.state !== "child-bound"
@@ -489,7 +549,13 @@ function isSlot(value: unknown): value is RepositoryTicketSlot {
     && (row["materializationIntent"] === undefined || isOrdinaryIntent(row["materializationIntent"]))
     && (row.foregroundPhase === undefined || row.materializationIntent === undefined && isForegroundPhase(row.foregroundPhase)
       && row.foregroundPhase.worktreeRoot !== row.canonicalRepoRoot)
-    && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && isForegroundDispatch(row.foregroundDispatch));
+    && (row.foregroundDispatch === undefined || row.foregroundPhase !== undefined && !row.foregroundPhase.managerGeneration
+      && (!row.foregroundPhase.managerBackground || row.backgroundSupervisor !== undefined) && isForegroundDispatch(row.foregroundDispatch))
+    && (row.foregroundPhase?.managerBackground ? row.foregroundPhase.managerBackground.deploymentId !== row.deploymentId
+      && (row.backgroundSupervisor === undefined ? fingerprintsEqual(row.foregroundPhase.managerBackground.process, row.processFingerprint as ProcessFingerprint)
+        : isFingerprint(row.backgroundSupervisor) && row.backgroundSupervisor.pid !== row.foregroundPhase.managerBackground.process.pid
+          && row.backgroundSupervisor.bootId === row.foregroundPhase.managerBackground.process.bootId
+          && fingerprintsEqual(row.backgroundSupervisor, row.processFingerprint as ProcessFingerprint)) : row.backgroundSupervisor === undefined);
 }
 
 function isForegroundDispatch(value: unknown): value is ForegroundBuilderPhaseDispatch {
@@ -507,7 +573,16 @@ function isForegroundPhase(value: unknown): value is ForegroundBuilderPhaseInten
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   const matches = (key: string, pattern: RegExp) => typeof row[key] === "string" && pattern.test(row[key]);
-  return Object.keys(row).sort().join(",") === "assignmentSha256,initiatorSha256,observationSha256,phaseId,requestId,schemaVersion,startSha,subjectSha256,worktreeRoot"
+  const direct = Object.hasOwn(row, "managerGeneration"), background = Object.hasOwn(row, "managerBackground");
+  const generation = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  const manager = row.managerBackground as Record<string, unknown> | undefined;
+  return !(direct && background)
+    && Object.keys(row).sort().join(",") === `assignmentSha256,initiatorSha256,${direct ? "managerGeneration," : background ? "managerBackground," : ""}observationSha256,phaseId,requestId,schemaVersion,startSha,subjectSha256,worktreeRoot`
+    && (!direct || matches("managerGeneration", generation))
+    && (!background || !!manager && Object.keys(manager).sort().join(",") === "deploymentId,dispatchSha256,generation,process"
+      && typeof manager.deploymentId === "string" && /^d-[a-f0-9]{6}$/.test(manager.deploymentId)
+      && typeof manager.generation === "string" && generation.test(manager.generation)
+      && typeof manager.dispatchSha256 === "string" && /^[a-f0-9]{64}$/.test(manager.dispatchSha256) && isFingerprint(manager.process))
     && row.schemaVersion === "foreground-builder-phase/v1"
     && ["phaseId", "requestId"].every(key => matches(key, /^[a-z][a-z0-9.-]{0,127}$/))
     && matches("startSha", /^[0-9a-f]{40}$/)
@@ -558,6 +633,9 @@ function writeSlot(path: string, slot: RepositoryTicketSlot): void {
  */
 export interface PreparedTicketCapacityTransaction {
   /** Retained ordinary direct custody only; no allocation, token/permit reset or prepared adoption. */
+  /** Release only the exact direct slot after its native original-attempt owner seals verified terminal evidence. */
+  readonly settleManagerDirect: (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void) => void;
+  readonly settleManagerBackground: (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void) => void;
   readonly handoffExecution: (expected: RepositoryTicketSlot, source: NativeExecutionRestartSource, worktreeOwner: ExecutionWorktreeTransaction) => RepositoryTicketSlot;
   readonly inventory: () => readonly (RepositoryTicketSlot | IdlePreparationReservation)[];
   readonly reserve: (input: {
@@ -637,8 +715,35 @@ export function withPreparedTicketCapacity<T>(options: {
       syncPreparedCapacityDirectory(root);
       return Object.freeze(rows);
     };
+    const settle = (expected: RepositoryTicketSlot, worktreeOwner: ExecutionWorktreeTransaction, verify: () => void, background: boolean) => {
+        assertActive();
+        const phase = expected.foregroundPhase;
+        if (!phase || expected.canonicalRepoRoot !== root || expected.canonicalRepoKey !== key
+          || (background ? !phase.managerBackground || !expected.backgroundSupervisor || expected.foregroundDispatch?.state !== "exit-observed"
+            || expected.foregroundDispatch.exitCode !== 0 : !phase.managerGeneration || expected.foregroundDispatch)) throw new Error("Manager capacity identity conflicts");
+        const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, phase.worktreeRoot);
+        const path = repositoryTicketSlotPath(root, expected.ticket);
+        const sameSlot = () => JSON.stringify(readSlot(path)) === JSON.stringify(expected);
+        const free = () => {
+          const custody = observeReadonlyRepositoryAuthority(gitDir);
+          if (custody.owner || custody.borrower || custody.implement || custody.review) return false;
+          if (!background) return true;
+          const dispatch = expected.foregroundDispatch;
+          return dispatch?.state === "exit-observed" && [expected.backgroundSupervisor!, dispatch.supervisor, dispatch.child].every(process =>
+            process.bootId === phase.managerBackground!.process.bootId && inspectRetainedProcess(process) === "dead");
+        };
+        if (!sameSlot() || !free()) throw new Error("direct Manager original writer custody conflicts");
+        // Only a trusted native verifier can seal terminal evidence under these
+        // same locks. No tool/CLI flag may clear a retained capacity claim.
+        if (verify() !== undefined || !sameSlot() || !free()) throw new Error("direct Manager receipt or custody conflicted during settlement");
+        unlinkSync(path);
+        syncPreparedCapacityDirectory(root);
+        if (readSlot(path) !== undefined) throw new Error("direct Manager release readback could not be verified");
+    };
     const transaction = Object.freeze<PreparedTicketCapacityTransaction>({
       inventory,
+      settleManagerDirect: (expected, worktree, verify) => settle(expected, worktree, verify, false),
+      settleManagerBackground: (expected, worktree, verify) => settle(expected, worktree, verify, true),
       handoffExecution(expected, source, worktreeOwner) {
         assertActive();
         const gitDir = assertExecutionWorktreeOwner(worktreeOwner, root, source.binding.worktreeRoot);

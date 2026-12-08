@@ -205,8 +205,11 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   const branchTransitionPolicy = !managerObservation && !rogueOne && !plainInteractive && options.runtime === "pi" && options.request.ticket
     ? resolveBranchTransitionPolicy(repository.repo, options.request.ticket)
     : undefined;
+  const piManager = options.runtime === "pi" && options.teamConfig.name === "builder" && modeName === "manager";
   const repositoryAdmission = resolveRepositoryAdmissionEvidence({
-    team: readonlyProfile || managerObservation ? "requirements" : options.teamConfig.name,
+    // Coordination must never acquire a canonical source mutation lease; neither
+    // does the PAP-397 manager observation or a read-only document profile.
+    team: readonlyProfile || managerObservation || piManager ? "requirements" : options.teamConfig.name,
     mode: readonlyProfile ? "analyze" : modeName,
     canonicalRepoKey: repository.repoKey,
     canonicalRepoRoot: repository.repoRoot,
