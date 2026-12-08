@@ -9,15 +9,18 @@ const MAX_CONFIG_BYTES = 512 * 1024;
 export const isDashboardProjectKey = (key: unknown): key is string =>
   typeof key === "string" && /^[a-z][a-z0-9._-]{0,127}$/.test(key);
 
+export function isDashboardBranchName(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 120 && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value)
+    && !value.includes("..") && !value.startsWith("-") && value !== "HEAD" && !value.endsWith(".")
+    && value.split("/").every(part => !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
 /** Exact ref labels are structured, not prose. In particular a PA ticket slug
  * can be longer than the opaque-token threshold used for ordinary prose. Only
  * the recognized ticket-slug shape gets the narrow exception to that heuristic;
  * full-label secret masking and configured screening still apply. */
 export function screenDashboardBranchName(value: unknown, patterns: SensitivePatternSet): value is string {
-  if (typeof value !== "string" || value.length > 120 || !/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value)
-    || value.includes("..") || value.startsWith("-") || value === "HEAD" || value.endsWith(".")
-    || value.split("/").some(part => part.startsWith(".") || part.endsWith(".lock"))
-    || maskSecrets(value) !== value || findSensitiveMatch("content", value, patterns)) return false;
+  if (!isDashboardBranchName(value) || maskSecrets(value) !== value || findSensitiveMatch("content", value, patterns)) return false;
   const admitted = (part: string) => {
     const checked = screenSessionObjective(part, patterns);
     return checked.state === "available" && checked.preview === part;

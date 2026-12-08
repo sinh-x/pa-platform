@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDashboardProjectKey, readDashboardConfig, screenDashboardBranchName, type DashboardObservation } from "../dashboard-projects.js";
+import { isDashboardBranchName, isDashboardProjectKey, readDashboardConfig, screenDashboardBranchName, type DashboardObservation } from "../dashboard-projects.js";
 import { getTicketsDir } from "../paths.js";
 import { OBJECTIVE_TEXT_LIMIT, screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
 import { findSensitiveMatch, loadSensitivePatterns, type SensitivePatternSet } from "../sensitive-patterns.js";
@@ -127,12 +127,12 @@ function collection<T>(input: unknown, project: (value: unknown) => T | null) {
   return { state: items.length === input.length ? "complete" as const : "partial" as const, items };
 }
 const estimate = (value: unknown) => oneOf(value, ["XS", "S", "M", "L", "XL"]);
-function branchLabel(value: unknown, patterns: SensitivePatternSet | undefined): string | null {
+function branchLabel(value: unknown, patterns: SensitivePatternSet | undefined, localProject: boolean): string | null {
   // Only a simple ref or an established branch category, never arbitrary path fragments.
   if (typeof value !== "string" || !/^(?:(?:feature|hotfix|release|fix)\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)) return null;
-  return patterns && screenDashboardBranchName(value, patterns) ? value : null;
+  return (localProject ? isDashboardBranchName(value) : patterns && screenDashboardBranchName(value, patterns)) ? value : null;
 }
-function detailFields(raw: Record<string, unknown>, card: DashboardTicketCard, patterns: SensitivePatternSet | undefined) {
+function detailFields(raw: Record<string, unknown>, card: DashboardTicketCard, patterns: SensitivePatternSet | undefined, localProject: boolean) {
   const prose = (value: unknown) => text(value, patterns);
   const actor = (value: unknown) => assignee(value, patterns);
   const sha = (value: unknown) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value.slice(0, 12) : null;
@@ -154,7 +154,8 @@ function detailFields(raw: Record<string, unknown>, card: DashboardTicketCard, p
       return item && { title: prose(item.title), type: oneOf(item.type, STANDARD_DOC_REF_TYPES), addedAt: timestamp(item.addedAt), addedBy: actor(item.addedBy) };
     }), branches: collection(raw.linkedBranches, value => {
       const item = record(value);
-      return item && { repo: actor(item.repo), branch: branchLabel(item.branch, patterns), state: oneOf(item.state, ["planned", "materialized"]), head: sha(item.headSha ?? item.sha) };
+      return item && { repo: localProject ? (isDashboardProjectKey(item.repo) ? item.repo : null) : actor(item.repo),
+        branch: branchLabel(item.branch, patterns, localProject), state: oneOf(item.state, ["planned", "materialized"]), head: sha(item.headSha ?? item.sha) };
     }), commits: collection(raw.linkedCommits, value => {
       const item = record(value);
       return item && { repo: actor(item.repo), sha: sha(item.sha), message: prose(item.message), author: actor(item.author), timestamp: timestamp(item.timestamp) };
@@ -166,6 +167,15 @@ export type DashboardTicketDetailRead = { state: "available"; observedAt: string
 /** Exact existing-only read for a project already admitted by the dashboard
  * catalogue. Never enumerate the store, follow aliases, or use list revisions. */
 export function readDashboardTicket(project: string, id: string, dir = getTicketsDir()): DashboardTicketDetailRead {
+  return readTicketDetail(project, id, dir, false);
+}
+
+/** Local project dashboard only; admit branch labels structurally, not as screened prose. */
+export function readProjectDashboardTicket(project: string, id: string, dir = getTicketsDir()): DashboardTicketDetailRead {
+  return readTicketDetail(project, id, dir, true);
+}
+
+function readTicketDetail(project: string, id: string, dir: string, localProject: boolean): DashboardTicketDetailRead {
   const notFound = { state: "not-found" } as const, unavailable = { state: "unavailable" } as const;
   if (!isDashboardProjectKey(project) || !isCanonicalTicketId(id)) return notFound;
   const root = resolve(dir), asOf = new Date(), expires = performance.now() + DASHBOARD_TICKET_LIMITS.deadlineMs;
@@ -204,7 +214,7 @@ export function readDashboardTicket(project: string, id: string, dir = getTicket
           if (target) blocker.disposition = ACTIVE.has(target.status as TicketStatus) ? "outstanding" : "closed";
         } catch { /* independently unverified */ }
       }
-      const data = detailFields(raw, card, patterns);
+      const data = detailFields(raw, card, patterns, localProject);
       if (Buffer.byteLength(JSON.stringify(data)) > DETAIL_LIMITS.responseBytes) return unavailable;
       result = { state: "available", observedAt: asOf.toISOString(), data };
     }

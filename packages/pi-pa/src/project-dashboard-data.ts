@@ -1,11 +1,11 @@
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, isCanonicalTicketId, isDashboardProjectKey, readDashboardProjects,
-  readDashboardTicket, readDashboardTickets, type DashboardTicketRevision } from "@pa-platform/pa-core";
+  readProjectDashboardTicket, readDashboardTickets, type DashboardTicketRevision } from "@pa-platform/pa-core";
 import { readProjectDashboardSessions } from "./project-dashboard-sessions.js";
 
 export interface ProjectDashboardReaders {
   projects?: typeof readDashboardProjects;
   tickets?: typeof readDashboardTickets;
-  ticket?: typeof readDashboardTicket;
+  ticket?: typeof readProjectDashboardTicket;
   sessions?: typeof readProjectDashboardSessions;
 }
 export const PROJECT_WORKTREES_ROUTE = "/v2/project-worktrees";
@@ -19,7 +19,7 @@ export function projectDashboardData(readers: ProjectDashboardReaders = {}) {
   let latest: { data: DashboardTicketRevision; projects: Set<string> } | undefined;
   const projects = readers.projects ?? readDashboardProjects;
   const tickets = readers.tickets ?? readDashboardTickets;
-  const ticket = readers.ticket ?? readDashboardTicket;
+  const ticket = readers.ticket ?? readProjectDashboardTicket;
   const sessions = readers.sessions ?? readProjectDashboardSessions;
   return async (path: string, query: string | undefined, current: () => boolean): Promise<{ status: number; body: unknown }> => {
     const failure = (status: number, error: string) => ({ status, body: { error } });
