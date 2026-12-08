@@ -391,7 +391,7 @@ export class PiAdapter implements RuntimeAdapter {
       if (plan.reviewCheckout || protectedValidationLaunch) args.push("--no-extensions");
       // V2/V3 resources are already hash-bound. Never reopen mutable skill
       // paths or promote reference-only methods through Pi's native loader.
-      if (!manager && !hasModeResources(plan.modeCapabilityBinding)) {
+      if (!manager && !phaseDispatch && !hasModeResources(plan.modeCapabilityBinding)) {
         for (const skill of plan.skills) args.push("--skill", skill.path);
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
@@ -407,8 +407,9 @@ export class PiAdapter implements RuntimeAdapter {
         || dirname(opts.primerPath) !== getDeployPaths(opts.deployId).deployDir) return failure(selectedPiLaunchError("startup").message);
       // Explicit worker only: profile extensions, skills, shell tools and MCP
       // do not receive the phase permit. Ordinary Implement is unaffected.
+      args.unshift("--pa-builder-phase-worker");
       args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
-        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/builder-phase-worker.js"));
+        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
     }
     const piEnv = piRegistryEnvironment(env);
     if (interactive) clearPiTerminalStatus(dirname(opts.primerPath));

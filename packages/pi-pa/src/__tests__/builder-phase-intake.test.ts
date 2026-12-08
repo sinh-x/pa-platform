@@ -25,7 +25,7 @@ import { readManagerDispatches } from "../builder-manager-delegation.js";
 import { runBuilderManagerStatus } from "../builder-manager-cli.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
 import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDelegatedPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
-import { accessBuilderPhaseFile } from "../builder-phase-worker.js";
+import { accessBuilderPhaseFile, type BuilderPhaseWorkerHost } from "../builder-phase-worker.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 
 async function withFixture(check: (fixture: Awaited<ReturnType<typeof prepare>>) => Promise<void> | void, queued = true, source = true, executable?: string, organizer = false, manager = false) {
@@ -639,6 +639,30 @@ test("selected gate binds the real stopped worker process and retains exit witho
   assert.equal(f.git(f.checkout, "show", "HEAD:tracked.txt"), "written by the bound process");
   assert.equal(f.git(f.canonical, "rev-parse", "HEAD"), f.selector.startSha);
 }, true, true, realpathSync(process.execPath)));
+
+test("selected phase worker exposes only its scoped tool and never the interactive shell or session switch", () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const selections: string[][] = [];
+  const runtime = { on: (event: string, cb: (...args: unknown[]) => unknown) => handlers.set(event, cb),
+    setActiveTools: (names: string[]) => selections.push(names), registerTool() {} } as PiRuntime;
+  let authenticated = false;
+  registerBuilderPhaseWorker(runtime, () => {
+    if (!authenticated) throw new Error("no worker binding");
+    return { description: () => ({ phaseId: "phase-one", paths: [], checks: [] }) } as BuilderPhaseWorkerHost;
+  });
+  handlers.get("session_start")?.({}, {});
+  assert.deepEqual(selections, [[]]);
+  assert.equal((handlers.get("tool_call")?.({ toolName: "pa_builder_phase" }) as { block: boolean }).block, true);
+  authenticated = true;
+  handlers.get("session_start")?.({}, {});
+  assert.deepEqual(selections.at(-1), ["pa_builder_phase"]);
+  assert.equal((handlers.get("tool_call")?.({ toolName: "bash" }) as { block: boolean }).block, true);
+  assert.equal((handlers.get("user_bash")?.({ command: "echo should-not-run" }) as { result: { exitCode: number } }).result.exitCode, 1);
+  assert.deepEqual(handlers.get("session_before_switch")?.({}), { cancel: true });
+  assert.deepEqual(handlers.get("session_before_fork")?.({}), { cancel: true });
+  handlers.get("session_shutdown")?.({}, {});
+  assert.equal((handlers.get("tool_call")?.({ toolName: "pa_builder_phase" }) as { block: boolean }).block, true);
+});
 
 test("wrong launch identity, changed inputs and fallback Pi cannot cross the phase dispatch gate", async () => withFixture(async f => {
   const { gate, read, start } = await reserveForDispatch(f);

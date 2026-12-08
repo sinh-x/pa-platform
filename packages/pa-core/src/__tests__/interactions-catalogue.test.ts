@@ -502,10 +502,12 @@ test("managed Pi skills and protected-review extensions retain independent launc
   assert.match(adapter, /if \(config\.validationHandoffPath \|\| reviewerContext\) args\.push\("--no-extensions"\);/);
   // Both resource-bound versions suppress the independent mutable skill loader;
   // unbound/retained plans keep explicit skills. Background must do the same.
-  assert.match(adapter, /if \(!manager && !hasModeResources\(plan\.modeCapabilityBinding\)\) \{\s*for \(const skill of plan\.skills\) args\.push\("--skill", skill\.path\);/);
+  assert.match(adapter, /if \(!manager && !phaseDispatch && !hasModeResources\(plan\.modeCapabilityBinding\)\) \{\s*for \(const skill of plan\.skills\) args\.push\("--skill", skill\.path\);/);
   assert.match(adapter, /args\.unshift\("--pa-builder-manager"\);\s*args\.push\("--no-tools", "--no-extensions"/);
   assert.match(host, /requireFact\(manager === managerRole\)/);
   assert.match(host, /if \(manager\) \{ extension\.registerSelectedBuilderManager\(pi, lifecycle\); return; \}/);
+  assert.match(adapter, /args\.unshift\("--pa-builder-phase-worker"\);\s*args\.push\("--no-tools", "--no-extensions"/);
+  assert.match(host, /if \(phaseWorker\) \{ extension\.registerSelectedBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
   assert.match(adapter, /skills: hasModeResources\(plan\?\.modeCapabilityBinding\) \? \[\] : plan\?\.skills\.map\(\(skill\) => skill\.path\) \?\? \[\]/);
   const capabilities = readFileSync(resolve(root, "packages/pa-core/src/mode-capabilities.ts"), "utf8");
   assert.match(capabilities, /return binding\?\.schemaVersion === "pa-mode-capability-binding\/v2" \|\| binding\?\.schemaVersion === "pa-mode-capability-binding\/v3";/);

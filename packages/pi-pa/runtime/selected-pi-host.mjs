@@ -119,14 +119,17 @@ async function run() {
     // fewer tools and never proves Manager identity; the factory reauthenticates
     // the exact selected child, registry, session and protected generation.
     const manager = args[0] === "--pa-builder-manager";
+    const phaseWorker = args[0] === "--pa-builder-phase-worker";
+    const scopedBuilder = manager || phaseWorker;
     const managerRole = process.env.PA_TEAM === "builder" && process.env.PA_MODE === "manager";
     if (!probe) requireFact(manager === managerRole);
-    if (manager) {
+    if (scopedBuilder) {
       args.shift();
       requireFact(process.env.PA_PI_EXECUTION_MODE === "foreground"
+        && (!phaseWorker || process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement")
         && ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag))
-        && !args.some(arg => ["--mode", "--print", "--skill", "--pa-builder-manager"].includes(arg)), "MANAGER_ARGUMENTS");
-    }
+        && !args.some(arg => /^(?:--(?:mode|print|skill|pa-builder-manager|pa-builder-phase-worker)(?:=|$)|-p$)/.test(arg)), "SCOPED_BUILDER_ARGUMENTS");
+    } else requireFact(!args.some(arg => arg === "--pa-builder-manager" || arg === "--pa-builder-phase-worker"));
     const launchArgs = [];
     let extensionCount = 0;
     for (let index = 0; index < args.length; index++) {
@@ -157,6 +160,7 @@ async function run() {
         binding.assertStable();
         const lifecycle = extension.createPiSessionLifecycle(); lifecycles.add(lifecycle);
         if (manager) { extension.registerSelectedBuilderManager(pi, lifecycle); return; }
+        if (phaseWorker) { extension.registerSelectedBuilderPhaseWorker(pi, lifecycle); return; }
         const owner = new publication.ReadPublicationOwner(); owners.add(owner);
         lifecycle.addShutdownStep(() => owner.revoke());
         const read = owner.createTool(host.createReadToolDefinition, (path, patterns, signal) => {
@@ -188,7 +192,7 @@ async function run() {
     try { initialArgs = prompt.consumePiPromptArgs(launchArgs, process.env.PA_DEPLOYMENT_DIR); }
     catch { requireFact(false, "PROMPT_INPUT"); }
     try { await host.main(initialArgs, { extensionFactories: [factory], paExtensionPathFilter,
-      ...(manager ? {} : { paReadPublication: publish, paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }) }); }
+      ...(scopedBuilder ? {} : { paReadPublication: publish, paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }) }); }
     catch (error) { throw factoryFailure ?? error; }
   } finally {
     active = false;

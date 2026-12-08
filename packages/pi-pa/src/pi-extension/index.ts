@@ -24,10 +24,15 @@ import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import registerBuilderManager from "./builder-manager.js";
+import { registerBuilderPhaseWorker } from "./builder-phase-worker.js";
 
-/** Fixed selected-host factory, not part of ordinary extension discovery. */
+/** Fixed selected-host factories; neither is part of ordinary extension discovery. */
 export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
   registerBuilderManager(pi);
+  pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
+}
+export function registerSelectedBuilderPhaseWorker(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
+  registerBuilderPhaseWorker(pi);
   pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
 }
 import { recordSourceGuardCoverage } from "./source-guard-coverage.js";

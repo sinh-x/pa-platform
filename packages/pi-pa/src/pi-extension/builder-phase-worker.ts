@@ -27,6 +27,8 @@ export function registerBuilderPhaseWorker(pi: PiRuntime, open = openNativeBuild
   });
   pi.on("tool_call", call => (active && !controller.signal.aborted && (call.toolName ?? call.name) === name) ? undefined : { block: true, reason: unavailable });
   pi.on("session_shutdown", () => { active = false; controller.abort(); });
+  for (const event of ["session_before_switch", "session_before_fork"]) pi.on(event, () => ({ cancel: true }));
+  pi.on("user_bash", () => ({ result: { output: "Shell is unavailable in a protected Builder phase. No command was run.", exitCode: 1, cancelled: false, truncated: false } }));
   pi.registerTool({ name, label: "Builder phase", executionMode: "sequential",
     description: "Read or replace an assigned text file by its exact SHA-256, commit the assigned changes once, or check the exact commit. Status reads original check evidence. Use handback to save a record linking the verified commit and original checks, or read-handback to recover it without rerunning checks. No shell, custody release, or phase advancement.",
     parameters: Type.Union([
