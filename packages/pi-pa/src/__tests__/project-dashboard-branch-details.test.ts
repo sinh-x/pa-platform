@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { loadSensitivePatterns, readDashboardTicket, readDashboardTicketIdentity, type RepoEntry } from "@pa-platform/pa-core";
+import { readDashboardTicket, readDashboardTicketIdentity, type RepoEntry } from "@pa-platform/pa-core";
+import { DISPLAY_MARKUP, dashboardFixturePatterns } from "./fixtures/dashboard-display.js";
 import { branchDetailsReader, parseBranchSelection } from "../project-dashboard-branch-details.js";
 
 const project = "widget-lab", branch = "feature/export-filters", id = "DEMO-42";
@@ -31,7 +32,7 @@ function fixture(t: TestContext) {
   const saveTicket = (linkedBranches: unknown[], key = project) => writeFileSync(join(store, id + ".json"),
     JSON.stringify({ id, project: key, status: "implementing", title: "Export filters", blockedBy: [], linkedBranches }));
   saveTicket([link]);
-  const patterns = () => loadSensitivePatterns("unused", () => "contents:\n  - 'restricted note'");
+  const patterns = dashboardFixturePatterns;
   const reader = branchDetailsReader({ repositories: () => entries, patterns, ticket: (p, i) => readDashboardTicket(p, i, store),
     ticketIdentity: (p, i) => readDashboardTicketIdentity(p, i, store) });
   const compare = (params: Partial<Parameters<typeof reader>[0]> = {}) => reader({ project, branch, ...params }, () => true);
@@ -125,7 +126,7 @@ test("withholds full candidates; binary, invalid encoding, size and unsupported 
   f.put("huge.txt", "long file row\n".repeat(3000));
   f.put("over-budget.txt", "long file row\n".repeat(180000));
   f.put("ordinary.txt", "safe example\n");
-  f.put("screened.txt", "ordinary example\n".repeat(300) + "restricted note\n");
+  f.put("screened.txt", "ordinary example\n".repeat(300) + DISPLAY_MARKUP + "\n");
   f.put("private.txt", "Location /home/example/private\n");
   symlinkSync("export.txt", join(f.root, "pointer"));
   f.commit("Change file preview fixtures");

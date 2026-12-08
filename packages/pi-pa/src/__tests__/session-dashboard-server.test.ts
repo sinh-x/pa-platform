@@ -8,7 +8,8 @@ import { DASHBOARD_LIMITS, parseDashboardQuery, startSessionDashboard } from "..
 import type { InventoryHost } from "../session-inventory.js";
 import type { HerdrSource } from "../session-herdr-source.js";
 import { DASHBOARD_HTML, DASHBOARD_SCRIPT, DASHBOARD_CSS } from "../session-dashboard-page.js";
-import { loadSensitivePatterns, screenSessionObjective } from "@pa-platform/pa-core";
+import { screenSessionObjective } from "@pa-platform/pa-core";
+import { DISPLAY_MARKUP, dashboardFixturePatterns } from "./fixtures/dashboard-display.js";
 
 const fp = { pid: 42, startTimeTicks: "123", bootId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" };
 function fixture(): InventoryHost {
@@ -50,7 +51,7 @@ test("HTTP and CLI capture are factually identical, fresh, minimized and exact-f
 });
 test("dashboard envelope adds only screened metadata for captured IDs; inventory v1 remains unchanged", async () => {
   const snapshot = await captureSessions({}, fixture(), herdr); let metadataReads = 0;
-  const patterns = loadSensitivePatterns("/nonexistent/objective-fixture-policy.yaml"); let rawObjective = "Build the dashboard view";
+  const patterns = dashboardFixturePatterns(); let rawObjective = "Build the dashboard view";
   const server = await startSessionDashboard({ port: 0, capture: async () => snapshot, objectivePreviews: ids => {
     metadataReads++; assert.deepEqual(ids, ["d-000001"]);
     return { "d-000001": screenSessionObjective(rawObjective, patterns), "d-000002": { state: "available", preview: "unrelated", text: "unrelated", truncated: false } };
@@ -61,9 +62,9 @@ test("dashboard envelope adds only screened metadata for captured IDs; inventory
     const data = JSON.parse(enriched.body); assert.equal(data.schemaVersion, "ppa-session-dashboard/v1"); assert.deepEqual(data.inventory, snapshot);
     assert.equal(data.objectives.byDeployment["d-000001"].preview, rawObjective); assert.deepEqual(Object.keys(data.objectives.byDeployment), ["d-000001"]);
     assert.ok(Number.isFinite(Date.parse(data.objectives.capture.endedAt))); assert.equal(enriched.headers["cache-control"], "no-store");
-    rawObjective = "password=" + "synthetic-sensitive-value";
+    rawObjective = DISPLAY_MARKUP;
     const withheld = await get(server, "/v1/dashboard"); assert.equal(JSON.parse(withheld.body).objectives.byDeployment["d-000001"].state, "withheld");
-    assert.ok(!withheld.body.includes("synthetic-sensitive-value")); assert.equal(metadataReads, 2);
+    assert.ok(!withheld.body.includes(DISPLAY_MARKUP)); assert.equal(metadataReads, 2);
   } finally { await close(server); }
 });
 test("dashboard metadata failure preserves inventory; all data guards and shared capture admission remain", async () => {
