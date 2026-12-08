@@ -170,6 +170,19 @@ export function authenticatePiEvidenceWorkspaceCaller(context: PiTicketContext, 
     repoKey, repoRoot, worktreeRoot, gitDir, gitCommonDir, selection };
 }
 
+/** Read-only Manager inspection on the pinned native launch. This session
+ * has no ticket write, checkout or Builder authority through this adapter. */
+export function authenticatePiManagerObservation(context: PiTicketContext, expected: { repo: string; ticket: string; note: string }, env = process.env): void {
+  const { start, status, owner, current, ticket, repo } = authenticatePiTicketSession(context, env, {});
+  if (context.mode !== "tui" || !ordinaryForeground(start, status, env) || !isDeepStrictEqual(owner, current)
+    || start.team !== "builder" || start.mode !== "manager" || status.binary !== "ppa"
+    || start.note !== expected.note
+    || ticket !== expected.ticket || start.ticket_id !== ticket || repo.repoKey !== expected.repo || repo.repoRoot !== repo.worktreeRoot
+    || env.PA_REPO_KEY !== repo.repoKey || env.PA_REPO_ROOT !== repo.repoRoot
+    || [start, status].some(row => row.parent_deployment_id || row.resumed_from_deployment_id || row.builder_authority || row.treehouse_path
+      || row.ticket_slot_id || row.repository_permit || row.ticket_worktree_selection || row.review_checkout || row.fallback)) ticketAdminFail("TICKET_ADMIN_SESSION");
+}
+
 /** Generic administration is unchanged: no document-profile or report gate. */
 export function authenticatePiTicketCaller(context: PiTicketContext, env: NodeJS.ProcessEnv = process.env, overrides: Partial<PiTicketSessionDependencies> = {}): TicketAdminCaller {
   const { deploymentId, status, mode, start, owner, current, sessionId, ticket, repo } = authenticatePiTicketSession(context, env, overrides);

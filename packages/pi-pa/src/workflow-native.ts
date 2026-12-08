@@ -3,18 +3,44 @@ import { userInfo } from "node:os";
 import { lstatSync, readFileSync } from "node:fs";
 import { readPiProcessIdentity } from "./process-identity.js";
 import { isDeepStrictEqual } from "node:util";
-import { getDeployPaths, readProcessFingerprint, queryDeploymentStatus, getDeploymentEvents, getDeploymentsByTicketId, workflowCoordinator, coordinatorAdoptionEligible, coordinatorAdoptionPurpose, JsonWorkflowError, MAX_WORKFLOW_RECORD_BYTES, type WorkflowCaller, type WorkflowState, type WorkflowHost } from "@pa-platform/pa-core";
+import { getDeployPaths, readProcessFingerprint, queryDeploymentStatus, getDeploymentEvents, getDeploymentsByTicketId, workflowCoordinator, coordinatorAdoptionEligible, coordinatorAdoptionPurpose, analystExportPaths, assertAnalystHandoff, isAnalystWorkflowCaller, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, JsonWorkflowError, MAX_WORKFLOW_RECORD_BYTES, workflowDigest, type ReadonlyDocumentBinding, type WorkflowCaller, type WorkflowState, type WorkflowHost } from "@pa-platform/pa-core";
+import { authenticatePiDocumentCaller } from "./document-session.js";
 import { assertPiDocumentContinuation } from "./workflow-document.js";
 import { authenticatePiPreparationCaller, type PiPreparationContext } from "./pi-extension/prepared-workflow.js";
 
 export interface PiWorkflowContext extends PiPreparationContext {
   readonly ui?: { select(title: string, choices: string[], options?: { signal?: AbortSignal }): Promise<string | undefined> };
 }
+export function piWorkflowCallerProof(context: PiWorkflowContext, env: NodeJS.ProcessEnv = process.env): { caller: WorkflowCaller; binding?: ReadonlyDocumentBinding } {
+  if (env.PA_TEAM !== "analyst") {
+    // Retained Requirements proof stays exactly where it was; the preparation
+    // and policy tools do not acquire the Analyst route.
+    const caller = authenticatePiPreparationCaller(context, env);
+    return { caller: { deploymentId: caller.deploymentId, repoKey: caller.repoKey, repoRoot: caller.repoRoot, ticket: caller.ticket,
+      team: "requirements", mode: "analyze", identitySha256: caller.callerIdentity } };
+  }
+  const denied = () => new JsonWorkflowError("WORKFLOW_AUTHORITY", "analyst-foreground-identity", "launcher-owner");
+  try {
+    const statusReader = (id: string) => queryReadonlyDeploymentStatus(id, true);
+    const eventsReader = (id: string) => queryReadonlyDeploymentEvents(id, true);
+    const document = authenticatePiDocumentCaller(context, env, { status: statusReader, events: eventsReader });
+    const binding = document.capabilities;
+    const status = statusReader(document.deploymentId), owner = readProcessFingerprint(process.pid);
+    // The document adapter authenticates the immutable PUBLIC route even though
+    // its legacy document effects use a different actor. Never use that actor here.
+    if (binding?.schemaVersion !== "pa-mode-capability-binding/v3" || !status || status.binary !== "ppa"
+      || status.team !== "analyst" || status.mode !== "analyze" || !document.ticket || !/^[A-Z][A-Z0-9]*-\d+$/.test(document.ticket)
+      || !["workflow.request", "decision.request"].every(id => binding.policy.allow.includes(id))
+      || env.PA_ROGUE_ONE || env.PA_REPO_KEY !== document.repoKey || env.PA_REPO_ROOT !== document.repoRoot
+      || !owner || status.pid !== process.pid
+      || (env.PI_SESSION_ID !== undefined && env.PI_SESSION_ID !== document.sessionId)
+      || !isDeepStrictEqual(owner, readPiProcessIdentity(document.deploymentId, getDeployPaths(document.deploymentId).deployDir))) throw denied();
+    return { binding, caller: { deploymentId: document.deploymentId, repoKey: document.repoKey, repoRoot: document.repoRoot, ticket: document.ticket,
+      team: status.team, mode: status.mode, identitySha256: workflowDigest(JSON.stringify({ session: document.identitySha256, binding })) } };
+  } catch { throw denied(); }
+}
 export function authenticatePiWorkflowCaller(context: PiWorkflowContext, env: NodeJS.ProcessEnv = process.env): WorkflowCaller {
-  // Reuse existing registry/process-incarnation/canonical-root/foreground authentication, not environment identity alone.
-  const caller = authenticatePiPreparationCaller(context, env);
-  return { deploymentId: caller.deploymentId, repoKey: caller.repoKey, repoRoot: caller.repoRoot, ticket: caller.ticket,
-    team: "requirements", mode: "analyze", identitySha256: caller.callerIdentity };
+  return piWorkflowCallerProof(context, env).caller;
 }
 /** Current caller is authenticated by the existing foreground/process owner, never supplied by JSON.
  * Only immutable registry resume edges of the SAME role/repository/ticket can continue an admitted run. */
@@ -83,6 +109,7 @@ export function piWorkflowCoordinatorCaller(state: WorkflowState, context: PiWor
     const current = authenticatePiWorkflowCaller(context), effective = workflowCoordinator(state);
     if (current.repoKey !== state.subject.repository.key || current.repoRoot !== state.subject.repository.root || current.ticket !== state.subject.ticket
       || current.team !== effective.team || current.mode !== effective.mode) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "coordinator-caller-context", "launcher-owner");
+    if (isAnalystWorkflowCaller(current)) assertAnalystHandoff(state.definition, state.subject);
     if (isDeepStrictEqual(current, effective)) return { status: "authenticated-coordinator", relation: "exact", effectsAdmitted: false };
     if (createPiWorkflowContinuation(() => authenticatePiWorkflowCaller(context))(effective, current)) return { status: "authenticated-coordinator", relation: "registry-resume", effectsAdmitted: false };
     if (!coordinatorAdoptionEligible(state)) return { status: "adoption-ineligible", correctionOwner: "workflow-owner", effectsAdmitted: false };
@@ -121,6 +148,7 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
     if (context.mode !== "tui" || !context.ui?.select) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "native-foreground", "operator");
     if (signal?.aborted) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "cancelled-native-request", "operator");
     const before = authenticate(), subject = request.subject;
+    const exports = isAnalystWorkflowCaller(before) ? analystExportPaths(subject) : undefined;
     const recovering = request.action === "recover", adopting = request.action === "adopt";
     if (adopting && (!request.succession || !isDeepStrictEqual(request.succession.current, before))) throw new JsonWorkflowError("WORKFLOW_AUTHORITY", "coordinator-binding", "coordinator-owner");
     const raw = JSON.stringify(request, null, 2);
@@ -153,7 +181,8 @@ export function createPiWorkflowCapture(context: PiWorkflowContext, authenticate
         "Review the final Analyst HTML, Requirements, and UAT Plan before deciding. Pi lists their exact identities here; it does not display the HTML.",
         `Final Analyst HTML: ${subject.report.version}`, subject.report.ref, "HTML SHA256:", subject.report.sha256,
       ] : []),
-      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`, subject[kind].ref,
+      ...(["requirements", "uat", "matrix"] as const).flatMap(kind => [`${kind}: ${subject[kind].version}`,
+        ...(exports && kind !== "matrix" ? ["Read the staged export:", exports[kind], "Publication target:"] : []), subject[kind].ref,
         ...(subject.report ? ["SHA256:", subject[kind].sha256] : [])]),
       "Exact document/check hashes are bound by the subject SHA256; full bindings are available in technical details.",
       ...identifiers("Requirements", subject.scope.requirements), ...identifiers("Acceptance criteria", subject.scope.acceptanceCriteria),

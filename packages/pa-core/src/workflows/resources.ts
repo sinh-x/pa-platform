@@ -95,13 +95,16 @@ export function validateWorkflowResources(manifest: WorkflowResources, read: (sh
   for (const route of manifest.routes) teamClosure((path, optional) => optional && manifest.absentReferences.includes(path) ? null : at(path), route, manifest.repositoryKey);
   return files;
 }
-export function captureWorkflowResources(selection: WorkflowSelection, subject: ReviewBundle, caller: WorkflowCaller): CapturedWorkflowResources {
+export function captureWorkflowResources(selection: WorkflowSelection, subject: ReviewBundle, caller: WorkflowCaller, launchResources: readonly { path: string; sha256: string }[] = []): CapturedWorkflowResources {
   try {
     const source = CommittedConfigSource.selected();
     if (source.root !== selection.configRoot || source.revision !== selection.configRevision || getSkillsDir() !== join(source.root, "skills/global")) blocked();
     const templates = loadTemplateRegistry(); if (templates.identity.root !== source.root || templates.identity.configRevision !== source.revision) blocked();
     const read = (path: string): Uint8Array => source.read(managedPath(path))!;
     const readInstruction = (path: string, optional = false) => source.read(managedPath(path), optional);
+    // Native adapter's immutable Analyst mode snapshot may have a larger
+    // transitive resource set than the workflow instruction reader alone.
+    for (const file of launchResources) if (digest(read(file.path)) !== file.sha256) blocked();
     read("contracts/templates-v1.json"); for (const entry of templates.registry.entries) read(entry.source.path);
     const manifestBytes = read("workflows/manifest.json"); if (digest(manifestBytes) !== selection.manifestSha256) blocked();
     const selected = object(strictJson(manifestBytes), ["schemaVersion", "definitions", "bindings"]);

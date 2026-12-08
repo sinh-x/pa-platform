@@ -125,11 +125,15 @@ export const READONLY_DOCUMENT_CAPABILITIES: readonly string[] = Object.freeze([
   "template.draft", "human.question", "session.todo", "context.read", "web.public-read", "ticket.status",
   "ordinary.bash", "ordinary.read", "ordinary.edit", "ordinary.write",
 ]);
-/** Only existing finite read-only-document implementations; workflow execution is not this profile. */
-export function parseReadonlyDocumentPolicy(value: unknown): ModeCapabilityPolicy {
+/** The current Analyst can select both finite handoff tools, but this profile
+ * still never admits source/check execution. The native graph owner checks v2. */
+export function parseReadonlyDocumentPolicy(value: unknown, route?: { team: string; mode: string }): ModeCapabilityPolicy {
   bindingRecord(value, ["version", "allow"]);
   const policy = parseModeCapabilityPolicy(value);
-  if (policy.allow.some(id => !READONLY_DOCUMENT_CAPABILITIES.includes(id))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
+  const handoff = ["workflow.request", "decision.request"];
+  const selected = handoff.filter(id => policy.allow.includes(id));
+  if (selected.length && (selected.length !== handoff.length || route?.team !== "analyst" || route.mode !== "analyze")
+    || policy.allow.some(id => !READONLY_DOCUMENT_CAPABILITIES.includes(id) && !handoff.includes(id))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   return policy;
 }
 /** Captured committed content only. The native launch owner separately rechecks freshness. */
@@ -186,7 +190,7 @@ function parseReadonlyBinding(value: unknown): ReadonlyDocumentBinding {
   const fields = parseResourceBindingFields(raw);
   return boundedBinding({ schemaVersion: "pa-mode-capability-binding/v3", configRoot: fields.configRoot, configRevision: fields.configRevision,
     resourceSha256: fields.resourceSha256, repoKey: fields.repoKey, resources: fields.resources, resourcePath: `teams/${publicTeam}.yaml`,
-    profile: READONLY_DOCUMENT_PROFILE, policy: parseReadonlyDocumentPolicy(raw.policy),
+    profile: READONLY_DOCUMENT_PROFILE, policy: parseReadonlyDocumentPolicy(raw.policy, { team: publicTeam, mode: publicMode }),
     identity: Object.freeze({ publicTeam, publicMode, effectiveTeam: "requirements", effectiveMode: "analyze", actor: "requirements/analyze" }) });
 }
 /** Authenticate the public route against the binding, never against an env alias. */

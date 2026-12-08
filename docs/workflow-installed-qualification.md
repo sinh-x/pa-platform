@@ -31,8 +31,8 @@ The private environment selects disposable HOME/config/AI/registry/Git resources
 
 ## Mandatory case inventory
 
-Every ID is required. The inventory now has **41 groups**, retaining all earlier
-39 and adding two r006 setup-repair groups. Every exact subcase also has a canonical
+Every ID is required. The inventory now has **44 groups**, retaining the previous
+41 and adding three PAP-397 Analyst-to-Manager groups. Every exact subcase also has a canonical
 test-source owner; the verifier requires its event to originate in that exact
 file within the private installed-driver harness. Same-count replacement,
 owner/lane swaps, duplicate anchors and foreign harnesses reject. Names/counts
@@ -63,7 +63,7 @@ retained-config, catalogue/source/task-scope, bounded setup, operator lifecycle,
 native observation/discovery, readable review, cancelled recovery and safe
 producer-field groups added after that original list. The controlling full
 inventory is `CASE_ANCHORS` plus public identity/entry/isolation groups; the
-verifier regression asserts the exact complete ID list, not just 41.
+verifier regression asserts the exact complete ID list, not just its count.
 
 The five v003 groups are `fresh-coordinator-adoption`, `fresh-native-adoption`,
 `same-intent-queue-convergence`, `selected-existing-initial-handoff` and
@@ -82,6 +82,17 @@ context/launch/process/root/overlap denials, missing/unreadable/unsafe/over-limi
 unstable registry evidence, protected-read drift and the unchanged 64 MiB no-WAL
 boundary. All earlier groups and exact source-owner/lane identities remain
 mandatory; no previous result transfers to the new candidate.
+
+The PAP-397 groups are `analyst-v2-caller-selection`, `analyst-v2-staged-effects`
+and `analyst-v2-manager-observation`. They require the exact current Analyst
+route, frozen and staged bytes with no legacy/canonical ingress fallback,
+separate publication and queue gates, original-intent recovery, and pinned
+current Manager observations with independently supplied checkout evidence and
+`executionAdmitted: false`. The selected-entry lane also requires a committed
+Analyst v2 binding and fresh/amendment fixtures with `reportFile`, plus the
+selected Analyst and Manager procedures. Disabled selection stays disabled.
+Native dialogs and Treehouse/Manager adapter seams are disposable fixtures;
+this lane is not human UAT or production activation.
 
 Initial supported restart scope is FOREGROUND structured direct custody. Force/background structured continuation explicitly rejects before effects; optional prepared/other-adapter continuation is not silently widened. A missing capability cannot be skipped to obtain success.
 

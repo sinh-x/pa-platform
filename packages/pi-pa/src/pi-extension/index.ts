@@ -14,6 +14,7 @@ import { registerAdvisoryModule } from "./advisory.js";
 import { registerOperationModule } from "./operation-tool.js";
 import { registerTemplateModule } from "./template-tool.js";
 import { registerJsonWorkflowModule } from "./workflow.js";
+import { isManagerObservationLaunch, MANAGER_OBSERVATION_TOOLS } from "../workflow-manager.js";
 import { registerDocumentModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./document-tool.js";
 import { registerOrdinaryReportModule } from "./ordinary-report-tool.js";
 import { EVIDENCE_WORKSPACE_TOOL, unavailableWorkspaceResult } from "./evidence-workspace-tool.js";
@@ -164,6 +165,11 @@ export function registerPiSessionModules(
   const bashRenderers = typeof renderCall === "function" && typeof renderResult === "function"
     ? { renderCall, renderResult } : undefined;
   const deploymentId = documentToolDeployment(), policyDeploymentId = policyDocumentDeployment();
+  const managerObservation = isManagerObservationLaunch(process.env.PA_DEPLOYMENT_ID);
+  if (managerObservation) pi.on?.("tool_call", (raw: unknown) => {
+    const call = raw as PiToolCall;
+    if (!MANAGER_OBSERVATION_TOOLS.includes(call.toolName ?? call.name ?? "")) return { block: true, reason: new ModeCapabilityError("CAPABILITY_OMITTED").message };
+  });
   // Native per-registration lifetime, never an identity/grant supplied by a
   // tool argument, env or another session. Install revocation before module
   // cleanup; shutdown still awaits in-flight accesses before registry close.
@@ -179,6 +185,7 @@ export function registerPiSessionModules(
       if (property === "getAllTools") return () => [...(target.getAllTools?.() ?? []),
         ...[...registeredTools].map(name => ({ name }))];
       if (property === "registerTool") return (definition: PiToolDefinition) => {
+        if (managerObservation && !MANAGER_OBSERVATION_TOOLS.includes(definition.name)) return;
         const base = definition.name === "read" && nativeReadTool ? nativeReadTool : definition;
         let tool = base, originalReadCaller: PiDocumentCaller | undefined;
         const registered: PiToolDefinition = { ...tool, ...(tool.name === "bash" ? bashRenderers : undefined), execute: (...args) => {
@@ -262,6 +269,13 @@ export function registerPiSessionModules(
   });
   const moduleRuntime = captureModuleShutdownHandlers(guardedRuntime, lifecycle);
   for (const registerModule of modules) registerModule(moduleRuntime, lifecycle);
+  if (managerObservation) {
+    // Even built-in write/bash definitions not registered through this proxy
+    // stay omitted. The tool-call guard also blocks stale direct selections.
+    const exposeManager = () => pi.setActiveTools?.([...MANAGER_OBSERVATION_TOOLS]);
+    pi.on?.("session_start", exposeManager);
+    pi.on?.("before_agent_start", exposeManager);
+  }
   pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
 }
 

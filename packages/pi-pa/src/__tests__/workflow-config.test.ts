@@ -84,7 +84,7 @@ test("retained foreground workflow does not let a separate Analyst launch act on
     appendRegistryEvent({ deployment_id: id, team: "analyst", mode: "analyze", event: "started", runtime: "pi", binary: "ppa", invocation_channel: "cli",
       timestamp: new Date().toISOString(), pid: process.pid, repo, repo_root: repo, worktree_root: repo, ticket_id: "EX-1" });
     const context = { ...f.context, sessionManager: { getSessionId: () => "synthetic-analyst" }, ui: { select: async () => assert.fail("must not open a review") } };
-    await assert.rejects(mutatePiWorkflow({ action: "request-step", revision: state.revision, stepId: "publish" }, context), /prepared workflow stopped/);
+    await assert.rejects(mutatePiWorkflow({ action: "request-step", revision: state.revision, stepId: "publish" }, context), /analyst-foreground-identity/);
     assert.deepEqual(f.journal.read(state.runId), before);
     assert.deepEqual(readFileSync(ticketPath), ticket);
   } finally { f.close(); }

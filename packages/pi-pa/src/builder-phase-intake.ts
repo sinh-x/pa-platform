@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import {
   adoptedWorkflow, assertRetainedConfigIdentity, assertWorkflowMarkerAvailable, getTicketsDir,
-  JsonWorkflowError, loadRepoEntry, packageDecision, parseReviewEvidenceJson, parseReviewMatrixPlan,
+  assertAnalystHandoff, isAnalystWorkflowCaller, JsonWorkflowError, loadRepoEntry, packageDecision, parseReviewEvidenceJson, parseReviewMatrixPlan,
+  retainedTemplateHost,
   readCanonicalWorkflowArtifact, readReviewEvidenceFile, readWorkflowEvidence, requireDecision,
   withExistingWorkflowJournal, workflowDigest, type OrganizerPlan, type RepositoryTicketSlot, type Ticket,
 } from "@pa-platform/pa-core";
@@ -64,6 +65,14 @@ function readPhasePackage(input: BuilderPhasePackageSelector, requireSourcePermi
     }
     assertWorkflowMarkerAvailable(input.repo, input.ticket, true, { get: () => ticket }, state.runId);
     assertRetainedConfigIdentity(state);
+    if (isAnalystWorkflowCaller(state.caller)) {
+      assertAnalystHandoff(state.definition, subject);
+      if (requireSourcePermissions || route !== "sequential"
+        || !state.resources?.routes.some(recipient => recipient.team === "builder" && recipient.mode === "manager")) {
+        return fail("WORKFLOW_AUTHORITY", "builder-phase-manager-recipient", "document-owner");
+      }
+      retainedTemplateHost(journal!, state);
+    }
     if (packageDecision(state) !== input.decisionId) return fail("WORKFLOW_AUTHORITY", "builder-phase-decision", "document-owner");
     requireDecision(state, input.decisionId, ["artifact.publish-pair", "ticket.queue.advance",
       ...(requireSourcePermissions ? ["source.edit-scoped", "check.execute-scoped", "git.commit-local"] as const : [])]);
@@ -75,7 +84,8 @@ function readPhasePackage(input: BuilderPhasePackageSelector, requireSourcePermi
     const exactlyLinked = (type: "requirements" | "uat", ref: string, primary: boolean) => {
       if (!ref.startsWith(`${type}:`)) return false;
       const links = ticket.doc_refs.filter(link => link.path === ref.slice(type.length + 1));
-      return links.length === 1 && links[0]!.type === type && links[0]!.primary === primary;
+      return links.length === 1 && links[0]!.type === type && links[0]!.primary === primary
+        && (!isAnalystWorkflowCaller(state.caller) || links[0]!.addedBy === "workflow/tickets");
     };
     if (ticket.doc_refs.filter(link => link.primary).length !== 1
       || !exactlyLinked("requirements", subject.requirements.ref, true) || !exactlyLinked("uat", subject.uat.ref, false)) {

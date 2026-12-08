@@ -3,6 +3,7 @@ import { operationContract, workflowBundleSchema } from "./operations.js";
 import { readWorkflowEvidence } from "./evidence.js";
 import { gate, type WorkflowGateResult } from "./presentation.js";
 import { selectNewWorkflow, type SelectedWorkflow, type WorkflowSelection } from "./selected.js";
+import { assertAnalystHandoff, isAnalystWorkflowCaller } from "./analyst-handoff.js";
 
 export interface WorkflowPreflight {
   schemaVersion: "pa-workflow-preflight/v1"; status: "static-compatible" | "blocked";
@@ -25,6 +26,10 @@ export function preflightWorkflow(selection: WorkflowSelection, team: string, mo
   let selected: SelectedWorkflow | undefined;
   try { selected = selectNewWorkflow(selection, team, mode); }
   catch (error) { gates.push(gate(error instanceof JsonWorkflowError ? error.code : "WORKFLOW_SOURCE", "selected-binding", "blocked", "papc-owner")); }
+  if (selected && isAnalystWorkflowCaller({ team, mode })) {
+    try { assertAnalystHandoff(selected.definition, subject); }
+    catch (error) { if (!(error instanceof JsonWorkflowError)) throw error; gates.push(gate(error.code, error.gateId, "blocked", error.correctionOwner)); }
+  }
   return inspectWorkflow(selected, observations, subject, gates);
 }
 /** Trusted retained-run path only: no current binding is enabled or migrated. */

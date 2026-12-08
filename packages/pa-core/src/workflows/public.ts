@@ -45,7 +45,7 @@ export function workflowCoordinatorView(state: WorkflowState, host: WorkflowRead
     scope: state.coordinatorQueueOnly ? "existing-queue-intent-only" : state.coordinatorDocumentOnly ? "document-continuation-only" : "retained-workflow",
     adoption: { structurallyAvailable: available, purpose: coordinatorAdoptionPurpose(state), ...(available ? { request: { action: "adopt", revision: state.revision, subjectSha256: state.subjectSha256 } } : {}),
       requires: ["authenticated-foreground-same-role", "inactive-coordinator-incarnation-and-resume-lineage", "native-operator-consent", "exact-package-resource-CAS"], grantsPermissions: false },
-    caller: host.coordinatorCaller?.(state) ?? { status: "uninspected", correctionOwner: "native-foreground-coordinator", nextAction: "Inspect from an authenticated foreground requirements session; structural availability is not caller authority." } };
+    caller: host.coordinatorCaller?.(state) ?? { status: "uninspected", correctionOwner: "native-foreground-coordinator", nextAction: "Inspect from an authenticated foreground session in the original coordinator role; this readback does not authenticate the caller or grant effects." } };
 }
 export const workflowFailure = (error: unknown) => {
   const e = error instanceof JsonWorkflowError ? error : new JsonWorkflowError("WORKFLOW_SOURCE");
