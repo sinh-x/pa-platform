@@ -91,16 +91,6 @@ function lineage(caller: ManagerCaller, approved: ReturnType<typeof readApproved
     || row.phaseId !== approved.roster[index]?.phaseId || index === 0 && row.startSha !== approved.pair.initialSha)) return fail("manager-accepted-lineage");
   return rows;
 }
-function pendingDispatch(caller: ManagerCaller, accepted: number): ManagerDispatchIntent | undefined {
-  const row = pendingManagerDispatch(caller.owner, accepted);
-  if (!row) return;
-  const approved = readApproved(caller, { runId: row.runId, subjectSha256: row.subjectSha256, decisionId: row.decisionId });
-  const prior = lineage(caller, approved);
-  if (row.deploymentId !== caller.actor.deploymentId || row.generation !== caller.generation || row.approval !== approved.approval
-    || prior.length !== accepted || row.ordinal !== accepted || row.phaseId !== approved.roster[accepted]?.phaseId
-    || row.startSha !== (prior.at(-1)?.candidateSha ?? approved.pair.initialSha)) return fail("manager-dispatch-intent");
-  return row;
-}
 function managerLocks(caller: ManagerCaller, worktreeRoot: string) {
   let capacity: PreparedTicketCapacityTransaction | undefined, worktree: ExecutionWorktreeTransaction | undefined;
   const locks: PreparedLockOwners = {
@@ -161,13 +151,13 @@ export function reserveManagerDirectPhase(caller: ManagerCaller, input: ManagerP
   assertLive(caller);
   const key = caller.key;
   const acceptedNow = readManagerLineage(caller.owner);
-  if (readManagerDispatches(caller.owner).some(row => row.ordinal === acceptedNow.length)) return fail("manager-delegated-intent");
   const prior = acceptedNow.find(row => row.requestId === input.requestId);
   if (prior) {
     const approved = readApproved(caller, input);
     if (prior.deploymentId !== caller.actor.deploymentId || prior.phaseId !== input.phaseId || prior.approval !== approved.approval) return fail("manager-original-attempt");
     return acceptanceView(prior, observeManagerPhaseCapacity(key.repoRoot, key.ticket));
   }
+  if (readManagerDispatches(caller.owner).some(row => row.ordinal === acceptedNow.length)) return fail("manager-delegated-intent");
   const original = observeManagerPhaseCapacity(key.repoRoot, key.ticket);
   if (original) {
     const host = openManagerDirectPhase(caller, treehouse);

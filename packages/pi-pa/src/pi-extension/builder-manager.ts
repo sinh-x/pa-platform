@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platform/pa-core";
 import { authenticateManagerCaller, managerDiagnostic } from "../builder-manager.js";
-import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDelegatedPhase, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
+import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile, builderPhaseWorkerEffects } from "../builder-phase-worker.js";
 import type { PiRuntime } from "./index.js";
 
@@ -17,9 +17,17 @@ function phaseDiagnostic(error?: unknown) {
   });
 }
 
+const delegateUnavailable = "Delegated Builder phase not started. No new writer hold was created.\n" + formatBoundedFiveFieldDiagnostic({
+  condition: "The Manager cannot dispatch a delegated phase in this build",
+  source: "Selected Pi foreground worker launcher",
+  reason: "The Manager-to-worker terminal handoff is not available. Original attempts remain inspectable",
+  correction: "Ask the runtime maintainer to qualify the worker handoff. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
+  resumeAction: "Inspect any original attempt before continuing. A new launch needs its own native admission once the worker route is available",
+});
+
 /** Explicit-only: this route never loads canonical source tools, other extensions,
  * or MCP. The TUI session remains a coordination context, not a source grant. */
-export default function registerBuilderManager(pi: PiRuntime): void {
+export default function registerBuilderManager(pi: PiRuntime, authenticate = authenticateManagerCaller): void {
   if (!pi.on || !pi.registerTool || !pi.setActiveTools) throw new Error(managerDiagnostic("launch"));
   const name = "pa_builder_manager";
   let active = false, busy = false;
@@ -27,7 +35,7 @@ export default function registerBuilderManager(pi: PiRuntime): void {
   pi.on("session_start", (_event, context) => {
     pi.setActiveTools!([]);
     active = false;
-    try { authenticateManagerCaller(context); } catch { return; }
+    try { authenticate(context); } catch { return; }
     pi.setActiveTools!([name]);
     active = true;
   });
@@ -41,7 +49,7 @@ export default function registerBuilderManager(pi: PiRuntime): void {
   const original = { deploymentId: Type.String({ pattern: "^d-[a-f0-9]{6}$" }), requestId: identifier };
   const actionSchema = <T extends string>(action: T) => Type.Object({ action: Type.Literal(action) }, { additionalProperties: false });
   pi.registerTool({ name, label: "Builder Manager", executionMode: "sequential",
-    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase, or retain one delegate request for a separate guarded worker, by ordered phase ID and original request ID. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
+    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by ordered phase ID and original request ID. Delegated launch is unavailable and creates no new hold. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
     parameters: Type.Union([
       actionSchema("status"), actionSchema("assignment"), actionSchema("commit"), actionSchema("check"), actionSchema("read-checks"),
       actionSchema("handback"), actionSchema("read-handback"),
@@ -59,7 +67,7 @@ export default function registerBuilderManager(pi: PiRuntime): void {
       if (!active || busy || controller.signal.aborted || signal?.aborted) return blocked(managerDiagnostic());
       busy = true;
       try {
-        const caller = authenticateManagerCaller(context), keys = Object.keys(input).sort().join(",");
+        const caller = authenticate(context), keys = Object.keys(input).sort().join(",");
         if (input.action === "status" && keys === "action") return content(caller.owner.status(caller.actor));
         if (input.action === "checkout" && keys === "action,decisionId,runId,subjectSha256") {
           const { approved, checkout } = inspectManagerCheckout(caller, input as unknown as ManagerPackageInput);
@@ -70,7 +78,7 @@ export default function registerBuilderManager(pi: PiRuntime): void {
           return content(reserveManagerDirectPhase(caller, input as unknown as ManagerPhaseInput));
         }
         if (input.action === "delegate" && keys === "action,decisionId,phaseId,requestId,runId,subjectSha256") {
-          return content(reserveManagerDelegatedPhase(caller, input as unknown as ManagerPhaseInput));
+          return blocked(delegateUnavailable);
         }
         if (keys === "action,deploymentId,requestId" && typeof input.deploymentId === "string" && typeof input.requestId === "string") {
           const attempt = { deploymentId: input.deploymentId, requestId: input.requestId };

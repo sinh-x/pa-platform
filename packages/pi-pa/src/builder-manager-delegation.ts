@@ -1,5 +1,6 @@
 import { workflowDigest, workflowObject, type PreparedLockScope } from "@pa-platform/pa-core";
 import type { BuilderManagerOwner } from "./builder-manager-owner.js";
+import { readManagerLineage } from "./builder-manager-lineage.js";
 
 /** A retained request for a separate guarded worker launcher. This is not a
  * capacity claim, checkout allocation, grant or worker start. */
@@ -22,7 +23,7 @@ export interface ManagerDispatchIntent {
 const keys = ["schemaVersion", "ordinal", "phaseId", "requestId", "deploymentId", "generation", "runId", "decisionId", "approval", "subjectSha256", "assignmentSha256", "worktreeRoot", "startSha", "checkoutSha256"];
 const name = (ordinal: number) => `${workflowDigest("pa-builder-manager-dispatch/v1")}.transaction-${ordinal + 1}.json`;
 const id = /^[a-z][a-z0-9.-]{0,127}$/;
-export function parseManagerDispatch(value: unknown, index: number): ManagerDispatchIntent {
+function parseManagerDispatch(value: unknown, index: number): ManagerDispatchIntent {
   const r = workflowObject(value, keys);
   const text = (key: string, re: RegExp) => typeof r[key] === "string" && re.test(r[key]);
   if (r.schemaVersion !== "pa-builder-manager-dispatch/v1" || r.ordinal !== index || r.startSha === undefined
@@ -34,28 +35,37 @@ export function parseManagerDispatch(value: unknown, index: number): ManagerDisp
   }
   return r as unknown as ManagerDispatchIntent;
 }
-/** Intents are one per ordinal and ordered. A gap or a later ordinal before
- * its predecessors is corrupt evidence, not an inferred retry. */
+/** Delegate records use the actual roster ordinal; accepted direct phases do
+ * not create delegate placeholders. A later record without accepted lineage
+ * for every preceding phase is conflicting evidence, not an inferred retry. */
 export function readManagerDispatches(owner: BuilderManagerOwner): readonly ManagerDispatchIntent[] {
   const store = owner.dispatchLedger(), entries = new Set(store?.records() ?? []), intents: ManagerDispatchIntent[] = [];
+  if (!entries.size) return Object.freeze(intents);
   if (entries.size > 32) throw new Error("Manager dispatch evidence exceeds roster limit");
-  for (let index = 0; index < entries.size; index++) {
-    if (!entries.has(name(index))) throw new Error("Manager dispatch chain is incomplete");
-    const row = parseManagerDispatch(store!.read(name(index)), index);
-    if (intents.some(entry => entry.requestId === row.requestId || entry.phaseId === row.phaseId)) throw new Error("Manager dispatch evidence conflicts");
+  const accepted = readManagerLineage(owner);
+  for (let index = 0; index <= accepted.length && index < 32; index++) {
+    if (!entries.delete(name(index))) continue;
+    const row = parseManagerDispatch(store!.read(name(index)), index), result = accepted[index], predecessor = accepted[index - 1];
+    if (intents.some(entry => entry.requestId === row.requestId || entry.phaseId === row.phaseId)
+      || predecessor && (predecessor.candidateSha !== row.startSha || predecessor.approval !== row.approval
+        || predecessor.subjectSha256 !== row.subjectSha256 || predecessor.checkoutSha256 !== row.checkoutSha256)
+      || result && (result.requestId !== row.requestId || result.phaseId !== row.phaseId || result.startSha !== row.startSha
+        || result.approval !== row.approval || result.subjectSha256 !== row.subjectSha256 || result.checkoutSha256 !== row.checkoutSha256)) {
+      throw new Error("Manager dispatch evidence conflicts");
+    }
     intents.push(row);
   }
+  if (entries.size) throw new Error("Manager dispatch evidence has no accepted predecessors");
   return Object.freeze(intents);
 }
 export function publishManagerDispatch(owner: BuilderManagerOwner, scope: PreparedLockScope, intent: ManagerDispatchIntent): void {
-  const intents = readManagerDispatches(owner);
-  if (intent.ordinal < intents.length && JSON.stringify(intents[intent.ordinal]) !== JSON.stringify(intent)) {
-    throw new Error("Manager dispatch already recorded for another original attempt");
+  const existing = readManagerDispatches(owner).find(row => row.ordinal === intent.ordinal);
+  if (existing ? JSON.stringify(existing) !== JSON.stringify(intent) : intent.ordinal !== readManagerLineage(owner).length || intent.ordinal >= 32) {
+    throw new Error("Manager dispatch does not match an existing request or the next ordered phase");
   }
-  if (intent.ordinal > intents.length) throw new Error("Manager dispatch would skip an ordered phase");
   parseManagerDispatch(intent, intent.ordinal);
   owner.dispatchLedger(true)!.publish(scope, name(intent.ordinal), intent);
-  if (JSON.stringify(readManagerDispatches(owner)[intent.ordinal]) !== JSON.stringify(intent)) throw new Error("Manager dispatch cannot be read back");
+  if (JSON.stringify(readManagerDispatches(owner).find(row => row.ordinal === intent.ordinal)) !== JSON.stringify(intent)) throw new Error("Manager dispatch cannot be read back");
 }
 /** The next phase's intent, if any. Callers also compare it with accepted lineage. */
 export function pendingManagerDispatch(owner: BuilderManagerOwner, accepted: number): ManagerDispatchIntent | undefined {

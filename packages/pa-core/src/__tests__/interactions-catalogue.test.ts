@@ -516,6 +516,8 @@ test("managed Pi skills and protected-review extensions retain independent launc
 test("Manager discovery does not grant launch, allocation, checks, or reconciliation", () => {
   assert.equal(operation("deploy.manager").targetDisposition, "operator-only");
   assert.equal(operation("pi.builder-manager.status").effectClass, "read");
+  assert.equal(operation("manager.native.delegate").targetDisposition, "intentionally-unsupported");
+  assert.equal(operation("manager.native.delegate").effectClass, "read");
   for (const [action, effect] of [["reserve-direct", "resource"], ["check", "launch"], ["reconcile", "write"]] as const) {
     const row = operation(`manager.native.${action}`);
     assert.deepEqual(row.nativeForms, [`pa_builder_manager:${action}`]);

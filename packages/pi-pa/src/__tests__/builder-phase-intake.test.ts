@@ -20,6 +20,7 @@ import { commitBuilderPhaseOnce } from "../builder-phase-commit.js";
 import { checkCommittedBuilderPhaseOnce, observeBuilderPhaseHandback, readOriginalBuilderPhaseChecks } from "../builder-phase-checks.js";
 import { TreehouseClient } from "../treehouse.js";
 import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker.js";
+import registerBuilderManager from "../pi-extension/builder-manager.js";
 import { createManagerDeployDir, prepareBuilderManagerLaunch } from "../builder-manager.js";
 import { readManagerDispatches } from "../builder-manager-delegation.js";
 import { runBuilderManagerStatus } from "../builder-manager-cli.js";
@@ -204,6 +205,29 @@ test("successor reconciles one checked Manager commit and starts the next phase 
   }, true, true, fixtureNode, false, true);
 });
 
+test("public delegation refuses before creating a retained hold without the launcher", async () => withFixture(async f => {
+  const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
+  let start: (() => void) | undefined, tool: PiToolDefinition | undefined;
+  const runtime = { on(event: string, callback: () => void) { if (event === "session_start") start = callback; },
+    setActiveTools() {}, registerTool(definition: PiToolDefinition) { tool = definition; } } as PiRuntime;
+  registerBuilderManager(runtime, () => ({ key, actor, owner, generation }));
+  start!();
+  const result = await tool!.execute("fixture", { action: "delegate", runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" }, undefined, undefined, {});
+  assert.equal(result.isError, true);
+  const text = result.content[0]!.text;
+  assert.match(text, /^Delegated Builder phase not started\. No new writer hold was created\./);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(text.split(`${label}:`).length, 2);
+  assert.ok(text.length <= 2000);
+  assert.deepEqual(readManagerDispatches(owner), []);
+  assert.equal(f.calls.length, 0);
+  mkdirSync(dirname(getDeployPaths(actor.deploymentId).deployDir), { recursive: true });
+  createManagerDeployDir(actor.deploymentId);
+  assert.equal(reserveManagerDirectPhase({ key, actor, owner, generation }, { runId, decisionId, subjectSha256, requestId: "direct-after-refusal", phaseId: "phase-one" }, f.treehouse).outcome, "direct-writer-admitted");
+}, true, true, undefined, false, true));
+
 test("delegated intent is retained once, starts nothing and blocks the direct writer", async () => withFixture(async f => {
   const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
   const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
@@ -236,6 +260,33 @@ test("delegated intent is retained once, starts nothing and blocks the direct wr
   assert.equal(f.git(f.checkout, "rev-parse", "HEAD"), f.selector.startSha);
   assert.throws(() => observeRetainedRepositoryTicketSlot(f.canonical, ticket), /retained ordinary capacity is absent or uncertain/);
 }, true, true, undefined, false, true));
+
+test("a delegated intent can follow an accepted direct phase at its original ordinal", async t => {
+  const fixtureNode = realpathSync(process.execPath);
+  try { execFileSync("bwrap", ["--unshare-all", "--ro-bind", "/nix/store", "/nix/store", "--", fixtureNode, "--version"], { stdio: "ignore", timeout: 5000 }); }
+  catch { return t.skip("bubblewrap namespace unavailable"); }
+  await withFixture(async f => {
+    const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
+    const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+    const actor = sampleManagerActor("d-392001", "same-session", process.pid), owner = new BuilderManagerOwner(key);
+    const caller = { key, actor, owner, generation: owner.acquire(actor, owner.expected(), () => {}).generation };
+    mkdirSync(dirname(getDeployPaths(actor.deploymentId).deployDir), { recursive: true });
+    createManagerDeployDir(actor.deploymentId);
+    const first = { runId, decisionId, subjectSha256, requestId: "direct-one", phaseId: "phase-one" };
+    reserveManagerDirectPhase(caller, first, f.treehouse);
+    const host = openManagerDirectPhase(caller, f.treehouse), before = accessBuilderPhaseFile(host, "tracked.txt");
+    accessBuilderPhaseFile(host, "tracked.txt", { expectedSha256: before.sha256, content: "checked direct predecessor\n" });
+    const { endSha } = commitBuilderPhaseOnce(host);
+    assert.equal((await checkCommittedBuilderPhaseOnce(host)).outcome, "passed");
+    assert.equal(reconcileManagerOriginal(caller, { deploymentId: actor.deploymentId, requestId: first.requestId }, f.treehouse).outcome, "accepted");
+    const next = { ...first, requestId: "delegate-two", phaseId: "phase-two" };
+    const retained = reserveManagerDelegatedPhase(caller, next, f.treehouse);
+    assert.equal(retained.startSha, endSha);
+    assert.deepEqual(readManagerDispatches(owner).map(row => row.ordinal), [1]);
+    assert.deepEqual(reserveManagerDelegatedPhase(caller, next, f.treehouse), retained);
+    assert.equal(reserveManagerDirectPhase(caller, first, f.treehouse).outcome, "accepted");
+  }, true, true, fixtureNode, false, true);
+});
 
 test("a live direct slot refuses a delegate request without touching either record", async () => withFixture(async f => {
   const { repo, ticket, runId, decisionId, subjectSha256 } = f.selector;
