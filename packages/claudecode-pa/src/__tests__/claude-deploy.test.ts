@@ -125,7 +125,7 @@ test("hook gate: worktree tools, git worktree changes and foreign sessions are d
   assert.equal(gate({ tool_name: "Bash", session_id: "s", tool_input: { command: "git status" } }, "s").allow, true);
   assert.equal(gate({ tool_name: "Read", session_id: "other" }, "s").allow, false);
   assert.equal(gate({ tool_name: "Read", session_id: "s" }, undefined).allow, true);
-  assert.equal(redact("Authorization: Bearer abc.def api_key=sekret sk-abcdefghijklmnopqrstu"), "Authorization: [REDACTED] [REDACTED] [REDACTED]");
+  assert.equal(redact("Authorization: Bearer abc.def api_key=sekret sk-abcdefghijklmnopq"), "Authorization: [REDACTED] [REDACTED] [REDACTED]");
 });
 
 test("hook handler: writes PA activity events, records the transcript pointer and fails closed", () => {
