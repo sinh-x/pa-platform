@@ -224,6 +224,13 @@
             mkdir -p $share/packages/pi-pa/node_modules/@pa-platform
             ln -s ../../../pa-core $share/packages/pi-pa/node_modules/@pa-platform/pa-core
 
+            # CPA (PAP-405): Claude Code runtime adapter. `claude` itself comes from the operator's PATH.
+            mkdir -p $share/packages/claudecode-pa/node_modules/@pa-platform
+            cp packages/claudecode-pa/package.json $share/packages/claudecode-pa/package.json
+            cp -r packages/claudecode-pa/dist $share/packages/claudecode-pa/dist
+            test -f $share/packages/claudecode-pa/dist/bridge/hook.js
+            ln -s ../../../pa-core $share/packages/claudecode-pa/node_modules/@pa-platform/pa-core
+
             for dir in docs; do
               [ -d "$dir" ] && cp -r "$dir" "$share/"
             done
@@ -246,6 +253,18 @@
               --set PA_DASHBOARD_TREEHOUSE_BINARY "${dashboardTreehouse}/bin/treehouse-dashboard" \
               --set PA_AXI_PATH "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}"}" \
               --prefix PATH : "${pkgs.lib.optionalString (selectedAxiTools != {}) "$share/axi-bin:${axiDependencyPath}:"}${pkgs.lib.makeBinPath [ (pkgs.lib.getBin pkgs.glibc) ]}:${runtimePath}"
+
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/cpa \
+              --unset NODE_PATH \
+              --add-flags "$share/packages/claudecode-pa/dist/cli.js" \
+              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
+
+            # Generic launcher: picks the team's preferred runtime, then runs ppa or cpa.
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa \
+              --unset NODE_PATH \
+              --add-flags "$share/packages/pa-core/dist/cli/launcher.js" \
+              --set PA_PPA_BIN "$out/bin/ppa" \
+              --set PA_CPA_BIN "$out/bin/cpa"
 
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-platform-node \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \

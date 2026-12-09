@@ -1,7 +1,7 @@
 // Ported from PA types.ts at frozen PA source on 2026-04-26; runtime adapter fields are additive for pa-platform.
 
 /** Active execution only; persisted runtime metadata is deliberately opaque. */
-export type RuntimeName = "pi";
+export type RuntimeName = "pi" | "claudecode";
 export type HistoricalRuntimeName = string;
 export type ApiRuntimeName = "pi";
 export type DeploymentInvocationChannel = "cli" | "agent-api";
@@ -33,6 +33,10 @@ export interface DeployMode {
   solo?: boolean;
   model?: ModelName;
   provider?: ProviderName;
+  /** Mode-level preferred runtime; overrides the team's. */
+  runtime?: RuntimeName;
+  /** Mode-level Claude Code model; overrides the team's. */
+  claudecode_model?: ModelName;
   timeout?: number;
   global_docs?: string[];
   project_guides?: Record<string, string[]>;
@@ -71,6 +75,10 @@ export interface TeamConfig {
   agents: Agent[];
   objective: string;
   model?: ModelName;
+  /** Preferred runtime for a generic `pa deploy`; a direct ppa/cpa launch ignores it. */
+  runtime?: RuntimeName;
+  /** Model used when this team runs on Claude Code (cpa). */
+  claudecode_model?: ModelName;
   deploy_modes?: DeployMode[];
   default_mode?: string;
   hierarchy?: Hierarchy;
@@ -296,6 +304,7 @@ export interface PlatformConfig {
   defaults?: {
     runtime?: RuntimeName;
     pi?: { provider?: string; model?: string };
+    claudecode?: { model?: string };
   };
 }
 

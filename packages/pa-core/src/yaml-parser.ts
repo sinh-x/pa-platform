@@ -3,7 +3,7 @@ import yaml from "js-yaml";
 import { isDeployPlanningSeconds, parseDeployPlanningSeconds } from "./deploy/planning-budget.js";
 import { validateReadonlyDocumentConfig } from "./readonly-document-config.js";
 import { READONLY_DOCUMENT_PROFILE, MODE_CAPABILITY_MAX_BYTES, MODE_CAPABILITY_PROFILE, ModeCapabilityError, parseModeCapabilityPolicy } from "./mode-capabilities.js";
-import type { Agent, DeployMode, Hierarchy, HierarchyMember, SkillEntry, TeamConfig } from "./types.js";
+import type { Agent, DeployMode, Hierarchy, HierarchyMember, RuntimeName, SkillEntry, TeamConfig } from "./types.js";
 
 // Ported from PA yaml-parser.ts at frozen PA source on 2026-04-26; pa-platform owns future changes.
 
@@ -70,6 +70,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
       solo: modeRecord["solo"] as boolean | undefined,
       model,
       provider,
+      ...runtimePreference(modeRecord, `deploy_modes[${index}]`),
       timeout: planningTimeout(modeRecord["timeout"], exact?.deploy_modes?.[index]?.timeout),
       global_docs: modeRecord["global_docs"] as string[] | undefined,
       project_guides: parseProjectGuides(modeRecord["project_guides"], index),
@@ -89,6 +90,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
     agents,
     objective: String(raw["objective"] ?? ""),
     model: raw["model"] as TeamConfig["model"],
+    ...runtimePreference(raw, "team"),
     default_mode: raw["default_mode"] as string | undefined,
     deploy_modes: deployModes,
     hierarchy,
@@ -141,6 +143,21 @@ function rejectRemovedRuntimeConfig(raw: Record<string, unknown>, path: string):
   if (Object.prototype.hasOwnProperty.call(raw, "runtimes")) {
     throw new Error(`${path} is no longer supported; configure flat deploy_modes[].provider and deploy_modes[].model instead.`);
   }
+}
+
+/** Flat per-runtime preference keys: `runtime` and `claudecode_model`. Absent keys stay absent. */
+function runtimePreference(raw: Record<string, unknown>, path: string): { runtime?: RuntimeName; claudecode_model?: string } {
+  const result: { runtime?: RuntimeName; claudecode_model?: string } = {};
+  if (Object.hasOwn(raw, "runtime")) {
+    if (raw["runtime"] !== "pi" && raw["runtime"] !== "claudecode") throw new Error(`${path}.runtime must be pi or claudecode`);
+    result.runtime = raw["runtime"];
+  }
+  if (Object.hasOwn(raw, "claudecode_model")) {
+    const model = raw["claudecode_model"];
+    if (typeof model !== "string" || model.trim() === "" || /\s/.test(model)) throw new Error(`${path}.claudecode_model must be a non-empty model name without spaces`);
+    result.claudecode_model = model;
+  }
+  return result;
 }
 
 function validateFlatModePair(mode: Record<string, unknown>, index: number): void {

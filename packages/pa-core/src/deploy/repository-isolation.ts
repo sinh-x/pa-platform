@@ -30,7 +30,7 @@ export function repositoryIsolationSelection(team: TeamConfig, mode: DeployMode 
       && (request.runtime === undefined || request.runtime === "pi") && Boolean(request.ticket)
       && !request.background && !request.resume && !request.force && !request.ticketWorktree && (request.invocationChannel ?? "cli") === "cli",
     instructionOnly: team.name === "analyst" && request.team === team.name && mode?.id === "analyze"
-      && isPlainInteractiveMode(mode) && runtime === "pi" && (request.runtime === undefined || request.runtime === "pi")
+      && isPlainInteractiveMode(mode) && (runtime === "pi" || runtime === "claudecode") && (request.runtime === undefined || request.runtime === runtime)
       && !request.background && !request.ticketWorktree && !request.force
       && (request.invocationChannel === undefined || request.invocationChannel === "cli")
       && !team.deploy_modes?.some(entry => entry.document_profile === "pa-readonly-document/v1") };

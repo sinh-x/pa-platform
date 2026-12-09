@@ -1,0 +1,30 @@
+{
+  "name": "@pa-platform/claudecode-pa",
+  "version": "0.1.232",
+  "type": "module",
+  "description": "Claude Code runtime adapter for the PA platform",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "cpa": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node ../../scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:run",
+    "test:run": "corepack pnpm --filter @pa-platform/pa-core build && corepack pnpm run test:source:run",
+    "test:source": "node ../../scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:source:run",
+    "test:source:run": "tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
+    "typecheck": "corepack pnpm --filter @pa-platform/pa-core build && tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@pa-platform/pa-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.7.0"
+  }
+}

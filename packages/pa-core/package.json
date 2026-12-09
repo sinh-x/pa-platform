@@ -3,6 +3,9 @@
   "version": "0.1.232",
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
+  "bin": {
+    "pa": "dist/cli/launcher.js"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
