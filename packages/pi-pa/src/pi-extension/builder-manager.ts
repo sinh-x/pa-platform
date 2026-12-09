@@ -5,6 +5,9 @@ import { inspectManagerBulletins, readManagerDocuments, readManagerSource, scree
 import { createManagerReportOwner, ManagerReportError } from "../builder-manager-report.js";
 import { createQuestionTool } from "./question.js";
 import { createTodoTool, reconstructTodoState, TodoStore } from "./todo.js";
+import { createPaTicketTool } from "./ticket-tool.js";
+import { createNativeTicketReportTool } from "./ticket-report-tool.js";
+import { authenticatePiOrdinaryReportCaller, type PiTicketContext } from "../ticket-session.js";
 import { boundJson } from "./tool-result.js";
 import { filterLocalToolResult } from "./local-content-security.js";
 import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
@@ -85,19 +88,29 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   function registerOrdinary<T extends Record<string, unknown>, D extends Record<string, unknown>>(definition: PiToolDefinition<T, D>) {
     pi.registerTool!({ ...definition, renderResult: undefined, async execute(...args): Promise<PiToolResult> {
       if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());
+      let invoked = false;
+      const uncertain = () => blocked(ordinaryDiagnostic("ticket", "The original tool request ran but its result could not be delivered. Read back the original ticket, attachment or session state before retrying", "Selected Manager tool owner"));
       try {
         authenticate(args[4]);
         const input = JSON.stringify(args[1]);
-        if (Buffer.byteLength(input) > 24 * 1024 || screenedText(input) !== input) return blocked(managerDiagnostic());
+        if (Buffer.byteLength(input) > 64 * 1024 || screenedText(input) !== input) return blocked(managerDiagnostic());
+        invoked = true;
         const result = await definition.execute(args[0], args[1], args[2], undefined, args[4]);
-        if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());
+        if (!allowed(definition.name) || args[2]?.aborted) return uncertain();
         authenticate(args[4]);
         return filterLocalToolResult(definition.name, result);
-      } catch { return blocked(managerDiagnostic()); }
+      } catch { return invoked ? uncertain() : blocked(managerDiagnostic()); }
     } } as PiToolDefinition<T>);
   }
   registerOrdinary(createQuestionTool());
   registerOrdinary(createTodoTool(todo));
+  registerOrdinary(createPaTicketTool({ assertManagerCurrent(context) { authenticate(context); } }));
+  registerOrdinary(createNativeTicketReportTool(controller.signal, context => {
+    const manager = authenticate(context);
+    const { caller } = authenticatePiOrdinaryReportCaller(context as PiTicketContext);
+    if (caller.deploymentId !== manager.actor.deploymentId || caller.project !== manager.key.repoKey || caller.ticket !== manager.key.ticket) throw new Error();
+    return caller;
+  }));
   registerOrdinary({ name: "pa_bulletin", label: "PA Bulletin", description: "Inspect active bulletins before Builder phase work. Clear, blocked and unavailable are distinct; no changes are made.",
     parameters: Type.Object({ action: Type.Literal("list") }, { additionalProperties: false }),
     async execute(_id, input) {

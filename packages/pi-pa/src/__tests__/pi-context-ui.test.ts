@@ -552,6 +552,30 @@ test("ticket command attaches and explicitly confirms replacement using the exac
   assert.match(notifications.at(-1)?.[0] ?? "", /PA current ticket: PAP-002 .*association written/);
 });
 
+test("fixed-ticket Context publishes a footer and does not offer reassociation", async () => {
+  let command: ((args: string, context: unknown) => unknown) | undefined;
+  const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
+  const status: Array<string | undefined> = [], notices: string[] = [];
+  registerContextUiModuleWithOptions({ registerCommand: (_name, options) => { command = options.handler; },
+    on(event: string, handler: (event: unknown, context: unknown) => unknown) { hooks.set(event, handler); } }, {
+    fixedTicket: true, limiter: new ContextRefreshLimiter(0),
+    collector: { env: { PA_DEPLOYMENT_ID: "d-abc123", PA_TEAM: "builder", PA_MODE: "manager", PA_TICKET_ID: "PAP-1" },
+      gitLookup: async () => ({ available: false }), deploymentLookup: async () => ({ status: "running", ticket: "PAP-1" }) },
+    associateTicket: () => assert.fail("Manager's fixed ticket cannot change through Context"),
+  });
+  const context = { mode: "tui", hasUI: true, cwd: "/repo", sessionManager: { getBranch: () => [] }, ui: {
+    setStatus: (_name: string, text?: string) => status.push(text), input: () => assert.fail("Manager has no reassociation prompt"),
+    notify: (text: string) => notices.push(text),
+  } };
+  try {
+    hooks.get("session_start")!({}, context);
+    assert.match(status[0]!, /^PA:d-abc123\/builder\/manager/);
+    await command?.("ticket PAP-2", context);
+    assert.match(notices[0]!, /keeps the ticket selected at launch/);
+  } finally { await hooks.get("session_shutdown")!({}, context); }
+  assert.equal(status.at(-1), undefined);
+});
+
 test("ticket command reports the verification blocker without prompting or writing", async () => {
   let command: ((args: string, context: unknown) => unknown) | undefined;
   const notifications: Array<[string, string]> = [];

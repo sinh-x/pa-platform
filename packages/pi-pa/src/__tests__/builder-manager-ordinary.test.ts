@@ -87,7 +87,7 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal((await call("todo", list)).isError, true);
   trusted = true;
   handlers.get("session_start")!({}, context);
-  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo"]);
+  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo", "pa_ticket", "pa_ticket_report"]);
   assert.equal((await call("question", ask)).isError, true);
   assert.match((await call("pa_bulletin", list)).content[0]!.text, /not a clear result/);
   const activeDir = join(getBulletinsDir(), "active"), record = join(activeDir, "fixture.md");

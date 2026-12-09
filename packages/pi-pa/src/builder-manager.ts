@@ -11,7 +11,7 @@ import { readPiProcessIdentity } from "./process-identity.js";
 import { resolveSelectedPiLaunch } from "./selected-pi-launch.js";
 
 export const BUILDER_MANAGER_START = "builder-manager/v1";
-export const BUILDER_MANAGER_TOOL_NAMES = Object.freeze(["pa_builder_manager", "pa_bulletin", "question", "todo"] as const);
+export const BUILDER_MANAGER_TOOL_NAMES = Object.freeze(["pa_builder_manager", "pa_bulletin", "question", "todo", "pa_ticket", "pa_ticket_report"] as const);
 export const selectsBuilderManager = (team?: string, mode?: string) => team?.toLowerCase() === "builder" && mode?.toLowerCase() === "manager";
 const hash = (value: unknown) => workflowDigest(JSON.stringify(value));
 export function managerDiagnostic(reason: ManagerState | "changed" | "launch" = "unknown"): string {
