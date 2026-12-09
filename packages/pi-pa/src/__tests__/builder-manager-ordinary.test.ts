@@ -10,6 +10,8 @@ import { ManagerShellError, runManagerShell } from "../builder-manager-shell.js"
 import type { ManagerCaller } from "../builder-manager.js";
 import registerBuilderManager from "../pi-extension/builder-manager.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
+import { createBuilderCoordinationReads } from "../pi-extension/builder-coordination-reads.js";
+import type { DeploymentStatus } from "@pa-platform/pa-core";
 
 async function fixture(run: (f: { home: string; dir: string; caller: ManagerCaller; revoke(): void }) => unknown) {
   const env = { ...process.env }, home = realpathSync(mkdtempSync(join(tmpdir(), "pa-manager-ordinary-")));
@@ -89,7 +91,7 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal((await call("todo", list)).isError, true);
   trusted = true;
   handlers.get("session_start")!({}, context);
-  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo", "pa_ticket", "pa_ticket_report", "read", "write", "edit", "bash"]);
+  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo", "pa_ticket", "pa_ticket_report", "read", "write", "edit", "bash", "pa_registry", "pa_status", "pa_template"]);
   assert.equal((await call("question", ask)).isError, true);
   assert.match((await call("pa_bulletin", list)).content[0]!.text, /not a clear result/);
   const activeDir = join(getBulletinsDir(), "active"), record = join(activeDir, "fixture.md");
@@ -131,6 +133,22 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal(((await call("todo", list)).details.tasks as { status: string }[])[0]!.status, "in_progress");
   handlers.get("session_shutdown")!({}, context);
   assert.equal((await call("todo", list)).isError, true);
+}));
+
+test("Manager's PA registry projection returns only current-project metadata", () => fixture(async ({ caller, revoke }) => {
+  const own = { deploy_id: "d-aaaaaa", repo_root: caller.key.repoRoot, status: "running", team: "builder", mode: "manager", objective: "Not part of the projection" } as DeploymentStatus;
+  const foreign = { ...own, deploy_id: "d-bbbbbb", repo_root: "/foreign" };
+  const [registry, status, template] = createBuilderCoordinationReads(() => caller, {
+    list: existingOnly => { assert.equal(existingOnly, true); return [foreign, own]; },
+    status: (id, existingOnly) => { assert.equal(existingOnly, true); return id === own.deploy_id ? own : foreign; },
+  });
+  assert.equal(template?.name, "pa_template");
+  const result = await registry!.execute("fixture", { action: "list" }, undefined, undefined, {});
+  assert.deepEqual(JSON.parse(result.content[0]!.text).deployments.map((row: { deploymentId: string }) => row.deploymentId), [own.deploy_id]);
+  assert.doesNotMatch(result.content[0]!.text, /objective|repo_root|projection/);
+  assert.equal((await status!.execute("fixture", { id: foreign.deploy_id }, undefined, undefined, {})).isError, true);
+  revoke();
+  assert.equal((await status!.execute("fixture", { id: own.deploy_id }, undefined, undefined, {})).isError, true);
 }));
 
 test("Manager Bash uses real namespace scratch and admits only screened, readonly source copies", t => fixture(async ({ caller, home }) => {

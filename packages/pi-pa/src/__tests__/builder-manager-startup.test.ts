@@ -11,7 +11,7 @@ const launch: StartupLaunch = { route: "builder-manager", ppaVersion: "0.1.231",
 
 test("startup lookup distinguishes observed empty, unknown early failure and a later attempt", () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "pa-capability-startup-")));
-  const ids = ["d-aaaaaa", "d-bbbbbb", "d-dddddd"] as const;
+  const ids = ["d-aaaaaa", "d-bbbbbb", "d-dddddd", "d-eeeeee"] as const;
   const before = { ...process.env };
   try {
     process.env.PA_AI_USAGE_HOME = home;
@@ -47,6 +47,13 @@ test("startup lookup distinguishes observed empty, unknown early failure and a l
     assert.equal(hostile.status, 1); assert.equal(hostile.stdout, ""); assert.doesNotMatch(hostile.stderr, /hostile/);
     writeFileSync(join(home, "deployments", ids[2], "pi-capability-startup-launch.json"), JSON.stringify({ ...launch, privateBody: "bad" }), { mode: 0o600 });
     assert.equal(inspectCapabilityStartup(ids[2]).launchState, "unverified");
+    recordCapabilityLaunch(ids[3], { ...launch, route: "builder-implement", toolDefault: "pi-settings" });
+    process.env.PA_DEPLOYMENT_ID = ids[3]; process.env.PA_DEPLOYMENT_DIR = join(home, "deployments", ids[3]);
+    recordCapabilityObservation("builder-implement", { gate: "manager-authenticated", factoryRegistered: [], sessionRegistered: [], active: [] });
+    assert.equal(inspectCapabilityStartup(ids[3]).observation, null);
+    recordCapabilityObservation("builder-implement", { gate: "ordinary-composition", factoryRegistered: ["pa_ticket"], sessionRegistered: ["pa_ticket"], active: ["pa_ticket"] });
+    assert.equal(inspectCapabilityStartup(ids[3]).launch?.route, "builder-implement");
+    assert.deepEqual(inspectCapabilityStartup(ids[3]).observation?.active, ["pa_ticket"]);
   } finally {
     process.env = before;
     rmSync(home, { recursive: true, force: true });

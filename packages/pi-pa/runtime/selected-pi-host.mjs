@@ -181,8 +181,10 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        const startup = process.env.PA_TEAM === "rogue-one" && process.env.PA_PI_EXECUTION_MODE === "foreground"
-          ? extension.observeSelectedCapabilityStartup(pi, "rogue-one", binding.assertStable) : undefined;
+        const observedRoute = process.env.PA_TEAM === "rogue-one" ? "rogue-one"
+          : process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement" ? "builder-implement" : undefined;
+        const startup = observedRoute && process.env.PA_PI_EXECUTION_MODE === "foreground"
+          ? extension.observeSelectedCapabilityStartup(pi, observedRoute, binding.assertStable) : undefined;
         extension.registerPiSessionModules(startup?.pi ?? pi, lifecycle, [...extension.PI_PA_MODULES, workspaceModule], workspace.wrapRead(read), bashRenderers);
         startup?.install();
       } catch (error) { factoryFailure = error; throw error; }

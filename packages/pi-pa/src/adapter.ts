@@ -418,7 +418,9 @@ export class PiAdapter implements RuntimeAdapter {
       args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
         "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
     }
-    if (selectedHost && interactive && !resumeId && capabilityConfiguration && capabilityConfiguration.route === (manager ? "builder-manager" : plan?.rogue_one ? "rogue-one" : undefined)
+    const capabilityRoute = manager ? "builder-manager" : plan?.rogue_one ? "rogue-one"
+      : !phaseDispatch && plan?.team === "builder" && plan.mode === "implement" ? "builder-implement" : undefined;
+    if (selectedHost && interactive && !resumeId && capabilityConfiguration && capabilityConfiguration.route === capabilityRoute
       && dirname(opts.primerPath) === getDeployPaths(opts.deployId).deployDir) {
       try {
         const ppaVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;

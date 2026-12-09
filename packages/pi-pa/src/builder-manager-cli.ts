@@ -4,7 +4,7 @@ import { formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
 import { inspectCapabilityStartup, isStartupDeploymentId } from "./builder-manager-startup.js";
 
 const startupUsage = "ppa pi builder-manager startup --deployment <d-ID> [--json]";
-export const BUILDER_MANAGER_USAGE = "Pi-only: ppa pi builder-manager status --repo <key> --ticket <ID> [--json] (read-only Manager coordination).\n" + startupUsage + " (read-only startup evidence for the exact Manager or Rogue-One attempt).";
+export const BUILDER_MANAGER_USAGE = "Pi-only: ppa pi builder-manager status --repo <key> --ticket <ID> [--json] (read-only Manager coordination).\n" + startupUsage + " (read-only startup evidence for the exact Manager, Implement or Rogue-One attempt).";
 type Startup = ReturnType<typeof inspectCapabilityStartup>;
 function formatStartup(view: Startup): string {
   const { launch, observation } = view;

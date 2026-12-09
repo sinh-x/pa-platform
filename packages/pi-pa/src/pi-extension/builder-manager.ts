@@ -7,6 +7,7 @@ import { ManagerShellError, runManagerShell } from "../builder-manager-shell.js"
 import { createQuestionTool } from "./question.js";
 import { createTodoTool, reconstructTodoState, TodoStore } from "./todo.js";
 import { createPaTicketTool } from "./ticket-tool.js";
+import { createBuilderCoordinationReads } from "./builder-coordination-reads.js";
 import { createNativeTicketReportTool } from "./ticket-report-tool.js";
 import { authenticatePiOrdinaryReportCaller, type PiTicketContext } from "../ticket-session.js";
 import { boundJson } from "./tool-result.js";
@@ -114,6 +115,7 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   registerOrdinary(createQuestionTool());
   registerOrdinary(createTodoTool(todo));
   registerOrdinary(createPaTicketTool({ assertManagerCurrent(context) { authenticate(context); } }));
+  for (const tool of createBuilderCoordinationReads(authenticate)) registerOrdinary(tool);
   registerOrdinary(createNativeTicketReportTool(controller.signal, context => {
     const manager = authenticate(context);
     const { caller } = authenticatePiOrdinaryReportCaller(context as PiTicketContext);

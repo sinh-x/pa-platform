@@ -10,7 +10,7 @@ const name = (value: unknown): value is string => typeof value === "string" && /
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const version = (value: unknown): value is string => typeof value === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(value);
 const build = (value: unknown): value is string => typeof value === "string" && /^[0-9abcdfghijklmnpqrsvwxyz]{32}$/.test(value);
-const routes = ["builder-manager", "rogue-one"] as const;
+const routes = ["builder-manager", "builder-implement", "rogue-one"] as const;
 export type StartupRoute = typeof routes[number];
 type ToolDefault = "all-disabled" | "manager-allowlist" | "pi-settings";
 const defaults: readonly ToolDefault[] = ["all-disabled", "manager-allowlist", "pi-settings"];
@@ -46,7 +46,7 @@ const values = <T extends string>(value: unknown, validate: (item: unknown) => i
 function launchValue(input: unknown): StartupLaunch {
   const x = input as StartupLaunch;
   if (!x || !routes.includes(x.route) || !version(x.ppaVersion) || !version(x.piVersion) || !build(x.ppaBuild) || !build(x.piBuild)
-    || !digest(x.configSelectionSha256) || x.configSource !== (x.route === "builder-manager" ? "selected-team-mode" : "retained-rogue-one") || !defaults.includes(x.toolDefault)) throw new Error();
+    || !digest(x.configSelectionSha256) || x.configSource !== (x.route === "rogue-one" ? "retained-rogue-one" : "selected-team-mode") || !defaults.includes(x.toolDefault)) throw new Error();
   return { route: x.route, ppaVersion: x.ppaVersion, piVersion: x.piVersion, ppaBuild: x.ppaBuild, piBuild: x.piBuild,
     configSelectionSha256: x.configSelectionSha256, configSource: x.configSource, toolDefault: x.toolDefault,
     omissions: values(x.omissions, (item): item is Omission => omissions.includes(item as Omission)),
@@ -103,7 +103,7 @@ export function recordCapabilityObservation(route: StartupRoute, value: StartupO
   try {
     const launch = read(id, "launch");
     if (launch.state === "recorded" && (launch.value as StartupLaunch).route === route
-      && (value.gate === "ordinary-composition") === (route === "rogue-one")) write(id, "observation", observationValue(value));
+      && (value.gate === "ordinary-composition") === (route !== "builder-manager")) write(id, "observation", observationValue(value));
   } catch { /* No evidence is not a successful observation. */ }
 }
 export function inspectCapabilityStartup(id: string) {

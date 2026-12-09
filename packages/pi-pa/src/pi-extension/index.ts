@@ -50,7 +50,7 @@ export function observeSelectedCapabilityStartup(pi: PiRuntime, route: StartupRo
       try {
         assertStable();
         recordCapabilityObservation(route, {
-          gate: route === "rogue-one" ? "ordinary-composition" : authenticated ? "manager-authenticated" : "manager-binding-unverified",
+          gate: route !== "builder-manager" ? "ordinary-composition" : authenticated ? "manager-authenticated" : "manager-binding-unverified",
           factoryRegistered, sessionRegistered: pi.getAllTools?.().map(tool => tool.name) ?? null,
           active: pi.getActiveTools?.() ?? null,
         });

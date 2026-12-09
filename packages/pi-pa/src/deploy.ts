@@ -1045,7 +1045,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       "The ordinary `read` tool reads scoped canonical text or own artifacts. `write` and `edit` affect only admitted paths under this deployment's `artifacts/ordinary/` or `artifacts/reports/`. `bash` is offline ephemeral scratch with only optional screened canonical text copies, not an ambient checkout shell or a phase check. Ordinary tools never write source; use the exact assigned phase path through its native owner.",
       "Before phase work, call `pa_bulletin` with `action=list`. If it is omitted, blocked or unavailable, do not progress a phase. An operator can inspect bulletins with `ppa bulletin list`; this is not a substitute for native phase admission.",
       "Use `pa_builder_manager` for `ticket`, `status`, exact `documents`, attributed `checkout` and original `attempt` readback. `source-read` reads bounded canonical text only. For the own deployment report use `report-create`, `report-read` and `report-edit` (passive HTML at `reports/builder-manager-session.html`). These operations do not admit a phase or attach a report.",
-      "Use `pa_ticket` for ordinary create, inspect, update and comment; no protected status transition, archive, move, reassociation or document edit. `pa_ticket_report` can attach a saved own report to the fixed ticket through its native owner. `question` and `todo` are ordinary session tools, not native approval. If no tools appear, ask the foreground operator to inspect this exact attempt with `ppa pi builder-manager startup --deployment <deployment-id> --json` from a separate terminal. Do not guess the gate or replay existing work.",
+      "Use `pa_ticket` for ordinary create, inspect, update and comment; no protected status transition, archive, move, reassociation or document edit. `pa_ticket_report` can attach a saved own report to the fixed ticket through its native owner. `pa_registry` and `pa_status` read bounded deployment metadata for this project; `pa_template` offers unsigned selected templates. `question` and `todo` are ordinary session tools, not native approval. If no tools appear, ask the foreground operator to inspect this exact attempt with `ppa pi builder-manager startup --deployment <deployment-id> --json` from a separate terminal. Do not guess the gate or replay existing work.",
     ].join("\n\n") } : adapter.describeTools();
   } catch (error) {
     let detail = error instanceof Error ? error.message : String(error);
@@ -1509,6 +1509,9 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (!prior && !request.background && adapter instanceof PiAdapter) {
       if (managerLaunch) adapter.noteCapabilityConfiguration(deploymentId, { route: "builder-manager", configSource: "selected-team-mode", configSelectionSha256: workflowDigest(JSON.stringify({ team, mode: plan.mode })) });
       else if (rogueConfig) adapter.noteCapabilityConfiguration(deploymentId, { route: "rogue-one", configSource: "retained-rogue-one", configSelectionSha256: rogueConfig.note.slice(-64) });
+      else if (plan.team === "builder" && plan.mode === "implement") adapter.noteCapabilityConfiguration(deploymentId, {
+        route: "builder-implement", configSource: "selected-team-mode", configSelectionSha256: workflowDigest(JSON.stringify({ team, mode: plan.mode })),
+      });
     }
     dependencies.observeOperation?.("runtime-spawn");
     if (activeReviewReservation) reviewRuntimeTerminated = false;
