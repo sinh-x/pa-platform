@@ -503,9 +503,10 @@ test("managed Pi skills and protected-review extensions retain independent launc
   // Both resource-bound versions suppress the independent mutable skill loader;
   // unbound/retained plans keep explicit skills. Background must do the same.
   assert.match(adapter, /if \(!manager && !phaseDispatch && !hasModeResources\(plan\.modeCapabilityBinding\)\) \{\s*for \(const skill of plan\.skills\) args\.push\("--skill", skill\.path\);/);
-  assert.match(adapter, /args\.unshift\("--pa-builder-manager"\);\s*args\.push\("--no-tools", "--no-extensions"/);
+  assert.match(adapter, /args\.unshift\("--pa-builder-manager"\);\s*args\.push\("--tools", BUILDER_MANAGER_TOOL_NAMES\.join\(","\), "--no-extensions"/);
   assert.match(host, /requireFact\(manager === managerRole\)/);
-  assert.match(host, /if \(manager\) \{ extension\.registerSelectedBuilderManager\(pi, lifecycle\); return; \}/);
+  assert.match(host, /launchArgs\[i \+ 1\] === extension\.BUILDER_MANAGER_TOOL_NAMES\.join\(","\)/);
+  assert.match(host, /extension\.registerSelectedBuilderManager\(startup\.pi, lifecycle, startup\.authentication\)/);
   assert.match(adapter, /args\.unshift\("--pa-builder-phase-worker"\);\s*args\.push\("--no-tools", "--no-extensions"/);
   assert.match(host, /if \(phaseWorker\) \{ extension\.registerSelectedBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
   assert.match(host, /if \(backgroundWorker\) \{ extension\.registerSelectedBackgroundBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
@@ -517,6 +518,15 @@ test("managed Pi skills and protected-review extensions retain independent launc
 test("Manager discovery does not grant launch, allocation, checks, or reconciliation", () => {
   assert.equal(operation("deploy.manager").targetDisposition, "operator-only");
   assert.equal(operation("pi.builder-manager.status").effectClass, "read");
+  const startup = operation("pi.builder-manager.startup");
+  assert.equal(startup.effectClass, "read");
+  assert.deepEqual(startup.channels, ["cli"]);
+  for (const action of ["bulletin", "ticket", "documents", "source-read", "report-read", "report-create", "report-edit"]) {
+    const row = operation(`manager.native.${action}`);
+    assert.deepEqual(row.cliForms, []);
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.effectClass, ["report-create", "report-edit"].includes(action) ? "write" : "read");
+  }
   assert.equal(operation("manager.native.delegate").effectClass, "launch");
   assert.equal(operation("manager.native.delegate").nativeBinding, null);
   for (const [action, effect] of [["reserve-direct", "resource"], ["check", "launch"], ["reconcile", "write"]] as const) {
@@ -525,6 +535,25 @@ test("Manager discovery does not grant launch, allocation, checks, or reconcilia
     assert.equal(row.effectClass, effect);
     assert.equal(row.nativeBinding, null);
   }
+});
+
+test("published capability matrix covers the pinned teams, restricted routes and exact Manager operations", () => {
+  const doc = readFileSync(resolve(root, "docs/pa-capability-reference.md"), "utf8");
+  const pin = JSON.parse(readFileSync(resolve(root, "docs/pa-capability-config.json"), "utf8")) as { revision: string; teams: Record<string, { modes: string[] }> };
+  assert.ok(doc.includes(pin.revision));
+  const modes = Object.entries(pin.teams).flatMap(([team, row]) => row.modes.map(mode => `${team}/${mode}`));
+  assert.deepEqual([...doc.matchAll(/^\| `([a-z-]+\/[a-z-]+)`/gm)].map(match => match[1]).sort(), modes.sort());
+  for (const route of ["ordinary-foreground", "ordinary-resume", "ticket-worktree-selection", "ordinary-background", "agent-api",
+    "prepared-builder", "advisory-builder", "manager-direct", "manager-observation", "phase-worker-foreground", "phase-worker-supervised",
+    "protected-review", "document-v1-v4", "document-policy", "readonly-document", "tool-less-producer", "refused"]) {
+    assert.ok(doc.includes(`\`${route}\``), `missing route disposition: ${route}`);
+  }
+  const manager = readFileSync(resolve(root, "packages/pi-pa/src/pi-extension/builder-manager.ts"), "utf8");
+  const factoryActions = [...manager.matchAll(/actionSchema\("([a-z-]+)"\)|action: Type\.Literal\("([a-z-]+)"\)/g)]
+    .map(m => (m[1] ?? m[2]) === "list" ? "bulletin" : (m[1] ?? m[2])).sort();
+  const ids = interactionCatalogue.map(row => row.operationId).filter(id => id.startsWith("manager.native.")).sort();
+  assert.deepEqual(ids, factoryActions.map(action => `manager.native.${action}`).sort());
+  for (const id of [...ids, "pi.builder-manager.startup", "pi.builder-manager.status"]) assert.ok(doc.includes(`\`${id}\``) || (id.endsWith("manager.status") && doc.includes("ppa pi builder-manager status")), `missing operation disposition: ${id}`);
 });
 
 test("Rogue-One configured retention preserves the launch form, native exception and null native bindings", () => {

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "pa-capability-config-pin/v1",
+  "revision": "0bc95dc4c0e19c064802cce0cec512d210d5760a",
+  "teams": {
+    "analyst": {"sha256":"96e56aaf8efff75e50f32c7ea8aed509ddd62e2541c1816a0f32afe85c262ded","modes":["analyze"]},
+    "builder": {"sha256":"1c78e66e8167a281ef048c3378fbf7c57af377a8f86c7fe36a23786436a910fa","modes":["implement","manager"]},
+    "coordinator": {"sha256":"ce65d44b96bd9df874bb2f69c89bc9fe058ec73c025106b1180ccac2862b4913","modes":["coordinate"]},
+    "instruction-lab": {"sha256":"c9fea7247a23f8907a9c3327df0e73e9896d05c8bddce5f95838ead159f04bda","modes":["develop"]},
+    "reviewer": {"sha256":"769261392ca2481ce6f1dc058870c408631a2352996efe0fbdf1b6aeed5a330d","modes":["auto","manual"]},
+    "rogue-one": {"sha256":"3191dd5451947b661d9baf56c7b31c383dbd093eae971777129323e0ee84cb66","modes":["rogue-one"]},
+    "rollout": {"sha256":"efa17d1bb2db8eee7c2dcb1ce8785c7f18143a0cc92d014651b3496cf2ba83ae","modes":["rollout"]}
+  },
+  "globalSkills": {
+    "ppa-cli": {"sha256":"854494567b9d00efc5057d455840c1491a7a767bf378609c1b0ecda5c2aef7a6","selection":"not-selected"}
+  }
+}
