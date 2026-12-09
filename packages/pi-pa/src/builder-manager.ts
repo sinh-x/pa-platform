@@ -11,6 +11,7 @@ import { readPiProcessIdentity } from "./process-identity.js";
 import { resolveSelectedPiLaunch } from "./selected-pi-launch.js";
 
 export const BUILDER_MANAGER_START = "builder-manager/v1";
+export const BUILDER_MANAGER_TOOL_NAMES = Object.freeze(["pa_builder_manager", "pa_bulletin", "question", "todo"] as const);
 export const selectsBuilderManager = (team?: string, mode?: string) => team?.toLowerCase() === "builder" && mode?.toLowerCase() === "manager";
 const hash = (value: unknown) => workflowDigest(JSON.stringify(value));
 export function managerDiagnostic(reason: ManagerState | "changed" | "launch" = "unknown"): string {
@@ -49,10 +50,16 @@ export function managerTicket(repo: string | undefined, ticket: string | undefin
   if (!ticket || !/^[A-Z][A-Z0-9]*-[0-9]{1,12}$/.test(ticket)) throw launchError();
   const root = resolveRepoExecutionPath(repo, cwd);
   if (root.worktreeKind !== "primary" || root.worktreeRoot !== root.repoRoot) throw launchError();
-  const bytes = readReviewEvidenceFile(join(getTicketsDir(), `${ticket}.json`), 1_048_576, "Manager ticket");
-  const row = parseReviewEvidenceJson(bytes, "Manager ticket", 1_048_576) as Ticket | null;
-  if (!row || row.id !== ticket || row.project !== root.repoKey) throw launchError();
+  readManagerTicket({ repoKey: root.repoKey, ticket });
   return { repoKey: root.repoKey, repoRoot: root.repoRoot, gitCommonDir: root.gitCommonDir, ticket };
+}
+
+export function readManagerTicket(key: Pick<ManagerTicket, "repoKey" | "ticket">): Ticket {
+  if (!/^[A-Z][A-Z0-9]*-[0-9]{1,12}$/.test(key.ticket)) throw launchError();
+  const bytes = readReviewEvidenceFile(join(getTicketsDir(), `${key.ticket}.json`), 1_048_576, "Manager ticket");
+  const row = parseReviewEvidenceJson(bytes, "Manager ticket", 1_048_576) as Ticket | null;
+  if (!row || row.id !== key.ticket || row.project !== key.repoKey) throw launchError();
+  return row;
 }
 
 function verifyCanonical(plan: Pick<ExecutionPlan, "repoKey" | "repoRoot" | "repositoryGitCommonDir" | "ticket">): ManagerTicket {

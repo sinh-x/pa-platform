@@ -1,10 +1,31 @@
 import { Type } from "typebox";
 import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platform/pa-core";
-import { authenticateManagerCaller, managerDiagnostic } from "../builder-manager.js";
+import { authenticateManagerCaller, BUILDER_MANAGER_TOOL_NAMES, managerDiagnostic, readManagerTicket } from "../builder-manager.js";
+import { inspectManagerBulletins, readManagerDocuments, readManagerSource, screenedText } from "../builder-manager-ordinary.js";
+import { createManagerReportOwner, ManagerReportError } from "../builder-manager-report.js";
+import { createQuestionTool } from "./question.js";
+import { createTodoTool, reconstructTodoState, TodoStore } from "./todo.js";
+import { boundJson } from "./tool-result.js";
+import { filterLocalToolResult } from "./local-content-security.js";
 import { inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerDirectPhase, type ManagerPackageInput, type ManagerPhaseInput } from "../builder-manager-phase.js";
 import { accessBuilderPhaseFile, builderPhaseWorkerEffects } from "../builder-phase-worker.js";
 import { dispatchManagerBackground } from "../builder-manager-background.js";
-import type { PiRuntime } from "./index.js";
+import type { PiRuntime, PiToolDefinition, PiToolResult } from "./index.js";
+
+const blocked = (text: string): PiToolResult => ({ content: [{ type: "text", text }], details: {}, isError: true });
+const ordinary = (value: unknown): PiToolResult => ({ content: [{ type: "text", text: boundJson(value) }], details: {} });
+function ordinaryDiagnostic(action: "bulletin" | "ticket" | "source" | "worksheet", reason: string, owner: string) {
+  const headline = action === "worksheet" ? "Manager report result was not verified." : `Manager ${action} operation did not complete.`;
+  return `${headline}\n` + formatBoundedFiveFieldDiagnostic({
+    condition: `The scoped ${action === "worksheet" ? "report" : action} request could not be confirmed`, source: owner, reason,
+    correction: "Inspect the original request with its owner. Impact: read-only. Actor: operator. New approval: not required for inspection. Prerequisite: preserve original evidence and any report already present",
+    resumeAction: "Continue only after the owner verifies the original result or corrects the blocker. Reread a report before another edit; do not substitute a new path",
+  });
+}
+function bulletinDiagnostic(result: ReturnType<typeof inspectManagerBulletins>) {
+  return ordinaryDiagnostic("bulletin", result.outcome === "blocked" ? `Active bulletins block Builder phase progression (${result.blockers.join(", ").slice(0, 400)})`
+    : "The active bulletin store could not be verified; this is not a clear result. Independent inspection and reporting remain available", "PA active bulletin owner");
+}
 
 function phaseDiagnostic(error?: unknown) {
   const owner = error instanceof JsonWorkflowError ? error.correctionOwner : undefined;
@@ -32,28 +53,74 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   if (!pi.on || !pi.registerTool || !pi.setActiveTools) throw new Error(managerDiagnostic("launch"));
   const name = "pa_builder_manager";
   let active = false, busy = false;
-  const controller = new AbortController();
+  const controller = new AbortController(), report = createManagerReportOwner(), todo = new TodoStore();
+  const selected = new Set<string>();
+  const allowed = (tool: string) => active && selected.has(tool) && !controller.signal.aborted
+    && (pi.getActiveTools?.().includes(tool) ?? true);
+  const restoreTodo = (context: unknown) => {
+    if (!allowed("todo")) return;
+    const session = (context as { sessionManager?: { getBranch?: () => unknown[] } } | undefined)?.sessionManager;
+    if (session?.getBranch) reconstructTodoState(todo, session.getBranch());
+  };
   pi.on("session_start", (_event, context) => {
     pi.setActiveTools!([]);
-    active = false;
+    active = false; selected.clear();
+    if (controller.signal.aborted) return;
     try { authenticate(context); } catch { observeAuthentication?.(false); return; }
-    pi.setActiveTools!([name]);
+    const registered = pi.getAllTools?.().map(tool => tool.name) ?? [];
+    for (const tool of BUILDER_MANAGER_TOOL_NAMES) if (registered.includes(tool)) selected.add(tool);
+    pi.setActiveTools!([...selected]);
     active = true;
     observeAuthentication?.(true);
+    restoreTodo(context);
   });
-  pi.on("session_shutdown", () => { active = false; controller.abort(); });
+  pi.on("session_tree", (_event, context) => {
+    if (!active) return;
+    try { authenticate(context); restoreTodo(context); } catch { /* No task restore from an unverified session. */ }
+  });
+  pi.on("session_shutdown", () => { active = false; controller.abort(); report.close(); });
   for (const event of ["session_before_switch", "session_before_fork"]) pi.on(event, () => ({ cancel: true }));
   pi.on("user_bash", () => ({ result: { output: "Shell is unavailable in Builder Manager coordination. No command was run.", exitCode: 1, cancelled: false, truncated: false } }));
-  pi.on("tool_call", call => active && (call.toolName ?? call.name) === name ? undefined : { block: true, reason: managerDiagnostic("launch") });
+  pi.on("tool_call", call => allowed(call.toolName ?? call.name ?? "") ? undefined : { block: true, reason: managerDiagnostic("launch") });
+  function registerOrdinary<T extends Record<string, unknown>, D extends Record<string, unknown>>(definition: PiToolDefinition<T, D>) {
+    pi.registerTool!({ ...definition, renderResult: undefined, async execute(...args): Promise<PiToolResult> {
+      if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());
+      try {
+        authenticate(args[4]);
+        const input = JSON.stringify(args[1]);
+        if (Buffer.byteLength(input) > 24 * 1024 || screenedText(input) !== input) return blocked(managerDiagnostic());
+        const result = await definition.execute(args[0], args[1], args[2], undefined, args[4]);
+        if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());
+        authenticate(args[4]);
+        return filterLocalToolResult(definition.name, result);
+      } catch { return blocked(managerDiagnostic()); }
+    } } as PiToolDefinition<T>);
+  }
+  registerOrdinary(createQuestionTool());
+  registerOrdinary(createTodoTool(todo));
+  registerOrdinary({ name: "pa_bulletin", label: "PA Bulletin", description: "Inspect active bulletins before Builder phase work. Clear, blocked and unavailable are distinct; no changes are made.",
+    parameters: Type.Object({ action: Type.Literal("list") }, { additionalProperties: false }),
+    async execute(_id, input) {
+      if (input.action !== "list" || Object.keys(input).length !== 1) return blocked(bulletinDiagnostic({ outcome: "unavailable" }));
+      const view = inspectManagerBulletins();
+      if (view.outcome === "unavailable") return blocked(bulletinDiagnostic(view));
+      return ordinary(view);
+    },
+  });
   const identifier = Type.String({ pattern: "^[a-z][a-z0-9.-]{0,127}$" }), sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
   const selector = { runId: identifier, subjectSha256: sha, decisionId: identifier };
   const path = Type.String({ maxLength: 240 });
   const original = { deploymentId: Type.String({ pattern: "^d-[a-f0-9]{6}$" }), requestId: identifier };
   const actionSchema = <T extends string>(action: T) => Type.Object({ action: Type.Literal(action) }, { additionalProperties: false });
   pi.registerTool({ name, label: "Builder Manager", executionMode: "sequential",
-    description: "Inspect coordination status or reuse the exact approved ticket checkout. Reserve one approved direct phase by ordered phase ID and original request ID. Delegate one exact phase to the supervised background Builder. Use attempt to read its durable progress; the Manager remains available while it works. Read or replace assigned text by SHA-256, commit once and run the approved check batch. Inspect or reconcile an original attempt by deployment and request ID; reconciliation never reexecutes it. No shell, launch, merge or checkout return.",
+    description: "Read your exact ticket/status, approved Requirements/UAT references or selected content, attributed checkout, bounded canonical text, or your one HTML report. For report creation use passive HTML with no attributes or external assets; edit with the current digest and one exact text match. These reads and report operations do not start a phase. Check pa_bulletin first. Reserve one exact approved direct phase or delegate to the supervised Builder; inspect or reconcile only the original attempt. Phase read/write works only on assigned paths; commit once and run the approved check batch. No shell, arbitrary launch, merge or checkout return.",
     parameters: Type.Union([
-      actionSchema("status"), actionSchema("assignment"), actionSchema("commit"), actionSchema("check"), actionSchema("read-checks"),
+      actionSchema("status"), actionSchema("ticket"), actionSchema("assignment"), actionSchema("commit"), actionSchema("check"), actionSchema("read-checks"),
+      actionSchema("report-read"),
+      Type.Object({ action: Type.Literal("report-create"), content: Type.String({ maxLength: 24576 }) }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("report-edit"), expectedSha256: sha, oldText: Type.String({ maxLength: 24576 }), newText: Type.String({ maxLength: 24576 }) }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("source-read"), path }, { additionalProperties: false }),
+      Type.Object({ action: Type.Literal("documents"), ...selector, document: Type.Optional(Type.Union([Type.Literal("requirements"), Type.Literal("uat")])) }, { additionalProperties: false }),
       actionSchema("handback"), actionSchema("read-handback"),
       Type.Object({ action: Type.Literal("attempt"), ...original }, { additionalProperties: false }),
       Type.Object({ action: Type.Literal("reconcile"), ...original }, { additionalProperties: false }),
@@ -65,12 +132,37 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
     ]),
     async execute(_id, input, signal, _update, context) {
       const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], details: {} });
-      const blocked = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
-      if (!active || busy || controller.signal.aborted || signal?.aborted) return blocked(managerDiagnostic());
+      if (!allowed(name) || busy || signal?.aborted) return blocked(managerDiagnostic());
       busy = true;
       try {
         const caller = authenticate(context), keys = Object.keys(input).sort().join(",");
         if (input.action === "status" && keys === "action") return content(caller.owner.status(caller.actor));
+        if (input.action === "ticket" && keys === "action") {
+          try {
+            const ticket = readManagerTicket(caller.key);
+            return ordinary({ id: ticket.id, project: ticket.project, status: ticket.status, title: screenedText(ticket.title),
+              summary: screenedText(ticket.summary ?? ""), executionAdmitted: false });
+          } catch { return blocked(ordinaryDiagnostic("ticket", "The associated ticket's current snapshot could not be verified", "Associated PA ticket reader")); }
+        }
+        if (input.action === "source-read" && keys === "action,path" && typeof input.path === "string") {
+          try { return ordinary(readManagerSource(caller, input.path)); }
+          catch { return blocked(ordinaryDiagnostic("source", "The path did not resolve to admitted bounded canonical text", "Scoped PA local-source reader")); }
+        }
+        if (input.action === "documents" && (keys === "action,decisionId,runId,subjectSha256"
+          || keys === "action,decisionId,document,runId,subjectSha256" && (input.document === "requirements" || input.document === "uat"))) {
+          return ordinary(readManagerDocuments(caller, input as unknown as ManagerPackageInput, input.document as "requirements" | "uat" | undefined));
+        }
+        if (input.action === "report-read" && keys === "action") return ordinary(report.access(caller, { kind: "read" }));
+        if (input.action === "report-create" && keys === "action,content" && typeof input.content === "string") return ordinary(report.access(caller, { kind: "create", content: input.content }));
+        if (input.action === "report-edit" && keys === "action,expectedSha256,newText,oldText" && typeof input.expectedSha256 === "string"
+          && typeof input.oldText === "string" && typeof input.newText === "string") return ordinary(report.access(caller, {
+            kind: "edit", expectedSha256: input.expectedSha256, oldText: input.oldText, newText: input.newText,
+          }));
+        if (["reserve-direct", "delegate", "write", "commit", "check", "handback"].includes(String(input.action))) {
+          if (!allowed("pa_bulletin")) return blocked(ordinaryDiagnostic("bulletin", "The Manager session omitted its bulletin reader; no new phase work was admitted", "Selected Pi tool registry"));
+          const bulletin = inspectManagerBulletins();
+          if (bulletin.outcome !== "clear") return blocked(bulletinDiagnostic(bulletin));
+        }
         if (input.action === "checkout" && keys === "action,decisionId,runId,subjectSha256") {
           const { approved, checkout } = inspectManagerCheckout(caller, input as unknown as ManagerPackageInput);
           return content({ outcome: "attributed-checkout-verified", worktreeRoot: checkout.physical.worktreeRoot, startSha: checkout.snapshot.head,
@@ -101,6 +193,10 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
         if (input.action === "handback" || input.action === "read-handback") return content(builderPhaseWorkerEffects.handback(host, input.action === "handback"));
         return blocked(phaseDiagnostic());
       } catch (error) {
+        if (error instanceof ManagerReportError) return blocked(ordinaryDiagnostic("worksheet", error.outcome === "conflict"
+          ? "The original report, exact text or current digest did not match. This request did not overwrite the report"
+          : error.outcome === "unverified" ? "Report bytes may have changed, but readback was not verified. Further edits are disabled in this factory"
+          : "The request did not supply an admitted passive HTML report or the original report's physical destination was not verified", "Own deployment report owner"));
         return blocked(error instanceof JsonWorkflowError && error.gateId === "manager-background-selected-host" ? delegateUnavailable : phaseDiagnostic(error));
       } finally { busy = false; }
     },

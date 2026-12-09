@@ -1040,7 +1040,12 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   const primerPath = resolve(deployDir, "primer.md");
   let toolReference: ReturnType<RuntimeAdapter["describeTools"]>;
   try {
-    toolReference = adapter.describeTools();
+    toolReference = managerLaunch ? { runtime: "pi", markdown: [
+      "Builder Manager uses the selected bundled Pi foreground session. No shell, ambient file tools, peer extensions, MCP or native skills are available.",
+      "Before phase work, call `pa_bulletin` with `action=list`. If it is omitted, blocked or unavailable, do not progress a phase. An operator can inspect bulletins with `ppa bulletin list`; this is not a substitute for native phase admission.",
+      "Use `pa_builder_manager` for `ticket`, `status`, exact `documents`, attributed `checkout` and original `attempt` readback. `source-read` reads bounded canonical text only. For the own deployment report use `report-create`, `report-read` and `report-edit` (passive HTML at `reports/builder-manager-session.html`). These operations do not admit a phase or attach a report.",
+      "`question` and `todo` are ordinary session tools, not native approval. If no tools appear, ask the foreground operator to inspect this exact attempt with `ppa pi builder-manager startup --deployment <deployment-id> --json` from a separate terminal. Do not guess the gate or replay existing work.",
+    ].join("\n\n") } : adapter.describeTools();
   } catch (error) {
     let detail = error instanceof Error ? error.message : String(error);
     if (activeTicketSlot) {

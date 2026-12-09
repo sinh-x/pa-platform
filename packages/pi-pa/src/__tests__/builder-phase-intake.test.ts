@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceForegroundBuilderPhaseDispatch, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
+import { acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceForegroundBuilderPhaseDispatch, appendRegistryEvent, closeDb, createTicketWorkflowOwners, emitPidEvent, emitStartedEvent, getBulletinsDir, getDeployPaths, observeRetainedRepositoryTicketSlot, preparedRepositoryTicketReservationPath,
   NativeExecutionEvidence, ProtectedWorkflowStore, readProcessFingerprint, releaseRepositoryTicketSlot, transferRepositoryTicketSlot, validateDeploymentCorrelationEvidence,
   withExecutionWorktreeAdmission, withPreparedTicketCapacity, workflowDigest, type NativeProcessResult, type PreparedTicketCapacityTransaction, type SourceVersion, type WorkflowEffectOwner } from "@pa-platform/pa-core";
 import { fixtureEvidence } from "../../../pa-core/src/__tests__/workflow-fixtures.js";
@@ -23,6 +23,7 @@ import { registerBuilderPhaseWorker } from "../pi-extension/builder-phase-worker
 import registerBuilderManager from "../pi-extension/builder-manager.js";
 import { createManagerDeployDir, prepareBuilderManagerLaunch } from "../builder-manager.js";
 import { readManagerDispatches } from "../builder-manager-delegation.js";
+import { readManagerDocuments } from "../builder-manager-ordinary.js";
 import { runBuilderManagerStatus } from "../builder-manager-cli.js";
 import { BuilderManagerOwner, sampleManagerActor } from "../builder-manager-owner.js";
 import { handoffManagerBackgroundWorker, inspectManagerCheckout, openManagerDirectPhase, readManagerOriginalAttempt, reconcileManagerOriginal, reserveManagerBackgroundWorker, reserveManagerDelegatedPhase, reserveManagerDirectPhase } from "../builder-manager-phase.js";
@@ -210,12 +211,14 @@ test("public delegation refuses before creating a retained hold without the laun
   const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
   const actor = sampleManagerActor("d-392001", "same-session", process.pid);
   const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
-  let start: (() => void) | undefined, tool: PiToolDefinition | undefined;
+  mkdirSync(join(getBulletinsDir(), "active"), { recursive: true });
+  let start: (() => void) | undefined;
+  const tools = new Map<string, PiToolDefinition>();
   const runtime = { on(event: string, callback: () => void) { if (event === "session_start") start = callback; },
-    setActiveTools() {}, registerTool(definition: PiToolDefinition) { tool = definition; } } as PiRuntime;
+    setActiveTools() {}, getAllTools: () => [...tools.values()], registerTool(definition: PiToolDefinition) { tools.set(definition.name, definition); } } as PiRuntime;
   registerBuilderManager(runtime, () => ({ key, actor, owner, generation }));
   start!();
-  const result = await tool!.execute("fixture", { action: "delegate", runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" }, undefined, undefined, {});
+  const result = await tools.get("pa_builder_manager")!.execute("fixture", { action: "delegate", runId, decisionId, subjectSha256, requestId: "delegate-one", phaseId: "phase-one" }, undefined, undefined, {});
   assert.equal(result.isError, true);
   const text = result.content[0]!.text;
   assert.match(text, /^Delegated Builder phase not started\. No new writer hold was created\./);
@@ -474,6 +477,23 @@ test("a retained delegated slot prevents Manager direct reservation", async () =
   assert.deepEqual(observeRetainedRepositoryTicketSlot(f.canonical, ticket), before);
   assert.equal(f.git(f.checkout, "status", "--porcelain"), "");
 }, true, true, undefined, false, true));
+
+test("Manager exact document readback is independent of checkout and phase permissions", async () => withFixture(f => {
+  const { repo, ticket, runId, subjectSha256, decisionId } = f.selector;
+  const key = { repoKey: repo, repoRoot: f.canonical, gitCommonDir: join(f.canonical, ".git"), ticket };
+  const actor = sampleManagerActor("d-392001", "same-session", process.pid);
+  const owner = new BuilderManagerOwner(key), { generation } = owner.acquire(actor, owner.expected(), () => {});
+  const caller = { actor, owner, generation, key }, selector = { runId, subjectSha256, decisionId };
+  const before = readFileSync(f.ticketPath);
+  const result = readManagerDocuments(caller, selector, "requirements");
+  assert.equal(result.requirements.sha256, f.bundle.requirements.sha256);
+  assert.match(result.content!, /pa-builder-manager-phases/);
+  assert.equal(result.executionAdmitted, false);
+  assert.throws(() => readManagerDocuments(caller, { ...selector, decisionId: "wrong-decision" }));
+  assert.throws(() => inspectManagerCheckout(caller, selector, f.treehouse));
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(readFileSync(f.ticketPath), before);
+}, true, false, undefined, false, true));
 
 test("approved exact pair and free physical ticket checkout produce a read-only observation", async () => withFixture(f => {
   const canonicalIndex = readFileSync(join(f.canonical, ".git", "index")), ticket = readFileSync(f.ticketPath);

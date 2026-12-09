@@ -12,8 +12,8 @@ const version = (value: unknown): value is string => typeof value === "string" &
 const build = (value: unknown): value is string => typeof value === "string" && /^[0-9abcdfghijklmnpqrsvwxyz]{32}$/.test(value);
 const routes = ["builder-manager", "rogue-one"] as const;
 export type StartupRoute = typeof routes[number];
-type ToolDefault = "all-disabled" | "builtin-disabled" | "pi-settings";
-const defaults: readonly ToolDefault[] = ["all-disabled", "builtin-disabled", "pi-settings"];
+type ToolDefault = "all-disabled" | "manager-allowlist" | "pi-settings";
+const defaults: readonly ToolDefault[] = ["all-disabled", "manager-allowlist", "pi-settings"];
 const omissions = ["peer-extensions", "mcp", "ambient-skills", "native-skills", "context-files", "prompt-templates", "approve"] as const;
 type Omission = typeof omissions[number];
 const gates = ["manager-authenticated", "manager-binding-unverified", "ordinary-composition"] as const;

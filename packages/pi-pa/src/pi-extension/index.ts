@@ -24,6 +24,7 @@ import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import registerBuilderManager from "./builder-manager.js";
+export { BUILDER_MANAGER_TOOL_NAMES } from "../builder-manager.js";
 import { registerBuilderPhaseWorker } from "./builder-phase-worker.js";
 import { openManagerBackgroundWorkerHost } from "../builder-manager-phase.js";
 import { recordCapabilityObservation, type StartupRoute } from "../builder-manager-startup.js";

@@ -128,7 +128,8 @@ async function run() {
       args.shift();
       requireFact(process.env.PA_PI_EXECUTION_MODE === (backgroundWorker ? "background" : "foreground")
         && (!(phaseWorker || backgroundWorker) || process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement")
-        && ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag))
+        && ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag))
+        && (manager || args.includes("--no-tools"))
         && (!backgroundWorker || args[0] === "--print" && args[1] === "--mode" && args[2] === "json")
         && !(backgroundWorker ? args.slice(3) : args).some(arg => /^(?:--(?:mode|print|skill|pa-builder-manager|pa-builder-phase-worker|pa-builder-background-worker)(?:=|$)|-p$)/.test(arg)), "SCOPED_BUILDER_ARGUMENTS");
     } else requireFact(!args.some(arg => ["--pa-builder-manager", "--pa-builder-phase-worker", "--pa-builder-background-worker"].includes(arg)));
@@ -147,6 +148,12 @@ async function run() {
     } });
     if (probe) { await host.main(launchArgs); return; }
     const extension = await import(pathToFileURL(selection.extensionModule).href);
+    if (manager) {
+      const i = launchArgs.indexOf("--tools");
+      requireFact(i >= 0 && launchArgs.lastIndexOf("--tools") === i
+        && launchArgs[i + 1] === extension.BUILDER_MANAGER_TOOL_NAMES.join(",")
+        && !launchArgs.some(arg => /^(?:--(?:no-tools|no-builtin-tools|tools)(?:=|$)|-(?:t|nt|nbt)$)/.test(arg) && arg !== "--tools"), "SCOPED_BUILDER_TOOLS");
+    }
     const source = await import(pathToFileURL(selection.sourceModule).href);
     const publication = await import(pathToFileURL(selection.publicationModule).href);
     const workspace = new extension.WorkspaceDisclosureOwner(binding.assertStable);
