@@ -554,6 +554,14 @@ test("published capability matrix covers the pinned teams, restricted routes and
   const ids = interactionCatalogue.map(row => row.operationId).filter(id => id.startsWith("manager.native.")).sort();
   assert.deepEqual(ids, factoryActions.map(action => `manager.native.${action}`).sort());
   for (const id of [...ids, "pi.builder-manager.startup", "pi.builder-manager.status"]) assert.ok(doc.includes(`\`${id}\``) || (id.endsWith("manager.status") && doc.includes("ppa pi builder-manager status")), `missing operation disposition: ${id}`);
+  for (const [id, tool, effect] of [["shell", "bash", "launch"], ["read", "read", "read"], ["write", "write", "write"], ["edit", "edit", "write"]] as const) {
+    const row = operation(`manager.ordinary.${id}`);
+    assert.ok(doc.includes(`\`${row.operationId}\``));
+    assert.deepEqual(row.nativeForms, [tool]);
+    assert.deepEqual(row.cliForms, []);
+    assert.equal(row.effectClass, effect);
+    assert.equal(row.nativeBinding, null);
+  }
 });
 
 test("Rogue-One configured retention preserves the launch form, native exception and null native bindings", () => {

@@ -146,7 +146,7 @@ export interface PiSafetyDecision { allowed: boolean; reason?: string }
 export interface PiAgentMessage { role?: string; stopReason?: string; errorMessage?: string; content?: unknown }
 export interface PiRuntime {
   setActiveTools?: (names: string[]) => void;
-  getAllTools?: () => readonly { name: string }[];
+  getAllTools?: () => readonly { name: string; description?: string }[];
   getActiveTools?: () => string[];
   registerTool?: <TInput extends Record<string, unknown>, TDetails extends Record<string, unknown>>(tool: PiToolDefinition<TInput, TDetails>) => void;
   on?: {

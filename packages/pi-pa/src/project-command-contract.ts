@@ -34,13 +34,14 @@ function installedExecutable(value: string): string {
     return actual;
   } catch { throw executionFailure("EXECUTION_PROJECT_PREREQUISITE"); }
 }
-function bubblewrap(): string {
+export function resolveInstalledProjectExecutable(name: "bwrap" | "bash" | "env" | "git" | "rg"): string {
   for (const dir of (process.env.PATH ?? "").split(":")) {
     if (!isAbsolute(dir)) continue;
-    try { return installedExecutable(realpathSync(join(dir, "bwrap"))); } catch { /* absent/untrusted executable is not a fallback */ }
+    try { return installedExecutable(realpathSync(join(dir, name))); } catch { /* absent/untrusted executable is not a fallback */ }
   }
   throw executionFailure("EXECUTION_PROJECT_PREREQUISITE");
 }
+const bubblewrap = () => resolveInstalledProjectExecutable("bwrap");
 function read(root: string, relative: string): Uint8Array {
   try {
     const absolute = join(root, path(relative)), stat = lstatSync(absolute);

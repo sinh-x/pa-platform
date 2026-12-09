@@ -44,7 +44,7 @@ function family(name: string, owner: string, rows: readonly (readonly [string, r
 
 function nativeEntry(id: string, tool: string, action: string, effect: InteractionEffect, source: string, owner: string, reason?: string): CatalogueEntry {
   return Object.freeze({ ...entry(id, [], effect, "owner", source, owner, reason ? { reason } : {}),
-    nativeForms: Object.freeze([`${tool}:${action}`]), channels: Object.freeze(["native"] as const),
+    nativeForms: Object.freeze([action ? `${tool}:${action}` : tool]), channels: Object.freeze(["native"] as const),
   });
 }
 
@@ -328,6 +328,9 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ...(["ticket", "documents", "source-read"] as const).map(action => nativeEntry(`manager.native.${action}`, "pa_builder_manager", action, "read", `${pi}pi-extension/builder-manager.ts`, "selected Manager ordinary reader", "Exact associated ticket/approved document selection or bounded screened canonical text; no writer, publication or phase admission.")),
   ...(["report-read", "report-create", "report-edit"] as const).map(action => nativeEntry(`manager.native.${action}`, "pa_builder_manager", action, action === "report-read" ? "read" : "write", `${pi}builder-manager-report.ts`, "own Manager deployment report owner", "Only the original private deployment's single report. No attachment, protected handback or phase custody; verify uncertain results at the original file.")),
   ...(["write", "commit", "handback", "reconcile"] as const).map(action => nativeEntry(`manager.native.${action}`, "pa_builder_manager", action, "write", `${pi}pi-extension/builder-manager.ts`, "selected Manager and phase owners", "An exact retained phase or checked original attempt is required. Discovery is not a writer, repeat execution, review or merge grant.")),
+  nativeEntry("manager.ordinary.shell", "bash", "", "launch", `${pi}builder-manager-shell.ts`, "selected Manager isolated shell", "Finite timeout and screened source copies in an offline ephemeral namespace. No live checkout mounts, persistent files, operator shell, CLI alias or phase checks."),
+  nativeEntry("manager.ordinary.read", "read", "", "read", `${pi}pi-extension/builder-manager.ts`, "selected Manager scoped file reader", "Bounded canonical text or own deployment artifacts; ambient Pi reads never substitute for this definition."),
+  ...(["write", "edit"] as const).map(tool => nativeEntry(`manager.ordinary.${tool}`, tool, "", "write", `${pi}builder-manager-report.ts`, "selected Manager own-artifact writer", "Only bounded own artifact paths. Creation never overwrites; edit needs a current digest, exact match and original file identity. No source or native ledger writes.")),
   nativeEntry("manager.native.reserve-direct", "pa_builder_manager", "reserve-direct", "resource", `${pi}pi-extension/builder-manager.ts`, "shared ticket capacity owner"),
   nativeEntry("manager.native.delegate", "pa_builder_manager", "delegate", "launch", `${pi}pi-extension/builder-manager.ts`, "Manager background dispatch owner", "A qualified foreground Manager may start one approved phase in a supervised background Builder. The original request and single writer slot remain retained; repeated requests read progress, not spawn. No merge or acceptance is inferred."),
   nativeEntry("manager.native.check", "pa_builder_manager", "check", "launch", `${pi}pi-extension/builder-manager.ts`, "native approved check runner", "Starts only the original approved isolated check batch, not another Manager or Implement deployment."),

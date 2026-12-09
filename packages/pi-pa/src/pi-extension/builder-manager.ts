@@ -2,7 +2,8 @@ import { Type } from "typebox";
 import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platform/pa-core";
 import { authenticateManagerCaller, BUILDER_MANAGER_TOOL_NAMES, managerDiagnostic, readManagerTicket } from "../builder-manager.js";
 import { inspectManagerBulletins, readManagerDocuments, readManagerSource, screenedText } from "../builder-manager-ordinary.js";
-import { createManagerReportOwner, ManagerReportError } from "../builder-manager-report.js";
+import { createManagerArtifactAccess, ManagerReportError } from "../builder-manager-report.js";
+import { ManagerShellError, runManagerShell } from "../builder-manager-shell.js";
 import { createQuestionTool } from "./question.js";
 import { createTodoTool, reconstructTodoState, TodoStore } from "./todo.js";
 import { createPaTicketTool } from "./ticket-tool.js";
@@ -17,12 +18,13 @@ import type { PiRuntime, PiToolDefinition, PiToolResult } from "./index.js";
 
 const blocked = (text: string): PiToolResult => ({ content: [{ type: "text", text }], details: {}, isError: true });
 const ordinary = (value: unknown): PiToolResult => ({ content: [{ type: "text", text: boundJson(value) }], details: {} });
-function ordinaryDiagnostic(action: "bulletin" | "ticket" | "source" | "worksheet", reason: string, owner: string) {
+function ordinaryDiagnostic(action: "bulletin" | "ticket" | "source" | "artifact" | "shell" | "worksheet", reason: string, owner: string) {
   const headline = action === "worksheet" ? "Manager report result was not verified." : `Manager ${action} operation did not complete.`;
   return `${headline}\n` + formatBoundedFiveFieldDiagnostic({
     condition: `The scoped ${action === "worksheet" ? "report" : action} request could not be confirmed`, source: owner, reason,
-    correction: "Inspect the original request with its owner. Impact: read-only. Actor: operator. New approval: not required for inspection. Prerequisite: preserve original evidence and any report already present",
-    resumeAction: "Continue only after the owner verifies the original result or corrects the blocker. Reread a report before another edit; do not substitute a new path",
+    correction: `Inspect the original request with its owner. Impact: read-only. Actor: operator. New approval: not required for inspection. Prerequisite: preserve original ${action === "artifact" || action === "worksheet" ? "evidence and any saved file" : "evidence"}`,
+    resumeAction: action === "artifact" || action === "worksheet" ? "Reread the original artifact before editing again; do not substitute a new path"
+      : "Continue only after the owner verifies the original result or corrects the blocker. Admission is checked again",
   });
 }
 function bulletinDiagnostic(result: ReturnType<typeof inspectManagerBulletins>) {
@@ -56,10 +58,15 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   if (!pi.on || !pi.registerTool || !pi.setActiveTools) throw new Error(managerDiagnostic("launch"));
   const name = "pa_builder_manager";
   let active = false, busy = false;
-  const controller = new AbortController(), report = createManagerReportOwner(), todo = new TodoStore();
+  const controller = new AbortController(), artifacts = createManagerArtifactAccess(), report = artifacts.report, todo = new TodoStore();
   const selected = new Set<string>();
+  // Names such as bash/read also exist as ambient Pi built-ins. Never let an
+  // uninstalled/omitted scoped replacement silently activate that built-in.
+  const aliases = new Set(["read", "write", "edit", "bash"]), localDefinitions = new Map<string, string>();
+  const fromFactory = (tool: string, registered = pi.getAllTools?.() ?? []) => registered.some(candidate => candidate.name === tool
+    && (!aliases.has(tool) || localDefinitions.has(tool) && candidate.description === localDefinitions.get(tool)));
   const allowed = (tool: string) => active && selected.has(tool) && !controller.signal.aborted
-    && (pi.getActiveTools?.().includes(tool) ?? true);
+    && (!aliases.has(tool) || fromFactory(tool)) && (pi.getActiveTools?.().includes(tool) ?? true);
   const restoreTodo = (context: unknown) => {
     if (!allowed("todo")) return;
     const session = (context as { sessionManager?: { getBranch?: () => unknown[] } } | undefined)?.sessionManager;
@@ -70,8 +77,8 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
     active = false; selected.clear();
     if (controller.signal.aborted) return;
     try { authenticate(context); } catch { observeAuthentication?.(false); return; }
-    const registered = pi.getAllTools?.().map(tool => tool.name) ?? [];
-    for (const tool of BUILDER_MANAGER_TOOL_NAMES) if (registered.includes(tool)) selected.add(tool);
+    const registered = pi.getAllTools?.() ?? [];
+    for (const tool of BUILDER_MANAGER_TOOL_NAMES) if (fromFactory(tool, registered)) selected.add(tool);
     pi.setActiveTools!([...selected]);
     active = true;
     observeAuthentication?.(true);
@@ -81,15 +88,17 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
     if (!active) return;
     try { authenticate(context); restoreTodo(context); } catch { /* No task restore from an unverified session. */ }
   });
-  pi.on("session_shutdown", () => { active = false; controller.abort(); report.close(); });
+  pi.on("session_shutdown", () => { active = false; controller.abort(); artifacts.close(); });
   for (const event of ["session_before_switch", "session_before_fork"]) pi.on(event, () => ({ cancel: true }));
   pi.on("user_bash", () => ({ result: { output: "Shell is unavailable in Builder Manager coordination. No command was run.", exitCode: 1, cancelled: false, truncated: false } }));
   pi.on("tool_call", call => allowed(call.toolName ?? call.name ?? "") ? undefined : { block: true, reason: managerDiagnostic("launch") });
   function registerOrdinary<T extends Record<string, unknown>, D extends Record<string, unknown>>(definition: PiToolDefinition<T, D>) {
+    if (aliases.has(definition.name)) localDefinitions.set(definition.name, definition.description);
     pi.registerTool!({ ...definition, renderResult: undefined, async execute(...args): Promise<PiToolResult> {
       if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());
       let invoked = false;
-      const uncertain = () => blocked(ordinaryDiagnostic("ticket", "The original tool request ran but its result could not be delivered. Read back the original ticket, attachment or session state before retrying", "Selected Manager tool owner"));
+      const uncertain = () => blocked(ordinaryDiagnostic(definition.name === "bash" ? "shell" : ["pa_ticket", "pa_ticket_report"].includes(definition.name) ? "ticket" : ["write", "edit"].includes(definition.name) ? "artifact" : "source",
+        "The original request reached its tool but its result could not be delivered. Inspect its original state before retrying", "Selected Manager tool owner"));
       try {
         authenticate(args[4]);
         const input = JSON.stringify(args[1]);
@@ -111,6 +120,59 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
     if (caller.deploymentId !== manager.actor.deploymentId || caller.project !== manager.key.repoKey || caller.ticket !== manager.key.ticket) throw new Error();
     return caller;
   }));
+  const ordinaryPath = Type.String({ minLength: 1, maxLength: 240 });
+  const ownArtifactPath = Type.String({ pattern: "^artifacts/", maxLength: 170 });
+  const text = Type.String({ maxLength: 24576 });
+  const artifactInput = (input: Record<string, unknown>) => {
+    if (typeof input.path !== "string" || !input.path.startsWith("artifacts/")) throw new ManagerReportError("unavailable");
+    return input.path.slice("artifacts/".length);
+  };
+  const fileError = (error: unknown) => blocked(ordinaryDiagnostic("artifact", error instanceof ManagerReportError && error.outcome === "unverified"
+    ? "The original bytes may have changed; read the exact artifact before another request"
+    : "The path, digest, exact text or original producer identity was not accepted. Canonical and linked source paths are not writable with these tools", "Own Manager deployment artifact owner"));
+  registerOrdinary({ name: "read", label: "Read", description: "Read bounded canonical checkout text by repo-relative path or an own deployment text artifact via artifacts/…. Use pa_builder_manager:read for an assigned phase path.",
+    parameters: Type.Object({ path: ordinaryPath }, { additionalProperties: false }),
+    async execute(_id, input, _signal, _update, context) {
+      if (Object.keys(input).length !== 1 || typeof input.path !== "string") return fileError(undefined);
+      try {
+        const caller = authenticate(context);
+        return ordinary(input.path.startsWith("artifacts/") ? artifacts.access(caller, artifactInput(input), { kind: "read" }) : readManagerSource(caller, input.path));
+      } catch { return blocked(ordinaryDiagnostic("source", "The file is outside the admitted scope, unavailable or cannot be delivered as bounded screened text", "Scoped PA file reader")); }
+    },
+  });
+  registerOrdinary({ name: "write", label: "Write own artifact", description: "Create a new own deployment text file under artifacts/ordinary/ or artifacts/reports/. Never overwrites. Write phase source only through pa_builder_manager with its existing assignment and digest.",
+    parameters: Type.Object({ path: ownArtifactPath, content: text }, { additionalProperties: false }),
+    async execute(_id, input, _signal, _update, context) {
+      try {
+        if (Object.keys(input).length !== 2 || typeof input.content !== "string") throw new Error();
+        return ordinary(artifacts.access(authenticate(context), artifactInput(input), { kind: "create", content: input.content }));
+      } catch (error) { return fileError(error); }
+    },
+  });
+  registerOrdinary({ name: "edit", label: "Edit own artifact", description: "Replace one exact text match in an own artifact created by this session. Supply its current SHA-256 from read. Use pa_builder_manager for phase source changes.",
+    parameters: Type.Object({ path: ownArtifactPath, expectedSha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), oldText: text, newText: text }, { additionalProperties: false }),
+    async execute(_id, input, _signal, _update, context) {
+      try {
+        if (Object.keys(input).length !== 4 || typeof input.expectedSha256 !== "string" || typeof input.oldText !== "string" || typeof input.newText !== "string") throw new Error();
+        return ordinary(artifacts.access(authenticate(context), artifactInput(input), { kind: "edit", expectedSha256: input.expectedSha256, oldText: input.oldText, newText: input.newText }));
+      } catch (error) { return fileError(error); }
+    },
+  });
+  registerOrdinary({ name: "bash", label: "Isolated Bash", description: "Run a guarded command offline in ephemeral scratch. Optional paths supply up to eight screened canonical text files as read-only copies. No checkout, PA data, host environment, network or persistent artifact writer is mounted; use write/edit for own artifacts. This is not a phase check.",
+    parameters: Type.Object({ command: Type.String({ minLength: 1, maxLength: 16384 }), timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 60 })),
+      paths: Type.Optional(Type.Array(ordinaryPath, { maxItems: 8, uniqueItems: true })) }, { additionalProperties: false }),
+    async execute(_id, input, signal, _update, context) {
+      try {
+        const result = await runManagerShell(authenticate(context), input, signal ? AbortSignal.any([controller.signal, signal]) : controller.signal);
+        return { ...ordinary(result), ...(result.exitCode !== 0 ? { isError: true } : {}) };
+      } catch (error) {
+        return blocked(ordinaryDiagnostic("shell", error instanceof ManagerShellError && error.causeKind === "scope"
+          ? "The request did not pass the command, input file or sensitive-content checks"
+          : error instanceof ManagerShellError && error.causeKind === "runtime" ? "The isolated packaged shell or its kernel namespaces could not be verified; no ambient shell was tried"
+          : "The original isolated command's result was not verified. It was not a phase check or a persistent file writer", "Manager isolated shell owner"));
+      }
+    },
+  });
   registerOrdinary({ name: "pa_bulletin", label: "PA Bulletin", description: "Inspect active bulletins before Builder phase work. Clear, blocked and unavailable are distinct; no changes are made.",
     parameters: Type.Object({ action: Type.Literal("list") }, { additionalProperties: false }),
     async execute(_id, input) {

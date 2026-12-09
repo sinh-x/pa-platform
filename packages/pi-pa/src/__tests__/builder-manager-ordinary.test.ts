@@ -6,6 +6,7 @@ import test from "node:test";
 import { getBulletinsDir, serializeBulletin, workflowDigest } from "@pa-platform/pa-core";
 import { createManagerReportOwner, ManagerReportError } from "../builder-manager-report.js";
 import { inspectManagerBulletins, readManagerSource } from "../builder-manager-ordinary.js";
+import { ManagerShellError, runManagerShell } from "../builder-manager-shell.js";
 import type { ManagerCaller } from "../builder-manager.js";
 import registerBuilderManager from "../pi-extension/builder-manager.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
@@ -73,9 +74,10 @@ test("wrong producer, redirected report directory and same-byte replacement cann
 
 test("selected factory guards actual calls and distinguishes a clear, blocked and unverified bulletin", () => fixture(async ({ caller, home }) => {
   const handlers = new Map<string, Function>(), tools = new Map<string, PiToolDefinition>();
-  let active: string[] = [], trusted = false, omitted = "question";
+  let active: string[] = [], trusted = false, omitted = "question", ambientBash = false;
   registerBuilderManager({ on: (event: string, handler: Function) => handlers.set(event, handler),
-    registerTool: (tool: PiToolDefinition) => tools.set(tool.name, tool), getAllTools: () => [...tools.values()].filter(tool => tool.name !== omitted),
+    registerTool: (tool: PiToolDefinition) => tools.set(tool.name, tool), getAllTools: () => [...tools.values()].filter(tool => tool.name !== omitted)
+      .map(tool => ambientBash && tool.name === "bash" ? { name: "bash", description: "ambient Pi shell" } : tool),
     setActiveTools: names => { active = names; }, getActiveTools: () => active,
   } as PiRuntime, () => { if (!trusted) throw new Error(); return caller; });
   let answer: unknown = null;
@@ -87,7 +89,7 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal((await call("todo", list)).isError, true);
   trusted = true;
   handlers.get("session_start")!({}, context);
-  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo", "pa_ticket", "pa_ticket_report"]);
+  assert.deepEqual(active, ["pa_builder_manager", "pa_bulletin", "todo", "pa_ticket", "pa_ticket_report", "read", "write", "edit", "bash"]);
   assert.equal((await call("question", ask)).isError, true);
   assert.match((await call("pa_bulletin", list)).content[0]!.text, /not a clear result/);
   const activeDir = join(getBulletinsDir(), "active"), record = join(activeDir, "fixture.md");
@@ -105,8 +107,22 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal(readManagerSource(caller, "README.md").content, "bounded fixture\n");
   assert.throws(() => readManagerSource(caller, "alias.md"));
   assert.throws(() => readManagerSource(caller, "../outside.md"));
-  omitted = "";
+  const location = "artifacts/ordinary/notes/coordination.md";
+  const created = await call("write", { path: location, content: "Phase is blocked.\n" });
+  const expectedSha256 = JSON.parse(created.content[0]!.text).sha256;
+  assert.equal(expectedSha256, workflowDigest("Phase is blocked.\n"));
+  assert.equal((await call("edit", { path: location, expectedSha256, oldText: "blocked", newText: "not admitted" })).isError, undefined);
+  assert.equal(JSON.parse((await call("read", { path: location })).content[0]!.text).content, "Phase is not admitted.\n");
+  assert.equal((await call("write", { path: location, content: "collision" })).isError, true);
+  assert.equal((await call("write", { path: "README.md", content: "must not write" })).isError, true);
+  assert.equal((await call("write", { path: "artifacts/reports/../plans/native.md", content: "must not write" })).isError, true);
+  assert.equal((await call("write", { path: "artifacts/reports/builder-manager-session.html", content: html })).isError, true);
+  assert.equal(readFileSync(join(caller.key.repoRoot, "README.md"), "utf8"), "bounded fixture\n");
+  assert.equal(readFileSync(join(home, "outside.md"), "utf8"), "not in scope\n");
+  omitted = ""; ambientBash = true;
   handlers.get("session_start")!({}, context);
+  assert.equal(active.includes("bash"), false, "a same-name ambient tool is not the scoped replacement");
+  assert.equal((await call("bash", { command: "printf not-admitted" })).isError, true);
   assert.equal((await call("question", ask)).details.outcome, "cancelled");
   answer = { selectedOptions: ["Draft only"], answers: ["Draft only"], customInput: null };
   assert.equal((await call("question", ask)).details.outcome, "answered");
@@ -115,4 +131,29 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal(((await call("todo", list)).details.tasks as { status: string }[])[0]!.status, "in_progress");
   handlers.get("session_shutdown")!({}, context);
   assert.equal((await call("todo", list)).isError, true);
+}));
+
+test("Manager Bash uses real namespace scratch and admits only screened, readonly source copies", t => fixture(async ({ caller, home }) => {
+  const source = join(caller.key.repoRoot, "README.md");
+  writeFileSync(source, "canonical sentinel\n");
+  writeFileSync(join(home, "outside.md"), "outside sentinel\n");
+  symlinkSync(join(home, "outside.md"), join(caller.key.repoRoot, "alias.md"));
+  await assert.rejects(runManagerShell(caller, { command: "printf denied", paths: ["alias.md"] }), error => error instanceof ManagerShellError && error.causeKind === "scope");
+  let initial;
+  try { initial = await runManagerShell(caller, { command: "cat README.md", paths: ["README.md"] }); }
+  catch (error) {
+    if (!(error instanceof ManagerShellError) || error.causeKind !== "runtime" || process.env.PAP402_REQUIRE_SHELL === "1") throw error;
+    t.skip("Packaged Linux bubblewrap or namespace support is unavailable; no ambient fallback"); return;
+  }
+  assert.equal(initial.output, "canonical sentinel\n");
+  assert.equal(initial.executionAdmitted, false);
+  await assert.rejects(runManagerShell(caller, { command: "printf changed > README.md", paths: ["README.md"] }),
+    error => error instanceof ManagerShellError && error.causeKind === "scope");
+  const copiedReadOnly = await runManagerShell(caller, { command: "test ! -w README.md", paths: ["README.md"] });
+  assert.equal(copiedReadOnly.exitCode, 0);
+  assert.equal(readFileSync(source, "utf8"), "canonical sentinel\n");
+  const scratch = await runManagerShell(caller, { command: "printf scratch > /tmp/pa-local-note; cat /tmp/pa-local-note" });
+  assert.equal(scratch.output, "scratch");
+  const fresh = await runManagerShell(caller, { command: "test ! -e /tmp/pa-local-note" });
+  assert.equal(fresh.exitCode, 0);
 }));

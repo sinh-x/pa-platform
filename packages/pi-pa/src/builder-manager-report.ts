@@ -4,8 +4,11 @@ import { join } from "node:path";
 import { assertLocalFileSource, checkSourceContent, getDeployPaths, loadSensitivePatterns, openArtifactDirectory, workflowDigest } from "@pa-platform/pa-core";
 import type { ManagerCaller } from "./builder-manager.js";
 
-const name = "builder-manager-session.html";
-const relative = `reports/${name}`;
+export const MANAGER_SESSION_REPORT = "reports/builder-manager-session.html";
+const filename = "[a-z0-9]+(?:-[a-z0-9]+)*";
+const reportPath = new RegExp(`^reports/${filename}\\.(?:html|md|txt)$`);
+const ordinaryPath = new RegExp(`^ordinary/(?:${filename}/){0,4}${filename}\\.(?:md|txt|json|csv|html)$`);
+export const isManagerArtifactPath = (path: string) => path.length <= 160 && (reportPath.test(path) || ordinaryPath.test(path));
 const max = 24 * 1024; // allow a bounded whole-file readback, including JSON escaping
 export type ManagerReportRequest = { kind: "read" } | { kind: "create"; content: string }
   | { kind: "edit"; expectedSha256: string; oldText: string; newText: string };
@@ -40,7 +43,10 @@ function readExact(fd: number, path: string): { bytes: Buffer; stat: BigIntStats
  * this factory is editable; a collision or a reload never adopts a writer.
  * The pinned fd, not a reread of a user path, is the edit target. A partial or
  * unverified write must be inspected by readback, never retried automatically. */
-export function createManagerReportOwner() {
+export function createManagerReportOwner(relative = MANAGER_SESSION_REPORT) {
+  if (!isManagerArtifactPath(relative)) throw new ManagerReportError("unavailable");
+  const parts = relative.split("/"), name = parts.at(-1)!;
+  const html = name.endsWith(".html");
   let created: { id: string; generation: string; dirs: string; fd: number } | undefined;
   const close = () => { const current = created; created = undefined; if (current) closeSync(current.fd); };
   function access(caller: ManagerCaller, request: ManagerReportRequest) {
@@ -59,15 +65,17 @@ export function createManagerReportOwner() {
         const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         // A deliberately small passive HTML vocabulary, with no attributes,
         // foreign content, comments, styles, scripts or external resources.
-        const doctype = /^<!doctype html\s*>/i.exec(text)?.[0];
-        if (!doctype || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)
-          || text.slice(doctype.length).replace(/<\/?(?:html|head|title|body|main|header|footer|section|h[1-6]|p|ul|ol|li|dl|dt|dd|pre|code|strong|em|blockquote|table|thead|tbody|tr|th|td|br|hr)>/gi, "").includes("<")) return unavailable();
+        if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return unavailable();
+        if (html) {
+          const doctype = /^<!doctype html\s*>/i.exec(text)?.[0];
+          if (!doctype || text.slice(doctype.length).replace(/<\/?(?:html|head|title|body|main|header|footer|section|h[1-6]|p|ul|ol|li|dl|dt|dd|pre|code|strong|em|blockquote|table|thead|tbody|tr|th|td|br|hr)>/gi, "").includes("<")) return unavailable();
+        }
         if (checkSourceContent({ source: { kind: "local-file", path: target }, content: text }, patterns).disposition !== "allow") return unavailable();
         return text;
       };
       const staged = request.kind === "create" ? Buffer.from(request.content, "utf8") : undefined;
       if (staged) checked(staged);
-      for (const segment of ["", "artifacts", "reports"]) {
+      for (const segment of ["", "artifacts", ...parts.slice(0, -1)]) {
         const parent = directories.at(-1);
         const path = parent ? join(parent.path, segment) : dir;
         const operand = parent ? `${anchor(parent.fd)}/${segment}` : dir;
@@ -150,4 +158,32 @@ export function createManagerReportOwner() {
     }
   }
   return { access, close };
+}
+
+/** Shared owner for the ordinary aliases and the original report actions. The
+ * per-session bound also bounds pinned descriptors; never evict an active pin
+ * to adopt a different producer file. */
+export function createManagerArtifactAccess() {
+  const owners = new Map<string, ReturnType<typeof createManagerReportOwner>>();
+  const defaultReport = createManagerReportOwner();
+  owners.set(MANAGER_SESSION_REPORT, defaultReport);
+  return {
+    report: defaultReport,
+    access(caller: ManagerCaller, path: string, request: ManagerReportRequest) {
+      if (!isManagerArtifactPath(path)) return unavailable();
+      const owner = owners.get(path);
+      if (owner) return owner.access(caller, request);
+      if (request.kind === "edit") return conflict();
+      const fresh = createManagerReportOwner(path);
+      if (request.kind === "read") return fresh.access(caller, request);
+      if (owners.size >= 32) return unavailable();
+      const result = fresh.access(caller, request);
+      owners.set(path, fresh);
+      return result;
+    },
+    close() {
+      for (const owner of owners.values()) owner.close();
+      owners.clear();
+    },
+  };
 }
