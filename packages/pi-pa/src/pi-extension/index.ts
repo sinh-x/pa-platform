@@ -24,7 +24,6 @@ import { registerPrivateReleaseModule } from "./private-release-tool.js";
 import { filterLocalToolResult, localContentFailure, localProgressResult, safeLocalToolError, registerLocalContentResultModule } from "./local-content-security.js";
 import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import registerBuilderManager from "./builder-manager.js";
-export { BUILDER_MANAGER_TOOL_NAMES } from "../builder-manager.js";
 import { registerBuilderPhaseWorker } from "./builder-phase-worker.js";
 import { openManagerBackgroundWorkerHost } from "../builder-manager-phase.js";
 import { recordCapabilityObservation, type StartupRoute } from "../builder-manager-startup.js";
@@ -60,23 +59,12 @@ export function observeSelectedCapabilityStartup(pi: PiRuntime, route: StartupRo
 }
 
 /** Fixed selected-host factories; neither is part of ordinary extension discovery. */
-export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle, observeAuthentication?: (authenticated: boolean) => void): void {
-  registerBuilderManager(pi, undefined, observeAuthentication);
-  const presentation = captureModuleShutdownHandlers(pi, lifecycle);
-  // Reuse fixed build-selected editors only. Do not give their optional session
-  // commands (/clear, model/profile overrides) a new Manager route.
-  const editors = new Proxy(presentation, { get(target, property) {
-    if (property === "registerCommand") return (name: string, options: Parameters<NonNullable<PiRuntime["registerCommand"]>>[1]) => {
-      if (name === "vimmode") target.registerCommand?.(name, options);
-    };
-    if (property === "registerTool" || property === "setActiveTools") return undefined;
-    return Reflect.get(target, property, target);
-  } });
-  registerBundledEditorsModule(editors);
-  registerContextUiModuleWithOptions(presentation, { lifecycle, fixedTicket: true });
-  registerGitContextUiModule(presentation);
-  registerAgentContextUiModule(presentation, lifecycle);
-  pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
+export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle,
+  observeAuthentication: (authenticated: boolean) => void, modules: readonly PiExtensionModule[], nativeReadTool: PiToolDefinition,
+  bashRenderers: Pick<PiToolDefinition, "renderCall" | "renderResult">): void {
+  registerBuilderManager(captureModuleShutdownHandlers(pi, lifecycle), undefined, observeAuthentication, true);
+  const fixedTicketContext: PiExtensionModule = (runtime, owner) => registerContextUiModuleWithOptions(runtime, { lifecycle: owner, fixedTicket: true });
+  registerPiSessionModules(pi, lifecycle, modules.map(module => module === registerContextUiModule ? fixedTicketContext : module), nativeReadTool, bashRenderers);
 }
 export function registerSelectedBuilderPhaseWorker(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
   registerBuilderPhaseWorker(pi);

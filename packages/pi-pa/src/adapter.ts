@@ -18,7 +18,7 @@ import { normalizePiRuntimeConfig } from "./runtime-normalization.js";
 import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import type { BuilderPhaseDispatchGate } from "./builder-phase-attempt.js";
-import { BUILDER_MANAGER_TOOL_NAMES, managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
+import { managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
 import { recordCapabilityLaunch, type StartupLaunch } from "./builder-manager-startup.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
@@ -398,15 +398,16 @@ export class PiAdapter implements RuntimeAdapter {
       if (plan.reviewCheckout || protectedValidationLaunch) args.push("--no-extensions");
       // V2/V3 resources are already hash-bound. Never reopen mutable skill
       // paths or promote reference-only methods through Pi's native loader.
-      if (!manager && !phaseDispatch && !hasModeResources(plan.modeCapabilityBinding)) {
+      if (!phaseDispatch && !hasModeResources(plan.modeCapabilityBinding)) {
         for (const skill of plan.skills) args.push("--skill", skill.path);
       }
       if (plan.trustedExtension) args.push("--extension", plan.trustedExtension);
     }
     if (manager) {
+      // Same ordinary Pi settings and extension discovery as foreground
+      // Rogue-One. The marker adds the native Manager owner, not a sandbox.
       args.unshift("--pa-builder-manager");
-      args.push("--tools", BUILDER_MANAGER_TOOL_NAMES.join(","), "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
-        "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
+      args.push("--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
     }
     if (phaseDispatch) {
       if (plan?.trustedExtension || env.PA_PI_EXECUTION_MODE !== "foreground" || env.PA_TEAM !== "builder" || env.PA_MODE !== "implement"
@@ -427,9 +428,9 @@ export class PiAdapter implements RuntimeAdapter {
         const storeId = (path: string) => /^\/nix\/store\/([a-z0-9]{32})-/.exec(path)?.[1] ?? "";
         recordCapabilityLaunch(opts.deployId, { ...capabilityConfiguration, ppaVersion, piVersion: selectedHost.piVersion,
           ppaBuild: storeId(selectedHost.entryFile), piBuild: storeId(selectedHost.packageRoot),
-          toolDefault: manager ? "manager-allowlist" : "pi-settings",
-          omissions: manager ? ["peer-extensions", "mcp", "native-skills", "context-files", "prompt-templates", "approve"] : ["ambient-skills"],
-          selectedNativeSkills: manager || !plan || hasModeResources(plan.modeCapabilityBinding) ? [] : plan.skills.map(skill => skill.name),
+          toolDefault: "pi-settings",
+          omissions: ["ambient-skills"],
+          selectedNativeSkills: !plan || hasModeResources(plan.modeCapabilityBinding) ? [] : plan.skills.map(skill => skill.name),
           excludedTools: [], // This adapter passes no raw Pi tool exclusion arguments.
         });
       } catch { /* Optional attempt evidence; does not change launch or guard behavior. */ }

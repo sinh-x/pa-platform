@@ -135,6 +135,29 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   assert.equal((await call("todo", list)).isError, true);
 }));
 
+test("foreground Manager keeps the ordinary Pi profile without changing native admission", () => fixture(async ({ caller }) => {
+  const handlers = new Map<string, Function>(), tools = new Map<string, PiToolDefinition>();
+  const selected = ["bash", "read", "herdr_pane", "web_enable", "codex_generate_image", "pa_bulletin", "pa_builder_manager"];
+  let active = [...selected], trusted = false;
+  const pi = { on: (event: string, handler: Function) => handlers.set(event, handler), registerTool: (tool: PiToolDefinition) => tools.set(tool.name, tool),
+    getActiveTools: () => active, getAllTools: () => [...tools.values()], setActiveTools: (names: string[]) => { active = names; } } as PiRuntime;
+  registerBuilderManager(pi, () => { if (!trusted) throw new Error(); return caller; }, undefined, true);
+  assert.deepEqual([...tools], [["pa_builder_manager", tools.get("pa_builder_manager")]], "native layer must not replace ordinary/profile definitions");
+  handlers.get("session_start")!({}, {});
+  assert.deepEqual(active, []);
+  assert.equal(handlers.get("tool_call")!({ toolName: "herdr_pane" }).block, true);
+  trusted = true; active = selected.filter(name => name !== "web_enable");
+  handlers.get("session_start")!({}, {});
+  assert.deepEqual(active, selected.filter(name => name !== "web_enable"), "Pi settings keep their explicit omissions");
+  assert.equal(handlers.get("tool_call")!({ toolName: "bash" }), undefined);
+  assert.equal(handlers.get("user_bash")!(), undefined);
+  assert.deepEqual(handlers.get("session_before_switch")!(), { cancel: true });
+  const commit = await tools.get("pa_builder_manager")!.execute("fixture", { action: "commit" }, undefined, undefined, {});
+  assert.equal(commit.isError, true, "ordinary profile does not admit native phase effects");
+  handlers.get("session_shutdown")!({}, {});
+  assert.equal(handlers.get("tool_call")!({ toolName: "herdr_pane" }).block, true);
+}));
+
 test("Manager's PA registry projection returns only current-project metadata", () => fixture(async ({ caller, revoke }) => {
   const own = { deploy_id: "d-aaaaaa", repo_root: caller.key.repoRoot, status: "running", team: "builder", mode: "manager", objective: "Not part of the projection" } as DeploymentStatus;
   const foreign = { ...own, deploy_id: "d-bbbbbb", repo_root: "/foreign" };

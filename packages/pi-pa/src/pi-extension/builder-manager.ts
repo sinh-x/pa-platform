@@ -53,9 +53,11 @@ const delegateUnavailable = "Delegated Builder phase not started. No new writer 
   resumeAction: "Inspect any original attempt before continuing. A new launch needs its own native admission once the worker route is available",
 });
 
-/** Explicit-only: this route never loads canonical source tools, other extensions,
- * or MCP. The TUI session remains a coordination context, not a source grant. */
-export default function registerBuilderManager(pi: PiRuntime, authenticate = authenticateManagerCaller, observeAuthentication?: (authenticated: boolean) => void): void {
+/** Native Manager phase owner. The fixed foreground host adds it to the
+ * ordinary Pi profile; the isolated composition remains a source fixture.
+ * Neither composition derives phase authority from ordinary tools. */
+export default function registerBuilderManager(pi: PiRuntime, authenticate = authenticateManagerCaller,
+  observeAuthentication?: (authenticated: boolean) => void, ordinaryProfile = false): void {
   if (!pi.on || !pi.registerTool || !pi.setActiveTools) throw new Error(managerDiagnostic("launch"));
   const name = "pa_builder_manager";
   let active = false, busy = false;
@@ -66,34 +68,40 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   const aliases = new Set(["read", "write", "edit", "bash"]), localDefinitions = new Map<string, string>();
   const fromFactory = (tool: string, registered = pi.getAllTools?.() ?? []) => registered.some(candidate => candidate.name === tool
     && (!aliases.has(tool) || localDefinitions.has(tool) && candidate.description === localDefinitions.get(tool)));
-  const allowed = (tool: string) => active && selected.has(tool) && !controller.signal.aborted
-    && (!aliases.has(tool) || fromFactory(tool)) && (pi.getActiveTools?.().includes(tool) ?? true);
+  const allowed = (tool: string) => active && !controller.signal.aborted && (pi.getActiveTools?.().includes(tool) ?? true)
+    && (ordinaryProfile || selected.has(tool) && (!aliases.has(tool) || fromFactory(tool)));
   const restoreTodo = (context: unknown) => {
     if (!allowed("todo")) return;
     const session = (context as { sessionManager?: { getBranch?: () => unknown[] } } | undefined)?.sessionManager;
     if (session?.getBranch) reconstructTodoState(todo, session.getBranch());
   };
   pi.on("session_start", (_event, context) => {
-    pi.setActiveTools!([]);
     active = false; selected.clear();
-    if (controller.signal.aborted) return;
-    try { authenticate(context); } catch { observeAuthentication?.(false); return; }
-    const registered = pi.getAllTools?.() ?? [];
-    for (const tool of BUILDER_MANAGER_TOOL_NAMES) if (fromFactory(tool, registered)) selected.add(tool);
-    pi.setActiveTools!([...selected]);
+    if (controller.signal.aborted) { pi.setActiveTools!([]); return; }
+    try { authenticate(context); }
+    catch { pi.setActiveTools!([]); observeAuthentication?.(false); return; }
+    if (!ordinaryProfile) {
+      const registered = pi.getAllTools?.() ?? [];
+      for (const tool of BUILDER_MANAGER_TOOL_NAMES) if (fromFactory(tool, registered)) selected.add(tool);
+      pi.setActiveTools!([...selected]);
+    }
+    // Never replace the ordinary active set on a successful start. Explicit
+    // settings and peer extension selections belong to Pi.
     active = true;
     observeAuthentication?.(true);
-    restoreTodo(context);
+    if (!ordinaryProfile) restoreTodo(context);
   });
-  pi.on("session_tree", (_event, context) => {
+  if (!ordinaryProfile) pi.on("session_tree", (_event, context) => {
     if (!active) return;
     try { authenticate(context); restoreTodo(context); } catch { /* No task restore from an unverified session. */ }
   });
   pi.on("session_shutdown", () => { active = false; controller.abort(); artifacts.close(); });
   for (const event of ["session_before_switch", "session_before_fork"]) pi.on(event, () => ({ cancel: true }));
-  pi.on("user_bash", () => ({ result: { output: "Shell is unavailable in Builder Manager coordination. No command was run.", exitCode: 1, cancelled: false, truncated: false } }));
-  pi.on("tool_call", call => allowed(call.toolName ?? call.name ?? "") ? undefined : { block: true, reason: managerDiagnostic("launch") });
+  pi.on("user_bash", () => ordinaryProfile && active ? undefined : ({ result: { output: "Shell is unavailable before Builder Manager admission. No command was run.", exitCode: 1, cancelled: false, truncated: false } }));
+  pi.on("tool_call", call => (ordinaryProfile ? active && !controller.signal.aborted : allowed(call.toolName ?? call.name ?? ""))
+    ? undefined : { block: true, reason: managerDiagnostic("launch") });
   function registerOrdinary<T extends Record<string, unknown>, D extends Record<string, unknown>>(definition: PiToolDefinition<T, D>) {
+    if (ordinaryProfile) return; // The selected common factory owns these definitions.
     if (aliases.has(definition.name)) localDefinitions.set(definition.name, definition.description);
     pi.registerTool!({ ...definition, renderResult: undefined, async execute(...args): Promise<PiToolResult> {
       if (!allowed(definition.name) || args[2]?.aborted) return blocked(managerDiagnostic());

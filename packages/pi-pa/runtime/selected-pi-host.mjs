@@ -115,23 +115,24 @@ async function run() {
       return;
     }
     const probe = args.length === 1 && args[0] === "--version";
-    // The fixed extension path remains mandatory. This private marker selects
-    // fewer tools and never proves Manager identity; the factory reauthenticates
-    // the exact selected child, registry, session and protected generation.
+    // The fixed extension path remains mandatory. The private Manager marker
+    // adds a native owner to the ordinary foreground profile, not identity
+    // proof. Worker markers still choose explicit-only restricted factories.
     const manager = args[0] === "--pa-builder-manager";
     const phaseWorker = args[0] === "--pa-builder-phase-worker";
     const backgroundWorker = args[0] === "--pa-builder-background-worker";
-    const scopedBuilder = manager || phaseWorker || backgroundWorker;
+    const scopedWorker = phaseWorker || backgroundWorker;
     const managerRole = process.env.PA_TEAM === "builder" && process.env.PA_MODE === "manager";
     if (!probe) requireFact(manager === managerRole);
-    if (scopedBuilder) {
+    if (manager || scopedWorker) {
       args.shift();
       requireFact(process.env.PA_PI_EXECUTION_MODE === (backgroundWorker ? "background" : "foreground")
-        && (!(phaseWorker || backgroundWorker) || process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement")
-        && ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag))
-        && (manager || args.includes("--no-tools"))
+        && (!scopedWorker || process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement")
+        && args.includes("--no-skills")
+        && (!scopedWorker || ["--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve"].every(flag => args.includes(flag)))
         && (!backgroundWorker || args[0] === "--print" && args[1] === "--mode" && args[2] === "json")
-        && !(backgroundWorker ? args.slice(3) : args).some(arg => /^(?:--(?:mode|print|skill|pa-builder-manager|pa-builder-phase-worker|pa-builder-background-worker)(?:=|$)|-p$)/.test(arg)), "SCOPED_BUILDER_ARGUMENTS");
+        && !(backgroundWorker ? args.slice(3) : args).some(arg => /^(?:--(?:mode|print|pa-builder-manager|pa-builder-phase-worker|pa-builder-background-worker)(?:=|$)|-p$)/.test(arg)
+          || scopedWorker && /^--skill(?:=|$)/.test(arg)), "SCOPED_BUILDER_ARGUMENTS");
     } else requireFact(!args.some(arg => ["--pa-builder-manager", "--pa-builder-phase-worker", "--pa-builder-background-worker"].includes(arg)));
     const launchArgs = [];
     let extensionCount = 0;
@@ -148,12 +149,6 @@ async function run() {
     } });
     if (probe) { await host.main(launchArgs); return; }
     const extension = await import(pathToFileURL(selection.extensionModule).href);
-    if (manager) {
-      const i = launchArgs.indexOf("--tools");
-      requireFact(i >= 0 && launchArgs.lastIndexOf("--tools") === i
-        && launchArgs[i + 1] === extension.BUILDER_MANAGER_TOOL_NAMES.join(",")
-        && !launchArgs.some(arg => /^(?:--(?:no-tools|no-builtin-tools|tools)(?:=|$)|-(?:t|nt|nbt)$)/.test(arg) && arg !== "--tools"), "SCOPED_BUILDER_TOOLS");
-    }
     const source = await import(pathToFileURL(selection.sourceModule).href);
     const publication = await import(pathToFileURL(selection.publicationModule).href);
     const workspace = new extension.WorkspaceDisclosureOwner(binding.assertStable);
@@ -168,11 +163,6 @@ async function run() {
       try {
         binding.assertStable();
         const lifecycle = extension.createPiSessionLifecycle(); lifecycles.add(lifecycle);
-        if (manager) {
-          const startup = extension.observeSelectedCapabilityStartup(pi, "builder-manager", binding.assertStable);
-          extension.registerSelectedBuilderManager(startup.pi, lifecycle, startup.authentication);
-          startup.install(); return;
-        }
         if (phaseWorker) { extension.registerSelectedBuilderPhaseWorker(pi, lifecycle); return; }
         if (backgroundWorker) { extension.registerSelectedBackgroundBuilderPhaseWorker(pi, lifecycle); return; }
         const owner = new publication.ReadPublicationOwner(); owners.add(owner);
@@ -181,11 +171,13 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        const observedRoute = process.env.PA_TEAM === "rogue-one" ? "rogue-one"
+        const observedRoute = manager ? "builder-manager" : process.env.PA_TEAM === "rogue-one" ? "rogue-one"
           : process.env.PA_TEAM === "builder" && process.env.PA_MODE === "implement" ? "builder-implement" : undefined;
         const startup = observedRoute && process.env.PA_PI_EXECUTION_MODE === "foreground"
           ? extension.observeSelectedCapabilityStartup(pi, observedRoute, binding.assertStable) : undefined;
-        extension.registerPiSessionModules(startup?.pi ?? pi, lifecycle, [...extension.PI_PA_MODULES, workspaceModule], workspace.wrapRead(read), bashRenderers);
+        const modules = [...extension.PI_PA_MODULES, workspaceModule];
+        if (manager) extension.registerSelectedBuilderManager(startup.pi, lifecycle, startup.authentication, modules, workspace.wrapRead(read), bashRenderers);
+        else extension.registerPiSessionModules(startup?.pi ?? pi, lifecycle, modules, workspace.wrapRead(read), bashRenderers);
         startup?.install();
       } catch (error) { factoryFailure = error; throw error; }
     };
@@ -211,7 +203,7 @@ async function run() {
     try { initialArgs = prompt.consumePiPromptArgs(launchArgs, process.env.PA_DEPLOYMENT_DIR); }
     catch { requireFact(false, "PROMPT_INPUT"); }
     try { await host.main(initialArgs, { extensionFactories: [factory], paExtensionPathFilter,
-      ...(scopedBuilder ? {} : { paReadPublication: publish, paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }) }); }
+      ...(scopedWorker ? {} : { paReadPublication: publish, paWorkspaceStream: (session, model, context, signal) => workspace.prepare(session, model, context, signal) }) }); }
     catch (error) { throw factoryFailure ?? error; }
   } finally {
     active = false;

@@ -502,11 +502,11 @@ test("managed Pi skills and protected-review extensions retain independent launc
   assert.match(adapter, /if \(config\.validationHandoffPath \|\| reviewerContext\) args\.push\("--no-extensions"\);/);
   // Both resource-bound versions suppress the independent mutable skill loader;
   // unbound/retained plans keep explicit skills. Background must do the same.
-  assert.match(adapter, /if \(!manager && !phaseDispatch && !hasModeResources\(plan\.modeCapabilityBinding\)\) \{\s*for \(const skill of plan\.skills\) args\.push\("--skill", skill\.path\);/);
-  assert.match(adapter, /args\.unshift\("--pa-builder-manager"\);\s*args\.push\("--tools", BUILDER_MANAGER_TOOL_NAMES\.join\(","\), "--no-extensions"/);
+  assert.match(adapter, /if \(!phaseDispatch && !hasModeResources\(plan\.modeCapabilityBinding\)\) \{\s*for \(const skill of plan\.skills\) args\.push\("--skill", skill\.path\);/);
+  assert.match(adapter, /args\.unshift\("--pa-builder-manager"\);\s*args\.push\("--extension"/);
   assert.match(host, /requireFact\(manager === managerRole\)/);
-  assert.match(host, /launchArgs\[i \+ 1\] === extension\.BUILDER_MANAGER_TOOL_NAMES\.join\(","\)/);
-  assert.match(host, /extension\.registerSelectedBuilderManager\(startup\.pi, lifecycle, startup\.authentication\)/);
+  assert.match(host, /!scopedWorker \|\| \["--no-tools", "--no-extensions", "--no-mcp"/);
+  assert.match(host, /extension\.registerSelectedBuilderManager\(startup\.pi, lifecycle, startup\.authentication, modules, workspace\.wrapRead\(read\), bashRenderers\)/);
   assert.match(adapter, /args\.unshift\("--pa-builder-phase-worker"\);\s*args\.push\("--no-tools", "--no-extensions"/);
   assert.match(host, /if \(phaseWorker\) \{ extension\.registerSelectedBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
   assert.match(host, /if \(backgroundWorker\) \{ extension\.registerSelectedBackgroundBuilderPhaseWorker\(pi, lifecycle\); return; \}/);
@@ -560,6 +560,7 @@ test("published capability matrix covers the pinned teams, restricted routes and
     assert.deepEqual(row.nativeForms, [tool]);
     assert.deepEqual(row.cliForms, []);
     assert.equal(row.effectClass, effect);
+    assert.equal(row.targetDisposition, "intentionally-unsupported", "historical scoped aliases are not the new foreground profile");
     assert.equal(row.nativeBinding, null);
   }
 });
