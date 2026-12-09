@@ -33,6 +33,8 @@ export interface ContextUiModuleOptions {
   limiter?: ContextRefreshLimiter;
   lifecycle?: PiSessionLifecycle;
   associateTicket?: typeof associateDeploymentTicket;
+  /** A fixed ticket may be displayed and inspected but not reassociated here. */
+  fixedTicket?: boolean;
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
   ticketLookup?: (binding: ContextTicketBinding) => Promise<ContextTicketSummary | undefined>;
@@ -270,7 +272,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   };
 
   pi.registerCommand?.("pa-context", {
-    description: "Toggle PA context or associate a ticket with: /pa-context ticket <ticket-id>",
+    description: options.fixedTicket ? "Toggle PA context for this fixed ticket" : "Toggle PA context or associate a ticket with: /pa-context ticket <ticket-id>",
     handler: async (args, rawContext) => {
       const trimmed = args.trim();
       if (!trimmed) {
@@ -279,6 +281,10 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       }
       const parts = trimmed.split(/\s+/);
       const context = rawContext as ExtensionContext;
+      if (options.fixedTicket) {
+        context.ui.notify("Builder Manager keeps the ticket selected at launch. Use /pa-context without arguments to inspect it.", "info");
+        return;
+      }
       if (parts.length !== 2 || parts[0] !== "ticket" || !parts[1]) {
         context.ui.notify("Usage: /pa-context ticket <ticket-id>", "warning");
         return;

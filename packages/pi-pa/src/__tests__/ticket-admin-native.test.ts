@@ -15,7 +15,9 @@ import { authenticatePiOrdinaryReportCaller, authenticatePiTicketCaller } from "
 import { mutatePiDocument } from "../document-native.js";
 import { DOCUMENT_SESSION_VERSION } from "../document-session.js";
 import { createPaTicketTool } from "../pi-extension/ticket-tool.js";
-import { createPiSessionLifecycle, PI_PA_MODULES, registerPiSessionModules, type PiToolDefinition } from "../pi-extension/index.js";
+import { createPiSessionLifecycle, PI_PA_MODULES, registerPiSessionModules, type PiRuntime, type PiToolDefinition } from "../pi-extension/index.js";
+import registerBuilderManager from "../pi-extension/builder-manager.js";
+import type { ManagerCaller } from "../builder-manager.js";
 import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
 import { registerDocumentModule, assertPolicyDocumentTool } from "../pi-extension/document-tool.js";
 
@@ -50,6 +52,61 @@ function launch(repo: string, config: string, index: number, team: string, mode:
   recordPiReadonlyRoleProcessIdentity(process.env, id, directory, process.pid);
   return { id, directory, context: { cwd: repo, mode: "tui", sessionManager: { getSessionId: () => "native-admin-session", getCwd: () => repo } } };
 }
+test("Manager ticket port reuses ordinary data owners without phase or lifecycle authority", () => fixture(async (_root, repo, config) => {
+  const f = launch(repo, config, 109, "builder", "manager", false);
+  const store = new TicketStore();
+  let current = true, checks = 0;
+  const tool = createPaTicketTool({ store, assertManagerCurrent(context) {
+    checks++;
+    if (!current || context !== f.context) throw new Error();
+  } });
+  const invoke = (request: Record<string, unknown>, context = f.context) => tool.execute("fixture", request, undefined, undefined, context);
+  const describe = (result: Awaited<ReturnType<typeof invoke>>) => JSON.parse(result.content[0]!.text);
+  const create = { action: "create", project: "selected", requestId: "manager-fixture", fields: { title: "Ordinary idea" } };
+  assert.equal((await invoke(create, { ...f.context })).isError, true);
+  const created = describe(await invoke(create));
+  assert.ok(checks > 2, "owner must recheck after the transport boundary");
+  const { id, version } = created;
+  assert.equal(created.status, "idea");
+  assert.equal(created.executionAdmitted, false);
+  assert.equal((await invoke({ action: "set-status", project: "selected", id, expectedVersion: version, requestId: "no-transition", status: "pending-implementation" })).isError, true);
+  assert.equal((await invoke({ action: "update", project: "selected", id, expectedVersion: version, fields: { title: "Updated idea" } })).isError, undefined);
+  assert.equal((await invoke({ action: "comment", project: "selected", id, content: "Ordinary note" })).isError, undefined);
+  assert.equal(store.get(id)?.title, "Updated idea");
+  assert.equal(store.get(id)?.comments[0]?.author, "builder/manager");
+  current = false;
+  assert.equal((await invoke({ action: "comment", project: "selected", id, content: "Stale caller" })).isError, true);
+  assert.equal(store.get(id)?.comments.length, 1);
+}));
+
+test("Manager's native report tool attaches only its own report to its fixed ticket", () => fixture(async (_root, repo, config) => {
+  const store = new TicketStore();
+  const ticket = store.create({ project: "selected", title: "Manager handback" }).id;
+  const other = store.create({ project: "selected", title: "Outside Manager assignment" }).id;
+  const f = launch(repo, config, 110, "builder", "manager", false, { ticket });
+  const caller = { actor: { deploymentId: f.id }, key: { repoKey: "selected", ticket } } as ManagerCaller;
+  const tools = new Map<string, PiToolDefinition>(), events = new Map<string, (event: unknown, context: unknown) => unknown>();
+  const pi = { registerTool(t: PiToolDefinition) { tools.set(t.name, t); }, getAllTools: () => [...tools.values()], setActiveTools() {},
+    on(event: string, handler: (event: unknown, context: unknown) => unknown) { events.set(event, handler); } } as PiRuntime;
+  registerBuilderManager(pi, context => { if (context !== f.context) throw new Error(); return caller; });
+  events.get("session_start")!({}, f.context);
+  const page = "<!doctype html><h1>Manager result</h1>";
+  writeFixtureReport(f.directory, page);
+  const tool = tools.get("pa_ticket_report")!, scope = { project: "selected", ticket, producer: f.id };
+  const list = reportJson(await invokeReport(tool, f.context, "list", scope));
+  const attach = { ...scope, path: "reports/result.html", expectedVersion: list.version, requestId: "manager-report" };
+  assert.equal((await invokeReport(tool, f.context, "add-if-missing", { ...attach, producer: "d-aaaaaa" })).isError, true);
+  assert.equal((await invokeReport(tool, f.context, "add-if-missing", { ...attach, ticket: other })).isError, true);
+  const result = reportJson(await invokeReport(tool, f.context, "add-if-missing", attach));
+  assert.equal(result.state, "verified-added");
+  assert.equal(result.attachment.primary, false);
+  const resolved = reportJson(await invokeReport(tool, f.context, "resolve", { ...scope, path: attach.path }));
+  assert.equal(resolved.artifact.sha256, workflowDigest(page));
+  assert.equal(store.get(other)?.doc_refs.length, 0);
+  events.get("session_shutdown")!({}, f.context);
+  assert.equal((await invokeReport(tool, f.context, "resolve", { ...scope, path: attach.path })).isError, true);
+}));
+
 test("ordinary report identity follows ordered native associations without rebinding the session", async () => fixture(async (_root, repo, config) => {
   const store = new TicketStore();
   const a = store.create({ project: "selected", title: "First report target" });

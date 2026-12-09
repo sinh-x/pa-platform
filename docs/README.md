@@ -18,6 +18,8 @@ Examples and explanatory docs live under `docs/` so they are not accidentally lo
 
 ## Operational Docs
 
+- [PA capability reference](pa-capability-reference.md) maps configured teams, Pi launch variants, native tools, CLI equivalents, skills and protected owners. It distinguishes current exposure from admission, installed observations and human verification.
+
 - [PAP-303 source-access audit](PAP-303-source-access-audit.md) records the rogue-one/builder workflow distinction, observed multi-link source denials, proposed owner-scoped repair and incomplete P1–P4 status.
 
 - [PAP-303 source-checkpoint integration](PAP-303-integration-status.md) records default-off lifecycle, effect-free peer hardening, restored finite source scope and separate remaining contract/security/installed/UAT gates. [Source-denial history](PAP-303-source-denial-root-cause.md) retains the original investigation; its broad store-admission experiment was withdrawn, and guard-marker reporting is observation rather than enforcement attestation.

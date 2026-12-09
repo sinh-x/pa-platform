@@ -26,11 +26,45 @@ import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import registerBuilderManager from "./builder-manager.js";
 import { registerBuilderPhaseWorker } from "./builder-phase-worker.js";
 import { openManagerBackgroundWorkerHost } from "../builder-manager-phase.js";
+import { recordCapabilityObservation, type StartupRoute } from "../builder-manager-startup.js";
+
+/** Installed host only. Snapshot after the selected factory's start handlers;
+ * the observation never substitutes for a guard or changes tool selection. */
+export function observeSelectedCapabilityStartup(pi: PiRuntime, route: StartupRoute, assertStable: () => void) {
+  const factoryRegistered: string[] = [];
+  let authenticated = false, recorded = false;
+  return {
+    pi: new Proxy(pi, { get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property === "registerTool" && target.registerTool) return (definition: PiToolDefinition) => {
+        target.registerTool!(definition);
+        factoryRegistered.push(definition.name);
+      };
+      return typeof value === "function" ? value.bind(target) : value;
+    } }),
+    authentication(value: boolean) { authenticated = value; },
+    install() { pi.on?.("session_start", () => {
+      if (recorded) return;
+      recorded = true;
+      try {
+        assertStable();
+        recordCapabilityObservation(route, {
+          gate: route !== "builder-manager" ? "ordinary-composition" : authenticated ? "manager-authenticated" : "manager-binding-unverified",
+          factoryRegistered, sessionRegistered: pi.getAllTools?.().map(tool => tool.name) ?? null,
+          active: pi.getActiveTools?.() ?? null,
+        });
+      } catch { /* No observation when the host cannot prove its lifetime. */ }
+    }); },
+  };
+}
 
 /** Fixed selected-host factories; neither is part of ordinary extension discovery. */
-export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
-  registerBuilderManager(pi);
-  pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
+export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle,
+  observeAuthentication: (authenticated: boolean) => void, modules: readonly PiExtensionModule[], nativeReadTool: PiToolDefinition,
+  bashRenderers: Pick<PiToolDefinition, "renderCall" | "renderResult">): void {
+  registerBuilderManager(captureModuleShutdownHandlers(pi, lifecycle), undefined, observeAuthentication, true);
+  const fixedTicketContext: PiExtensionModule = (runtime, owner) => registerContextUiModuleWithOptions(runtime, { lifecycle: owner, fixedTicket: true });
+  registerPiSessionModules(pi, lifecycle, modules.map(module => module === registerContextUiModule ? fixedTicketContext : module), nativeReadTool, bashRenderers);
 }
 export function registerSelectedBuilderPhaseWorker(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
   registerBuilderPhaseWorker(pi);
@@ -45,7 +79,7 @@ import type { PiWorkflowContext } from "../workflow-native.js";
 import { registerRepoSetupModule } from "./repo-setup.js";
 export { boundJson, MAX_TOOL_BYTES, MAX_TOOL_LINES } from "./tool-result.js";
 import { registerQuestionModule } from "./question.js";import { registerTodoModule } from "./todo.js";
-import { registerContextUiModule } from "./context-ui.js";
+import { registerContextUiModule, registerContextUiModuleWithOptions } from "./context-ui.js";
 import { registerGitContextUiModule } from "./git-context-ui.js";
 import { registerAgentContextUiModule } from "./agent-context-ui.js";
 import { registerHerdrLifecycleModule } from "./herdr-lifecycle.js";
@@ -100,7 +134,8 @@ export interface PiSafetyDecision { allowed: boolean; reason?: string }
 export interface PiAgentMessage { role?: string; stopReason?: string; errorMessage?: string; content?: unknown }
 export interface PiRuntime {
   setActiveTools?: (names: string[]) => void;
-  getAllTools?: () => readonly { name: string }[];
+  getAllTools?: () => readonly { name: string; description?: string }[];
+  getActiveTools?: () => string[];
   registerTool?: <TInput extends Record<string, unknown>, TDetails extends Record<string, unknown>>(tool: PiToolDefinition<TInput, TDetails>) => void;
   on?: {
     (event: "tool_call", handler: (call: PiToolCall) => unknown): void;

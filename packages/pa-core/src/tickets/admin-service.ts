@@ -164,11 +164,13 @@ export function observeTicketAuditCaller(observe?: () => TicketAdminCaller | und
 export function ticketAdminService(raw: string, owner: { store: TicketStore;
   /** Authenticate audit attribution if available; never authorizes an action. */
   authenticate?: () => TicketAdminCaller | undefined;
+  /** An owning transport may require current caller proof in addition to audit attribution. */
+  assertCurrent?: () => void;
   local?: boolean; legacyDeploymentId?: string; legacyStatus?: boolean; signal?: AbortSignal }): Record<string, unknown> {
   const parsed = parseTicketAdminRequest(raw);
   const request = normalizeTicketAdminRequest(parsed, owner.store);
   const checkTarget = () => assertTicketAdminPreflight(request, owner.store);
-  const checkSignal = () => { if (owner.signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION"); };
+  const checkSignal = () => { if (owner.signal?.aborted) ticketAdminFail("TICKET_ADMIN_SESSION"); owner.assertCurrent?.(); };
   const result = (ticket: Ticket, extra: Record<string, unknown> = {}) => ({ action: request.action, id: ticket.id, project: ticket.project,
     status: ticket.status, version: statusVersion(ticket), executionAdmitted: false, ...extra });
   if (request.action === "inspect") {

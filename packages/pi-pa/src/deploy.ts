@@ -1040,7 +1040,13 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
   const primerPath = resolve(deployDir, "primer.md");
   let toolReference: ReturnType<RuntimeAdapter["describeTools"]>;
   try {
-    toolReference = adapter.describeTools();
+    toolReference = managerLaunch ? { runtime: "pi", markdown: [
+      "Builder Manager uses the same ordinary selected Pi tools, trusted profile and extension discovery as Rogue-One, with one additional native Manager owner. The launch ticket stays fixed. Pi settings and trust choices still govern what is exposed.",
+      "Ordinary shell, file tools and trusted extensions have normal account access; this is not checkout isolation. Canonical develop is coordination-only by policy: preserve its HEAD, index and files. Use the exact assigned linked checkout and its native owner for Manager phase writes, checks and commits. Ordinary commands, tool replies and widgets do not establish phase evidence or grant checkout authority.",
+      "Before phase work, call `pa_bulletin` with `action=list`. If it is omitted, blocked or unavailable, do not progress a phase. An operator can inspect bulletins with `ppa bulletin list`; this is not a substitute for native phase admission.",
+      "Use `pa_builder_manager` for `ticket`, `status`, exact `documents`, attributed `checkout` and original `attempt` readback. `source-read` reads bounded canonical text only. For the own deployment report use `report-create`, `report-read` and `report-edit` (passive HTML at `reports/builder-manager-session.html`). These operations do not admit a phase or attach a report.",
+      "Ordinary PA tools still apply their own ticket, document, publication and approval rules; a visible tool is not permission to act. The Manager ticket is fixed and Rogue-One-only operations do not inherit its exception. `question` and `todo` are ordinary session tools, not native approval. If no tools appear, ask the foreground operator to inspect this exact attempt with `ppa pi builder-manager startup --deployment <deployment-id> --json` from a separate terminal. Do not guess the gate or replay existing work.",
+    ].join("\n\n") } : adapter.describeTools();
   } catch (error) {
     let detail = error instanceof Error ? error.message : String(error);
     if (activeTicketSlot) {
@@ -1500,6 +1506,13 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
         rereadCheckout: () => rereadPiReviewCandidate(activeReviewReservation!.checkout, reviewSelectionDependencies) }, () => undefined);
     }
     // Release the boundary mutex before supervisor startup; the durable reservation remains blocking.
+    if (!prior && !request.background && adapter instanceof PiAdapter) {
+      if (managerLaunch) adapter.noteCapabilityConfiguration(deploymentId, { route: "builder-manager", configSource: "selected-team-mode", configSelectionSha256: workflowDigest(JSON.stringify({ team, mode: plan.mode })) });
+      else if (rogueConfig) adapter.noteCapabilityConfiguration(deploymentId, { route: "rogue-one", configSource: "retained-rogue-one", configSelectionSha256: rogueConfig.note.slice(-64) });
+      else if (plan.team === "builder" && plan.mode === "implement") adapter.noteCapabilityConfiguration(deploymentId, {
+        route: "builder-implement", configSource: "selected-team-mode", configSelectionSha256: workflowDigest(JSON.stringify({ team, mode: plan.mode })),
+      });
+    }
     dependencies.observeOperation?.("runtime-spawn");
     if (activeReviewReservation) reviewRuntimeTerminated = false;
     // Before this boundary the launcher can still cancel its own unstarted
