@@ -2,7 +2,47 @@ import type { DeployRequest } from "./control.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import type { DeployMode, ModelName, ProviderName, RuntimeName, RuntimeOverrides, TeamConfig } from "../types.js";
 
-const RETIRED_RUNTIMES = new Set<unknown>(["opencode", "claudecode", "droid", "opa", "cpa", "dpa"]);
+const RETIRED_RUNTIMES = new Set<unknown>(["opencode", "droid", "opa", "dpa"]);
+/** Runtimes admitted for CLI foreground execution. Each has exactly one launcher binary. */
+const RUNTIME_BINARIES: Readonly<Record<RuntimeName, string>> = Object.freeze({ pi: "ppa", claudecode: "cpa" });
+
+export function isSupportedRuntime(runtime: unknown): runtime is RuntimeName {
+  return typeof runtime === "string" && Object.hasOwn(RUNTIME_BINARIES, runtime);
+}
+
+/** The single launcher binary that may start deployments for a runtime. */
+export function runtimeBinaryName(runtime: RuntimeName): string {
+  assertSupportedRuntime(runtime);
+  return RUNTIME_BINARIES[runtime];
+}
+
+/** Reverse lookup for CLI admission; undefined means the binary cannot start deployments. */
+export function runtimeForBinary(binaryName: string): RuntimeName | undefined {
+  return (Object.keys(RUNTIME_BINARIES) as RuntimeName[]).find(runtime => RUNTIME_BINARIES[runtime] === binaryName);
+}
+
+export type PreferredRuntimeSource = "cli" | "mode" | "team" | "config" | "default";
+
+/**
+ * Runtime for a generic launch: explicit choice, then mode, team and platform
+ * config. A direct `ppa`/`cpa` launch does not call this; the binary decides.
+ */
+export function resolvePreferredRuntime(input: { requested?: unknown; team?: Pick<TeamConfig, "runtime">; mode?: Pick<DeployMode, "runtime">; configDefault?: unknown }): { runtime: RuntimeName; source: PreferredRuntimeSource } {
+  const candidates = [["cli", input.requested], ["mode", input.mode?.runtime], ["team", input.team?.runtime], ["config", input.configDefault]] as const;
+  for (const [source, value] of candidates) {
+    if (value === undefined) continue;
+    assertSupportedRuntime(value);
+    return { runtime: value, source };
+  }
+  return { runtime: "pi", source: "default" };
+}
+
+/** Claude Code model configured for a team/mode, before any runtime default. */
+export function configuredClaudeCodeModel(team: Pick<TeamConfig, "claudecode_model"> | undefined, mode: Pick<DeployMode, "claudecode_model"> | undefined): { model: string; source: "mode" | "team" } | undefined {
+  if (mode?.claudecode_model) return { model: mode.claudecode_model, source: "mode" };
+  if (team?.claudecode_model) return { model: team.claudecode_model, source: "team" };
+  return undefined;
+}
 
 type RuntimeBlockerHeadline = "Deployment not started" | "Session not started" | "Session not resumed" | "Session not registered";
 
@@ -17,6 +57,7 @@ function runtimeBlocker(headline: RuntimeBlockerHeadline, source: string, reason
 
 export function apiExecutionBlocker(headline: RuntimeBlockerHeadline, runtime: unknown): string {
   const reason = runtime === "pi" ? "the Agent API has no qualified Pi execution route"
+    : runtime === "claudecode" ? "the Agent API has no qualified Claude Code execution route"
     : RETIRED_RUNTIMES.has(runtime) ? "the requested runtime is retired"
     : runtime === undefined ? "the former implicit runtime is no longer available" : "the runtime selection is invalid";
   return runtimeBlocker(headline, "Agent API runtime boundary", reason,
@@ -25,15 +66,18 @@ export function apiExecutionBlocker(headline: RuntimeBlockerHeadline, runtime: u
 
 /** Validate untyped internal callers as well as public request parsers. Never infer a runtime. */
 export function assertSupportedRuntime(runtime: unknown): asserts runtime is RuntimeName {
-  if (runtime === "pi") return;
+  if (isSupportedRuntime(runtime)) return;
   throw new Error(runtimeBlocker("Deployment not started", "Active runtime admission",
-    RETIRED_RUNTIMES.has(runtime) ? "the configured runtime is retired" : "only an explicit Pi runtime is supported",
-    "Retry only with a supported Pi configuration; admission will be checked again"));
+    RETIRED_RUNTIMES.has(runtime) ? "the configured runtime is retired" : "only an explicit supported runtime (pi or claudecode) is accepted",
+    "Retry only with a supported runtime configuration; admission will be checked again"));
 }
 
 export function assertMatchingRuntime(runtime: unknown, expected: RuntimeName): void {
   assertSupportedRuntime(expected);
   assertSupportedRuntime(runtime);
+  if (runtime !== expected) throw new Error(runtimeBlocker("Deployment not started", "Active runtime admission",
+    "the requested runtime does not match the launching adapter",
+    "Retry with the launcher that owns the requested runtime; admission will be checked again"));
 }
 
 /** A recorded retired or unknown runtime cannot be turned into Pi by a request. */

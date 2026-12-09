@@ -538,7 +538,7 @@ function renderActiveBulletins(runtime: RuntimeName, document = false): string {
   ].join("\n");
   return [
     "## Active Bulletins",
-    "Before starting work, run `ppa bulletin list`.",
+    `Before starting work, run \`${RUNTIME_ADAPTER[runtime]} bulletin list\`.`,
     "If any active bulletin blocks this team or all teams, stop immediately and report the blocking bulletin. Do not continue until it is resolved.",
     "If there are no blocking bulletins, proceed with the startup priority and ticket-alignment checks.",
   ].join("\n");
@@ -596,7 +596,7 @@ function renderProjectAgentGuides(globalDocs: string[], resolveFile: ((relativeP
       lines.push(`- ${doc} (missing: ${resolved})`);
       continue;
     }
-    const raw = resources ? applyTemplateVars(resources.read(doc), { ...vars, RUNTIME_ADAPTER: "ppa" }) : readFileSync(resolved!, "utf-8");
+    const raw = resources ? applyTemplateVars(resources.read(doc), { ...vars, RUNTIME_ADAPTER: RUNTIME_ADAPTER[runtime] }) : readFileSync(resolved!, "utf-8");
     if (!emitted && isPlaceholderTemplate(raw)) {
       lines.push(`- ${doc} (skipped: placeholder-only template)`);
       continue;
@@ -687,7 +687,9 @@ function renderDeploymentInstructions(teamConfig: TeamConfig, mode: DeployMode |
   ].join("\n");
   if (isPlainInteractiveMode(mode)) return [
     "## Deployment Instructions",
-    "Use only tools exposed in the current Pi session. Follow the selected team instructions for task policy.",
+    runtime === "claudecode"
+      ? "Use only tools exposed in the current Claude Code session. Follow the selected team instructions for task policy. When the work is finished, run `cpa registry complete $PA_DEPLOYMENT_ID --status <success|partial|failed> --summary \"<one line>\"` in the shell; it stages the completion, which is published when this session exits."
+      : "Use only tools exposed in the current Pi session. Follow the selected team instructions for task policy.",
     ...(runtime === "pi" && teamConfig.name === "analyst" && mode?.id === "analyze" ? [
       "Analyst execution is instruction-only: runtime confinement and repository-write prevention are not established. This is not a read-only sandbox; instructions can fail. PAP-338 retains future technical read-only support.",
       "Do not edit product, repository, configuration or test files; do not implement, commit or perform source/Git writes, switch roles to implement, or launch implementation. Refuse requests to edit and commit, including self-improvement requests. Read and analyze instead, following the selected ordered Analyst workflow and asking the operator when input is required.",
@@ -738,6 +740,7 @@ const LEGACY_ENV_PROSE_LINE_RE = /^\s*(?:unset\s+[A-Z_][A-Z0-9_]*|[A-Z_][A-Z0-9_
 const EXTERNAL_AGENT_SKILLS_PATH_RE = /(?:~|\/home\/[^\s"`<>]+)\/\.[a-z][\w-]*\/skills/g;
 const RUNTIME_ADAPTER: Readonly<Record<RuntimeName, string>> = {
   pi: "ppa",
+  claudecode: "cpa",
 };
 
 function adaptContentForRuntime(content: string, runtime: RuntimeName): string {
@@ -757,6 +760,21 @@ function adaptContentForRuntime(content: string, runtime: RuntimeName): string {
       .replace(/\bTeamCreate\b/g, "team coordination capability")
       .replace(/\bSendMessage\b/g, "durable ticket-comment handoff")
       .replace(/\bScheduleWakeup\b/g, "scheduled deployment capability");
+  }
+  if (runtime === "claudecode") {
+    // Claude Code keeps its native tool names (AskUserQuestion, TodoWrite); only
+    // the PA launcher wording and Pi-specific tool names are adapted.
+    return adapted
+      .replace(LEGACY_ENV_COMMAND_PREFIX_RE, "$1")
+      .replace(PA_CLI_COMMAND_RE, "$1cpa")
+      .replace(LEGACY_ENV_PROSE_LINE_RE, "")
+      .replace(/`pa` CLI/g, "`cpa` CLI")
+      .replace(/\bPA CLI\b/g, "CPA CLI")
+      .replace(/\bpa CLI\b/g, "cpa CLI")
+      .replace(/\bpa commands\b/g, "cpa commands")
+      .replace(/\bpa command\b/g, "cpa command")
+      .replace(EXTERNAL_AGENT_SKILLS_PATH_RE, "packaged pa-platform skills")
+      .replace(/`todo`/g, "`TodoWrite`");
   }
   return adapted;
 }
@@ -866,6 +884,14 @@ function defaultToolReference(runtime: RuntimeName): string {
   }
 
   assertSupportedRuntime(runtime);
+  if (runtime === "claudecode") {
+    return [
+      "Runtime: Claude Code via `cpa`.",
+      "Use `cpa` in the shell for PA platform workflow commands (`cpa ticket`, `cpa bulletin`, `cpa status`, `cpa registry`); it invokes the shared pa-core command set.",
+      "Use only the tools exposed in this Claude Code session. PA skills, when selected, are listed as `pa:<skill>`.",
+      "CPA sessions are foreground only and cannot be resumed through PA. The Agent API does not start deployments.",
+    ].join("\n");
+  }
   return "Use tool availability from the active session as the source of truth.";
 }
 

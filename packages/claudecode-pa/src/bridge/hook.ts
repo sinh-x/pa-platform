@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// CPA bridge hook handler (PAP-405). Claude Code runs this once per hook event:
+//   node hook.js <EventName>     with the event payload as JSON on stdin.
+// It writes PA activity events and gates tool calls. It uses Node built-ins only,
+// because it starts on every tool call and must stay fast.
+//
+// Safety: PreToolUse is fail-closed (any error denies the call). All other events
+// are fail-open (a broken logger must never block work).
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+
+const MAX_BODY_CHARS = 2000;
+const SOURCE = "claudecode";
+
+interface HookPayload {
+  session_id?: string;
+  transcript_path?: string;
+  cwd?: string;
+  reason?: string;
+  source?: string;
+  prompt?: string;
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  tool_response?: unknown;
+  last_assistant_message?: string;
+}
+
+export interface GateDecision { allow: boolean; reason?: string }
+
+/** Same secret shapes as pa-core redactDiagnostic; kept local to avoid loading pa-core per tool call. */
+export function redact(value: string): string {
+  return value
+    .replace(/bearer\s+\S+/gi, "[REDACTED]")
+    .replace(/\b(?:sk|fk)-[A-Za-z0-9][A-Za-z0-9_-]{15,}\b/gi, "[REDACTED]")
+    .replace(/\b(?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*[^\s]+/gi, "[REDACTED]");
+}
+
+export function bounded(value: unknown): string {
+  const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+  const safe = redact(text);
+  return safe.length > MAX_BODY_CHARS ? `${safe.slice(0, MAX_BODY_CHARS - 3)}...` : safe;
+}
+
+/**
+ * Tool gate for a CPA session. PA owns worktree allocation, so Claude Code's own
+ * worktree tools and `git worktree` mutations are denied. A payload from a
+ * different session than the one PA launched is denied as well.
+ */
+export function gate(payload: HookPayload, expectedSessionId: string | undefined): GateDecision {
+  if (expectedSessionId && payload.session_id !== expectedSessionId) return { allow: false, reason: "This tool call does not belong to the PA-launched session." };
+  const tool = payload.tool_name ?? "";
+  if (tool === "EnterWorktree" || tool === "ExitWorktree") return { allow: false, reason: "PA manages worktrees for this deployment. Work in the current directory." };
+  if (tool === "Bash") {
+    const command = typeof payload.tool_input?.["command"] === "string" ? payload.tool_input["command"] as string : "";
+    if (/\bgit\b[^|;&\n]*\bworktree\s+(?:add|remove|move|prune|repair)\b/.test(command)) return { allow: false, reason: "PA manages worktrees for this deployment. `git worktree` changes are not allowed in this session." };
+  }
+  return { allow: true };
+}
+
+function activity(env: NodeJS.ProcessEnv, kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>): void {
+  const deployId = env["PA_DEPLOYMENT_ID"];
+  const logPath = env["PA_ACTIVITY_LOG"];
+  if (!deployId || !logPath) return;
+  mkdirSync(dirname(logPath), { recursive: true });
+  appendFileSync(logPath, `${JSON.stringify({ deployId, timestamp: new Date().toISOString(), kind, source: SOURCE, body, partType, ...(metadata ? { metadata } : {}) })}\n`);
+}
+
+function describeToolInput(payload: HookPayload): string {
+  const input = payload.tool_input ?? {};
+  const main = input["command"] ?? input["file_path"] ?? input["pattern"] ?? input["url"] ?? input["description"] ?? input["skill"];
+  return bounded(`${payload.tool_name ?? "tool"}${main !== undefined ? `: ${typeof main === "string" ? main : JSON.stringify(main)}` : ""}`);
+}
+
+export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | undefined {
+  if (event === "PreToolUse") {
+    const decision = gate(payload, env["PA_CPA_SESSION_ID"]);
+    if (!decision.allow) {
+      try { activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${decision.reason}`), "tool_denied", { tool: payload.tool_name }); } catch { /* the denial stands */ }
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } });
+    }
+    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
+    return undefined;
+  }
+  if (event === "SessionStart") {
+    const deployDir = env["PA_DEPLOYMENT_DIR"];
+    if (deployDir && payload.transcript_path) {
+      // The wrapper reads this after exit to copy the transcript into the deploy dir.
+      const pointer = resolve(deployDir, "claudecode", "transcript-path.txt");
+      mkdirSync(dirname(pointer), { recursive: true });
+      writeFileSync(pointer, `${payload.transcript_path}\n`, { mode: 0o600 });
+    }
+    activity(env, "text", "Claude Code session started", "session_start", { session_id: payload.session_id, start_source: payload.source });
+  } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
+  else if (event === "PostToolUse") activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
+  else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
+  else if (event === "SessionEnd") activity(env, "text", "Claude Code session ended", "session_end", { reason: payload.reason });
+  return undefined;
+}
+
+function main(): void {
+  const event = process.argv[2] ?? "";
+  try {
+    const raw = readFileSync(0, "utf8");
+    const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
+    const output = handle(event, payload, process.env);
+    if (output) process.stdout.write(output);
+  } catch (error) {
+    if (event === "PreToolUse") {
+      // Fail closed: an unreadable payload or a handler fault denies the tool call.
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "PA safety gate could not evaluate this tool call." } }));
+      return;
+    }
+    process.stderr.write(`cpa hook ${event}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
+// Run only as a script; tests import the pure functions.
+if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) main();

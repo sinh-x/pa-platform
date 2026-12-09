@@ -920,7 +920,7 @@ test("Pi rejects opaque unsupported resume files before allocation, hooks or pre
     const history = getDeploymentEvents(id);
     const result = await deployWithPi({ team: "requirements", mode: "consult", resume: id }, adapter);
     assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
+    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit supported runtime|does not match the launching adapter/);
     assert.doesNotMatch(result.reason ?? "", /\buse ['`]?\S+ deploy --resume/);
     assert.equal(effects, 0);
     assert.deepEqual(readFileSync(path), original);
@@ -954,7 +954,7 @@ test("retained adapter rejects invalid selection and opaque recorded runtime bef
     for (const [request, selected] of [[{ team: "requirements", runtime }, adapter], [{ team: "requirements" }, { ...adapter, name: runtime }]] as const) {
       const result = await deployWithPi(request as never, selected as RuntimeAdapter);
       assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-      assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
+      assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit supported runtime|does not match the launching adapter/);
     }
     const id = "d-abcdef"; const dir = join(root, "deployments", id);
     mkdirSync(dir, { recursive: true });
@@ -963,7 +963,7 @@ test("retained adapter rejects invalid selection and opaque recorded runtime bef
     const before = getDeploymentEvents(id);
     const result = await deployWithPi({ team: "requirements", resume: id }, adapter);
     assert.equal(result.status, "failed"); assert.equal(result.deploymentId, undefined);
-    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit Pi runtime/);
+    assert.match(result.reason ?? "", /Session not resumed|runtime is retired|only an explicit supported runtime|does not match the launching adapter/);
     assert.doesNotMatch(result.reason ?? "", /\buse ['`]?\S+ deploy --resume/);
     assert.equal(effects, 0); assert.deepEqual(getDeploymentEvents(id), before);
     closeDb();

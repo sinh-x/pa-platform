@@ -2,6 +2,7 @@ import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudge
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
 import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
+import { runtimeForBinary } from "../../deploy/runtime-config.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
 import { basename, resolve } from "node:path";
@@ -179,7 +180,8 @@ export function printDeployHelp(io: Required<CliIo>): void {
 }
 
 export async function runDeployCommand(argv: string[], io: Required<CliIo>, hooks: CoreExecutionHooks, binaryName = "ppa"): Promise<number> {
-  if (binaryName !== "ppa") {
+  const launcherRuntime = runtimeForBinary(binaryName);
+  if (!launcherRuntime) {
     io.stderr("Deployment not started: only PPA can start deployments.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "unsupported deployment adapter", source: "CLI deploy admission",
       reason: "only PPA may execute deployments",
@@ -189,7 +191,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
     return 1;
   }
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
-    printDeployHelp(io);
+    if (launcherRuntime === "claudecode") printClaudeCodeDeployHelp(io); else printDeployHelp(io);
     return 0;
   }
   // Detect raw intent before parsing: earlier invalid fields/options must not
@@ -247,6 +249,10 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // The adapter selects the authoritative configuration (including retained
   // snapshots). Keep an omitted planning override absent until that selection.
   const request = validated.request;
+  if (launcherRuntime === "claudecode") {
+    const blocker = claudeCodeRouteBlocker(request);
+    if (blocker) { io.stderr(blocker); return 1; }
+  }
   if (!hooks.deploy) {
     reject("Deployment execution requires an adapter hook");
     return 1;
@@ -266,7 +272,12 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (isRogueOneTeam(team.name)) throw new DeployModeSelectionError("execution plan");
       const mode = resolveDeployMode(team, request.mode);
       plainInteractive = !request.ticketWorktree && isPlainInteractiveMode(mode);
-      const selection = repositoryIsolationSelection(team, mode, request, "pi");
+      if (launcherRuntime === "claudecode" && !isPlainInteractiveMode(mode)) {
+        io.stderr(claudeCodeUnsupported(`mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides`,
+          "choose a plain interactive mode (no document_profile or capability_policy), or launch this mode with ppa"));
+        return 1;
+      }
+      const selection = repositoryIsolationSelection(team, mode, request, launcherRuntime);
       if (!request.dryRun || isReservedOrganizerRoute(selection)) {
         assertRepositoryIsolationAvailable(selection);
         assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);
@@ -345,7 +356,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       canonicalRepoRoot = selector.repoRoot;
     } else {
       repository = resolveRepoExecutionPath(request.repo, originalCwd, {
-        allowLinkedWorktreeCwd: binaryName === "ppa" && request.repo === undefined && !request.ticketWorktree,
+        allowLinkedWorktreeCwd: request.repo === undefined && !request.ticketWorktree,
       });
       canonicalRepoRoot = repository.repoRoot;
     }
@@ -397,7 +408,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   let result: Awaited<ReturnType<NonNullable<CoreExecutionHooks["deploy"]>>>;
   try {
     process.chdir(repository.repositoryCwd);
-    const adapterRequest = binaryName === "ppa" && request.repo === undefined && !request.ticketWorktree
+    const adapterRequest = request.repo === undefined && !request.ticketWorktree
       ? request
       : { ...request, repo: canonicalRepoRoot };
     result = await hooks.deploy(adapterRequest, { stderr: io.stderr });
@@ -414,6 +425,42 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   const label = result.status === "success" ? "completed" : "pending";
   io.stdout(`Deployment ${label}: ${result.deploymentId ?? "(adapter-managed)"}`);
   return 0;
+}
+
+/** CPA v1 (PAP-405): foreground, fresh, plain interactive sessions only. */
+function claudeCodeUnsupported(reason: string, correction: string): string {
+  return "Deployment not started: this request is not supported by CPA.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "unsupported CPA deployment route; no session was started", source: "CPA deploy admission",
+    reason, correction,
+    resumeAction: "retry the corrected cpa deploy command; admission will be checked again",
+  });
+}
+
+function claudeCodeRouteBlocker(request: DeployRequest): string | undefined {
+  if (request.resume) return claudeCodeUnsupported("CPA sessions cannot be resumed through PA", "start a new session with cpa deploy, without --resume");
+  if (request.background) return claudeCodeUnsupported("CPA runs foreground sessions only", "remove --background, or use ppa for background work");
+  if (request.force) return claudeCodeUnsupported("--force has no meaning for a CPA session, which takes no repository ownership", "remove --force");
+  if (isRogueOneTeam(request.team)) return claudeCodeUnsupported("the rogue-one team is not available on CPA yet", "use ppa deploy rogue-one, or choose another team");
+  return undefined;
+}
+
+function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
+  io.stdout("Usage: deploy <team> [options]");
+  io.stdout("");
+  io.stdout("Starts one foreground Claude Code session for a PA team and mode.");
+  io.stdout("");
+  io.stdout("Options:");
+  io.stdout("  --mode <id>          Deploy mode (default: the team's default_mode)");
+  io.stdout("  --list-modes        List the team's modes and exit");
+  io.stdout("  --validate          Check the team configuration and exit");
+  io.stdout("  --ticket <id>        Ticket this session works on");
+  io.stdout("  --objective <text>   Extra objective for this session");
+  io.stdout("  --repo <key|path>    Registered repository to run in (default: the current repository)");
+  io.stdout("  --model <id>         Claude model (default: the CPA default model)");
+  io.stdout("  --dry-run           Write the primer and print the launch plan without starting Claude Code");
+  io.stdout("");
+  io.stdout("Not supported by CPA: --resume, --background, --force, --ticket-worktree, the rogue-one team,");
+  io.stdout("and modes with a document_profile or capability_policy. Use ppa for those.");
 }
 
 function ticketWorktreeBoundaryError(binaryName: string, request: DeployRequest): string | undefined {

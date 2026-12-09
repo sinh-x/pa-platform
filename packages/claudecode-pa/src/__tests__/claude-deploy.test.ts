@@ -1,0 +1,286 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { closeDb, getDeploymentEvents, queryDeploymentStatuses, runCoreCommand, writePiForegroundCompletion, type RegistryEvent } from "@pa-platform/pa-core";
+import { ClaudeCodeAdapter, CLAUDE_SESSION_FILE, CLAUDE_TRANSCRIPT_FILE, buildClaudeArgs, copyClaudeTranscript, defaultClaudeTranscriptPath, type ClaudeRunner } from "../adapter.js";
+import { createClaudeHooks, resolveClaudeModel } from "../deploy.js";
+import { CLAUDE_HOOK_EVENTS, writeClaudeEnvelope } from "../envelope.js";
+import { gate, handle, redact } from "../bridge/hook.js";
+
+const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
+
+interface Fixture { root: string; repo: string; aiUsage: string; home: string }
+
+function git(args: string[], cwd: string): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+const coordinator = {
+  name: "coordinator", description: "Coordinator", objective: "Analyze the request with the operator.", agents: [{ name: "analyst", role: "Analyst" }], default_mode: "analyze",
+  deploy_modes: [
+    { id: "analyze", label: "Analyze", mode_type: "interactive", provider: "openai", model: "openai/gpt-test", agents: ["coordinator"] },
+    { id: "claude", label: "Claude", mode_type: "interactive", provider: "anthropic", model: "anthropic/claude-test-model" },
+    { id: "work", label: "Work", mode_type: "work" },
+  ],
+};
+
+const analystTeam = { name: "analyst", description: "Analyst", objective: "Analyze with the operator.", agents: [], default_mode: "analyze", claudecode_model: "claude-team-model",
+  deploy_modes: [{ id: "analyze", label: "Analyze", mode_type: "interactive", provider: "openai", model: "openai/gpt-test" }] };
+const managerTeam = { name: "builder", description: "Builder", objective: "Build.", agents: [], default_mode: "manager",
+  deploy_modes: [{ id: "manager", label: "Manager", mode_type: "interactive" }] };
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const cwd = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), "cpa-deploy-"));
+  const repo = join(root, "repo"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), home = join(root, "home");
+  for (const dir of [repo, join(aiUsage, "tickets"), config, teams, home]) mkdirSync(dir, { recursive: true });
+  git(["init", "-b", "develop"], repo); git(["config", "user.email", "test@example.com"], repo); git(["config", "user.name", "Test"], repo);
+  writeFileSync(join(repo, "README.md"), "# Test\n"); git(["add", "README.md"], repo); git(["commit", "-m", "initial"], repo);
+  writeFileSync(join(teams, "coordinator.yaml"), JSON.stringify(coordinator));
+  writeFileSync(join(teams, "analyst.yaml"), JSON.stringify(analystTeam)); writeFileSync(join(teams, "builder.yaml"), JSON.stringify(managerTeam));
+  writeFileSync(join(config, "config.yaml"), `repos:\n  registered:\n    path: ${repo}\n`);
+  for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { PA_PLATFORM_TEAMS: teams, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  process.chdir(repo);
+  try { await run({ root, repo, aiUsage, home }); }
+  finally {
+    closeDb(); process.chdir(cwd);
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function capture() {
+  const stdout: string[] = [], stderr: string[] = [];
+  return { stdout, stderr, io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } };
+}
+
+interface Launch { binary: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }
+
+/** Fake Claude Code: records the launch and plays a scripted session through the real hook handler. */
+function fakeClaude(script: (launch: Launch) => { exitCode: number; signal?: NodeJS.Signals; errorMessage?: string }) {
+  const launches: Launch[] = [];
+  const run: ClaudeRunner = async (binary, args, opts) => {
+    const launch = { binary, args, cwd: opts.cwd, env: opts.env };
+    launches.push(launch);
+    opts.onPid?.(process.pid);
+    return script(launch);
+  };
+  return { launches, adapter: new ClaudeCodeAdapter({ run, binary: "claude-fake", hookScriptPath: hookSource }) };
+}
+
+function flag(args: readonly string[], name: string): string | undefined {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+}
+
+function events(): RegistryEvent[] {
+  return queryDeploymentStatuses().flatMap(status => getDeploymentEvents(status.deploy_id));
+}
+
+async function deploy(adapter: ClaudeCodeAdapter, args: string[]) {
+  const out = capture();
+  const code = await runCoreCommand(["deploy", ...args], { hooks: createClaudeHooks(adapter), binaryName: "cpa", io: out.io });
+  return { code, ...out };
+}
+
+test("envelope: per-launch config stays inside the deploy dir with private modes and all six hooks", () => {
+  const root = mkdtempSync(join(tmpdir(), "cpa-envelope-"));
+  try {
+    const skill = join(root, "skills", "pa-demo"); mkdirSync(skill, { recursive: true }); writeFileSync(join(skill, "SKILL.md"), "---\nname: pa-demo\ndescription: demo\n---\nbody\n");
+    const deployDir = join(root, "d-abc123"); mkdirSync(deployDir);
+    const envelope = writeClaudeEnvelope({ deployDir, plan: { skills: [{ name: "pa-demo", injectAs: "reference", path: skill }, { name: "missing", injectAs: "reference", path: join(root, "nope") }] } as never, hookScriptPath: "/opt/pa/hook.js", nodePath: "/usr/bin/node" });
+    const settings = JSON.parse(readFileSync(envelope.settingsPath, "utf8"));
+    assert.deepEqual(Object.keys(settings.hooks).sort(), [...CLAUDE_HOOK_EVENTS].sort());
+    assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "'/usr/bin/node' '/opt/pa/hook.js' PreToolUse");
+    assert.deepEqual(settings.permissions.deny, ["EnterWorktree", "ExitWorktree"]);
+    assert.equal(statSync(envelope.settingsPath).mode & 0o777, 0o600);
+    assert.equal(statSync(envelope.root).mode & 0o777, 0o700);
+    assert.deepEqual(envelope.skills, ["pa-demo"]);
+    assert.ok(existsSync(join(envelope.pluginDir, "skills", "pa-demo", "SKILL.md")));
+    assert.ok(envelope.files.every(file => file.startsWith(deployDir)));
+    const args = buildClaudeArgs({ sessionId: "11111111-1111-4111-8111-111111111111", primerPath: join(deployDir, "primer.md"), envelope, deployDir, model: "claude-x" });
+    assert.equal(flag(args, "--session-id"), "11111111-1111-4111-8111-111111111111");
+    assert.equal(flag(args, "--settings"), envelope.settingsPath);
+    assert.equal(flag(args, "--plugin-dir"), envelope.pluginDir);
+    assert.equal(flag(args, "--append-system-prompt-file"), join(deployDir, "primer.md"));
+    assert.equal(flag(args, "--model"), "claude-x");
+    for (const required of ["--restricted", "--strict-mcp-config"]) assert.ok(args.includes(required));
+    assert.ok(!args.includes("--resume") && !args.includes("--worktree"));
+    assert.equal(args.at(-2), "--", "the prompt must be separated from the multi-value --add-dir");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("hook gate: worktree tools, git worktree changes and foreign sessions are denied; ordinary calls pass", () => {
+  assert.equal(gate({ tool_name: "EnterWorktree", session_id: "s" }, "s").allow, false);
+  assert.equal(gate({ tool_name: "ExitWorktree", session_id: "s" }, "s").allow, false);
+  assert.equal(gate({ tool_name: "Bash", session_id: "s", tool_input: { command: "git -C /x worktree add ../w" } }, "s").allow, false);
+  assert.equal(gate({ tool_name: "Bash", session_id: "s", tool_input: { command: "git worktree list" } }, "s").allow, true);
+  assert.equal(gate({ tool_name: "Bash", session_id: "s", tool_input: { command: "git status" } }, "s").allow, true);
+  assert.equal(gate({ tool_name: "Read", session_id: "other" }, "s").allow, false);
+  assert.equal(gate({ tool_name: "Read", session_id: "s" }, undefined).allow, true);
+  assert.equal(redact("Authorization: Bearer abc.def api_key=sekret sk-abcdefghijklmnopq"), "Authorization: [REDACTED] [REDACTED] [REDACTED]");
+});
+
+test("hook handler: writes PA activity events, records the transcript pointer and fails closed", () => {
+  const root = mkdtempSync(join(tmpdir(), "cpa-hook-"));
+  try {
+    const env = { PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root, PA_ACTIVITY_LOG: join(root, "activity.jsonl"), PA_CPA_SESSION_ID: "s" };
+    assert.equal(handle("SessionStart", { session_id: "s", transcript_path: "/t/s.jsonl", source: "startup" }, env), undefined);
+    assert.equal(handle("UserPromptSubmit", { session_id: "s", prompt: "hello api_key=sekret" }, env), undefined);
+    assert.equal(handle("PreToolUse", { session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } }, env), undefined);
+    const denied = JSON.parse(handle("PreToolUse", { session_id: "s", tool_name: "EnterWorktree" }, env)!);
+    assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
+    handle("PostToolUse", { session_id: "s", tool_name: "Bash", tool_response: { stdout: "x".repeat(5000) } }, env);
+    handle("SessionEnd", { session_id: "s", reason: "exit" }, env);
+    const rows = readFileSync(env.PA_ACTIVITY_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(row => row.partType), ["session_start", "user_prompt", "tool_call", "tool_denied", "tool_result", "session_end"]);
+    assert.ok(rows.every(row => row.deployId === "d-abc123" && row.source === "claudecode" && row.body.length <= 2000));
+    assert.ok(!rows[1].body.includes("sekret"));
+    assert.equal(readFileSync(join(root, "claudecode", "transcript-path.txt"), "utf8").trim(), "/t/s.jsonl");
+    // As a real script: an unreadable payload must deny, never allow.
+    const script = spawnSync(process.execPath, ["--import", "tsx", hookSource, "PreToolUse"], { input: "not json", encoding: "utf8", env: { ...process.env, ...env } });
+    assert.equal(JSON.parse(script.stdout).hookSpecificOutput.permissionDecision, "deny");
+    const observed = spawnSync(process.execPath, ["--import", "tsx", hookSource, "PostToolUse"], { input: "not json", encoding: "utf8", env: { ...process.env, ...env } });
+    assert.equal(observed.status, 0); assert.equal(observed.stdout, "");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("model selection: CLI, configured claudecode_model, anthropic pair, platform config, environment, then the Claude Code default", () => {
+  const openai = coordinator.deploy_modes[0] as never, claude = coordinator.deploy_modes[1] as never;
+  assert.deepEqual(resolveClaudeModel({ model: "claude-a" }, openai, {}), { model: "claude-a", source: "cli" });
+  assert.deepEqual(resolveClaudeModel({ model: "anthropic/claude-b" }, openai, {}), { model: "claude-b", source: "cli" });
+  assert.deepEqual(resolveClaudeModel({}, { id: "m", label: "M", claudecode_model: "claude-mode" }, {}, { claudecode_model: "claude-team" }), { model: "claude-mode", source: "mode" });
+  assert.deepEqual(resolveClaudeModel({}, openai, {}, { claudecode_model: "claude-team" }, "claude-config"), { model: "claude-team", source: "team" });
+  assert.deepEqual(resolveClaudeModel({}, claude, {}), { model: "claude-test-model", source: "mode" });
+  assert.deepEqual(resolveClaudeModel({}, openai, { PA_CPA_DEFAULT_MODEL: "claude-env" }, {}, "claude-config"), { model: "claude-config", source: "config" });
+  assert.deepEqual(resolveClaudeModel({}, openai, { PA_CPA_DEFAULT_MODEL: "claude-env" }), { model: "claude-env", source: "environment" });
+  // A pair pinned to another provider belongs to another runtime: the runtime default is used.
+  assert.deepEqual(resolveClaudeModel({}, openai, {}), { source: "claude-default" });
+  assert.ok("error" in resolveClaudeModel({ provider: "openai", model: "gpt" }, claude, {}));
+  assert.ok("error" in resolveClaudeModel({ model: "openai/gpt" }, claude, {}));
+});
+
+test("cpa deploy: staged completion publishes started, pid and one completed success for runtime claudecode", async () => {
+  await withFixture(async (fixture) => {
+    const { adapter, launches } = fakeClaude((launch) => {
+      const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!, session = launch.env["PA_CPA_SESSION_ID"]!;
+      const transcript = defaultClaudeTranscriptPath(launch.cwd, session, fixture.home);
+      mkdirSync(dirname(transcript), { recursive: true }); writeFileSync(transcript, '{"type":"user"}\n');
+      handle("SessionStart", { session_id: session, transcript_path: transcript }, launch.env);
+      handle("PostToolUse", { session_id: session, tool_name: "Read", tool_response: "ok" }, launch.env);
+      writePiForegroundCompletion(deployDir, { type: "registry_complete", deploymentId: launch.env["PA_DEPLOYMENT_ID"]!, status: "success", timestamp: new Date().toISOString(), summary: "analysis done", logFile: "sessions/x-session.md" });
+      handle("SessionEnd", { session_id: session, reason: "exit" }, launch.env);
+      return { exitCode: 0 };
+    });
+    const result = await deploy(adapter, ["coordinator", "--ticket", "TST-1", "--objective", "Check the thing"]);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    const launch = launches[0]!;
+    assert.equal(launch.cwd, fixture.repo);
+    assert.equal(launch.env["PA_TEAM"], "coordinator"); assert.equal(launch.env["PA_MODE"], "analyze"); assert.equal(launch.env["PA_TICKET_ID"], "TST-1");
+    assert.equal(launch.env["PA_PI_EXECUTION_MODE"], "foreground");
+    assert.ok(!launch.args.includes("--model"), "an openai-pinned mode falls back to the Claude Code default");
+    const rows = events();
+    assert.deepEqual(rows.map(row => row.event), ["started", "pid", "completed"]);
+    const [started, , completed] = rows;
+    assert.equal(started!.runtime, "claudecode"); assert.equal(started!.binary, "cpa"); assert.equal(started!.mode, "analyze");
+    assert.equal(started!.ticket_id, "TST-1"); assert.equal(started!.repo, fixture.repo); assert.match(started!.note ?? "", /runtime-profile:claudecode\/v1/);
+    assert.equal(completed!.status, "success"); assert.equal(completed!.summary, "analysis done"); assert.equal(completed!.log_file, "sessions/x-session.md");
+    const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!;
+    const primer = readFileSync(join(deployDir, "primer.md"), "utf8");
+    assert.match(primer, /Runtime: claudecode/); assert.match(primer, /Check the thing/); assert.match(primer, /cpa bulletin list/); assert.ok(!/\bppa\b/.test(primer), "the CPA primer must not send the agent to ppa");
+    assert.equal(readFileSync(join(deployDir, CLAUDE_SESSION_FILE), "utf8").trim(), flag(launch.args, "--session-id"));
+    assert.ok(existsSync(join(deployDir, CLAUDE_TRANSCRIPT_FILE)));
+    assert.ok(readFileSync(join(deployDir, "activity.jsonl"), "utf8").includes("session_start"));
+    // Nothing PA-owned is written into the operator's Claude Code configuration.
+    assert.deepEqual(readdirSync(join(fixture.home, ".claude")), ["projects"]);
+  });
+});
+
+test("cpa deploy: a clean exit without completion is partial; a failed or signalled exit is a crash; exactly one terminal event", async () => {
+  await withFixture(async () => {
+    const clean = fakeClaude(() => ({ exitCode: 0 }));
+    assert.equal((await deploy(clean.adapter, ["coordinator", "--mode", "claude"])).code, 0);
+    assert.equal(flag(clean.launches[0]!.args, "--model"), "claude-test-model");
+    const failing = fakeClaude(() => ({ exitCode: 3 }));
+    const failure = await deploy(failing.adapter, ["coordinator"]);
+    assert.equal(failure.code, 1); assert.match(failure.stderr.join("\n"), /did not finish cleanly: Claude Code exited with code 3/);
+    const killed = fakeClaude(() => ({ exitCode: 1, signal: "SIGTERM" }));
+    assert.equal((await deploy(killed.adapter, ["coordinator"])).code, 1);
+    const byDeployment = queryDeploymentStatuses().map(status => getDeploymentEvents(status.deploy_id));
+    assert.equal(byDeployment.length, 3);
+    for (const rows of byDeployment) assert.equal(rows.filter(row => row.event === "completed" || row.event === "crashed").length, 1);
+    const terminals = byDeployment.map(rows => rows.find(row => row.event === "completed" || row.event === "crashed")!);
+    assert.equal(terminals.filter(row => row.event === "completed" && row.status === "partial" && row.fallback === true).length, 1);
+    assert.equal(terminals.filter(row => row.event === "crashed").length, 2);
+    assert.ok(terminals.some(row => /stopped by SIGTERM/.test(row.error ?? "")));
+  });
+});
+
+test("cpa deploy: unsupported routes are rejected before any registry event or launch", async () => {
+  await withFixture(async () => {
+    const { adapter, launches } = fakeClaude(() => ({ exitCode: 0 }));
+    for (const [args, pattern] of [
+      [["coordinator", "--resume", "d-abcdef"], /cannot be resumed/],
+      [["coordinator", "--background"], /foreground sessions only/],
+      [["coordinator", "--mode", "work"], /only Pi provides/],
+      [["rogue-one"], /rogue-one team is not available on CPA/],
+      [["coordinator", "--provider", "openai", "--model", "gpt"], /anthropic provider only/],
+      [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /--ticket-worktree is available only to ppa/],
+    ] as const) {
+      const result = await deploy(adapter, [...args]);
+      assert.equal(result.code, 1, args.join(" "));
+      assert.match(result.stderr.join("\n"), pattern, args.join(" "));
+    }
+    assert.equal(launches.length, 0);
+    assert.equal(events().length, 0);
+  });
+});
+
+test("cpa deploy --dry-run writes the primer and plan without a registry start or launch", async () => {
+  await withFixture(async (fixture) => {
+    const { adapter, launches } = fakeClaude(() => ({ exitCode: 0 }));
+    const result = await deploy(adapter, ["coordinator", "--dry-run"]);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 0); assert.equal(events().length, 0);
+    const [deployment] = readdirSync(join(fixture.aiUsage, "deployments"));
+    assert.ok(existsSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md")));
+  });
+});
+
+test("adapter: resume always refuses; transcript copy accepts only this session's file", () => {
+  const adapter = new ClaudeCodeAdapter({ run: async () => ({ exitCode: 0 }) });
+  assert.throws(() => adapter.resume({} as never), /Session not resumed[\s\S]*Condition:[\s\S]*Resume Action:/);
+  assert.match(adapter.allocateSessionId(), /^[0-9a-f-]{36}$/);
+  const root = mkdtempSync(join(tmpdir(), "cpa-transcript-"));
+  try {
+    const deployDir = join(root, "deploy"); mkdirSync(join(deployDir, "claudecode"), { recursive: true });
+    const other = join(root, "other-session.jsonl"); writeFileSync(other, "{}\n");
+    writeFileSync(join(deployDir, "claudecode", "transcript-path.txt"), `${other}\n`);
+    assert.equal(copyClaudeTranscript(deployDir, "/nowhere", "sess-1"), undefined);
+    const mine = join(root, "sess-1.jsonl"); writeFileSync(mine, "{}\n");
+    writeFileSync(join(deployDir, "claudecode", "transcript-path.txt"), `${mine}\n`);
+    assert.equal(copyClaudeTranscript(deployDir, "/nowhere", "sess-1"), join(deployDir, CLAUDE_TRANSCRIPT_FILE));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("cpa deploy: Analyst runs as an instruction-only foreground session with the team's Claude model; Manager stays unavailable", async () => {
+  await withFixture(async () => {
+    const { adapter, launches } = fakeClaude(() => ({ exitCode: 0 }));
+    const analyst = await deploy(adapter, ["analyst"]);
+    assert.equal(analyst.code, 0, analyst.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    assert.equal(flag(launches[0]!.args, "--model"), "claude-team-model");
+    const manager = await deploy(adapter, ["builder", "--ticket", "TST-1"]);
+    assert.equal(manager.code, 1); assert.equal(launches.length, 1);
+    const background = await deploy(adapter, ["analyst", "--background"]);
+    assert.equal(background.code, 1); assert.equal(launches.length, 1);
+  });
+});

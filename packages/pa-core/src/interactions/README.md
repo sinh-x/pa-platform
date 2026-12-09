@@ -1,5 +1,26 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-405 Claude Code runtime re-admission
+
+`cpa` (runtime `claudecode`) is admitted again for fresh foreground plain-interactive
+deployments only. No operation, alias, CLI form or effect class in the catalogue
+changes: `cpa deploy` reaches the existing deploy owner, rejects resume, background,
+force, rogue-one, workflow-profile modes and `--ticket-worktree` before effects, and
+`registry complete` stages a foreground completion for either supported runtime.
+Repository-isolation classification is unchanged, so Analyst, Manager and read-only
+document routes stay unavailable on CPA. Eight tracked digests are renewed: flake,
+lockfile (new workspace importer only), runtime types, primer composition, core CLI
+deploy and registry, execution plan and repository admission. This is implementer
+reconciliation, not independent Review or installed qualification.
+
+Runtime preference (same ticket): team and mode YAML accept the flat keys `runtime`
+and `claudecode_model`; the removed nested `runtimes` key stays rejected. The new `pa`
+launcher only selects `ppa` or `cpa` and forwards the unchanged request, so admission
+stays with the existing deploy owner. Instruction-only `analyst/analyze` admission now
+accepts a foreground `claudecode` launch under the same conditions as Pi; Manager,
+organizer and read-only document routes are unchanged. Digests renewed for flake,
+runtime types, team YAML parsing and repository isolation.
+
 ## PAP-347 bounded ordinary Analyst reconciliation
 
 This supersedes only the historical blanket public-Analyst rejection below.

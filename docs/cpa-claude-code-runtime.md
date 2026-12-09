@@ -1,0 +1,82 @@
+# CPA: Claude Code runtime (PAP-405)
+
+`cpa` runs a PA team/mode as one fresh, foreground Claude Code session and records it in the PA registry
+as `runtime: claudecode`, `binary: cpa`. The generic model is in
+[runtime-session-wrapper-architecture.md](runtime-session-wrapper-architecture.md); this page is the operator view.
+
+## Use
+
+```bash
+cpa deploy <team> [--mode <id>] [--ticket <ID>] [--objective <text>] [--model <claude model>] [--dry-run]
+cpa profile [--json]     # what this runtime provides natively, by workaround, or not at all
+cpa ticket | bulletin | status | registry | repos ...   # shared pa-core commands
+```
+
+The session ends the PA deployment by running
+`cpa registry complete $PA_DEPLOYMENT_ID --status <success|partial|failed> --summary "<text>"`.
+If Claude Code exits cleanly without that, the deployment is recorded as `partial`; a failed or
+signalled exit is recorded as `crashed`.
+
+## What a session gets
+
+| Item | How |
+| --- | --- |
+| Primer (team, mode, objective, repository, bulletins) | `--append-system-prompt-file <deploy dir>/primer.md` |
+| Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; nothing is written to `~/.claude` except Claude Code's own transcript |
+| Selected PA skills | copied into a per-launch plugin, listed as `pa:<skill>` |
+| Activity log | hooks append to `<deploy dir>/activity.jsonl` |
+| Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
+| Tool gate | `PreToolUse` hook, fail-closed; denies Claude Code worktree tools and `git worktree` changes |
+
+## Choosing the runtime and model
+
+`ppa deploy` and `cpa deploy` always use their own runtime. `pa deploy <team>` is the generic entry: it
+picks the runtime, prints the choice, and runs `ppa` or `cpa` with the same arguments.
+
+Runtime for `pa deploy`, first match wins:
+
+1. `--runtime pi|claudecode` on the command line
+2. `runtime:` on the selected mode in the team YAML
+3. `runtime:` on the team
+4. `defaults.runtime` in the platform `config.yaml`
+5. `pi`
+
+Model on CPA, first match wins:
+
+1. `--model`
+2. `claudecode_model:` on the mode, then on the team
+3. the mode's `provider`/`model` pair, only when the provider is `anthropic`
+4. `defaults.claudecode.model` in the platform `config.yaml`
+5. `PA_CPA_DEFAULT_MODEL`
+6. the Claude Code default
+
+A `provider`/`model` pair that names another provider is Pi's setting and is ignored on CPA. Pi keeps
+using the pair exactly as before.
+
+```yaml
+# teams/coordinator.yaml
+runtime: claudecode            # pa deploy coordinator -> cpa
+claudecode_model: claude-opus-5-5
+deploy_modes:
+  - id: coordinate
+    provider: openai           # used when this mode runs on ppa
+    model: openai/gpt-6.2-sol
+```
+
+## Limits in this version
+
+- Foreground only. No `--resume`, `--background`, `--force`, or `--ticket-worktree`.
+- Plain interactive modes only. Modes with a workflow profile (document profile or capability policy) need `ppa`.
+- `analyst/analyze` runs on CPA as an instruction-only foreground session, under the same conditions as on Pi.
+- Not available yet: `rogue-one` and `builder/manager`. Manager depends on Pi-native supervision; the bare
+  Builder work is tracked in PAP-406.
+- Anthropic models only.
+- No in-session PA tools, status views or agent materialization yet; the agent uses `cpa` in the shell.
+
+## Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `PA_CPA_CLAUDE_BIN` | Claude Code binary (default `claude` on `PATH`) |
+| `PA_CPA_DEFAULT_MODEL` | Model when neither `--model` nor the mode selects an Anthropic model |
+| `PA_CPA_PERMISSION_MODE` | Passed as `--permission-mode` |

@@ -1,0 +1,192 @@
+// CPA deployment lifecycle (PAP-405): one fresh foreground Claude Code session
+// for a plain interactive PA team/mode. pa-core owns admission, the plan, the
+// primer and the registry; this file translates them into a launch and reports back.
+import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import {
+  PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent,
+  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, isRogueOneTeam, loadConfig, loadTeamConfig,
+  readPiForegroundCompletion, clearPiForegroundCompletion, reconcileTerminalRegistryEvent, redactDiagnostic, renderEnvVarsBlock,
+  resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
+  type CoreExecutionHooks, type DeployDiagnostics, type DeployHookResult, type DeployMode, type DeployRequest, type ExecutionPlan,
+  type PaEnvKey, type RegistryEvent, type RuntimeAdapter, type TeamConfig,
+} from "@pa-platform/pa-core";
+import { ClaudeCodeAdapter, resumeUnsupportedDiagnostic } from "./adapter.js";
+import { CLAUDE_CODE_PROFILE_VERSION } from "./profile.js";
+
+export const CLAUDE_DEFAULT_MODEL_ENV = "PA_CPA_DEFAULT_MODEL";
+export const CLAUDE_PERMISSION_MODE_ENV = "PA_CPA_PERMISSION_MODE";
+const ANTHROPIC = "anthropic";
+
+export function createClaudeHooks(adapter: RuntimeAdapter = new ClaudeCodeAdapter()): CoreExecutionHooks {
+  return { deploy: (request, diagnostics) => deployWithClaude(request, adapter, diagnostics) };
+}
+
+export function createDefaultClaudeHooks(): CoreExecutionHooks { return createClaudeHooks(); }
+
+export interface ClaudeModelSelection {
+  /** Undefined means "let Claude Code use its own default model". */
+  model?: string;
+  source: "cli" | "mode" | "team" | "config" | "environment" | "claude-default";
+}
+
+/**
+ * Claude Code runs Anthropic models only. Precedence: CLI; the mode's then the
+ * team's `claudecode_model`; the mode's provider/model pair when it names
+ * anthropic; `defaults.claudecode.model` in the platform config;
+ * PA_CPA_DEFAULT_MODEL; then Claude Code's own default. A pair that names
+ * another provider belongs to another runtime and is ignored here.
+ */
+export function resolveClaudeModel(request: Pick<DeployRequest, "provider" | "model" | "teamModel">, mode: DeployMode | undefined, env: NodeJS.ProcessEnv = process.env, team?: Pick<TeamConfig, "claudecode_model">, configDefault?: string): ClaudeModelSelection | { error: string } {
+  const bare = (model: string): string => model.startsWith(`${ANTHROPIC}/`) ? model.slice(ANTHROPIC.length + 1) : model;
+  if (request.provider !== undefined && request.provider !== ANTHROPIC) return { error: `CPA supports the ${ANTHROPIC} provider only; --provider ${redactDiagnostic(request.provider)} cannot be used. Remove --provider or use ppa.` };
+  const cliModel = request.model ?? request.teamModel;
+  if (cliModel !== undefined) {
+    if (cliModel.includes("/") && !cliModel.startsWith(`${ANTHROPIC}/`)) return { error: `CPA supports ${ANTHROPIC} models only; --model ${redactDiagnostic(cliModel)} names another provider. Choose a Claude model or use ppa.` };
+    return { model: bare(cliModel), source: "cli" };
+  }
+  const configured = configuredClaudeCodeModel(team, mode);
+  if (configured) return { model: bare(configured.model), source: configured.source };
+  if (mode?.provider === ANTHROPIC && mode.model) return { model: bare(mode.model), source: "mode" };
+  if (configDefault?.trim()) return { model: bare(configDefault.trim()), source: "config" };
+  const fallback = env[CLAUDE_DEFAULT_MODEL_ENV]?.trim();
+  return fallback ? { model: bare(fallback), source: "environment" } : { source: "claude-default" };
+}
+
+function bounded(error: unknown): string {
+  const text = redactDiagnostic(error instanceof Error ? error.message : String(error));
+  return text.length > 2000 ? `${text.slice(0, 1997)}...` : text;
+}
+
+function failed(request: DeployRequest, reason: string, deploymentId?: string): DeployHookResult {
+  return { status: "failed", team: request.team, mode: request.mode ?? null, reason, ...(deploymentId ? { deploymentId } : {}) };
+}
+
+function deploymentContext(plan: ExecutionPlan, team: TeamConfig, deploymentId: string): string {
+  return `<deployment-context>\ndeployment_id: ${deploymentId}\nteam_name: ${team.name}\nmode: ${plan.mode}\nticket_id: ${plan.ticket ?? "none"}\ncwd: ${plan.repositoryCwd}\nrepo: ${plan.repositoryCwd}\nobjective: ${plan.objective}\ntimeout_seconds: ${plan.timeoutSeconds}\ndeployment_runtime_limit: none\n${renderEnvVarsBlock(plan.environment)}\n</deployment-context>`;
+}
+
+export async function deployWithClaude(request: DeployRequest, adapter: RuntimeAdapter = new ClaudeCodeAdapter(), _diagnostics?: DeployDiagnostics): Promise<DeployHookResult> {
+  // The CLI gate rejects these first; direct callers get the same answers.
+  if (request.resume) return failed(request, resumeUnsupportedDiagnostic());
+  if (request.background) return failed(request, "Deployment not started: CPA runs foreground sessions only.");
+  if (isRogueOneTeam(request.team)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+
+  let team: TeamConfig, mode: DeployMode | undefined;
+  try {
+    team = loadTeamConfig(request.team);
+    mode = resolveDeployMode(team, request.mode);
+  } catch (error) { return failed(request, bounded(error)); }
+  if (isRogueOneTeam(team.name)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+  if (!isPlainInteractiveMode(mode)) return failed(request, `Deployment not started: mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides. Use ppa for this mode.`);
+
+  const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode, team });
+  if ("invalid" in budget) return failed(request, deployPlanningBudgetDiagnostic(budget.invalid));
+  const selection = resolveClaudeModel(request, mode, process.env, team, loadConfig().defaults?.claudecode?.model);
+  if ("error" in selection) return failed(request, `Deployment not started: ${selection.error}`);
+
+  const deploymentId = `d-${randomBytes(3).toString("hex")}`;
+  const deployDir = ensureDeployDir(deploymentId);
+  const paths = getDeployPaths(deploymentId);
+  const ticket = request.ticket || process.env["PA_TICKET_ID"] || undefined;
+  const modelLabel = selection.model ?? "claude-code-default";
+  const environment: Partial<Record<PaEnvKey, string>> = {
+    PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath,
+    PA_TEAM: team.name, PA_MODE: mode?.id ?? "", PA_TICKET_ID: ticket ?? "", PA_REPO: request.repo ?? "",
+    PA_PROVIDER: ANTHROPIC, PA_MODEL: modelLabel, PA_TEAM_MODEL: request.teamModel ?? "", PA_AGENT_MODEL: request.agentModel ?? "",
+  };
+
+  let plan: ExecutionPlan;
+  try {
+    plan = resolveExecutionPlan({
+      request: { ...request, ...(ticket ? { ticket } : {}), provider: ANTHROPIC, model: modelLabel, invocationChannel: "cli" },
+      teamConfig: team, mode, runtime: "claudecode", deploymentId, deploymentDir: deployDir,
+      activityLogPath: paths.activityLogPath, environment, timeoutSeconds: budget.seconds,
+    });
+    if (plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
+  } catch (error) { return failed(request, bounded(error), deploymentId); }
+
+  const primerPath = resolve(deployDir, "primer.md");
+  try {
+    const primer = generatePrimer({
+      runtime: "claudecode", teamConfig: team, mode: plan.mode, objective: plan.userObjectiveOverride,
+      repository: { repoKey: plan.repoKey, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot },
+      repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel,
+      templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(plan.ticket ? { TICKET_ID: plan.ticket } : {}) },
+      extraInstructions: deploymentContext(plan, team, deploymentId),
+    });
+    writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
+  } catch (error) { return failed(request, bounded(error), deploymentId); }
+
+  const note = (body: string, kind: "text" | "error" = "text"): void => appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind, source: "claudecode", body }), paths.activityLogPath);
+  const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground" };
+  const sessionId = adapter.allocateSessionId?.();
+  const spawnOptions = {
+    primerPath, deployId: deploymentId, model: selection.model, env, sessionId, executionPlan: plan,
+    logFile: resolve(deployDir, "cpa.log"), autonomy: process.env[CLAUDE_PERMISSION_MODE_ENV]?.trim() || undefined,
+  };
+
+  if (request.dryRun) {
+    const dry = await adapter.spawn({ ...spawnOptions, mode: "dry-run" });
+    note(`Dry run: primer written for ${team.name}/${plan.mode} (model ${modelLabel}); Claude Code was not started`);
+    const args = dry.metadata?.["args"];
+    if (Array.isArray(args)) process.stdout.write(`Would run in ${String(dry.metadata?.["cwd"])}:\n  ${String(dry.metadata?.["binary"])} ${args.map(String).join(" ")}\n`);
+    process.stdout.write(`Primer: ${primerPath}\n`);
+    return { status: "pending", team: request.team, mode: request.mode ?? null, deploymentId };
+  }
+
+  try {
+    // Same vacancy check Pi makes for ordinary sessions: no live builder owns this checkout.
+    withOrdinaryRepositoryStartup(plan, () => undefined);
+    clearPiForegroundCompletion(deployDir);
+    emitStartedEvent({
+      deploymentId, team: team.name, mode: plan.mode, primer: `deployments/${deploymentId}/primer.md`,
+      agents: (mode?.agents ?? team.agents.map(agent => agent.name)), models: { team: modelLabel },
+      ticketId: plan.ticket, objective: plan.objective, provider: ANTHROPIC, repo: plan.repositoryCwd, repoRoot: plan.repoRoot,
+      worktreeRoot: plan.worktreeRoot, runtime: "claudecode", binary: "cpa", effectiveTimeoutSeconds: plan.timeoutSeconds,
+      invocationChannel: plan.invocation_channel, note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}`,
+    });
+  } catch (error) { return failed(request, bounded(error), deploymentId); }
+  process.stdout.write(`Deployment: ${deploymentId}\nModel: ${modelLabel} (from ${selection.source})\n`);
+  if (sessionId) writeFileSync(resolve(deployDir, adapter.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 });
+
+  let exitCode = 1, errorMessage: string | undefined, signal: string | undefined;
+  try {
+    const result = await adapter.spawn({ ...spawnOptions, mode: "foreground", onPid: pid => emitPidEvent({ deploymentId, team: team.name, pid }) });
+    exitCode = result.exitCode; errorMessage = result.errorMessage;
+    signal = typeof result.metadata?.["signal"] === "string" ? result.metadata["signal"] as string : undefined;
+  } catch (error) { errorMessage = bounded(error); }
+  return finalizeClaudeDeployment({ request, team, deploymentId, deployDir, exitCode, errorMessage, signal });
+}
+
+/**
+ * Publish exactly one terminal registry event. Same rules as a Pi foreground
+ * session: a staged completion wins; a clean exit without one is `partial`;
+ * a failed or signalled exit without one is a crash.
+ */
+export function finalizeClaudeDeployment(input: { request: DeployRequest; team: TeamConfig; deploymentId: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string }): DeployHookResult {
+  const { request, team, deploymentId, deployDir, exitCode } = input;
+  const base = { deployment_id: deploymentId, team: team.name, timestamp: new Date().toISOString() };
+  const staged = readPiForegroundCompletion(deployDir);
+  let event: RegistryEvent;
+  if (staged && staged.deploymentId === deploymentId) {
+    event = { ...base, event: "completed", status: staged.status, summary: staged.summary ?? `cpa session ${staged.status}`, exit_code: staged.status === "failed" ? 1 : 0,
+      ...(staged.logFile ? { log_file: staged.logFile } : {}), ...(staged.rating ? { rating: staged.rating } : {}), ...(staged.fallback ? { fallback: true } : {}) };
+  } else if (exitCode === 0 && !input.signal && !input.errorMessage) {
+    event = { ...base, event: "completed", status: "partial", summary: TERMINAL_FALLBACK_SUMMARY.replace("PPA", "CPA"), exit_code: 0, fallback: true };
+  } else {
+    const cause = input.errorMessage ? bounded(input.errorMessage) : input.signal ? `Claude Code was stopped by ${input.signal}` : `Claude Code exited with code ${exitCode}`;
+    event = { ...base, event: "crashed", error: cause, exit_code: exitCode || 1 };
+  }
+  try {
+    appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: "claudecode", body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), getDeployPaths(deploymentId).activityLogPath);
+    const hasTerminal = getDeploymentEvents(deploymentId).some(row => row.event === "completed" || row.event === "crashed");
+    if (!hasTerminal) reconcileTerminalRegistryEvent(event);
+  } catch (error) {
+    return failed(request, `Deployment ${deploymentId} ended, but its final status could not be recorded: ${bounded(error)}`, deploymentId);
+  }
+  if (event.event === "crashed") return failed(request, `Deployment ${deploymentId} did not finish cleanly: ${event.error}. The record is kept; start a new session with cpa deploy to continue.`, deploymentId);
+  if (event.status === "failed") return failed(request, `Deployment ${deploymentId} finished with status failed: ${event.summary}`, deploymentId);
+  return { status: "success", team: request.team, mode: request.mode ?? null, deploymentId };
+}

@@ -167,7 +167,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     && (!capabilityBinding || capabilityBinding.schemaVersion !== "pa-mode-capability-binding/v2" || options.request.team !== "analyst"
       || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   const repository = resolveRepoExecutionPath(options.request.repo, options.cwd ?? process.cwd(), {
-    allowLinkedWorktreeCwd: options.runtime === "pi" && options.request.repo === undefined,
+    allowLinkedWorktreeCwd: options.request.repo === undefined,
   });
   if (plainPrior && (plainPrior.runtime !== options.runtime || plainPrior.repo_root !== repository.repoRoot
     || plainPrior.worktree_root !== repository.worktreeRoot || (plainPrior.ticket_id || undefined) !== options.request.ticket)) {

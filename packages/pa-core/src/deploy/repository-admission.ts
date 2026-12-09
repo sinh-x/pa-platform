@@ -31,7 +31,7 @@ import { formatBoundedFiveFieldDiagnostic, loadReposYaml, MAX_REPOSITORY_DIAGNOS
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
 import { validateBranchNameForTicket } from "../tickets/git-validation.js";
 import type { RuntimeName } from "../types.js";
-import { assertSupportedRuntime } from "./runtime-config.js";
+import { assertSupportedRuntime, runtimeBinaryName } from "./runtime-config.js";
 import { authenticateNativeExecutionRestart, assertNativeRestartProcessDead, type NativeExecutionRestartSource } from "./execution-restart.js";
 import type { ExecutionPlan, ReviewCheckoutEvidence } from "./plan.js";
 import { validateCanonicalDeploymentId, validateReviewCheckoutCorrelationEvidence } from "./correlation.js";
@@ -3794,6 +3794,5 @@ function shellCommand(parts: readonly string[]): string {
 }
 
 function runtimeBinary(runtime: RuntimeName): string {
-  assertSupportedRuntime(runtime);
-  return "ppa";
+  return runtimeBinaryName(runtime);
 }

@@ -18,7 +18,7 @@ import { reviewContext } from "../artifacts/runtime.js";
 
 const supplied: unknown = JSON.parse(process.env["PA_RETIRED_RUNTIME_CASES"] ?? "[]");
 assert.ok(Array.isArray(supplied) && supplied.every((value: unknown) => typeof value === "string" && value !== "pi" && value !== "opencode"));
-const unsupported = [...new Set(["unsupported-synthetic", "opencode", "claudecode", "droid", ...supplied as string[]])];
+const unsupported = [...new Set(["unsupported-synthetic", "opencode", "droid", ...supplied as string[]])];
 const team: TeamConfig = { name: "synthetic", description: "fixture", objective: "fixture", agents: [] };
 
 function boundedStop(action: () => unknown): void {
