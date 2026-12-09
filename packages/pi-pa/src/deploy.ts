@@ -1500,6 +1500,10 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
         rereadCheckout: () => rereadPiReviewCandidate(activeReviewReservation!.checkout, reviewSelectionDependencies) }, () => undefined);
     }
     // Release the boundary mutex before supervisor startup; the durable reservation remains blocking.
+    if (!prior && !request.background && adapter instanceof PiAdapter) {
+      if (managerLaunch) adapter.noteCapabilityConfiguration(deploymentId, { route: "builder-manager", configSource: "selected-team-mode", configSelectionSha256: workflowDigest(JSON.stringify({ team, mode: plan.mode })) });
+      else if (rogueConfig) adapter.noteCapabilityConfiguration(deploymentId, { route: "rogue-one", configSource: "retained-rogue-one", configSelectionSha256: rogueConfig.note.slice(-64) });
+    }
     dependencies.observeOperation?.("runtime-spawn");
     if (activeReviewReservation) reviewRuntimeTerminated = false;
     // Before this boundary the launcher can still cancel its own unstarted

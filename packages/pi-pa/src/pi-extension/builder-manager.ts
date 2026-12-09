@@ -28,7 +28,7 @@ const delegateUnavailable = "Delegated Builder phase not started. No new writer 
 
 /** Explicit-only: this route never loads canonical source tools, other extensions,
  * or MCP. The TUI session remains a coordination context, not a source grant. */
-export default function registerBuilderManager(pi: PiRuntime, authenticate = authenticateManagerCaller): void {
+export default function registerBuilderManager(pi: PiRuntime, authenticate = authenticateManagerCaller, observeAuthentication?: (authenticated: boolean) => void): void {
   if (!pi.on || !pi.registerTool || !pi.setActiveTools) throw new Error(managerDiagnostic("launch"));
   const name = "pa_builder_manager";
   let active = false, busy = false;
@@ -36,9 +36,10 @@ export default function registerBuilderManager(pi: PiRuntime, authenticate = aut
   pi.on("session_start", (_event, context) => {
     pi.setActiveTools!([]);
     active = false;
-    try { authenticate(context); } catch { return; }
+    try { authenticate(context); } catch { observeAuthentication?.(false); return; }
     pi.setActiveTools!([name]);
     active = true;
+    observeAuthentication?.(true);
   });
   pi.on("session_shutdown", () => { active = false; controller.abort(); });
   for (const event of ["session_before_switch", "session_before_fork"]) pi.on(event, () => ({ cancel: true }));

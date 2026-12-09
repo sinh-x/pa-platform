@@ -19,6 +19,7 @@ import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import type { BuilderPhaseDispatchGate } from "./builder-phase-attempt.js";
 import { managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
+import { recordCapabilityLaunch, type StartupLaunch } from "./builder-manager-startup.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
 import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, usesBundledPi, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
@@ -202,6 +203,10 @@ export class PiAdapter implements RuntimeAdapter {
   private readonly secretValues: string[];
   private readonly supervision: PiSupervisionOptions;
   private readonly protectedValidationLaunches = new Map<string, PiProtectedValidationLaunch>();
+  private readonly capabilityConfigurations = new Map<string, Pick<StartupLaunch, "route" | "configSource" | "configSelectionSha256">>();
+  noteCapabilityConfiguration(deploymentId: string, configuration: Pick<StartupLaunch, "route" | "configSource" | "configSelectionSha256">): void {
+    this.capabilityConfigurations.set(deploymentId, configuration);
+  }
   private readonly builderManagerLaunches = new Set<string>();
   registerBuilderManagerLaunch(deploymentId: string): void {
     if (this.builderManagerLaunches.has(deploymentId)) throw new Error(managerDiagnostic("launch"));
@@ -288,6 +293,8 @@ export class PiAdapter implements RuntimeAdapter {
     return id;
   }
   private async run(opts: SpawnOpts, resumeId?: string, resumedFromDeploymentId?: string): Promise<SpawnResult> {
+    const capabilityConfiguration = this.capabilityConfigurations.get(opts.deployId);
+    this.capabilityConfigurations.delete(opts.deployId);
     const launchBoundary = this.launchBoundaries.get(opts.deployId);
     this.launchBoundaries.delete(opts.deployId);
     const phaseDispatch = this.builderPhaseDispatches.get(opts.deployId);
@@ -410,6 +417,20 @@ export class PiAdapter implements RuntimeAdapter {
       args.unshift("--pa-builder-phase-worker");
       args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-context-files", "--no-prompt-templates", "--no-approve",
         "--extension", resolve(dirname(fileURLToPath(import.meta.url)), "pi-extension/index.js"));
+    }
+    if (selectedHost && interactive && !resumeId && capabilityConfiguration && capabilityConfiguration.route === (manager ? "builder-manager" : plan?.rogue_one ? "rogue-one" : undefined)
+      && dirname(opts.primerPath) === getDeployPaths(opts.deployId).deployDir) {
+      try {
+        const ppaVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+        const storeId = (path: string) => /^\/nix\/store\/([a-z0-9]{32})-/.exec(path)?.[1] ?? "";
+        recordCapabilityLaunch(opts.deployId, { ...capabilityConfiguration, ppaVersion, piVersion: selectedHost.piVersion,
+          ppaBuild: storeId(selectedHost.entryFile), piBuild: storeId(selectedHost.packageRoot),
+          toolDefault: args.includes("--no-tools") ? "all-disabled" : args.includes("--no-builtin-tools") ? "builtin-disabled" : "pi-settings",
+          omissions: manager ? ["peer-extensions", "mcp", "native-skills", "context-files", "prompt-templates", "approve"] : ["ambient-skills"],
+          selectedNativeSkills: manager || !plan || hasModeResources(plan.modeCapabilityBinding) ? [] : plan.skills.map(skill => skill.name),
+          excludedTools: [], // This adapter passes no raw Pi tool exclusion arguments.
+        });
+      } catch { /* Optional attempt evidence; does not change launch or guard behavior. */ }
     }
     const piEnv = piRegistryEnvironment(env);
     if (interactive) clearPiTerminalStatus(dirname(opts.primerPath));

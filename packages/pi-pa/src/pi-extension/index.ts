@@ -26,10 +26,41 @@ import { registerLocalSourceToolsModule } from "./local-source-tools.js";
 import registerBuilderManager from "./builder-manager.js";
 import { registerBuilderPhaseWorker } from "./builder-phase-worker.js";
 import { openManagerBackgroundWorkerHost } from "../builder-manager-phase.js";
+import { recordCapabilityObservation, type StartupRoute } from "../builder-manager-startup.js";
+
+/** Installed host only. Snapshot after the selected factory's start handlers;
+ * the observation never substitutes for a guard or changes tool selection. */
+export function observeSelectedCapabilityStartup(pi: PiRuntime, route: StartupRoute, assertStable: () => void) {
+  const factoryRegistered: string[] = [];
+  let authenticated = false, recorded = false;
+  return {
+    pi: new Proxy(pi, { get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property === "registerTool" && target.registerTool) return (definition: PiToolDefinition) => {
+        target.registerTool!(definition);
+        factoryRegistered.push(definition.name);
+      };
+      return typeof value === "function" ? value.bind(target) : value;
+    } }),
+    authentication(value: boolean) { authenticated = value; },
+    install() { pi.on?.("session_start", () => {
+      if (recorded) return;
+      recorded = true;
+      try {
+        assertStable();
+        recordCapabilityObservation(route, {
+          gate: route === "rogue-one" ? "ordinary-composition" : authenticated ? "manager-authenticated" : "manager-binding-unverified",
+          factoryRegistered, sessionRegistered: pi.getAllTools?.().map(tool => tool.name) ?? null,
+          active: pi.getActiveTools?.() ?? null,
+        });
+      } catch { /* No observation when the host cannot prove its lifetime. */ }
+    }); },
+  };
+}
 
 /** Fixed selected-host factories; neither is part of ordinary extension discovery. */
-export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
-  registerBuilderManager(pi);
+export function registerSelectedBuilderManager(pi: PiRuntime, lifecycle: PiSessionLifecycle, observeAuthentication?: (authenticated: boolean) => void): void {
+  registerBuilderManager(pi, undefined, observeAuthentication);
   pi.on?.("session_shutdown", (event, context) => lifecycle.shutdown(event, context));
 }
 export function registerSelectedBuilderPhaseWorker(pi: PiRuntime, lifecycle: PiSessionLifecycle): void {
@@ -101,6 +132,7 @@ export interface PiAgentMessage { role?: string; stopReason?: string; errorMessa
 export interface PiRuntime {
   setActiveTools?: (names: string[]) => void;
   getAllTools?: () => readonly { name: string }[];
+  getActiveTools?: () => string[];
   registerTool?: <TInput extends Record<string, unknown>, TDetails extends Record<string, unknown>>(tool: PiToolDefinition<TInput, TDetails>) => void;
   on?: {
     (event: "tool_call", handler: (call: PiToolCall) => unknown): void;

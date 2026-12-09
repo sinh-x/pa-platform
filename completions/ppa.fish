@@ -572,7 +572,9 @@ complete -c ppa -n '__fish_seen_subcommand_from pi; and __fish_seen_subcommand_f
 
 # Pi-only native Manager status; no runtime or capacity effects
 complete -c ppa -n '__fish_seen_subcommand_from pi; and not __fish_seen_subcommand_from setup status remove preflight smoke-tools teardown-smoke reconcile-child reconcile-terminal reconcile-terminal-settlement inspect-recovery ticket-worktree builder-manager' -a builder-manager -d 'Inspect Builder Manager coordination'
-complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and not __fish_seen_subcommand_from status' -f -a status
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and not __fish_seen_subcommand_from status startup' -f -a 'status startup'
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from startup' -l deployment -r -d 'Original deployment ID'
+complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from startup' -l json -d 'Versioned redacted startup evidence'
 complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l repo -r -d 'Exact registered repository key'
 complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l ticket -r -d 'Exact ticket ID'
 complete -c ppa -n '__fish_seen_subcommand_from builder-manager; and __fish_seen_subcommand_from status' -l json -d 'Versioned redacted status'

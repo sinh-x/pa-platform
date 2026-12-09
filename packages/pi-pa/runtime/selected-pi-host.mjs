@@ -161,7 +161,11 @@ async function run() {
       try {
         binding.assertStable();
         const lifecycle = extension.createPiSessionLifecycle(); lifecycles.add(lifecycle);
-        if (manager) { extension.registerSelectedBuilderManager(pi, lifecycle); return; }
+        if (manager) {
+          const startup = extension.observeSelectedCapabilityStartup(pi, "builder-manager", binding.assertStable);
+          extension.registerSelectedBuilderManager(startup.pi, lifecycle, startup.authentication);
+          startup.install(); return;
+        }
         if (phaseWorker) { extension.registerSelectedBuilderPhaseWorker(pi, lifecycle); return; }
         if (backgroundWorker) { extension.registerSelectedBackgroundBuilderPhaseWorker(pi, lifecycle); return; }
         const owner = new publication.ReadPublicationOwner(); owners.add(owner);
@@ -170,7 +174,10 @@ async function run() {
           binding.assertStable();
           return inScope(path) ? source.acquireSelectedPiDocument(path, binding, patterns, signal) : source.acquireLocalSourceFile(path, patterns, signal);
         });
-        extension.registerPiSessionModules(pi, lifecycle, [...extension.PI_PA_MODULES, workspaceModule], workspace.wrapRead(read), bashRenderers);
+        const startup = process.env.PA_TEAM === "rogue-one" && process.env.PA_PI_EXECUTION_MODE === "foreground"
+          ? extension.observeSelectedCapabilityStartup(pi, "rogue-one", binding.assertStable) : undefined;
+        extension.registerPiSessionModules(startup?.pi ?? pi, lifecycle, [...extension.PI_PA_MODULES, workspaceModule], workspace.wrapRead(read), bashRenderers);
+        startup?.install();
       } catch (error) { factoryFailure = error; throw error; }
     };
     const publish = event => publication.publishReadEvent(owners, event, binding.assertStable, publication.recordSelectedReadOutcome);
