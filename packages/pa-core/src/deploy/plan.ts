@@ -12,7 +12,7 @@ import type { RepositoryAdmissionEvidence, RepositoryAdmissionOperation, Reposit
 import type { PaEnvKey } from "../primer/index.js";
 import type { DeploymentInvocationChannel } from "./rogue-one.js";
 import { generalModeConflict, resolveSessionKind, SessionDeclarationError } from "./session-kind.js";
-import { assertRuntimeCapabilities } from "./runtime-profile.js";
+import { assertRuntimeCapabilities, supportsTicketWorktree } from "./runtime-profile.js";
 
 export interface ExecutionPlanSkill {
   name: string;
@@ -264,7 +264,8 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   }
   if (options.ticketWorktreeSelection) {
     const evidence = options.ticketWorktreeSelection;
-    if (options.runtime !== "pi" || invocationChannel !== "cli" || options.treehouse
+    if (!supportsTicketWorktree(options.runtime) || invocationChannel !== "cli" || options.treehouse
+      || options.teamConfig.name === "builder" || (options.runtime === "claudecode" && (options.request.resume || options.request.background || options.request.force || !isPlainInteractiveMode(mode)))
       || repositoryAdmission.access === "exclusive-builder" || repositoryAdmission.ownershipIntent !== "none"
       || repository.worktreeKind !== "linked" || evidence.repoKey !== repository.repoKey
       || evidence.repoRoot !== repository.repoRoot || evidence.worktreeRoot !== repository.worktreeRoot

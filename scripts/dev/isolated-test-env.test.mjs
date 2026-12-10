@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createTestEnvironment, runIsolated } from './isolated-test-env.mjs';
+import { deploymentTaskSnapshotPath } from '../../packages/pa-core/dist/deploy/task-snapshot.js';
 
 const repo = new URL('../../', import.meta.url);
 
@@ -25,7 +26,7 @@ test('test environments remove ambient identity without mutating their source or
 test('ambient native sentinels survive default todo registration and descendants; fixture persistence works', { timeout: 60000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'pa-ambient-sentinel-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const names = ['deployment-tasks.json', 'activity.jsonl', 'registry.db', 'config.yaml'];
+  const names = [basename(deploymentTaskSnapshotPath(root)), 'activity.jsonl', 'registry.db', 'config.yaml'];
   for (const name of names) writeFileSync(join(root, name), `sentinel:${name}\n`, { mode: 0o600 });
   const before = names.map(name => readFileSync(join(root, name)));
   const footprint = join(root, 'footprint.json');
@@ -33,7 +34,7 @@ test('ambient native sentinels survive default todo registration and descendants
     import assert from 'node:assert/strict';
     import { spawnSync } from 'node:child_process';
     import { writeFileSync, readFileSync } from 'node:fs';
-    import { join } from 'node:path';
+    import { deploymentTaskSnapshotPath } from ${JSON.stringify(new URL('packages/pa-core/dist/deploy/task-snapshot.js', repo).href)};
     import { registerTodoModule, createTodoModule } from ${JSON.stringify(new URL('packages/pi-pa/src/pi-extension/todo.ts', repo).href)};
     assert.equal(process.env.PA_DEPLOYMENT_ID, undefined);
     assert.equal(process.env.PA_ACTIVITY_LOG, undefined);
@@ -47,7 +48,7 @@ test('ambient native sentinels survive default todo registration and descendants
     process.env.PA_DEPLOYMENT_DIR = process.env.PA_AI_USAGE_HOME;
     createTodoModule()(runtime);
     await tool.execute('fixture-persist', {action:'add',text:'fixture persistence'});
-    assert.equal(JSON.parse(readFileSync(join(process.env.PA_DEPLOYMENT_DIR, 'deployment-tasks.json'))).tasks[0].text, 'fixture persistence');
+    assert.equal(JSON.parse(readFileSync(deploymentTaskSnapshotPath(process.env.PA_DEPLOYMENT_DIR))).tasks[0].text, 'fixture persistence');
     const descendant = spawnSync(process.execPath, ['--input-type=module', '-e', "import assert from 'node:assert/strict'; assert.equal(process.env.PA_DEPLOYMENT_ID,'d-fixture'); assert.ok(process.env.PA_REGISTRY_DB.startsWith(process.env.HOME.replace(/home$/, '')));"], {stdio:'inherit'});
     assert.equal(descendant.status, 0);
     writeFileSync(${JSON.stringify(footprint)}, JSON.stringify({home:process.env.HOME}));

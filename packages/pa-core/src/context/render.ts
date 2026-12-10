@@ -1,0 +1,109 @@
+import { deploymentTaskStatusMarker } from "../deploy/task-snapshot.js";
+import type { ContextReadFailure, ContextReadStage } from "./context-reader.js";
+import type { PaContextSnapshot } from "./context-state.js";
+import type { ContextTicketState } from "./context-ticket.js";
+import { contextText } from "./context-text.js";
+
+interface ContextTextHints { autoRetry?: string; loading?: string; retry?: string }
+
+export function formatCompactContext(snapshot: PaContextSnapshot): string {
+  const parts: string[] = [];
+  if (snapshot.deployment.available) {
+    const identity = [snapshot.deployment.id, snapshot.deployment.team, snapshot.deployment.mode,
+      snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? snapshot.deployment.ticket : undefined]
+      .filter(Boolean)
+      .join("/");
+    parts.push(`PA:${identity || "available"}${!snapshot.deployment.projectionAvailable || snapshot.deployment.stale ? "/ticket:unavailable" : !snapshot.deployment.ticket ? "/ticket:none" : ""}`);
+  } else {
+    parts.push("PA:unavailable");
+  }
+  const model = [snapshot.model.provider, snapshot.model.model].filter(Boolean).join("/");
+  if (model) parts.push(model);
+  if (snapshot.deployment.available) {
+    parts.push(`repo:${normalizeCompactRepositoryValue(snapshot.repository.key ?? "unavailable")}`);
+    parts.push(`cwd:${normalizeCompactRepositoryValue(snapshot.repository.cwd)}`);
+  } else {
+    parts.push(snapshot.repository.identity);
+  }
+  if (snapshot.git.available) parts.push(`git:${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? "*" : ""}${snapshot.git.stale ? "~" : ""}`);
+  else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
+  const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
+  parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
+  return normalizeCompactRepositoryValue(parts.join(" • "));
+}
+
+export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTextHints = {}): string[] {
+  const deployment = snapshot.deployment.available
+    ? [
+        `Deployment: ${snapshot.deployment.id ?? "unavailable"}${snapshot.deployment.stale ? " (stale)" : ""}`,
+        `Team / mode: ${snapshot.deployment.team ?? "unavailable"} / ${snapshot.deployment.mode ?? "unavailable"}`,
+        `Current ticket: ${snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? `${snapshot.deployment.ticket ?? "none"} (registry)` : `unavailable${snapshot.deployment.lastVerifiedTicket ? ` (last verified: ${snapshot.deployment.lastVerifiedTicket}; stale)` : ""}`}`,
+        ...verificationLines(snapshot.deployment, hints),
+        `Launch ticket (environment): ${snapshot.deployment.launchTicket ?? "none"}`,
+        `Deployment status: ${snapshot.deployment.status ?? "unavailable"}`,
+        `Launch objective: ${contextText(snapshot.deployment.objective ?? "unavailable (not recorded or not yet verified)")}`,
+      ]
+    : ["Deployment: unavailable"];
+  const taskLines = snapshot.todo.tasks.length > 0
+    ? [...snapshot.todo.tasks.slice(0, 256).map((task) => `${deploymentTaskStatusMarker(task.status)} #${task.id} ${contextText(task.text)}`),
+        ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
+    : ["No session tasks"];
+  return [
+    ...deployment,
+    `Provider / model: ${snapshot.model.provider ?? "unavailable"} / ${snapshot.model.model ?? "unavailable"}`,
+    `Repository: ${snapshot.repository.root}`,
+    `Path: ${snapshot.repository.cwd}`,
+    `Git: ${snapshot.git.available ? `${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? " (dirty)" : " (clean)"}` : "unavailable"}${snapshot.git.stale ? " (stale)" : ""}`,
+    `Freshness: ${new Date(snapshot.updatedAt).toISOString()}${snapshot.stale ? " (stale)" : ""}`,
+    `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`,
+    ...taskLines,
+  ];
+}
+
+export function describeVerificationFailure(failure?: ContextReadFailure): string {
+  const stages: Record<ContextReadStage, string> = {
+    startup: "starting the reader",
+    registry: "reading the deployment registry",
+    identity: "verifying the deployment and repository",
+    ticket: "reading the ticket record",
+  };
+  switch (failure?.reason) {
+    case "deadline": return `The check ran out of time.${failure.stage ? ` Last observed step: ${stages[failure.stage]}.` : ""}`;
+    case "registry": return "The reader could not read the deployment registry.";
+    case "identity": return "The reader could not match this deployment and checkout to a registered repository.";
+    case "ticket": return "The reader could not read the ticket record.";
+    case "worker": return "The reader did not complete successfully.";
+    case "worker-output": return "The reader returned an unusable result.";
+    case "busy": return "The previous read is still closing.";
+    case "cancelled": return "The check was cancelled.";
+    default: return "The result of the verification check is unknown.";
+  }
+}
+
+function verificationLines(d: PaContextSnapshot["deployment"], hints: ContextTextHints): string[] {
+  const failure = d.lastVerificationFailure;
+  if (!failure) return [];
+  const label = d.projectionAvailable && !d.stale ? "Last failed verification" : "Verification failed";
+  const line = `${label}: ${describeVerificationFailure(failure)} (${new Date(failure.observedAt).toISOString()}, ${failure.elapsedMs} ms)`;
+  return d.projectionAvailable && !d.stale ? [line] : [line, ...(hints.autoRetry ? [hints.autoRetry] : [])];
+}
+
+export function formatTicketLines(snapshot: PaContextSnapshot, state: ContextTicketState, hints: ContextTextHints = {}): string[] {
+  const d = snapshot.deployment;
+  const identity = d.projectionAvailable && !d.stale ? d.ticket ?? "none" : "unavailable";
+  const lines = [`Current ticket: ${identity}`, ...verificationLines(d, hints), `Project: ${d.project ?? "unavailable"}`];
+  if (!d.available) return [...lines, "Ticket details require a managed deployment."];
+  if (!d.projectionAvailable || d.stale || state.status === "withheld") return [...lines, "Details withheld until current-ticket verification returns."];
+  if (!d.ticket || state.status === "none") return [...lines, "No associated ticket. No action is required."];
+  if (state.status === "loading") return [...lines, hints.loading ?? "Reading current ticket."];
+  if (state.status !== "ready" || state.ticket.id !== d.ticket || state.ticket.project !== d.project)
+    return [...lines, hints.retry ?? "Ticket details unavailable. Association is unchanged."];
+  const t = state.ticket;
+  return [...lines, `Read at: ${new Date(state.readAt).toISOString()}`, `Title: ${t.title}`, `Status: ${t.status}`,
+    `Priority: ${t.priority}`, `Assignee: ${t.assignee || "unassigned"}`, `Summary:\n${t.summary || "(empty)"}`,
+    `Description:\n${t.description || "(empty)"}`];
+}
+
+function normalizeCompactRepositoryValue(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, "?");
+}

@@ -17,6 +17,14 @@
       "types": "./dist/cli/commands/ticket.d.ts",
       "import": "./dist/cli/commands/ticket.js"
     },
+    "./session-context": {
+      "types": "./dist/context/index.d.ts",
+      "import": "./dist/context/index.js"
+    },
+    "./context-command": {
+      "types": "./dist/cli/commands/context.d.ts",
+      "import": "./dist/cli/commands/context.js"
+    },
     "./context-reader": {
       "types": "./dist/context-reader.d.ts",
       "import": "./dist/context-reader.js"
@@ -24,6 +32,14 @@
     "./tickets/planned-actual": {
       "types": "./dist/tickets/planned-actual.d.ts",
       "import": "./dist/tickets/planned-actual.js"
+    },
+    "./task-store": {
+      "types": "./dist/deploy/task-store.d.ts",
+      "import": "./dist/deploy/task-store.js"
+    },
+    "./task-snapshot": {
+      "types": "./dist/deploy/task-snapshot.d.ts",
+      "import": "./dist/deploy/task-snapshot.js"
     },
     "./repository-write-guard": {
       "types": "./dist/policies/repository-write-guard.d.ts",

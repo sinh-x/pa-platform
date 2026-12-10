@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,41 @@ function fakeClaude(script: (launch: Launch) => { exitCode: number; signal?: Nod
   return { launches, adapter: new ClaudeCodeAdapter({ run, binary: "claude-fake", hookScriptPath: hookSource }) };
 }
 
+test("shared context CLI uses verified registry coordinates, shows Git, and renders a Claude status line", async () => {
+  await withFixture(async f => {
+    const fake = fakeClaude(() => ({ exitCode: 0 }));
+    assert.equal((await deploy(fake.adapter, ["coordinator"])).code, 0);
+    const id = fake.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
+    writeFileSync(join(f.repo, "untracked.txt"), "dirty fixture");
+    for (const binaryName of ["cpa", "ppa"]) {
+      const out = capture();
+      assert.equal(await runCoreCommand(["context", "--deployment", id, "--json"], { binaryName, io: out.io }), 0, out.stderr.join("\n"));
+      const result = JSON.parse(out.stdout.join("\n"));
+      assert.equal(result.repository.cwd, f.repo);
+      assert.equal(result.repository.key, "registered");
+      assert.equal(result.git.dirty, true);
+      assert.equal(result.deployment.ticket, undefined);
+    }
+    const out = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "git"], { binaryName: "cpa", io: out.io }), 0);
+    assert.match(out.stdout.join("\n"), /Active: develop/);
+    const ticket = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "ticket"], { io: ticket.io }), 0);
+    assert.match(ticket.stdout.join("\n"), /No associated ticket/);
+    const invalid = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", "d-no-such-deployment"], { io: invalid.io }), 1);
+    assert.match(invalid.stderr.join("\n"), /^Context unavailable:/);
+    const entry = [`--import=${import.meta.resolve("tsx")}`, resolve(dirname(hookSource), "statusline.ts")];
+    const line = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id },
+      input: JSON.stringify({ cwd: f.repo, model: { display_name: "Claude Test" }, context_window: { used_percentage: 20 } }), encoding: "utf8" });
+    assert.equal(line.status, 0, line.stderr);
+    assert.match(line.stdout, /develop > Claude Test > ctx 20%\nPA:d-.*\/coordinator\/analyze\/ticket:none.*repo:registered.*git:develop\*.*todo:0\/0/);
+    const failure = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id }, input: "not JSON", encoding: "utf8" });
+    assert.equal(failure.status, 0);
+    assert.equal(failure.stdout.trim(), "PA:unavailable");
+  });
+});
+
 function writeGeneralTeam(root: string, name: string, declaration: Record<string, unknown> = { session_kind: "general" }): void {
   mkdirSync(join(root, "docs"), { recursive: true });
   writeFileSync(join(root, "docs/general.md"), "Selected PAPC guide fixture\n");
@@ -117,6 +152,59 @@ function builderFixture(fixture: Fixture, docRefs: Array<{ path: string; type?: 
   return { checkout, calls, dependencies: { treehouse, tickets } satisfies BuilderSessionDependencies };
 }
 
+test("CPA ticket-worktree selection is read-only, binds launch roots, and requires the sandbox", async () => {
+  await withFixture(async f => {
+    const selected = builderFixture(f);
+    const head = git(["rev-parse", "HEAD"], f.repo);
+    const branch = "feature/TST-1-work";
+    git(["switch", "-c", branch], selected.checkout);
+    const ticket = join(f.aiUsage, "tickets", "TST-1.json");
+    const row = { id: "TST-1", project: "registered", title: "Selection fixture", linkedBranches: [] as unknown[] };
+    writeFileSync(ticket, JSON.stringify(row));
+    const fake = fakeClaude(launch => {
+      assert.equal(launch.cwd, selected.checkout);
+      assert.equal(launch.env["PA_REPO"], selected.checkout);
+      assert.equal(launch.env["PA_REPO_ROOT"], f.repo);
+      assert.equal(launch.env["PA_TICKET_SLOT"], "");
+      const settings = JSON.parse(readFileSync(flag(launch.args, "--settings")!, "utf8"));
+      assert.equal(settings.sandbox.enabled, true);
+      assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+      assert.equal(settings.sandbox.failIfUnavailable, true);
+      assert.deepEqual(settings.sandbox.filesystem.allowWrite, [selected.checkout, join(f.repo, ".git"), launch.env["PA_DEPLOYMENT_DIR"]]);
+      const check = (tool_name: string, tool_input: Record<string, unknown>) => gate({ session_id: launch.env["PA_CPA_SESSION_ID"], cwd: launch.cwd, tool_name, tool_input }, launch.env["PA_CPA_SESSION_ID"], launch.env);
+      assert.equal(check("Bash", { command: "printf '%s' 'git worktree add'" }).allow, true);
+      assert.equal(check("Bash", { command: "cat <<'EOF'\ngit worktree add\nEOF" }).allow, true);
+      assert.equal(check("Bash", { command: "git commit -m 'git switch as text'" }).allow, true);
+      assert.equal(check("Bash", { command: "git status", dangerouslyDisableSandbox: true }).allow, false);
+      assert.equal(check("Bash", { command: "command git -C . switch other" }).allow, false);
+      assert.equal(check("Bash", { command: "git worktree add new" }).allow, false);
+      assert.equal(check("Edit", { file_path: join(f.repo, "README.md") }).allow, false);
+      assert.equal(check("Edit", { file_path: "README.md" }).allow, true);
+      symlinkSync(f.repo, join(selected.checkout, "outside"), "dir");
+      assert.equal(check("Write", { file_path: "outside/new" }).allow, false);
+      return { exitCode: 0 };
+    });
+    const args = ["coordinator", "--ticket", "TST-1", "--ticket-worktree"];
+    const missing = await deploy(fake.adapter, args, selected.dependencies);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr.join("\n"), /Builder Manager/);
+    assert.equal(existsSync(join(f.aiUsage, "deployments")), false);
+    row.linkedBranches.push({ repo: "registered", branch, state: "materialized", baseSha: head, headSha: head });
+    writeFileSync(ticket, JSON.stringify(row));
+    const result = await deploy(fake.adapter, args, selected.dependencies);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(fake.launches.length, 1);
+    const started = events().find(event => event.event === "started")!;
+    assert.equal(started.repo_root, f.repo);
+    assert.equal(started.worktree_root, selected.checkout);
+    assert.equal(started.branch_head_sha, head);
+    assert.equal(started.builder_authority, undefined);
+    assert.match(started.ticket_worktree_selection ?? "", /lease-1/);
+    assert.ok(selected.calls.every(args => args[0] === "status" || args[0] === "--version"));
+    assert.deepEqual(JSON.parse(readFileSync(ticket, "utf8")), row);
+  });
+});
+
 test("envelope: per-launch config stays inside the deploy dir with private modes and all six hooks", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-envelope-"));
   try {
@@ -127,6 +215,9 @@ test("envelope: per-launch config stays inside the deploy dir with private modes
     assert.deepEqual(Object.keys(settings.hooks).sort(), [...CLAUDE_HOOK_EVENTS].sort());
     assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "'/usr/bin/node' '/opt/pa/hook.js' PreToolUse");
     assert.deepEqual(settings.permissions.deny, ["EnterWorktree", "ExitWorktree"]);
+    assert.equal(settings.statusLine.refreshInterval, 5);
+    assert.match(settings.statusLine.command, /bridge\/statusline\.js/);
+    assert.match(readFileSync(join(envelope.pluginDir, "commands", "context.md"), "utf8"), /cpa context --view git/);
     assert.equal(statSync(envelope.settingsPath).mode & 0o777, 0o600);
     assert.equal(statSync(envelope.root).mode & 0o777, 0o700);
     assert.deepEqual(envelope.skills, ["pa-demo"]);
@@ -259,7 +350,7 @@ test("cpa deploy: unsupported routes are rejected before any registry event or l
       [["coordinator", "--background"], /foreground sessions only/],
       [["coordinator", "--mode", "work"], /only Pi provides/],
       [["coordinator", "--provider", "openai", "--model", "gpt"], /anthropic provider only/],
-      [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /--ticket-worktree is available only to ppa/],
+      [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /exact canonical ticket record/],
     ] as const) {
       const result = await deploy(adapter, [...args]);
       assert.equal(result.code, 1, args.join(" "));
@@ -299,7 +390,8 @@ test("general CPA dry-runs use PAPC content and audit; only the compatibility se
       const primer = readFileSync(join(dir, "primer.md"), "utf8");
       for (const marker of ["Configured PAPC objective", "Extra task", "Selected PAPC guide fixture", "## Evidence Routes", "GENERAL SESSION ACTIVE", "Invocation channel: cli", "PA_ROGUE_ONE: 1"]) assert.ok(primer.includes(marker), marker);
       assert.match(primer, /gate checks worktree changes and session identity\. It does not apply general command or file-path blocking/);
-      assert.ok(!existsSync(join(dir, "rogue-one-config.json")) && !existsSync(join(dir, "rogue-one-config")));
+      assert.ok(existsSync(join(dir, "rogue-one-config.json")));
+      assert.equal(readFileSync(join(dir, "rogue-one-config/docs/general.md"), "utf8"), "Selected PAPC guide fixture\n");
     }
     assert.deepEqual(events(), []); assert.deepEqual(launches, []);
   });
@@ -352,8 +444,10 @@ test("CPA general launch preserves held custody, checks repository identity, and
     const [start, , terminal] = events();
     assert.equal(start?.runtime, "claudecode"); assert.equal(start?.binary, "cpa"); assert.equal(start?.rogue_one, true); assert.equal(start?.invocation_channel, "cli");
     assert.equal(terminal?.status, "partial");
+    assert.match(start?.note ?? "", /^pa-rogue-one-config\/v1:/);
     assert.match(readFileSync(join(dir, "activity.jsonl"), "utf8"), /GENERAL SESSION ACTIVE.*Invocation channel: cli/);
-    assert.ok(!existsSync(join(dir, "rogue-one-config.json")) && !existsSync(join(dir, "rogue-one-config")));
+    assert.ok(existsSync(join(dir, "rogue-one-config.json")));
+      assert.equal(readFileSync(join(dir, "rogue-one-config/docs/general.md"), "utf8"), "Selected PAPC guide fixture\n");
     const denied = await deploy(adapter, ["analyst"]);
     assert.equal(denied.code, 1); assert.match(denied.stderr.join("\n"), /checkout has retained execution custody/);
     assert.equal(launches.length, 1); assert.equal(events().length, 3);

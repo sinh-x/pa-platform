@@ -482,7 +482,7 @@ test("Rogue-One configured retention preserves the launch form, native exception
   assert.match(row.reason, /does not check ordinary vacancy or take custody/);
   assert.match(row.reason, /preserve original resources and effective overrides on resume/);
   assert.match(row.reason, /without live-PAPC fallback/);
-  assert.match(row.reason, /CPA makes no retained copy, does not resume/);
+  assert.match(row.reason, /CPA captures selected general-session configuration for inspection, does not resume/);
   assert.match(row.reason, /Background, Agent API deployment and WebSocket general execution are unsupported/);
   assert.match(row.reason, /operator API authentication still precedes rejection/);
   assert.match(row.reason, /adds no commands, aliases, native bindings, runtime permissions or approval authority/);

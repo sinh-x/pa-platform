@@ -7,13 +7,13 @@
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { associateDeploymentTicket, deploymentTaskStatusMarker } from "@pa-platform/pa-core";
+import { associateDeploymentTicket } from "@pa-platform/pa-core";
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type OverlayHandle, type TUI } from "@earendil-works/pi-tui";
 import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "./context-text.js";
 import type { TodoDetails } from "./todo.js";
-import { ContextNativeReader, type ContextReadFailure, type ContextReadStage, type ContextTicketSummary } from "./context-reader.js";
+import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
 import {
   CONTEXT_REFRESH_INTERVAL_MS,
@@ -25,6 +25,8 @@ import {
   type ContextRefreshInput,
   type PaContextSnapshot,
 } from "./context-state.js";
+
+import { describeVerificationFailure, formatCompactContext, formatContextLines as formatSessionContextLines, formatTicketLines as formatSessionTicketLines } from "@pa-platform/pa-core/session-context";
 
 export const CONTEXT_STATUS_ID = "pa-context";
 
@@ -364,109 +366,16 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
 export const registerContextUiModule: PiExtensionModule = (pi, lifecycle) => registerContextUiModuleWithOptions(pi, { lifecycle });
 
-export function formatCompactContext(snapshot: PaContextSnapshot): string {
-  const parts: string[] = [];
-  if (snapshot.deployment.available) {
-    const identity = [snapshot.deployment.id, snapshot.deployment.team, snapshot.deployment.mode,
-      snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? snapshot.deployment.ticket : undefined]
-      .filter(Boolean)
-      .join("/");
-    parts.push(`PA:${identity || "available"}${!snapshot.deployment.projectionAvailable || snapshot.deployment.stale ? "/ticket:unavailable" : !snapshot.deployment.ticket ? "/ticket:none" : ""}`);
-  } else {
-    parts.push("PA:unavailable");
-  }
-  const model = [snapshot.model.provider, snapshot.model.model].filter(Boolean).join("/");
-  if (model) parts.push(model);
-  if (snapshot.deployment.available) {
-    parts.push(`repo:${normalizeCompactRepositoryValue(snapshot.repository.key ?? "unavailable")}`);
-    parts.push(`cwd:${normalizeCompactRepositoryValue(snapshot.repository.cwd)}`);
-  } else {
-    parts.push(snapshot.repository.identity);
-  }
-  if (snapshot.git.available) parts.push(`git:${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? "*" : ""}${snapshot.git.stale ? "~" : ""}`);
-  else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
-  const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
-  parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
-  return normalizeCompactRepositoryValue(parts.join(" • "));
-}
-
-export function formatContextLines(snapshot: PaContextSnapshot): string[] {
-  const deployment = snapshot.deployment.available
-    ? [
-        `Deployment: ${snapshot.deployment.id ?? "unavailable"}${snapshot.deployment.stale ? " (stale)" : ""}`,
-        `Team / mode: ${snapshot.deployment.team ?? "unavailable"} / ${snapshot.deployment.mode ?? "unavailable"}`,
-        `Current ticket: ${snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? `${snapshot.deployment.ticket ?? "none"} (registry)` : `unavailable${snapshot.deployment.lastVerifiedTicket ? ` (last verified: ${snapshot.deployment.lastVerifiedTicket}; stale)` : ""}`}`,
-        ...verificationLines(snapshot.deployment),
-        `Launch ticket (environment): ${snapshot.deployment.launchTicket ?? "none"}`,
-        `Deployment status: ${snapshot.deployment.status ?? "unavailable"}`,
-        `Launch objective: ${contextText(snapshot.deployment.objective ?? "unavailable (not recorded or not yet verified)")}`,
-      ]
-    : ["Deployment: unavailable"];
-  const taskLines = snapshot.todo.tasks.length > 0
-    ? [...snapshot.todo.tasks.slice(0, 256).map((task) => `${deploymentTaskStatusMarker(task.status)} #${task.id} ${contextText(task.text)}`),
-        ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
-    : ["No session tasks"];
-  return [
-    ...deployment,
-    `Provider / model: ${snapshot.model.provider ?? "unavailable"} / ${snapshot.model.model ?? "unavailable"}`,
-    `Repository: ${snapshot.repository.root}`,
-    `Path: ${snapshot.repository.cwd}`,
-    `Git: ${snapshot.git.available ? `${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? " (dirty)" : " (clean)"}` : "unavailable"}${snapshot.git.stale ? " (stale)" : ""}`,
-    `Freshness: ${new Date(snapshot.updatedAt).toISOString()}${snapshot.stale ? " (stale)" : ""}`,
-    `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`,
-    ...taskLines,
-  ];
-}
+export { formatCompactContext } from "@pa-platform/pa-core/session-context";
+const PI_TEXT_HINTS = { autoRetry: "Pi checks again automatically.", loading: "Reading current ticket; you can keep editing after Esc.", retry: "Ticket details unavailable. Press r to retry this read; association is unchanged." };
+export const formatContextLines = (snapshot: PaContextSnapshot) => formatSessionContextLines(snapshot, PI_TEXT_HINTS);
+export const formatTicketLines = (snapshot: PaContextSnapshot, state: ContextTicketState) => formatSessionTicketLines(snapshot, state, PI_TEXT_HINTS);
 
 export interface ContextSidebarOptions {
   getTicketState?: () => ContextTicketState;
   onTab?: (tab: "context" | "ticket") => void;
   retry?: () => void;
   isFocused?: () => boolean;
-}
-
-function describeVerificationFailure(failure?: ContextReadFailure): string {
-  const stages: Record<ContextReadStage, string> = {
-    startup: "starting the reader",
-    registry: "reading the deployment registry",
-    identity: "verifying the deployment and repository",
-    ticket: "reading the ticket record",
-  };
-  switch (failure?.reason) {
-    case "deadline": return `The check ran out of time.${failure.stage ? ` Last observed step: ${stages[failure.stage]}.` : ""}`;
-    case "registry": return "The reader could not read the deployment registry.";
-    case "identity": return "The reader could not match this deployment and checkout to a registered repository.";
-    case "ticket": return "The reader could not read the ticket record.";
-    case "worker": return "The reader did not complete successfully.";
-    case "worker-output": return "The reader returned an unusable result.";
-    case "busy": return "The previous read is still closing.";
-    case "cancelled": return "The check was cancelled.";
-    default: return "The result of the verification check is unknown.";
-  }
-}
-
-function verificationLines(d: PaContextSnapshot["deployment"]): string[] {
-  const failure = d.lastVerificationFailure;
-  if (!failure) return [];
-  const label = d.projectionAvailable && !d.stale ? "Last failed verification" : "Verification failed";
-  const line = `${label}: ${describeVerificationFailure(failure)} (${new Date(failure.observedAt).toISOString()}, ${failure.elapsedMs} ms)`;
-  return d.projectionAvailable && !d.stale ? [line] : [line, "Pi checks again automatically."];
-}
-
-export function formatTicketLines(snapshot: PaContextSnapshot, state: ContextTicketState): string[] {
-  const d = snapshot.deployment;
-  const identity = d.projectionAvailable && !d.stale ? d.ticket ?? "none" : "unavailable";
-  const lines = [`Current ticket: ${identity}`, ...verificationLines(d), `Project: ${d.project ?? "unavailable"}`];
-  if (!d.available) return [...lines, "Ticket details require a managed deployment."];
-  if (!d.projectionAvailable || d.stale || state.status === "withheld") return [...lines, "Details withheld until current-ticket verification returns."];
-  if (!d.ticket || state.status === "none") return [...lines, "No associated ticket. No action is required."];
-  if (state.status === "loading") return [...lines, "Reading current ticket; you can keep editing after Esc."];
-  if (state.status !== "ready" || state.ticket.id !== d.ticket || state.ticket.project !== d.project)
-    return [...lines, "Ticket details unavailable. Press r to retry this read; association is unchanged."];
-  const t = state.ticket;
-  return [...lines, `Read at: ${new Date(state.readAt).toISOString()}`, `Title: ${t.title}`, `Status: ${t.status}`,
-    `Priority: ${t.priority}`, `Assignee: ${t.assignee || "unassigned"}`, `Summary:\n${t.summary || "(empty)"}`,
-    `Description:\n${t.description || "(empty)"}`];
 }
 
 export class ContextSidebarComponent {
@@ -554,10 +463,6 @@ export class ContextSidebarComponent {
     this.invalidate();
     this.tui.requestRender();
   }
-}
-
-function normalizeCompactRepositoryValue(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, "?");
 }
 
 function deploymentActor(snapshot: PaContextSnapshot): string {

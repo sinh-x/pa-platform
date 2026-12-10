@@ -14,8 +14,8 @@ Resume is classified by the original native flag and uses the original bytes,
 not today's declaration. Configuration cannot select protected capabilities,
 acquire builder custody or launch helpers. Background, Agent API deployment and
 WebSocket execution are unsupported. Operator API authentication precedes its
-unsupported-route rejection. CPA supports fresh foreground general sessions but
-does not capture this archive or resume it.
+unsupported-route rejection. CPA also captures the archive for fresh foreground general sessions;
+it does not resume them.
 
 ## Capture and bounds
 

@@ -2,17 +2,17 @@
 
 set -l script_dir (dirname (status filename))
 set -l repo_root (cd "$script_dir/../.."; and pwd)
-set -l completion_file "$repo_root/completions/ppa.fish"
-
-if not test -f "$completion_file"
-    echo "Missing generated completion file: $completion_file" >&2
-    exit 1
+for binary in ppa cpa pa
+    set -l completion_file "$repo_root/completions/$binary.fish"
+    if not test -f "$completion_file"
+        echo "Missing completion file: $completion_file" >&2
+        exit 1
+    end
+    complete -c $binary -e
+    source "$completion_file"; or exit 1
 end
 
-complete -c ppa -e
-source "$completion_file"
-
-function __ppa_completion_threshold --argument-names env_name default_ms
+function __pa_completion_threshold --argument-names env_name default_ms
     set -l threshold $default_ms
     if set -q $env_name
         set threshold $$env_name
@@ -26,19 +26,19 @@ function __ppa_completion_threshold --argument-names env_name default_ms
     echo $threshold
 end
 
-function __ppa_completion_elapsed_ms --argument-names commandline
+function __pa_completion_elapsed_ms --argument-names commandline
     set -l start (date +%s%3N)
     complete -C "$commandline" >/dev/null
     set -l end (date +%s%3N)
     math "$end - $start"
 end
 
-function __ppa_completion_check --argument-names name commandline threshold
+function __pa_completion_check --argument-names name commandline threshold
     complete -C "$commandline" >/dev/null
 
     set -l runs
     for run in 1 2 3
-        set -a runs (__ppa_completion_elapsed_ms "$commandline")
+        set -a runs (__pa_completion_elapsed_ms "$commandline")
     end
 
     set -l sorted (printf '%s\n' $runs | sort -n)
@@ -60,11 +60,16 @@ set -l failed 0
 printf '%-15s %-12s %-15s %s\n' scenario median threshold status
 printf '%-15s %-12s %-15s %s\n' -------- ------ --------- ------
 
-__ppa_completion_check top-level 'ppa ' (__ppa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS 1000); or set failed 1
-__ppa_completion_check deploy 'ppa deploy ' (__ppa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_DEPLOY_MS 5000); or set failed 1
-__ppa_completion_check status 'ppa status ' (__ppa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_STATUS_MS 2500); or set failed 1
-__ppa_completion_check ticket-show 'ppa ticket show ' (__ppa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_TICKET_SHOW_MS 2000); or set failed 1
-__ppa_completion_check board-assignee 'ppa board --assignee ' (__ppa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_BOARD_ASSIGNEE_MS 3000); or set failed 1
+__pa_completion_check top-level 'ppa ' (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS 1000); or set failed 1
+__pa_completion_check deploy 'ppa deploy ' (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_DEPLOY_MS 5000); or set failed 1
+__pa_completion_check status 'ppa status ' (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_STATUS_MS 2500); or set failed 1
+__pa_completion_check ticket-show 'ppa ticket show ' (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_TICKET_SHOW_MS 2000); or set failed 1
+__pa_completion_check board-assignee 'ppa board --assignee ' (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_BOARD_ASSIGNEE_MS 3000); or set failed 1
+for binary in cpa pa
+    __pa_completion_check "$binary-top-level" "$binary " (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_TOP_LEVEL_MS 1000); or set failed 1
+    __pa_completion_check "$binary-deploy" "$binary deploy " (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_DEPLOY_MS 5000); or set failed 1
+    __pa_completion_check "$binary-status" "$binary status " (__pa_completion_threshold PPA_FISH_COMPLETION_THRESHOLD_STATUS_MS 2500); or set failed 1
+end
 
 function __completion_candidate_names --argument-names commandline
     complete -C "$commandline" | string replace -r '\t.*$' ''
@@ -96,17 +101,17 @@ function __completion_expect_not_contains --argument-names name commandline unex
     return 1
 end
 
-functions -e __ppa_projects __ppa_ticket_ids __ppa_deployments __ppa_teams
-function __ppa_projects
+functions -e __pa_projects __pa_ticket_ids __pa_deployments __pa_teams
+function __pa_projects
     printf '%s\n' pa-platform
 end
-function __ppa_ticket_ids
+function __pa_ticket_ids
     printf '%s\n' PAP-016
 end
-function __ppa_deployments
+function __pa_deployments
     printf '%s\n' d-123456
 end
-function __ppa_teams
+function __pa_teams
     printf '%s\n' builder requirements
 end
 
@@ -155,6 +160,21 @@ __completion_expect_not_contains ppa-ticket-post 'ppa deploy --ticket PAP-016 ' 
 __completion_expect_contains ppa-ticket-post-team 'ppa deploy --ticket PAP-016 ' builder; or set failed 1
 __completion_expect_contains ppa-resume-value 'ppa deploy --resume ' d-123456; or set failed 1
 __completion_expect_not_contains ppa-resume-post 'ppa deploy --resume d-123456 ' d-123456; or set failed 1
+
+for binary in ppa cpa pa
+    __completion_expect_contains "$binary-ticket" "$binary ticket show " PAP-016; or set failed 1
+    __completion_expect_contains "$binary-mode" "$binary deploy builder --mode " implement; or set failed 1
+    __completion_expect_contains "$binary-context" "$binary context --view " git; or set failed 1
+end
+for option in --resume --background --force
+    __completion_expect_not_contains cpa-deploy "cpa deploy builder --" "$option"; or set failed 1
+end
+for missing in pi review template sessions
+    __completion_expect_not_contains cpa-top-level 'cpa ' "$missing"; or set failed 1
+end
+__completion_expect_contains cpa-profile 'cpa ' profile; or set failed 1
+__completion_expect_contains cpa-trust 'cpa trust --' --check; or set failed 1
+__completion_expect_contains pa-runtime 'pa deploy builder --runtime ' claudecode; or set failed 1
 
 fish --no-config "$script_dir/check_fish_ticket_completion.fish"; or set failed 1
 

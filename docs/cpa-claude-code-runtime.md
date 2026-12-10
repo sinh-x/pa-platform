@@ -9,6 +9,9 @@ as `runtime: claudecode`, `binary: cpa`. The generic model is in
 ```bash
 cpa deploy <team> [--mode <id>] [--ticket <ID>] [--objective <text>] [--model <claude model>] [--dry-run]
 cpa profile [--json]     # what this runtime provides natively, by workaround, or not at all
+cpa trust --check        # read-only check for registered repositories and the PA usage directory
+cpa trust apply          # preview directories and ask before updating Claude Code's trust state
+cpa context [--deployment <id>] [--view context|ticket|git] [--json]
 cpa ticket | bulletin | status | registry | repos ...   # shared pa-core commands
 ```
 
@@ -22,11 +25,25 @@ signalled exit is recorded as `crashed`.
 | Item | How |
 | --- | --- |
 | Primer (team, mode, objective, repository, bulletins) | `--append-system-prompt-file <deploy dir>/primer.md` |
-| Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; nothing is written to `~/.claude` except Claude Code's own transcript |
-| Selected PA skills | copied into a per-launch plugin, listed as `pa:<skill>` |
+| Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; the launcher does not change your trust settings |
+| Selected PA skills and context command | copied into a per-launch plugin; use `/pa:context [context\|ticket\|git]` for the same read-only views as the CLI |
+| Status line | Claude Code asks for current context every five seconds; the second line shares the PA formatter with Pi's footer |
 | Activity log | hooks append to `<deploy dir>/activity.jsonl` |
+| Session tasks | Claude Code's `TaskCreate`, `TaskGet`, `TaskList`, and `TaskUpdate`; `cpa status <id>` shows the last saved task snapshot during and after a session |
 | Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
 | Tool gate | `PreToolUse` rejects foreign session calls, Claude Code worktree tools and covered `git worktree` mutations. It does not enforce PA's general command or file-path policy (PAP-414). |
+
+## Directory trust and task evidence
+
+Launch never writes trust. `cpa trust --check` exits nonzero if any listed path is not trusted.
+Close other Claude Code sessions before `cpa trust apply`; it backs up the private Claude Code state
+file before changing trust and reports what it read back. `--yes` explicitly skips confirmation.
+The check before replacement detects changes it observes, but Claude Code does not share a lock
+with this command. If another session later overwrites a trust flag, verify with `cpa trust --check`.
+
+Keep one task in progress, complete dependencies first, and finish or cancel the current task before
+moving on. Deleted tasks remain visible as cancelled in PA status. Copying the native list is
+best-effort: a read or write failure preserves the last good snapshot and is recorded in activity.
 
 ## Choosing the runtime and model
 
@@ -76,11 +93,13 @@ launch record and names the missing IDs and the runtimes that provide them. See 
 General sessions use PAPC's selected objective and guides and log their launch route in both the primer and activity log.
 They start in the authenticated repository or linked checkout without checking its vacancy or taking ownership. A held
 checkout can have an active writer; the launch grants no custody or right to modify its work. Ordinary sessions still
-check vacancy. CPA writes no Pi-style retained configuration and cannot resume the session through PA.
+check vacancy. CPA retains the selected configuration for inspection, but cannot resume the session through PA.
 
 ## Limits in this version
 
-- Foreground only. No `--resume`, `--background`, `--force`, or `--ticket-worktree`. The Agent API does not start general sessions.
+- Foreground only. No `--resume`, `--background`, or `--force`. The Agent API does not start general sessions.
+- For an eligible non-Builder mode, `cpa deploy <team> --ticket <id> --ticket-worktree` selects an existing physical checkout whose lease and branch match the ticket. If missing, ask Builder Manager to create and link it; CPA never allocates or returns it.
+- Explicit selection enables Claude Code's required Bash sandbox and disables unsandboxed retries. Native file-tool writes are checked against the checkout and deployment output. The command guard is not a general shell interpreter or a boundary for operator-entered shell commands.
 - Ordinary interactive, general, and bare Builder sessions are supported. Document profiles and workflow capability policies need `ppa`.
 - `analyst/analyze` runs on CPA as an instruction-only foreground session.
 - `builder/implement` and `builder/manager` run on CPA as bare Builder sessions (PAP-406), not general sessions. They need `--ticket`.
@@ -88,7 +107,7 @@ check vacancy. CPA writes no Pi-style retained configuration and cannot resume t
   canonical root behind the repository write guard; see "Bare Builder operations" in
   [the capability reference](pa-capability-reference.md). `cpa profile` lists these separate Builder capabilities.
 - Anthropic models only.
-- No in-session PA tools, status views or agent materialization yet; the agent uses `cpa` in the shell,
+- No additional native PA management tools or agent materialization; the agent uses `cpa` in the shell,
   including `cpa delegate` and `cpa builder-writer` in a Manager session.
 
 ## Environment

@@ -27,7 +27,8 @@ const claudeCodeCapabilities = Object.freeze({
   "RC-MODEL": { tier: "degraded", via: "--model", note: "Anthropic models only; a mode pinned to another provider falls back to the CPA default with a warning." },
   "RC-WORKSPACE": { tier: "degraded", via: "planned cwd, Claude Code restrictions and worktree denials", note: "No general PA shell or file-path containment." },
   "RC-PROC": { tier: "native", via: "child process PID, signal forwarding, exit code" },
-  "RC-UI": { tier: "degraded", via: "none yet", note: "pa-context and pa-git-context views are a later phase." },
+  "RC-UI": { tier: "emulated", via: "Claude Code status line and /pa:context backed by the shared PA context reader" },
+  "RC-TICKET-WORKTREE": { tier: "emulated", via: "authenticated Treehouse selection, Claude Code sandbox and a selected-checkout file-tool policy" },
   "RC-HEADLESS": { tier: "unsupported", via: "not implemented" },
   "RC-RESUME": { tier: "unsupported", via: "by design" },
 } satisfies Record<string, CapabilityEntry>);
@@ -52,6 +53,7 @@ const piProfile: Readonly<Record<RuntimeCapabilityId, CapabilityEntry>> = Object
   "RC-WORKSPACE": { tier: "native", via: "planned cwd and tool hooks" },
   "RC-PROC": { tier: "native", via: "child PID, signals and pre-exec gate" },
   "RC-UI": { tier: "native", via: "Pi UI and shortcuts" },
+  "RC-TICKET-WORKTREE": { tier: "native", via: "authenticated selection of a linked ticket checkout" },
   "RC-HEADLESS": { tier: "native", via: "Pi JSON mode and background runner" },
   "RC-RESUME": { tier: "unsupported", via: "separately governed outside the capability contract" },
 });
@@ -65,6 +67,12 @@ export function isRuntimeCapabilityId(value: unknown): value is RuntimeCapabilit
 }
 
 const provides = (tier: CapabilityTier): boolean => tier === "native" || tier === "emulated";
+
+export function supportsTicketWorktree(runtime: RuntimeName | undefined, binary?: string): boolean {
+  if (runtime !== "pi" && runtime !== "claudecode") return false;
+  return (binary === undefined || binary === (runtime === "pi" ? "ppa" : "cpa"))
+    && provides(profiles[runtime]["RC-TICKET-WORKTREE"].tier);
+}
 
 export function missingRuntimeCapabilities(runtime: RuntimeName, requires: readonly RuntimeCapabilityId[] = []): RuntimeCapabilityId[] {
   return [...new Set(requires)].filter(id => !provides(profiles[runtime][id].tier));

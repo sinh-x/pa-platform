@@ -14,7 +14,7 @@ import { acquireRepositoryMutationLease, advanceParentAuthoritySnapshot, appendR
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, PI_SUPERVISOR_FILE, buildPiBackgroundArgs, readPiBackgroundConfig, readPiRepositoryHandoff, redactPiProtectedReviewPrimer, writePiSupervisorOwnership, type PiBackgroundConfig } from "../adapter.js";
 import { runPiBackgroundRunner } from "../background-runner.js";
 import { authenticateTicketWorktreeSelection, createPiHooks, deployWithPi, selectPiReviewCandidateBeforePlanning, reservePiReviewCandidate, rereadPiReviewCandidate, withPiReviewCandidateReservation, type PiDeployDependencies, type PiReviewCandidateOperation } from "../deploy.js";
-import { finalizeRepositoryReview, repositoryReviewReservationPath, resolveExecutionPlan, type RepositoryReviewFinalEvidence } from "@pa-platform/pa-core";
+import { deploymentTaskSnapshotPath, finalizeRepositoryReview, repositoryReviewReservationPath, resolveExecutionPlan, type RepositoryReviewFinalEvidence } from "@pa-platform/pa-core";
 import { TREEHOUSE_TIMEOUT_MS, MAX_TREEHOUSE_JSON_BYTES } from "../treehouse.js";
 import { TreehouseClient } from "./treehouse-fixture.js";
 import { seedOrdinaryTaskBaseline } from "./ordinary-task-fixture.js";
@@ -180,7 +180,7 @@ test("review-auto rejects candidate binding drift and concurrent borrowers", asy
       const configBody = `config_dir: ${dir}\nrepos:\n  generic-repo:\n    path: ${repo}\n    prefix: ALT\n`;
       writeFileSync(join(config, "config.yaml"), configBody);
       process.env["PA_PLATFORM_CONFIG"] = config; process.env["PA_AI_USAGE_HOME"] = dir; process.env["PA_REGISTRY_DB"] = join(dir, "registry.db");
-      const taskPath = join(dir, "deployment-tasks.json"); writeFileSync(taskPath, "fixture-task-sentinel");
+      const taskPath = deploymentTaskSnapshotPath(dir); writeFileSync(taskPath, "fixture-task-sentinel");
       assert.equal(process.env["PA_DEPLOYMENT_DIR"], undefined); assert.equal(process.env["PI_SESSION_ID"], undefined);
       const linked = { repo: "generic-repo", branch, state: "materialized", baseSha, headSha: featureSha, sha: featureSha };
       const ticket = { id: "ALT-7", project: "generic-repo", linkedBranches: [linked] };

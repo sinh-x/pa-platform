@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
+import { runClaudeTrust } from "./trust.js";
 import { CLAUDE_CODE_PROFILE_VERSION, claudeCodeBuilderCapabilities, claudeCodeProfile } from "./profile.js";
 
 const argv = process.argv.slice(2);
@@ -11,6 +12,8 @@ if (argv[0] === "--version" || argv[0] === "-V") {
   // The release bump updates pa-core; CPA reports that platform version.
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../pa-core/package.json"), "utf8")) as { version: string };
   process.stdout.write(`cpa ${pkg.version}\n`);
+} else if (argv[0] === "trust") {
+  process.exitCode = await runClaudeTrust(argv.slice(1));
 } else if (argv[0] === "profile") {
   // What this runtime provides natively, by workaround, or not at all.
   if (argv.includes("--json")) process.stdout.write(`${JSON.stringify({ version: CLAUDE_CODE_PROFILE_VERSION, capabilities: claudeCodeProfile }, null, 2)}\n`);

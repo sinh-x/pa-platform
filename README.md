@@ -51,7 +51,7 @@ Before a separately authorized rollout, record the candidate/base, lockfile, pac
 
 General sessions use the registered repository but do not check checkout vacancy or take a lease. They do not grant custody, workflow approval or permission to touch another writer's work. Sensitive-input checks, runtime validation, adapter restrictions, audit logging and lifecycle recording still apply. Concurrent changes are not serialized.
 
-Pi retains the original configuration, selected resources, effective pair and overrides for verified resume; see [the retention contract](docs/rogue-one-config-retention.md). [CPA](docs/cpa-claude-code-runtime.md) launches fresh sessions only, makes no retained copy and has more limited in-session PA checks. Background, Agent API and WebSocket general-session execution remain unavailable. Source tests do not establish installed qualification or human acceptance.
+Pi retains the original configuration, selected resources, effective pair and overrides for verified resume; see [the retention contract](docs/rogue-one-config-retention.md). [CPA](docs/cpa-claude-code-runtime.md) retains selected general-session configuration for inspection, launches fresh sessions only and has more limited in-session PA checks. Background, Agent API and WebSocket general-session execution remain unavailable. Source tests do not establish installed qualification or human acceptance.
 
 For local release preparation, see [private release JSON in Pi](docs/artifacts/private-release-json.md) for the bounded artifact writer and non-production verification procedure.
 

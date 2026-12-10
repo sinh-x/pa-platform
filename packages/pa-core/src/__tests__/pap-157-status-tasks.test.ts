@@ -227,10 +227,10 @@ test("default Pi detail handles every unavailable evidence class non-fatally wit
   });
 });
 
-test("non-Pi detail and Pi list/activity/wait/report/artifacts paths do not render task sections", async () => {
+test("CPA detail renders task evidence, but list/activity/wait/report/artifacts paths do not", async () => {
   await withStatusEnv(async (root) => {
-    const nonPiId = "d-pap157-opencode";
-    startDeployment(nonPiId, "opencode");
+    const nonPiId = "d-pap157-claude";
+    startDeployment(nonPiId, "claudecode");
     writeDeploymentTaskSnapshot(
       deploymentTaskSnapshotPath(deploymentDir(root, nonPiId)),
       createDeploymentTaskSnapshot({
@@ -240,9 +240,16 @@ test("non-Pi detail and Pi list/activity/wait/report/artifacts paths do not rend
         tasks: [{ id: 1, text: "NON-PI-TASK-SENTINEL", status: "pending", order: 1, dependencies: [] }],
       }),
     );
-    const nonPi = capture();
-    assert.equal(await runCoreCommand(["status", nonPiId], { io: nonPi.io }), 0);
-    assert.doesNotMatch(nonPi.stdout.join("\n"), /Session tasks|NON-PI-TASK-SENTINEL/);
+    for (const binaryName of ["ppa", "cpa"]) {
+      const nonPi = capture();
+      assert.equal(await runCoreCommand(["status", nonPiId], { io: nonPi.io, binaryName }), 0);
+      assert.match(nonPi.stdout.join("\n"), /Session tasks: 0\/1 completed[\s\S]*NON-PI-TASK-SENTINEL/);
+    }
+    const noTasksId = "d-pap157-claude-missing";
+    startDeployment(noTasksId, "claudecode");
+    const missing = capture();
+    assert.equal(await runCoreCommand(["status", noTasksId], { io: missing.io, binaryName: "cpa" }), 0);
+    assert.match(missing.stdout.join("\n"), /snapshot file is missing/);
 
     const piId = "d-pap157-alternate";
     startDeployment(piId, "pi", "implement");

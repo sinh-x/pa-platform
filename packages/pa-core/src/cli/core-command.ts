@@ -25,6 +25,7 @@ import { runTimersCommand } from "./commands/timers.js";
 import { runSignalCommand } from "./commands/signal.js";
 import { runScheduleCommand, runRemoveTimerCommand } from "./commands/schedule.js";
 import { runServeCommand } from "./commands/serve.js";
+import { runContextCommand } from "./commands/context.js";
 import { runStatusCommand, compactActivityTail, isProcessGroupAlive, sendProcessGroupSignal } from "./commands/status.js";
 import { runSemanticCommand } from "./commands/semantic.js";
 import type { CliIo } from "./utils.js";
@@ -82,6 +83,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "sensitive-policy" && opts.binaryName === "ppa") return runSensitivePolicyCommand(rest, io, opts.sensitivePolicyHost);
     if (command === "repos") return runReposCommand(rest, io);
     if (command === "repository") return runRepositoryCommand(rest, io, opts.hooks?.readOnlyHelperContext);
+    if (command === "context") return runContextCommand(rest, io, opts.binaryName ?? defaultBinaryName());
     if (command === "status") return runStatusCommand(rest, io, opts.now ?? new Date(), {
       sleep: opts.sleep ?? defaultSleep,
       clock: opts.clock ?? Date.now,
@@ -130,8 +132,13 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
     io.stdout("  sensitive-policy    Operator-managed project rules (foundation; effects unavailable)");
     io.stdout("  sessions            List verified-open local Pi processes; dashboard --help for a local view");
   }
+  if (binaryName === "cpa") {
+    io.stdout("  profile             Show Claude Code runtime capabilities");
+    io.stdout("  trust               Check or explicitly update Claude Code directory trust");
+  }
   io.stdout("  artifact            Render companions; owned review requires selected managed runtime");
   io.stdout("  status              Show deployment status and activity");
+  io.stdout("  context             Show read-only PA, ticket, and Git context for a deployment");
   io.stdout("  deploy              Deploy a team configuration");
   io.stdout("  evaluate            Evaluate a deployment");
   io.stdout("  serve               Start the Agent API server");

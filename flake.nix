@@ -235,9 +235,9 @@
               [ -d "$dir" ] && cp -r "$dir" "$share/"
             done
 
-            if [ -f completions/ppa.fish ]; then
-              install -Dm644 completions/ppa.fish $out/share/fish/vendor_completions.d/ppa.fish
-            fi
+            for completion in pa-common ppa cpa pa; do
+              install -Dm644 "completions/$completion.fish" "$out/share/fish/vendor_completions.d/$completion.fish"
+            done
 
             cp -r node_modules $share/node_modules
 

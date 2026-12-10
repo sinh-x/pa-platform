@@ -192,7 +192,7 @@ pa-core produces the `ExecutionPlan`. No runtime package computes a path.
 |---|---|---|
 | Ordinary (no repo/ticket) | Plan without mutation authority | `plan.repositoryCwd` |
 | `--repo R` | Repository admission + mutation lease (slot `orchestrator` or `implement`) | Canonical root |
-| `--ticket T --ticket-worktree` | Treehouse `selectExisting` → linked worktree. Lease evidence, physical Git identity and ticket-linked branch are verified; ticket slot acquired. | `lease.path` |
+| `--ticket T --ticket-worktree` | Treehouse `selectExisting` → linked worktree. Lease evidence, physical Git identity and ticket-linked branch are verified; no ticket slot is acquired. | `lease.path` |
 | Prepared builder admission | Prepared receipt consumption | Prepared worktree |
 | Background builder / dirty borrow | Requires `RC-HEADLESS`, so admission-gated per profile | Per plan |
 
@@ -348,12 +348,13 @@ default. Background terminal reconciliation (PAP-238, PAP-391).
 | RC-MODEL | **degraded** | `--model` | Anthropic only; Pi's non-Anthropic provider/model pair is not used for CPA |
 | RC-WORKSPACE | **degraded** | Planned cwd, Claude Code restrictions, and worktree denials | No general PA shell or file-path containment |
 | RC-PROC | native | `spawn` with `stdio: inherit`, PID, signal forwarding | No pre-runtime exec gate like Pi's → all admission completes before `spawn()`; acceptable because nothing runs before it |
-| RC-UI | **degraded** | No PA custom UI | No PA status views or select controls |
+| RC-UI | **emulated** | Shared context reader via the Claude status line and `/pa:context` | No Pi overlay controls |
+| RC-TICKET-WORKTREE | **emulated** | Shared Treehouse selection and CPA sandbox settings | Selects existing checkouts only; no checkout custody |
 | RC-HEADLESS | unsupported | — | Foreground only; builder children stay Pi-only |
 | RC-RESUME | unsupported | — | `resume()` throws; `cpa deploy --resume` rejected (§9) |
 
 CPA admits ordinary interactive and general foreground modes with a compatible
-capability list. It rejects work and workflow-profile modes, `--ticket-worktree`,
+capability list. It rejects work and workflow-profile modes,
 background launch, force and resume. General launch skips the ordinary checkout
 vacancy test but still authenticates repository identity and takes no custody.
 Other native admission boundaries continue to apply. PAP-406's bare Builder is a separate

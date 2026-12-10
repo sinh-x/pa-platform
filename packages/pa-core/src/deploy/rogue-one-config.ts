@@ -246,6 +246,13 @@ export class RogueOneConfig {
   get mode(): DeployMode { return selectRogueOneMode(this.team, this.snapshot.mode); }
   get runtimeConfig(): EffectiveRuntimeConfig { return Object.freeze({ ...this.snapshot.runtimeConfig }); }
   get note(): string { return `${PREFIX}${hash(this.raw)}`; }
+  assertLaunchIdentity(context: RogueOneConfigContext & { team: string; mode: string }): void {
+    const captured = this.snapshot;
+    if (context.deploymentId !== captured.deploymentId || context.runtime !== captured.runtime
+      || teamResource(context.team) !== this.teamPath || context.mode !== captured.mode
+      || context.repoKey !== captured.repoKey || context.repoRoot !== captured.repoRoot || context.worktreeRoot !== captured.worktreeRoot
+      || (context.ticket ?? null) !== captured.ticket) fail("conflict");
+  }
   get resources(): readonly Readonly<{ path: string; sha256: string }>[] {
     return Object.freeze(this.snapshot.files.map(({ path, sha256 }) => Object.freeze({ path, sha256 })));
   }
@@ -336,7 +343,7 @@ export class RogueOneConfig {
         }
         return content;
       };
-      if (context.runtime !== "pi" || request.team !== selected.name) fail("contract");
+      if ((context.runtime !== "pi" && context.runtime !== "claudecode") || request.team !== selected.name) fail("contract");
       const teamPath = teamResource(selected.name);
       const team = parseTeamYamlContent(read(teamPath) ?? fail("resource"));
       if (!isDeepStrictEqual(team, selected)) reject("drift", teamPath);

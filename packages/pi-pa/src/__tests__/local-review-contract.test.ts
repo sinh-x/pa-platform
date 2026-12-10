@@ -54,11 +54,12 @@ test("completion validation leaves the maintained PPA source byte-identical", ()
   try {
     mkdirSync(join(temp, "scripts/dev"), { recursive: true }); mkdirSync(join(temp, "completions"));
     copyFileSync(join(root, "scripts/dev/generate_completions.sh"), join(temp, "scripts/dev/generate_completions.sh"));
-    copyFileSync(join(root, "completions/ppa.fish"), join(temp, "completions/ppa.fish"));
+    const sources = ["pa-common", "ppa", "cpa", "pa"];
+    for (const name of sources) copyFileSync(join(root, `completions/${name}.fish`), join(temp, `completions/${name}.fish`));
     for (let i = 0; i < 2; i++) {
       const generated = spawnSync("bash", [join(temp, "scripts/dev/generate_completions.sh")], { encoding: "utf8", timeout: 5000 });
       assert.equal(generated.status, 0, generated.stderr);
-      for (const binary of ["ppa"]) {
+      for (const binary of sources) {
         assert.equal(readFileSync(join(temp, `completions/${binary}.fish`), "utf8"), readFileSync(join(root, `completions/${binary}.fish`), "utf8"));
       }
     }

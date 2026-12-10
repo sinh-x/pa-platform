@@ -588,7 +588,7 @@ function localDate(timestamp: string): string {
   return parseTimestamp(timestamp).toLocaleDateString("en-CA");
 }
 
-function formatPiDeploymentTaskEvidence(deployId: string): string {
+function formatDeploymentTaskEvidence(deployId: string): string {
   const path = deploymentTaskSnapshotPath(getDeploymentDir(deployId));
   if (!existsSync(path)) return formatDeploymentTasksUnavailable("snapshot file is missing");
   try {
@@ -621,7 +621,7 @@ export async function runStatusCommand(argv: string[], io: Required<CliIo>, now:
     const events = getDeploymentEvents(deployment.deploy_id);
     const launchTicketId = events.find((event) => event.event === "started")?.ticket_id ?? null;
     const detail = formatRegistryShow(deployment, events.length, launchTicketId);
-    io.stdout(deployment.runtime === "pi" ? `${detail}\n\n${formatPiDeploymentTaskEvidence(deployment.deploy_id)}` : detail);
+    io.stdout(`${detail}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id)}`);
     return 0;
   }
 
