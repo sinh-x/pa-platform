@@ -103,7 +103,7 @@ test('develop-fast inventory inspection runs nothing and rejects extra arguments
   const log = line => lines.push(line);
   assert.equal(await runDevelopFast(['--list'], { run, log }), 0);
   assert.match(lines.join('\n'), /pa-core: 7 selected; \d+ deferred to the release lane; 3 manual integration \(not run\)/);
-  assert.match(lines.join('\n'), /pi-pa: 4 selected; \d+ deferred to the release lane; 7 manual integration \(not run\)/);
+  assert.match(lines.join('\n'), /pi-pa: 4 selected; \d+ deferred to the release lane; 6 manual integration \(not run\)/);
   assert.match(lines.at(-1), /no build or tests ran/);
   assert.equal(await runDevelopFast(['--list', 'unexpected'], { run, error: log }), 1);
   assert.match(lines.at(-1), /with no arguments to run/);
