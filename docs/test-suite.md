@@ -34,7 +34,16 @@ Test-input commit: `6bf8c719990fd7d98da9a6b356948f3f269cde25`. Node 22.23.5; pnp
 | `pi-pa` | 121 | 1 | 26m 09.232s |
 | Two full source lanes | 285 | 1 | **38m 50.124s** |
 
-The source-lane total leaves **6m 09.876s** of the **45-minute full-suite target** for packaging, build and runner overhead, root drivers, Pi script tests, and Claude Code tests. It is not a whole-workspace gate result or evidence of a green run. Timing varies with host load, particularly on the real Git/process cases. The earlier figures (17.4 min Core; Pi did not finish in 58 min) used a moving branch under overlapping load, so they are context rather than a controlled speedup comparison.
+The source timers exclude root build/setup, drivers, Pi script tests and Claude Code tests. On verification commit `2408d06efa367b3305afbdc454941ff18faf327e`, **the full root suite reached all summaries in 42m 07s**, **2m 53s below the 45-minute target**, but exited 1 for the known PAP-406 Manager assertion. The three standalone workspace commands also reached their summaries, in 41m 20s combined. The fast lane passed in 1m 58s. These are one-host observations, not a green gate or performance guarantee. The earlier figures (17.4 min Core; Pi did not finish in 58 min) used a moving branch under overlapping load, so they are context rather than a controlled speedup comparison.
+
+| Root verification stage | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Root drivers | 91 | 0 | 0 |
+| Implementation boundary | 14 | 0 | 0 |
+| `pa-core` | 2577 | 0 | 20 |
+| `claudecode-pa` | 13 | 0 | 0 |
+| `pi-pa` scripts | 26 | 0 | 0 |
+| `pi-pa` source | 1951 | 1 | 37 |
 
 The longest measured files were Pi `readonly-helper-contract.test.ts` (196.769 s), `pi-deploy.test.ts` (194.221 s), `prepared-native.test.ts` (121.217 s), `ordinary-local-development.test.ts` (117.168 s), `ticket-admin-native.test.ts` (110.930 s), and `pi-template-cli.test.ts` (104.331 s), followed by Core `document-handoff-review.test.ts` (98.999 s). These still test kept behavior. Profile before proposing a narrower or faster fixture; do not cut cases to meet the target.
 
@@ -45,6 +54,7 @@ The longest measured files were Pi `readonly-helper-contract.test.ts` (196.769 s
 | Pi `analyst-workflow.test.ts`, pinned current Manager v2 launch | Reproduced; retained unchanged as the named PAP-406 baseline failure. |
 | Core `document-handoff-planning.test.ts`, prior load-sensitive Git timeouts | Kept the shared planning checks and removed only cases for the deleted staging command owner. The serial timing run passed; this does not prove the earlier flake is gone. |
 | First timing pass: Core coordination worker and Pi native intake composition | Restored the path-spawned shared worker and updated the composition expectation. Both passed in the full rerun. |
+| Pi `evidence-workspace-native.test.ts`, shared assigned path | One failure in the standalone Pi run; passed three isolated reruns and the root run. Keep the test and monitor; no cause or fix was established. |
 
 Selection digests (the timer also binds the lockfile): Core `7128b413dfc7a931405abfc1aec2f304e73b48044a2e8278c4c0651bb8ac9585`, Pi `57d1c846d4d33efd01eebaeebbf7c710ac41af0a3aa97a941071ae9c538b3ae0`. File durations include the isolated child process. A timed file can contain pre-existing skipped cases; completion is not installed verification or UAT.
 
