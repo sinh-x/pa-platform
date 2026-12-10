@@ -64,10 +64,10 @@ async function parseDeployRequest(readText: () => Promise<string>): Promise<{ re
 function selectsGeneralSession(request: DeployRequest): boolean {
   // Unknown configurations retain the existing ordinary API response. Valid
   // general selections require operator authentication even on this refusal.
-  let team: ReturnType<typeof loadTeamConfig>;
-  try { team = loadTeamConfig(request.team); }
-  catch { return false; }
-  return usesLegacyGeneralSelection(team) || resolveSessionKind(team, resolveDeployMode(team, request.mode)).kind === "general";
+  try {
+    const team = loadTeamConfig(request.team);
+    return usesLegacyGeneralSelection(team) || resolveSessionKind(team, resolveDeployMode(team, request.mode)).kind === "general";
+  } catch { return false; }
 }
 
 function resolveControlOnlyResponse(request: DeployRequest): Record<string, unknown> | undefined {

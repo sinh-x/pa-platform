@@ -189,7 +189,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   // borrows builder custody or receives a general source-write role. Actual
   // candidate writes still require native process/registry authentication and
   // the existing repository/capacity owners.
-  if ((options.teamConfig.name === "repo-setup" || options.request.team === "repo-setup") && (options.teamConfig.name !== "repo-setup" || options.request.team !== "repo-setup" || options.runtime !== "pi" || modeName !== "setup"
+  if ((options.teamConfig.name === "repo-setup" || options.request.team === "repo-setup") && (rogueOne || options.teamConfig.name !== "repo-setup" || options.request.team !== "repo-setup" || options.runtime !== "pi" || modeName !== "setup"
     || mode?.require_ticket || options.request.ticket || options.request.ticketWorktree || options.request.background || options.request.resume
     || options.request.force || options.request.objective !== undefined || invocationChannel !== "cli" || repository.worktreeKind !== "primary"
     || options.treehouse || options.ticketWorktreeSelection || options.reviewCheckout)) {

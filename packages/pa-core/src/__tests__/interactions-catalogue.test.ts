@@ -300,7 +300,7 @@ test("PAP-334 P2b catalogue describes interim rejection, not working confinement
   assert.match(preview.reason, /Actual Pi adapters still reject protected execution even with mode dry-run/);
   assert.match(preview.reason, /not pure reads, execution admission or adoption/);
   assert.equal(rogue.effectClass, "launch"); assert.equal(rogue.targetDisposition, "operator-only");
-  assert.match(rogue.reason, /Selecting rogue-one cannot reclassify a protected retained resume/);
+  assert.match(rogue.reason, /Selecting a general mode cannot reclassify a protected retained resume/);
   for (const row of interactionCatalogue) {
     assert.equal([...row.cliForms, ...row.nativeForms, ...row.aliases].some(form => /repository-isolation|scope-grant|pa_sandbox/.test(form)), false,
       "the interim checker adds no public executor, isolation selector or override form");
@@ -477,11 +477,13 @@ test("Rogue-One configured retention preserves the launch form, native exception
   assert.equal(row.delegationBinding, null);
   assert.equal(row.requestSchemaRef, null);
   assert.equal(row.resultSchemaRef, null);
-  assert.match(row.reason, /Foreground PPA CLI uses selected PAPC interactive mode\/pair\/objective\/guides\/agents\/skills/);
-  assert.match(row.reason, /does not add ordinary vacancy, Git-status, lease, workflow or final-review admission/);
+  assert.match(row.reason, /PAPC selects the interactive mode, objective and guides through session_kind: general/);
+  assert.match(row.reason, /Foreground PPA and CPA CLI check the mode's required capabilities before launch/);
+  assert.match(row.reason, /does not check ordinary vacancy or take custody/);
   assert.match(row.reason, /preserve original resources and effective overrides on resume/);
   assert.match(row.reason, /without live-PAPC fallback/);
-  assert.match(row.reason, /Background, Agent API deployment and WebSocket Rogue-One execution are explicitly unsupported/);
+  assert.match(row.reason, /CPA makes no retained copy, does not resume/);
+  assert.match(row.reason, /Background, Agent API deployment and WebSocket general execution are unsupported/);
   assert.match(row.reason, /operator API authentication still precedes rejection/);
   assert.match(row.reason, /adds no commands, aliases, native bindings, runtime permissions or approval authority/);
   assert.match(row.reason, /cannot reclassify a protected retained resume/);

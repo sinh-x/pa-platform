@@ -1,6 +1,7 @@
 import { hasModeResources, MODE_CAPABILITY_MAX_BYTES, parseModeCapabilityBinding } from "../mode-capabilities.js";
 import { queryReadonlyIsolationLineage, queryReadonlyOrdinaryResume } from "../registry/index.js";
 import { isPlainInteractiveMode, type DeployRequest } from "./control.js";
+import { resolveSessionKind } from "./session-kind.js";
 import type { DeployMode, TeamConfig } from "../types.js";
 import type { ExecutionPlan } from "./plan.js";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
@@ -25,13 +26,14 @@ export interface RepositoryIsolationSelection { team?: string; mode?: string; do
 /** Internal route classification from resolved configuration and launcher facts,
  * never from an environment flag. This is ordinary execution, NOT confinement. */
 export function repositoryIsolationSelection(team: TeamConfig, mode: DeployMode | undefined, request: DeployRequest, runtime: string): RepositoryIsolationSelection {
+  const managed = resolveSessionKind(team, mode).kind !== "general";
   return { team: team.name, mode: mode?.id, documentProfile: mode?.document_profile,
-    // Pi hosts the native Manager; a bare (plain interactive) Manager runs on either live runtime.
-    managerForeground: team.name === "builder" && request.team === "builder" && mode?.id === "manager"
+    // The existing Pi native and cross-runtime bare Manager routes are not general sessions.
+    managerForeground: managed && team.name === "builder" && request.team === "builder" && mode?.id === "manager"
       && (runtime === "pi" || (runtime === "claudecode" && isPlainInteractiveMode(mode)))
       && (request.runtime === undefined || request.runtime === runtime) && Boolean(request.ticket)
       && !request.background && !request.resume && !request.force && !request.ticketWorktree && (request.invocationChannel ?? "cli") === "cli",
-    instructionOnly: team.name === "analyst" && request.team === team.name && mode?.id === "analyze"
+    instructionOnly: managed && team.name === "analyst" && request.team === team.name && mode?.id === "analyze"
       && isPlainInteractiveMode(mode) && (runtime === "pi" || runtime === "claudecode") && (request.runtime === undefined || request.runtime === runtime)
       && !request.background && !request.ticketWorktree && !request.force
       && (request.invocationChannel === undefined || request.invocationChannel === "cli")

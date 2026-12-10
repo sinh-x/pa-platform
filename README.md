@@ -45,15 +45,13 @@ eligible launches to the CLI; omitted runtime requests are not redirected.
 
 Before a separately authorized rollout, record the candidate/base, lockfile, package output and paired-config SHAs. Rollback uses the prior matched source/package/config pair under operator authority; preserve registry/log/session bytes and live holders, and never convert sessions or infer permission to resume unsupported runtimes. No automatic host uninstall, credential migration, worktree return or history rewrite is performed.
 
-### PAPC-configured Rogue-One deployment
+### PAPC-configured general sessions
 
-Foreground `ppa deploy rogue-one` selects PAPC's default mode, or the explicit `--mode`, including its provider/model, objective, guides, selected agent instructions and skills. Only ticket-optional, profile-free interactive modes are supported. A complete CLI provider/model pair overrides the mode; absent pairs retain the adapter default. Configured instructions never grant native capabilities.
+`ppa deploy rogue-one` and `cpa deploy rogue-one` select the configured mode and its objective and guides. Other PAPC modes can opt in with `session_kind: general`; legacy undeclared Rogue-One uses a compatibility mapping. General modes must be interactive, ticket-optional and free of document profiles and capability policies. An optional `requires` list checks runtime capabilities before launch.
 
-Exact native Rogue-One identity still bypasses ticket, Git-status, repository-lease, workflow-approval and final-review admission. Registered repository identity, privacy, runtime/provider validation, adapter hooks, current credentials, host/tool constraints, logging and native custody remain active. Concurrent or dirty-checkout mutation is not serialized and can overwrite other work.
+General sessions use the registered repository but do not check checkout vacancy or take a lease. They do not grant custody, workflow approval or permission to touch another writer's work. Sensitive-input checks, runtime validation, adapter restrictions, audit logging and lifecycle recording still apply. Concurrent changes are not serialized.
 
-Fresh launches capture bounded selected working-tree configuration and literal config-owned text/static-HTML dependencies. Native start evidence binds the retained snapshot digest. Resume uses only the original configuration, normalized pair and overrides; missing, conflicting, tampered or unverifiable legacy evidence blocks continuation without live-PAPC fallback. Static JavaScript helper imports and finite file-URL/supporting dependencies are retained without evaluating code; unresolved dynamic selectors and unsupported helpers reject. See [the resource-retention contract](docs/rogue-one-config-retention.md) for bounds, reference-only semantics and recovery. Read-only projection modes and hashes are not a same-UID sandbox.
-
-Configured Rogue-One through background deployment, Agent API deployment and WebSocket session execution is unavailable until those consumers support full retention. These routes reject before runtime spawn; operator API authentication still applies. Source tests do not establish installed qualification or human acceptance.
+Pi retains the original configuration, selected resources, effective pair and overrides for verified resume; see [the retention contract](docs/rogue-one-config-retention.md). [CPA](docs/cpa-claude-code-runtime.md) launches fresh sessions only, makes no retained copy and has more limited in-session PA checks. Background, Agent API and WebSocket general-session execution remain unavailable. Source tests do not establish installed qualification or human acceptance.
 
 For local release preparation, see [private release JSON in Pi](docs/artifacts/private-release-json.md) for the bounded artifact writer and non-production verification procedure.
 
