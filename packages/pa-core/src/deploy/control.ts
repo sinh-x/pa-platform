@@ -1,7 +1,7 @@
 import type { ReadOnlyHelperCapability } from "../readonly-helper-context.js";
 import type { ApiRuntimeName, AutonomyLevel, DeploymentStatus, DeployMode, TeamConfig } from "../types.js";
-import { isRogueOneTeam } from "./rogue-one.js";
-import { selectRogueOneMode } from "./rogue-one-config.js";
+import { resolveSessionKind, SessionDeclarationError, usesLegacyGeneralSelection } from "./session-kind.js";
+import { RogueOneConfig, selectRogueOneMode } from "./rogue-one-config.js";
 import { queryReadonlyOrdinaryResume, queryReadonlyDeploymentStatus } from "../registry/index.js";
 import { apiExecutionBlocker } from "./runtime-config.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
@@ -61,8 +61,7 @@ export class DeployModeSelectionError extends Error {
 
 /** No requested/default substitution. Teams without either selection retain their base profile. */
 export function resolveDeployMode(team: TeamConfig, requestedMode?: string): DeployMode | undefined {
-  // Configuration selects content, never the native admission exception.
-  if (isRogueOneTeam(team.name)) return selectRogueOneMode(team, requestedMode);
+  if (usesLegacyGeneralSelection(team)) return selectRogueOneMode(team, requestedMode);
   const id = requestedMode ?? team.default_mode;
   if (id === undefined) return undefined;
   const matches = team.deploy_modes?.filter((mode) => mode.id === id) ?? [];
@@ -74,7 +73,11 @@ export function resolveDeployMode(team: TeamConfig, requestedMode?: string): Dep
   if (team.name === "requirements" && /^auto-(?:draft|reasoning)(?:-[a-z0-9-]+)?$/.test(id)) {
     throw new DeployModeSelectionError(requestedMode !== undefined ? "explicit request" : "configured default", id.startsWith("auto-draft"), id.startsWith("auto-reasoning"));
   }
-  return matches[0];
+  const mode = matches[0]!;
+  if (team.name === "builder" && (id === "implement" || id === "manager") && resolveSessionKind(team, mode).kind === "general") {
+    throw new SessionDeclarationError("the native Builder implement and manager modes cannot be declared general; select a separate general mode");
+  }
+  return mode;
 }
 
 /** Profile-free interactive modes carry instructions, not native workflow authority. */
@@ -84,7 +87,11 @@ export function isPlainInteractiveMode(mode?: DeployMode): boolean {
 
 /** A resume target never converts a retired historical mode into current launch authority. */
 export function assertDeployResumeMode(team: TeamConfig, resume?: string, selectedMode?: DeployMode): DeploymentStatus | undefined {
-  if (!resume || isRogueOneTeam(team.name)) return;
+  if (!resume) return;
+  const general = resolveSessionKind(team, selectedMode).kind === "general";
+  const retainedGeneral = RogueOneConfig.assertResumeTeam({ team: team.name, resume });
+  if (general !== retainedGeneral) throw new DeployModeSelectionError("execution plan");
+  if (retainedGeneral) return;
   if (isPlainInteractiveMode(selectedMode)) {
     try {
       const prior = queryReadonlyOrdinaryResume(resume);

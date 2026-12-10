@@ -52,7 +52,7 @@ function rows(db: Database.Database, id: string): { start: Row; current: Row; ev
 function eligible(start: Row, current: Row, scope: TerminalDeploymentScope): void {
   validScope(scope);
   for (const row of [start, current]) {
-    if (row.runtime !== "pi" || row.binary !== "ppa" || row.team !== "rogue-one" || row.mode !== "rogue-one"
+    if (row.runtime !== "pi" || row.binary !== "ppa" || typeof row.team !== "string" || !row.team || typeof row.mode !== "string" || !row.mode
       || row.rogue_one !== 1 || row.invocation_channel !== "cli" || row.ticket_id !== scope.ticket || row.repo_root !== scope.repoRoot
       || typeof row.worktree_root !== "string" || row.repo !== row.worktree_root) fail();
     // Selected checkout correlation is not execution custody. Protected owners
@@ -61,7 +61,7 @@ function eligible(start: Row, current: Row, scope: TerminalDeploymentScope): voi
       if (row[key] !== null && row[key] !== undefined && row[key] !== "") fail();
     }
   }
-  for (const key of ["repo", "worktree_root", "ticket_worktree_selection"]) if (start[key] !== current[key]) fail();
+  for (const key of ["team", "mode", "repo", "worktree_root", "ticket_worktree_selection"]) if (start[key] !== current[key]) fail();
 }
 function facts(db: Database.Database, id: string): [LaunchFact, LaunchFact?, SelectedGateFact?, SelectedGateClosure?] {
   const entries = db.prepare("SELECT sequence, body FROM deployment_launch_lifecycle WHERE deployment_id = ? ORDER BY sequence LIMIT 5").all(id) as { sequence: number; body: string }[];

@@ -30,6 +30,9 @@ export interface DeployMode {
   agents?: string[];
   skills?: SkillEntry[];
   mode_type?: "housekeeping" | "work" | "interactive";
+  /** Omitted declarations use managed admission except for legacy compatibility. */
+  session_kind?: import("./deploy/session-kind.js").SessionKind;
+  requires?: import("./deploy/runtime-profile.js").RuntimeCapabilityId[];
   solo?: boolean;
   model?: ModelName;
   provider?: ProviderName;

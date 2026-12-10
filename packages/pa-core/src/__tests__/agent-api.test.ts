@@ -791,9 +791,9 @@ test("agent API rejects malformed control fields before runtime hooks and sessio
   });
 });
 
-test("rogue-one Agent API deploy requires configured operator identity before rejecting Pi execution", async () => {
+for (const team of ["rogue-one", "helper"]) test(`${team}: general Agent API deploy requires operator identity before rejecting execution`, async () => {
   await withApiEnv(async (root) => {
-    writeFileSync(join(root, "teams", "rogue-one.yaml"), "name: rogue-one\ndescription: Fixture\nobjective: Fixture\nagents: []\n");
+    writeFileSync(join(root, "teams", `${team}.yaml`), `name: ${team}\ndescription: Fixture\nobjective: Fixture\nagents: []\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    mode_type: interactive\n${team === "helper" ? "    session_kind: general\n" : ""}`);
     const api = createAgentApiApp({
       ticketMutationAuth: { operatorCredential: "operator-credential" },
     });
@@ -804,20 +804,20 @@ test("rogue-one Agent API deploy requires configured operator identity before re
         const rejected = await api.app.request("/api/deploy", {
           method: "POST",
           headers: { "content-type": "application/json", ...(authorization ? { Authorization: authorization } : {}) },
-          body: JSON.stringify({ team: "rogue-one", runtime }),
+          body: JSON.stringify({ team, runtime }),
         });
         assert.equal(rejected.status, 403);
-        assert.deepEqual(await rejected.json(), { error: "Rogue-one deployment requires configured operator identity", code: "FORBIDDEN" });
+        assert.deepEqual(await rejected.json(), { error: "General session deployment requires configured operator identity", code: "FORBIDDEN" });
       }
       const accepted = await api.app.request("/api/deploy", {
         method: "POST",
         headers: { "content-type": "application/json", Authorization: "Bearer operator-credential" },
-        body: JSON.stringify({ team: "rogue-one", runtime }),
+        body: JSON.stringify({ team, runtime }),
       });
       assert.equal(accepted.status, 202);
       const unsupported = await accepted.json() as { status: string; reason: string };
       assert.equal(unsupported.status, "failed");
-      assert.match(unsupported.reason, /Only foreground PPA CLI is supported/);
+      assert.match(unsupported.reason, /Agent API launch (?:is|are) unavailable/);
     }
 
     api.cleanup();

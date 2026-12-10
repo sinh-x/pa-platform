@@ -1,14 +1,16 @@
 // CPA deployment lifecycle (PAP-405): one fresh foreground Claude Code session
-// for a plain interactive PA team/mode. pa-core owns admission, the plan, the
+// for an ordinary interactive or general mode. pa-core owns admission, the plan, the
 // primer and the registry; this file translates them into a launch and reports back.
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
-  PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent,
-  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, isRogueOneTeam, loadConfig, loadTeamConfig,
+  PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, assertRepositoryGitIdentity, assertRepositoryIsolationAvailable, assertRuntimeCapabilities,
+  createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent, LEGACY_GENERAL_NOTICE,
+  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, resolveSessionKind, loadConfig, loadTeamConfig,
   readPiForegroundCompletion, clearPiForegroundCompletion, reconcileTerminalRegistryEvent, redactDiagnostic, renderEnvVarsBlock,
-  resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
+  repositoryIsolationSelection, resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, rogueOneAuditNotice,
+  validateDeployRequestFields, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
   type CoreExecutionHooks, type DeployDiagnostics, type DeployHookResult, type DeployMode, type DeployRequest, type ExecutionPlan,
   type PaEnvKey, type RegistryEvent, type RuntimeAdapter, type TeamConfig,
   REPOSITORY_WRITE_GUARD_ENV, TreehouseClient, admitBuilderImplement, admitBuilderManager, approvedPlanReferences, bareBuilderMode,
@@ -75,18 +77,26 @@ function deploymentContext(plan: ExecutionPlan, team: TeamConfig, deploymentId: 
   return `<deployment-context>\ndeployment_id: ${deploymentId}\nteam_name: ${team.name}\nmode: ${plan.mode}\nticket_id: ${plan.ticket ?? "none"}\ncwd: ${plan.repositoryCwd}\nrepo: ${plan.repositoryCwd}\nobjective: ${plan.objective}\ntimeout_seconds: ${plan.timeoutSeconds}\ndeployment_runtime_limit: none\n${renderEnvVarsBlock(plan.environment)}\n</deployment-context>`;
 }
 
-export async function deployWithClaude(request: DeployRequest, adapter: RuntimeAdapter = new ClaudeCodeAdapter(), _diagnostics?: DeployDiagnostics, builderSession: BuilderSessionDependencies = {}): Promise<DeployHookResult> {
+export async function deployWithClaude(request: DeployRequest, adapter: RuntimeAdapter = new ClaudeCodeAdapter(), diagnostics?: DeployDiagnostics, builderSession: BuilderSessionDependencies = {}): Promise<DeployHookResult> {
   // The CLI gate rejects these first; direct callers get the same answers.
   if (request.resume) return failed(request, resumeUnsupportedDiagnostic());
   if (request.background) return failed(request, "Deployment not started: CPA runs foreground sessions only.");
-  if (isRogueOneTeam(request.team)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+  if (request.invocationChannel === "agent-api" || request.force || request.ticketWorktree || request.runtime !== undefined || adapter.name !== "claudecode") {
+    return failed(request, "Deployment not started: this request is not supported by the CPA foreground CLI route.");
+  }
+  const input = validateDeployRequestFields({ team: request.team, objective: request.objective });
+  if ("error" in input) return failed(request, input.error);
+  request = { ...request, objective: input.request.objective };
 
   let team: TeamConfig, mode: DeployMode | undefined;
   try {
     team = loadTeamConfig(request.team);
     mode = resolveDeployMode(team, request.mode);
+    assertRuntimeCapabilities("claudecode", mode?.requires);
+    assertRepositoryIsolationAvailable(repositoryIsolationSelection(team, mode, request, "claudecode"));
   } catch (error) { return failed(request, bounded(error)); }
-  if (isRogueOneTeam(team.name)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+  const kind = resolveSessionKind(team, mode);
+  if (kind.kind === "general" && request.team !== team.name) return failed(request, "Deployment not started: the selected general mode does not match its configured team identity.");
   if (!isPlainInteractiveMode(mode)) return failed(request, `Deployment not started: mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides. Use ppa for this mode.`);
 
   const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode, team });
@@ -128,7 +138,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       activityLogPath: paths.activityLogPath, environment, timeoutSeconds: budget.seconds,
       ...(session?.kind === "implement" ? { cwd: session.checkout, builderWriterLease: true as const } : {}),
     });
-    if (plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
+    if (plan.repositoryAdmission.plainInteractive !== true && !plan.rogue_one) throw new Error("Deployment not started: CPA requires an ordinary interactive or general session.");
     if (session?.kind === "implement" && plan.worktreeRoot !== session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
@@ -137,7 +147,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     const primer = generatePrimer({
       runtime: "claudecode", teamConfig: team, mode: plan.mode, objective: plan.userObjectiveOverride,
       repository: { repoKey: plan.repoKey, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot },
-      repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel,
+      repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel, rogueOne: plan.rogue_one,
       templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(plan.ticket ? { TICKET_ID: plan.ticket } : {}) },
       extraInstructions: deploymentContext(plan, team, deploymentId),
       ...(bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: plan.ticket, planReferences: approvedPlanReferences(plan.ticket, builderSession.tickets) } } : {}),
@@ -145,7 +155,9 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
-  const note = (body: string, kind: "text" | "error" = "text"): void => appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind, source: "claudecode", body }), paths.activityLogPath);
+  const note = (body: string): void => appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: "text", source: "claudecode", body }), paths.activityLogPath);
+  const audit = plan.rogue_one ? rogueOneAuditNotice(plan.invocation_channel ?? "cli", "claudecode") : undefined;
+  if (kind.source === "compatibility") (diagnostics?.stderr ?? (line => process.stderr.write(`${line}\n`)))(LEGACY_GENERAL_NOTICE);
   const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground",
     ...(session?.kind === "manager" ? { [REPOSITORY_WRITE_GUARD_ENV]: session.guardPath } : {}) };
   const sessionId = adapter.allocateSessionId?.();
@@ -158,6 +170,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   if (request.dryRun) {
     const dry = await adapter.spawn({ ...spawnOptions, mode: "dry-run" });
     note(`Dry run: primer written for ${team.name}/${plan.mode} (model ${modelLabel}); Claude Code was not started`);
+    if (audit) note(audit);
     const args = dry.metadata?.["args"];
     if (Array.isArray(args)) process.stdout.write(`Would run in ${String(dry.metadata?.["cwd"])}:\n  ${String(dry.metadata?.["binary"])} ${args.map(String).join(" ")}\n`);
     process.stdout.write(`Primer: ${primerPath}\n`);
@@ -165,15 +178,22 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   }
 
   try {
-    // Same vacancy check Pi makes for ordinary sessions: no live builder owns this checkout.
-    withOrdinaryRepositoryStartup(plan, () => undefined);
+    if (plan.rogue_one) {
+      // General sessions take no ownership and do not read or change custody.
+      assertRepositoryGitIdentity(plan.repoRoot, plan.repositoryGitCommonDir, plan.repositoryGitCommonDir);
+      assertRepositoryGitIdentity(plan.worktreeRoot, plan.repositoryGitDir, plan.repositoryGitCommonDir);
+    } else {
+      withOrdinaryRepositoryStartup(plan, () => undefined);
+    }
+    if (audit) note(audit);
     clearPiForegroundCompletion(deployDir);
     emitStartedEvent({
       deploymentId, team: team.name, mode: plan.mode, primer: `deployments/${deploymentId}/primer.md`,
       agents: (mode?.agents ?? team.agents.map(agent => agent.name)), models: { team: modelLabel },
       ticketId: plan.ticket, objective: plan.objective, provider: ANTHROPIC, repo: plan.repositoryCwd, repoRoot: plan.repoRoot,
       worktreeRoot: plan.worktreeRoot, runtime: "claudecode", binary: "cpa", effectiveTimeoutSeconds: plan.timeoutSeconds,
-      invocationChannel: plan.invocation_channel, note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
+      invocationChannel: plan.invocation_channel, rogueOne: plan.rogue_one,
+      note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
     });
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
   if (session?.kind === "implement") process.stdout.write(`Ticket checkout: ${session.checkout}\n`);

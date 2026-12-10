@@ -6,12 +6,16 @@ establish that the operator has adopted that configuration or installed this PAP
 
 ## Supported consumer
 
-Foreground PPA CLI selects a ticket-optional, profile-free interactive mode.
-The exact native Rogue-One identity retains its admission exception. Configuration
-cannot select protected capabilities, acquire builder custody or launch helpers.
-Background, Agent API deployment and WebSocket execution reject configured
-Rogue-One until their consumers support this retention contract. Operator API
-authentication still precedes its unsupported-route rejection.
+Foreground PPA CLI applies this contract to ticket-optional, profile-free interactive
+modes declared `session_kind: general` and to undeclared legacy Rogue-One.
+The `rogue-one-config.json` filename, projection directory and versioned registry
+note remain unchanged; the selected team YAML is retained under its own filename.
+Resume is classified by the original native flag and uses the original bytes,
+not today's declaration. Configuration cannot select protected capabilities,
+acquire builder custody or launch helpers. Background, Agent API deployment and
+WebSocket execution are unsupported. Operator API authentication precedes its
+unsupported-route rejection. CPA supports fresh foreground general sessions but
+does not capture this archive or resume it.
 
 ## Capture and bounds
 
