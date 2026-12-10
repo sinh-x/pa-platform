@@ -26,6 +26,7 @@ import { normalizePiRuntimeConfig, PI_DEFAULT_MODEL, PI_DEFAULT_PROVIDER, resolv
 import { clearPiForegroundCompletion, ensurePiTerminalStatus, readPiForegroundCompletion, writePiTerminalStatus, type PiForegroundCompletion } from "./terminal-status.js";
 import { foregroundTerminalPublicationDiagnostic, publishForegroundTerminal } from "./foreground-terminal-publication.js";
 import { TreehouseClient } from "./treehouse.js";
+import { BuilderSessionError, REPOSITORY_WRITE_GUARD_ENV, admitBuilderImplement, admitBuilderManager, approvedPlanReferences, bareBuilderMode, type BuilderImplementSession, type BuilderManagerSession, type BuilderSessionDependencies } from "@pa-platform/pa-core";
 import { prepareTicketWorktreeReturn } from "./ticket-worktree-return.js";
 import { offerTicketWorktreeReturn } from "./ticket-worktree-exit.js";
 import { PiPreparedNativeAuthority } from "./prepared-native.js";
@@ -198,6 +199,8 @@ export function finalizePiReviewCandidate(reservation: RepositoryReviewReservati
 
 
 export interface PiDeployDependencies {
+  /** Test seam for bare Builder session admission (Treehouse, tickets, lease). */
+  readonly builderSession?: BuilderSessionDependencies;
   /** Native auto decision/coordination closure only, never request/argv/env.
    * Ordinary capacity, checkout, source and validation owners still apply. */
   readonly autoLaunch?: {
@@ -562,6 +565,9 @@ function selectPiTeamConfig(request: DeployRequest) {
     // Coordination is the selected Manager route, not the document producer's
     // retained consumer route. Verify retained inputs separately before writer
     // admission; absent/mismatched documents do not suppress Manager status.
+    // Bare Builder (PAP-406): a profile-free builder/manager with a ticket is an ordinary
+    // foreground session behind the repository write guard, not the native Manager launch.
+    if (bareBuilderMode(configured.name, mode) === "manager" && request.ticket && !request.ticketWorktree) return { team: configured, mode, pinned: null, plainInteractive: true, rogueConfig: undefined };
     if (selectsBuilderManager(configured.name, mode?.id)) return { team: configured, mode, pinned: null, plainInteractive: false, rogueConfig: undefined };
     if (!request.ticketWorktree && isPlainInteractiveMode(mode)) plainMode = mode;
   } catch {
@@ -577,7 +583,21 @@ function selectPiTeamConfig(request: DeployRequest) {
   return { team, mode: resolveDeployMode(team, request.mode), pinned, plainInteractive: false, rogueConfig: undefined };
 }
 
+/** Holder for the bare Builder session of one launch, so the writer lease is released on every exit path. */
+interface BareBuilderHolder { session?: BuilderImplementSession | BuilderManagerSession }
+
 export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapter = new PiAdapter(), diagnostics?: DeployDiagnostics, dependencies: PiDeployDependencies = {}): Promise<{ status: "pending" | "success" | "failed"; team: string; mode: string | null; deploymentId?: string; reason?: string; invalidPlanningBudget?: true }> {
+  const bare: BareBuilderHolder = {};
+  try { return await deployWithPiSession(request, adapter, diagnostics, dependencies, bare); }
+  finally {
+    // Finalize, clean or crashed: free the Implement writer lease, or a claim the Manager still holds.
+    // The Treehouse checkout stays leased to the ticket.
+    const status = bare.session?.release();
+    if (status && !["released", "none", "absent", "token-mismatch"].includes(status)) process.stderr.write(`Writer lease not released (${status}). The next launch replaces it once this process has ended.\n`);
+  }
+}
+
+async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapter, diagnostics: DeployDiagnostics | undefined, dependencies: PiDeployDependencies, bare: BareBuilderHolder): Promise<{ status: "pending" | "success" | "failed"; team: string; mode: string | null; deploymentId?: string; reason?: string; invalidPlanningBudget?: true }> {
   let inheritedAttempt = request.team === "builder" ? inheritedParentContext() : undefined;
   let prior: string | undefined;
   try {
@@ -636,7 +656,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     return { status: "failed", team: request.team, mode: request.mode ?? null, reason: ticketWorktreeDiagnostic(error) };
   }
   let managerLaunch: ReturnType<typeof prepareBuilderManagerLaunch> | undefined;
-  if (selectsBuilderManager(team.name, mode?.id)) {
+  if (!plainInteractive && selectsBuilderManager(team.name, mode?.id)) {
     try { managerLaunch = prepareBuilderManagerLaunch(request, adapter instanceof PiAdapter); }
     catch (error) { return { status: "failed", team: request.team, mode: mode!.id, reason: (error as Error).message }; }
   }
@@ -786,6 +806,22 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       planningCwd = selectedTicketWorktree.evidence.worktreeRoot;
       const { repo: _selector, ...selectionRequest } = request;
       planningRequest = selectionRequest;
+    }
+    const bareMode = plainInteractive && !request.dryRun ? bareBuilderMode(team.name, mode) : undefined;
+    if (bareMode) {
+      if (request.background || request.resume) throw new BuilderSessionError(`Builder ${bareMode === "implement" ? "Implement" : "Manager"} not started: Builder sessions run in the foreground and start fresh.`, {
+        condition: "The session was not started; no checkout or lease was touched", source: "Builder session admission, launch options",
+        reason: `${request.background ? "--background" : "--resume"} was given. The writer lease is held by the foreground launcher for exactly one session`,
+        correction: `Launch again without ${request.background ? "--background" : "--resume"}. Impact: none. Actor: operator. New approval: not required. Prerequisite: a terminal for the session`,
+        resumeAction: "Run the same deploy command in the foreground; admission is checked again",
+      });
+      const admission = { ticket: request.ticket, repo: request.repo, cwd: planningCwd, runtime: "pi" as const, deploymentId, deploymentDirectory: deployDir };
+      bare.session = bareMode === "implement" ? admitBuilderImplement(admission, dependencies.builderSession) : admitBuilderManager(admission, dependencies.builderSession);
+      if (bare.session.kind === "implement") {
+        planningCwd = bare.session.checkout;
+        const { repo: _launchRepo, ...checkoutRequest } = request;
+        planningRequest = checkoutRequest;
+      }
     }
     if (!request.dryRun && !request.resume && team.name === "requirements" && mode?.id === "review-auto") {
       const canonical = resolveRepoExecutionPath(request.repo, planningCwd, { allowLinkedWorktreeCwd: request.repo === undefined });
@@ -999,7 +1035,9 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
       ...(modeCapabilities ? { modeCapabilityBinding: modeCapabilities.binding } : {}),
       ...(pinnedConfig?.manager ? { analystManagerObservation: true as const } : {}),
       ...(reviewCheckout ? { reviewCheckout } : {}),
+      ...(bare.session?.kind === "implement" ? { builderWriterLease: true as const } : {}),
     });
+    if (bare.session?.kind === "implement" && plan.worktreeRoot !== bare.session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
     assertPiExecutionRootAgreement(plan, plan.environment as Record<string, string>);
     if (pinnedConfig?.manager) {
       const { subject } = pinnedConfig.reread();
@@ -1033,7 +1071,8 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     observe("deploy-diagnostic", reason, requestedEnvironment);
     return { status: "failed", team: request.team, mode: request.mode ?? null, deploymentId, reason };
   }
-  const env = { ...plan.environment, PA_REPO_KEY: plan.repoKey, [PA_PI_EXECUTION_MODE_ENV]: requestedEnvironment[PA_PI_EXECUTION_MODE_ENV] } as Record<string, string>;
+  const env = { ...plan.environment, PA_REPO_KEY: plan.repoKey, [PA_PI_EXECUTION_MODE_ENV]: requestedEnvironment[PA_PI_EXECUTION_MODE_ENV],
+    ...(bare.session?.kind === "manager" ? { [REPOSITORY_WRITE_GUARD_ENV]: bare.session.guardPath } : {}) } as Record<string, string>;
   // A legacy parent shell may still contain this key. Never carry it into the
   // model/tool environment; direct borrowing is authenticated by live process lineage.
   delete env[PI_PARENT_LEASE_CAPABILITY_ENV];
@@ -1067,7 +1106,7 @@ export async function deployWithPi(request: DeployRequest, adapter: RuntimeAdapt
     if (pinned && !pinnedConfig) throw new JsonWorkflowError("WORKFLOW_SOURCE", "retained-resource-closure", "workflow-owner");
     if (pinnedConfig) { pinnedConfig.reread(); pinnedConfigRoot = pinnedConfig.materialize(deployDir); }
     if (rogueConfig) rogueConfigRoot = rogueConfig.materialize(deploymentId);
-    const primer = generatePrimer({ runtime: "pi", ...(rogueConfig && rogueConfigRoot ? { rogueOneConfig: { root: rogueConfigRoot, read: (relative: string) => rogueConfig!.read(relative) }, skillsDir: join(rogueConfigRoot, "skills/global"), resolveFile: (relative: string) => { rogueConfig!.read(relative); return join(rogueConfigRoot!, relative); } } : {}), requirementsDocument: documentLaunch, ...(modeCapabilities?.resources ? { modeResources: modeCapabilities.resources } : {}), ...(pinned ? { workflow: workflowPrimerView(pinned) } : {}), ...(pinnedConfigRoot ? { configResourceRoot: pinnedConfigRoot, skillsDir: join(pinnedConfigRoot, "skills/global"), resolveFile: (relative: string) => join(pinnedConfigRoot!, pinnedConfig!.state.resources!.files.some(file => file.path === relative) ? relative : "__missing-retained-config-resource__") } : {}), teamConfig: team, mode: currentPlan.mode, objective: currentPlan.userObjectiveOverride, repository: { repoKey: currentPlan.repoKey, repoRoot: currentPlan.repoRoot, worktreeRoot: currentPlan.worktreeRoot }, repositoryAdmission: currentPlan.repositoryAdmission, treehouse: currentPlan.treehouse, ticketWorktreeSelection: currentPlan.ticketWorktreeSelection, toolReference, rogueOne: currentPlan.rogue_one, invocationChannel: currentPlan.invocation_channel, templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(currentPlan.ticket ? { TICKET_ID: currentPlan.ticket } : {}) }, extraInstructions: `<deployment-context>\ndeployment_id: ${deploymentId}\nteam_name: ${team.name}\nmode: ${currentPlan.mode}\nticket_id: ${currentPlan.ticket ?? "none"}\ncwd: ${currentPlan.repositoryCwd}\nrepo: ${currentPlan.repositoryCwd}\nobjective: ${currentPlan.objective}\ntimeout_seconds: ${currentPlan.timeoutSeconds}\ndeployment_runtime_limit: none\n${renderEnvVarsBlock(currentPlan.environment)}\n</deployment-context>` });
+    const primer = generatePrimer({ runtime: "pi", ...(rogueConfig && rogueConfigRoot ? { rogueOneConfig: { root: rogueConfigRoot, read: (relative: string) => rogueConfig!.read(relative) }, skillsDir: join(rogueConfigRoot, "skills/global"), resolveFile: (relative: string) => { rogueConfig!.read(relative); return join(rogueConfigRoot!, relative); } } : {}), requirementsDocument: documentLaunch, ...(modeCapabilities?.resources ? { modeResources: modeCapabilities.resources } : {}), ...(pinned ? { workflow: workflowPrimerView(pinned) } : {}), ...(pinnedConfigRoot ? { configResourceRoot: pinnedConfigRoot, skillsDir: join(pinnedConfigRoot, "skills/global"), resolveFile: (relative: string) => join(pinnedConfigRoot!, pinnedConfig!.state.resources!.files.some(file => file.path === relative) ? relative : "__missing-retained-config-resource__") } : {}), teamConfig: team, mode: currentPlan.mode, ...(plainInteractive && bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: currentPlan.ticket, planReferences: approvedPlanReferences(currentPlan.ticket, dependencies.builderSession?.tickets) } } : {}), objective: currentPlan.userObjectiveOverride, repository: { repoKey: currentPlan.repoKey, repoRoot: currentPlan.repoRoot, worktreeRoot: currentPlan.worktreeRoot }, repositoryAdmission: currentPlan.repositoryAdmission, treehouse: currentPlan.treehouse, ticketWorktreeSelection: currentPlan.ticketWorktreeSelection, toolReference, rogueOne: currentPlan.rogue_one, invocationChannel: currentPlan.invocation_channel, templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(currentPlan.ticket ? { TICKET_ID: currentPlan.ticket } : {}) }, extraInstructions: `<deployment-context>\ndeployment_id: ${deploymentId}\nteam_name: ${team.name}\nmode: ${currentPlan.mode}\nticket_id: ${currentPlan.ticket ?? "none"}\ncwd: ${currentPlan.repositoryCwd}\nrepo: ${currentPlan.repositoryCwd}\nobjective: ${currentPlan.objective}\ntimeout_seconds: ${currentPlan.timeoutSeconds}\ndeployment_runtime_limit: none\n${renderEnvVarsBlock(currentPlan.environment)}\n</deployment-context>` });
     const persistedPrimer = protectedAuthorizationId
       ? redactPiProtectedReviewPrimer(primer, protectedAuthorizationId)
       : primer;

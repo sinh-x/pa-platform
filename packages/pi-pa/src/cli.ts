@@ -77,6 +77,14 @@ if (process.argv[2] === "sessions") {
 } else if (process.argv[2] === "pi" && process.argv[3] === "reconcile-child") {
   const { runChildReconciliationCommand } = await import("./child-reconciliation.js");
   process.exitCode = runChildReconciliationCommand(process.argv.slice(4));
+} else if (process.argv[2] === "profile") {
+  // What this runtime provides for a bare Builder: natively, by workaround, or not at all.
+  const { PI_PROFILE_VERSION, piProfile } = await import("./profile.js");
+  if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify({ version: PI_PROFILE_VERSION, capabilities: piProfile }, null, 2)}\n`);
+  else {
+    process.stdout.write(`Runtime profile ${PI_PROFILE_VERSION}\n`);
+    for (const [id, entry] of Object.entries(piProfile)) process.stdout.write(`  ${id.padEnd(21)} ${entry.tier.padEnd(12)} ${entry.via}${entry.note ? ` (${entry.note})` : ""}\n`);
+  }
 } else if (process.argv.includes("--version") || process.argv.includes("-V")) {
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string };
   process.stdout.write(`ppa ${pkg.version}\n`);
@@ -124,7 +132,8 @@ if (process.argv[2] === "sessions") {
 } else {
   const { runCoreCommand } = await import("@pa-platform/pa-core");
   const { createDefaultPiHooks } = await import("./deploy.js");
-  process.exitCode = await runCoreCommand(process.argv.slice(2), { hooks: createDefaultPiHooks(), binaryName: "ppa" });
+  const { piBuilderCapabilities } = await import("./profile.js");
+  process.exitCode = await runCoreCommand(process.argv.slice(2), { hooks: createDefaultPiHooks(), binaryName: "ppa", builderCapabilities: piBuilderCapabilities });
   if (process.argv.length === 2 || process.argv[2] === "--help") {
     const { AUTO_USAGE } = await import("./auto-cli.js");
     const { BUILDER_MANAGER_USAGE } = await import("./builder-manager-cli.js");

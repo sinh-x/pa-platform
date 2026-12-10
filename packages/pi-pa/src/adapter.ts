@@ -303,7 +303,9 @@ export class PiAdapter implements RuntimeAdapter {
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
     const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
-    const manager = managerRegistered || selectsBuilderManager(plan?.team, plan?.mode) || [this.env, opts.env, env].some(value => selectsBuilderManager(value?.PA_TEAM, value?.PA_MODE));
+    // A bare (plain interactive) builder/manager is an ordinary session, not the native Manager host route.
+    const bareSession = plan?.repositoryAdmission?.plainInteractive === true;
+    const manager = !bareSession && (managerRegistered || selectsBuilderManager(plan?.team, plan?.mode) || [this.env, opts.env, env].some(value => selectsBuilderManager(value?.PA_TEAM, value?.PA_MODE)));
     let id: string;
     // Every identity source is restrictive: an environment overlay cannot erase
     // a protected immutable plan, and a direct/legacy resume needs native scope.

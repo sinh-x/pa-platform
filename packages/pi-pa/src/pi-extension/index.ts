@@ -1,4 +1,6 @@
 import { Type, type TSchema } from "typebox";
+import { BUILDER_WRITER_ACTIONS, REPOSITORY_WRITE_GUARD_ENV, delegateImplement, runBuilderWriter, type BuilderWriterAction } from "@pa-platform/pa-core";
+import { piBuilderCapabilities } from "../profile.js";
 import { BulletinStore, capabilityToolSelected, closeDb, getDeploymentEvents, hasModeResources, ModeCapabilityError, queryDeploymentStatus, queryDeploymentStatuses, SourceContentSecurityError } from "@pa-platform/pa-core";
 import { authenticatePiReadonlyDocumentCaller, type PiDocumentCaller } from "../document-session.js";
 import { assertSelectedResourceRead, createSelectedResourceReadTool, isSelectedResourceRead } from "./selected-resource-read.js";
@@ -347,10 +349,40 @@ function captureModuleShutdownHandlers(pi: PiRuntime, lifecycle: PiSessionLifecy
   });
 }
 
+/** True only inside a bare Builder Manager session: the launcher sets the write guard for that route alone. */
+export function isBuilderManagerSession(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PA_TEAM === "builder" && env.PA_MODE === "manager" && Boolean(env[REPOSITORY_WRITE_GUARD_ENV]);
+}
+
+/** Builder Manager tools (PAP-406): the same pa-core operations as `ppa delegate` and `ppa builder-writer`. */
+export function createBuilderManagerTools(): PiToolDefinition[] {
+  return [
+    {
+      name: "pa_delegate", label: "PA Delegate",
+      description: "Print the command that starts the child Implement session for this Manager's ticket. Starts nothing; the operator runs the command.",
+      parameters: Type.Object({ runtime: Type.Optional(Type.String()), headless: Type.Optional(Type.Boolean()) }),
+      execute: async (_toolCallId, input, _signal, _onUpdate, _context) => toolResult(() => delegateImplement({
+        runtime: typeof input.runtime === "string" ? input.runtime : undefined, headless: input.headless === true,
+        headlessSupported: piBuilderCapabilities.headlessSupported })),
+    },
+    {
+      name: "pa_builder_writer", label: "PA Builder Writer",
+      description: "Take (claim), give back (release) or inspect (status) the single-writer lease of the ticket checkout. After claim, write only inside the returned checkout.",
+      parameters: Type.Object({ action: Type.String() }),
+      execute: async (_toolCallId, input, _signal, _onUpdate, _context) => toolResult(() => {
+        const action = stringInput(input, "action");
+        if (!BUILDER_WRITER_ACTIONS.includes(action as BuilderWriterAction)) throw new Error(`Unknown action: ${action}. Use claim, release or status.`);
+        return runBuilderWriter(action as BuilderWriterAction, { managerWriteSupported: piBuilderCapabilities.managerWriteSupported });
+      }),
+    },
+  ];
+}
+
 export function createPaTools(lifecycle?: PiSessionLifecycle): PiToolDefinition[] {
   const ticket = createPaTicketTool();
   return [
     ticket,
+    ...(isBuilderManagerSession() ? createBuilderManagerTools() : []),
     {
       name: "pa_bulletin", label: "PA Bulletin", description: "List active PA bulletins.",
       parameters: Type.Object({ action: Type.String() }),

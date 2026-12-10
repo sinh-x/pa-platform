@@ -34,7 +34,7 @@ export function resumeUnsupportedDiagnostic(): string {
 }
 
 /** The single place that turns a PA launch into a Claude Code command line. */
-export function buildClaudeArgs(input: { sessionId: string; primerPath: string; envelope: ClaudeEnvelope; deployDir: string; model?: string; permissionMode?: string; prompt?: string }): string[] {
+export function buildClaudeArgs(input: { sessionId: string; primerPath: string; envelope: ClaudeEnvelope; deployDir: string; model?: string; permissionMode?: string; prompt?: string; additionalDirectories?: readonly string[] }): string[] {
   const args = [
     "--session-id", input.sessionId,
     // Isolation from the operator's personal Claude Code setup (P4 evidence).
@@ -46,6 +46,8 @@ export function buildClaudeArgs(input: { sessionId: string; primerPath: string; 
     "--append-system-prompt-file", input.primerPath,
     // The agent writes reports and its session log under the deployment directory.
     "--add-dir", input.deployDir,
+    // A Builder Manager that takes the writer claim edits in the ticket checkout, outside its start directory.
+    ...(input.additionalDirectories ?? []),
   ];
   if (input.model) args.push("--model", input.model);
   if (input.permissionMode) args.push("--permission-mode", input.permissionMode);
@@ -106,7 +108,8 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
       runtime: "claudecode",
       markdown: [
         "Runtime: Claude Code via `cpa`.",
-        "Use `cpa` in the shell for PA platform commands: `cpa ticket`, `cpa bulletin`, `cpa status`, `cpa registry`. It runs the shared pa-core command set.",
+        "Use `cpa` in the shell for PA platform commands: `cpa ticket`, `cpa bulletin`, `cpa status`, `cpa registry`, `cpa branch`. It runs the shared pa-core command set.",
+        "In a Builder Manager session, `cpa delegate` prints the command that starts the child Implement session, and `cpa builder-writer claim|release|status` manages the ticket checkout's writer lease.",
         "Use only the tools exposed in this Claude Code session. Selected PA skills are listed as `pa:<skill>`.",
         "PA manages worktrees: do not create, switch or remove git worktrees in this session.",
         "This session is foreground only and cannot be resumed through PA.",
@@ -118,7 +121,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     const deployDir = dirname(opts.primerPath);
     const sessionId = opts.sessionId ?? this.allocateSessionId();
     const envelope = writeClaudeEnvelope({ deployDir, plan: opts.executionPlan, hookScriptPath: this.hookScriptPath });
-    const args = buildClaudeArgs({ sessionId, primerPath: opts.primerPath, envelope, deployDir, model: opts.model || undefined, permissionMode: opts.autonomy });
+    const args = buildClaudeArgs({ sessionId, primerPath: opts.primerPath, envelope, deployDir, model: opts.model || undefined, permissionMode: opts.autonomy, additionalDirectories: opts.additionalDirectories });
     const cwd = opts.executionPlan?.repositoryCwd ?? this.cwd ?? process.cwd();
     if (opts.mode === "dry-run") return { sessionId, exitCode: 0, logFile: opts.logFile, metadata: { binary: this.binary, args, cwd } };
     if (opts.mode !== "foreground") return { exitCode: 1, errorMessage: "CPA runs foreground sessions only" };
