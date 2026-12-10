@@ -8,7 +8,7 @@ import { createBashTool, createReadTool, createEditTool, createWriteTool } from 
 import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, createModeCapabilityBinding, parseModeCapabilityPolicy } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { registerJsonWorkflowModule } from "../pi-extension/workflow.js";
-import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule } from "../pi-extension/capability-session.js";
 import { interceptToolCall, registerPiSessionModules, createPiSessionLifecycle, type PiToolDefinition, type PiRuntime } from "../pi-extension/index.js";
 
 // Real ordinary Pi implementations and real native identity, synthetic host only.
@@ -29,7 +29,7 @@ test("ordinary tools execute with specialists, whole-workspace reads and immutab
     process.chdir(repo);
     const context = { cwd: repo, mode: "tui" as const, sessionManager: { getSessionId: () => "synthetic-parity-session", getSessionFile: () => undefined } };
     const before = execFileSync("git", ["status", "--porcelain"], { cwd: repo }).toString();
-    const base = ["document.package", "document.workspace", "ticket.intake", "capability.discover"];
+    const base = ["ticket.intake", "capability.discover"];
     for (const [n, expanded] of [true, false, true].entries()) {
       const id = `d-29200${n}`, directory = ensureDeployDir(id);
       const allow = [...base, ...(expanded ? ["ordinary.bash", "ordinary.read", "ordinary.edit", "ordinary.write", "ticket.status", "workflow.request", "decision.request"] : ["context.read"])];
@@ -42,9 +42,10 @@ test("ordinary tools execute with specialists, whole-workspace reads and immutab
       const lifecycle = createPiSessionLifecycle(() => {});
       registerPiSessionModules(runtime, lifecycle, [pi => {
         for (const tool of [createBashTool(repo), createReadTool(repo), createEditTool(repo), createWriteTool(repo)]) pi.registerTool!(tool as any);
-      }, registerJsonWorkflowModule, registerDocumentModule]);
+      }, registerJsonWorkflowModule, registerCapabilitySessionModule]);
       const emit = (name: string, event: unknown = {}) => (handlers.get(name) ?? []).map(h => h(event, context)); emit("session_start");
-      for (const specialist of ["pa_document", "pa_workspace", "pa_ticket_intake", "pa_capabilities"]) assert.ok(active.includes(specialist));
+      for (const specialist of ["pa_ticket_intake", "pa_capabilities"]) assert.ok(active.includes(specialist));
+      for (const retired of ["pa_document", "pa_workspace", "pa_handoff"]) assert.ok(!active.includes(retired) && !tools.has(retired));
       const call = (name: string, input: Record<string, unknown>) => tools.get(name)!.execute("fixture", input, undefined, undefined, context);
       if (expanded) {
         assert.ok(active.includes("bash"));

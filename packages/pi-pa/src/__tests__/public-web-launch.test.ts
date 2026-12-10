@@ -13,7 +13,7 @@ import { createPiPaModules, createPiSessionLifecycle, registerPiSessionModules, 
 import { createPublicWebTool } from "../pi-extension/web-read-tool.js";
 import { FakeComposedHost } from "./fixtures/pi-composed-host.js";
 
-const baseline = ["document.package", "document.workspace", "ticket.read-comment", "ticket.intake", "capability.discover", "bulletin.read", "registry.read", "status.read", "template.draft", "human.question", "session.todo", "context.read"];
+const baseline = ["ticket.read-comment", "ticket.intake", "capability.discover", "bulletin.read", "registry.read", "status.read", "template.draft", "human.question", "session.todo", "context.read"];
 const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString().trim();
 
 // These tests use the real launcher, committed-resource owner and native extension,
@@ -106,7 +106,7 @@ test("same source launcher admits config-only reader on/off/on with complete bas
         assert.deepEqual(binding.policy.allow, allow);
         assert.deepEqual(JSON.parse(starts[0]!.mode_capability_binding!), binding);
         assert.deepEqual([...active].sort(), [...selectedCapabilityTools(binding.policy)].sort());
-        for (const tool of ["pa_document", "pa_workspace", "pa_ticket_intake", "pa_capabilities"]) assert.ok(host.tools.has(tool), tool);
+        for (const tool of ["pa_ticket_intake", "pa_capabilities"]) assert.ok(host.tools.has(tool), tool);
         for (const tool of ["bash", "write", "edit", "pa_operation"]) assert.equal(active.includes(tool), false);
         assert.equal(host.tools.has("pa_web_read"), on);
         const tool: PiToolDefinition = host.tools.get("pa_web_read") ?? createPublicWebTool(id, context.sessionManager.getSessionId());

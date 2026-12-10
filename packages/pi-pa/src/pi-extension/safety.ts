@@ -1,6 +1,9 @@
 import { isBlockedFilePath, isDestructiveCommand } from "@pa-platform/pa-core";
 import * as PaSafety from "@pa-platform/pa-core";
+import { evaluateRepositoryWriteGuardFromEnvironment } from "@pa-platform/pa-core";
 import type { PiSafetyDecision, PiToolCall } from "./index.js";
+
+const GUARDED_WRITE_TOOLS = new Set(["write", "edit", "multiedit", "multi_edit", "notebook_edit"]);
 
 /** Editor/extension-registration-free boundary shared by the CLI-loaded native
  * adapter and the extension. Loading CLI admission must not load editor aliases. */
@@ -15,6 +18,17 @@ export function interceptToolCall(call: PiToolCall): PiSafetyDecision {
   for (const filePath of declaredPathValues(call.input)) {
     const decision = evaluateAdapterSafety({ kind: "path", value: filePath }, "ppa");
     if (!decision.allowed) return blockedSafetyDecision(decision);
+  }
+  // Builder Manager only (PA_REPOSITORY_WRITE_GUARD set by the launcher): the same
+  // pa-core decision the Claude Code gate makes. Fail closed inside the guard.
+  if (name === "bash" || name === "shell" || name === "execute") {
+    const guard = evaluateRepositoryWriteGuardFromEnvironment(process.env, { kind: "shell", command: typeof call.input.command === "string" ? call.input.command : "", cwd: process.cwd() });
+    if (!guard.allowed) return { allowed: false, reason: `BLOCKED: ${guard.reason}` };
+  } else if (GUARDED_WRITE_TOOLS.has(name)) {
+    for (const filePath of declaredPathValues(call.input)) {
+      const guard = evaluateRepositoryWriteGuardFromEnvironment(process.env, { kind: "write", path: filePath, cwd: process.cwd() });
+      if (!guard.allowed) return { allowed: false, reason: `BLOCKED: ${guard.reason}` };
+    }
   }
   return { allowed: true };
 }

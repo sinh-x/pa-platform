@@ -461,6 +461,10 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
   io.stdout("");
   io.stdout("Not supported by CPA: --resume, --background, --force, --ticket-worktree, the rogue-one team,");
   io.stdout("and modes with a document_profile or capability_policy. Use ppa for those.");
+  io.stdout("");
+  io.stdout("Builder: builder/implement and builder/manager need --ticket. Implement runs in the ticket's");
+  io.stdout("Treehouse checkout under its single-writer lease. Manager runs at the canonical root behind");
+  io.stdout("the repository write guard; use cpa delegate and cpa builder-writer inside it.");
 }
 
 function ticketWorktreeBoundaryError(binaryName: string, request: DeployRequest): string | undefined {

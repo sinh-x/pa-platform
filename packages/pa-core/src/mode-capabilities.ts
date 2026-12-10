@@ -13,10 +13,6 @@ export const MODE_CAPABILITY_MAX_BYTES = 64 * 1024;
 // This is the inventory of trusted implementations, NOT a role's default selection.
 // Existing tool schemas/action parsers remain authoritative; config cannot replace them.
 export const MODE_CAPABILITIES = Object.freeze([
-  { id: "document.package", tool: "pa_document", owner: "document-native", actions: "native document package grammar; v4-compatible confirmation owner" },
-  { id: "document.handoff", tool: "pa_handoff", owner: "handoff-native", actions: "native intake, finite stage/plan, full-reader review, publication, ref/link, optional queue and bound opening grammar" },
-  { id: "document.local-review", tool: "pa_handoff", owner: "handoff-native", actions: "explicit v2 unauthenticated local confirmation; requires document.handoff and document.package; no default activation" },
-  { id: "document.workspace", tool: "pa_workspace", owner: "document-workspace", actions: "native bounded workspace grammar" },
   { id: "ticket.read-comment", tool: "pa_ticket", owner: "ticket-tool", actions: "read,show,list,comment" },
   { id: "ticket.branch-observe", tool: "pa_ticket_branch", owner: "ticket-branch-observation", actions: "capabilities,inspect; exact registered ticket ref/link evidence without custody or Git effects" },
   { id: "ticket.report-read", tool: "pa_ticket_report", owner: "ticket-report-owner", actions: "capabilities,list,resolve; exact own ordinary report references" },
@@ -29,7 +25,7 @@ export const MODE_CAPABILITIES = Object.freeze([
   { id: "template.draft", tool: "pa_template", owner: "template-native", actions: "list,show,render,validate; unsigned only" },
   { id: "human.question", tool: "question", owner: "question", actions: "ask; never native approval" },
   { id: "session.todo", tool: "todo", owner: "todo", actions: "session-local task grammar" },
-  { id: "context.read", tool: "read", owner: "document-tool", actions: "guarded project/artifact/config file read" },
+  { id: "context.read", tool: "read", owner: "capability-session", actions: "guarded project/artifact/config file read" },
   { id: "web.public-read", tool: "pa_web_read", owner: "public-web-reader", actions: "one supplied public HTTPS URL; no search/crawl" },
   { id: "ticket.status", tool: "pa_ticket_status", owner: "ticket-status-owner", actions: "inspect,set; administrative status only, native/CLI shared CAS and original intent" },
   { id: "workflow.request", tool: "pa_workflow", owner: "workflow-native", actions: "existing read/admit/revise/request-step/reconcile; unchanged protected owner gates" },
@@ -61,13 +57,17 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new ModeCapabilityError("CAPABILITY_POLICY_INVALID");
   return value as Record<string, unknown>;
 }
+const retiredHandoffIds = ["document.package", "document.handoff", "document.local-review", "document.workspace"];
 export function parseModeCapabilityPolicy(value: unknown): ModeCapabilityPolicy {
+  return parsePolicy(value, false);
+}
+function parsePolicy(value: unknown, historical: boolean): ModeCapabilityPolicy {
   const raw = record(value), keys = Object.keys(raw);
   if (keys.length !== 2 || !keys.includes("version") || !keys.includes("allow") || raw.version !== MODE_CAPABILITY_POLICY_VERSION || !Array.isArray(raw.allow) || raw.allow.length > 64) throw new ModeCapabilityError("CAPABILITY_POLICY_INVALID");
   const ids: string[] = [];
   for (const id of raw.allow) {
     if (typeof id !== "string" || id.length < 1 || id.length > 128 || !/^[a-z][a-z0-9.-]*$/.test(id) || ids.includes(id)) throw new ModeCapabilityError("CAPABILITY_POLICY_INVALID");
-    if (!MODE_CAPABILITIES.some(entry => entry.id === id)) throw new ModeCapabilityError("CAPABILITY_UNKNOWN");
+    if (!MODE_CAPABILITIES.some(entry => entry.id === id) && !(historical && retiredHandoffIds.includes(id))) throw new ModeCapabilityError("CAPABILITY_UNKNOWN");
     ids.push(id);
   }
   // Two read contracts must never depend on registration order or silently
@@ -120,7 +120,6 @@ export function modePublicName(value: unknown): string {
 }
 /** Fixed v1 support inventory, never a default set. Registry additions cannot widen it. */
 export const READONLY_DOCUMENT_CAPABILITIES: readonly string[] = Object.freeze([
-  "document.package", "document.handoff", "document.local-review", "document.workspace",
   "ticket.read-comment", "ticket.intake", "ticket.report-read", "ticket.branch-observe", "capability.discover", "bulletin.read", "registry.read", "status.read",
   "template.draft", "human.question", "session.todo", "context.read", "web.public-read", "ticket.status",
   "ordinary.bash", "ordinary.read", "ordinary.edit", "ordinary.write",
@@ -128,12 +127,15 @@ export const READONLY_DOCUMENT_CAPABILITIES: readonly string[] = Object.freeze([
 /** The current Analyst can select both finite handoff tools, but this profile
  * still never admits source/check execution. The native graph owner checks v2. */
 export function parseReadonlyDocumentPolicy(value: unknown, route?: { team: string; mode: string }): ModeCapabilityPolicy {
+  return parseReadonlyPolicy(value, route, false);
+}
+function parseReadonlyPolicy(value: unknown, route: { team: string; mode: string } | undefined, historical: boolean): ModeCapabilityPolicy {
   bindingRecord(value, ["version", "allow"]);
-  const policy = parseModeCapabilityPolicy(value);
+  const policy = parsePolicy(value, historical);
   const handoff = ["workflow.request", "decision.request"];
   const selected = handoff.filter(id => policy.allow.includes(id));
   if (selected.length && (selected.length !== handoff.length || route?.team !== "analyst" || route.mode !== "analyze")
-    || policy.allow.some(id => !READONLY_DOCUMENT_CAPABILITIES.includes(id) && !handoff.includes(id))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
+    || policy.allow.some(id => !READONLY_DOCUMENT_CAPABILITIES.includes(id) && !handoff.includes(id) && !(historical && retiredHandoffIds.includes(id)))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   return policy;
 }
 /** Captured committed content only. The native launch owner separately rechecks freshness. */
@@ -171,17 +173,17 @@ function boundedBinding<T extends ModeCapabilityBinding>(binding: T): T {
   if (Buffer.byteLength(JSON.stringify(binding)) > MODE_CAPABILITY_MAX_BYTES) throw new ModeCapabilityError("CAPABILITY_BINDING");
   return Object.freeze(binding);
 }
-function parseAnalystBinding(value: unknown): AnalystModeCapabilityBinding {
+function parseAnalystBinding(value: unknown, historical: boolean): AnalystModeCapabilityBinding {
   const raw = bindingRecord(value, ["schemaVersion", "configRoot", "configRevision", "resourcePath", "resourceSha256", "profile", "policy", "repoKey", "identity", "resources"]);
   const identity = bindingRecord(raw.identity, Object.keys(ANALYST_NATIVE_IDENTITY));
   if (Object.entries(ANALYST_NATIVE_IDENTITY).some(([key, expected]) => identity[key] !== expected)
     || raw.profile !== MODE_CAPABILITY_PROFILE || raw.resourcePath !== "teams/analyst.yaml") throw new ModeCapabilityError("CAPABILITY_BINDING");
   const fields = parseResourceBindingFields(raw);
   return boundedBinding({ schemaVersion: "pa-mode-capability-binding/v2", configRoot: fields.configRoot, configRevision: fields.configRevision,
-    resourcePath: "teams/analyst.yaml", resourceSha256: fields.resourceSha256, profile: MODE_CAPABILITY_PROFILE, policy: parseModeCapabilityPolicy(raw.policy), repoKey: fields.repoKey,
+    resourcePath: "teams/analyst.yaml", resourceSha256: fields.resourceSha256, profile: MODE_CAPABILITY_PROFILE, policy: parsePolicy(raw.policy, historical), repoKey: fields.repoKey,
     identity: ANALYST_NATIVE_IDENTITY, resources: fields.resources });
 }
-function parseReadonlyBinding(value: unknown): ReadonlyDocumentBinding {
+function parseReadonlyBinding(value: unknown, historical: boolean): ReadonlyDocumentBinding {
   const raw = bindingRecord(value, ["schemaVersion", "configRoot", "configRevision", "resourcePath", "resourceSha256", "profile", "policy", "repoKey", "identity", "resources"]);
   const identity = bindingRecord(raw.identity, Object.keys(ANALYST_NATIVE_IDENTITY));
   const publicTeam = modePublicName(identity.publicTeam), publicMode = modePublicName(identity.publicMode);
@@ -190,7 +192,7 @@ function parseReadonlyBinding(value: unknown): ReadonlyDocumentBinding {
   const fields = parseResourceBindingFields(raw);
   return boundedBinding({ schemaVersion: "pa-mode-capability-binding/v3", configRoot: fields.configRoot, configRevision: fields.configRevision,
     resourceSha256: fields.resourceSha256, repoKey: fields.repoKey, resources: fields.resources, resourcePath: `teams/${publicTeam}.yaml`,
-    profile: READONLY_DOCUMENT_PROFILE, policy: parseReadonlyDocumentPolicy(raw.policy, { team: publicTeam, mode: publicMode }),
+    profile: READONLY_DOCUMENT_PROFILE, policy: parseReadonlyPolicy(raw.policy, { team: publicTeam, mode: publicMode }, historical),
     identity: Object.freeze({ publicTeam, publicMode, effectiveTeam: "requirements", effectiveMode: "analyze", actor: "requirements/analyze" }) });
 }
 /** Authenticate the public route against the binding, never against an env alias. */
@@ -214,9 +216,16 @@ export function createModeCapabilityBinding(configRevision: string, raw: Uint8Ar
   return Object.freeze({ schemaVersion: "pa-mode-capability-binding/v1", configRevision, resourcePath: "teams/requirements.yaml", resourceSha256: createHash("sha256").update(raw).digest("hex"), profile: MODE_CAPABILITY_PROFILE, policy: parseModeCapabilityPolicy(policy) });
 }
 export function parseModeCapabilityBinding(value: unknown): ModeCapabilityBinding {
+  return parseBinding(value, false);
+}
+/** For reading persisted provenance only. Live auth and tool selection reject retired IDs. */
+export function parseHistoricalHandoffBinding(value: unknown): ModeCapabilityBinding {
+  return parseBinding(value, true);
+}
+function parseBinding(value: unknown, historical: boolean): ModeCapabilityBinding {
   const raw = record(value);
-  if (raw.schemaVersion === "pa-mode-capability-binding/v3") return parseReadonlyBinding(raw);
-  if (raw.schemaVersion === "pa-mode-capability-binding/v2") return parseAnalystBinding(raw);
+  if (raw.schemaVersion === "pa-mode-capability-binding/v3") return parseReadonlyBinding(raw, historical);
+  if (raw.schemaVersion === "pa-mode-capability-binding/v2") return parseAnalystBinding(raw, historical);
   if (Object.keys(raw).sort().join(",") !== "configRevision,policy,profile,resourcePath,resourceSha256,schemaVersion" || raw.schemaVersion !== "pa-mode-capability-binding/v1" || raw.profile !== MODE_CAPABILITY_PROFILE || raw.resourcePath !== "teams/requirements.yaml" || typeof raw.configRevision !== "string" || !/^[a-f0-9]{40}$/.test(raw.configRevision) || typeof raw.resourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.resourceSha256)) throw new ModeCapabilityError("CAPABILITY_BINDING");
-  return Object.freeze({ schemaVersion: "pa-mode-capability-binding/v1", configRevision: raw.configRevision, resourcePath: "teams/requirements.yaml", resourceSha256: raw.resourceSha256, profile: MODE_CAPABILITY_PROFILE, policy: parseModeCapabilityPolicy(raw.policy) });
+  return Object.freeze({ schemaVersion: "pa-mode-capability-binding/v1", configRevision: raw.configRevision, resourcePath: "teams/requirements.yaml", resourceSha256: raw.resourceSha256, profile: MODE_CAPABILITY_PROFILE, policy: parsePolicy(raw.policy, historical) });
 }

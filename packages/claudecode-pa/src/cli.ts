@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
-import { CLAUDE_CODE_PROFILE_VERSION, claudeCodeProfile } from "./profile.js";
+import { CLAUDE_CODE_PROFILE_VERSION, claudeCodeBuilderCapabilities, claudeCodeProfile } from "./profile.js";
 
 const argv = process.argv.slice(2);
 if (argv[0] === "--version" || argv[0] === "-V") {
@@ -16,8 +16,8 @@ if (argv[0] === "--version" || argv[0] === "-V") {
   if (argv.includes("--json")) process.stdout.write(`${JSON.stringify({ version: CLAUDE_CODE_PROFILE_VERSION, capabilities: claudeCodeProfile }, null, 2)}\n`);
   else {
     process.stdout.write(`Runtime profile ${CLAUDE_CODE_PROFILE_VERSION}\n`);
-    for (const [id, entry] of Object.entries(claudeCodeProfile)) process.stdout.write(`  ${id.padEnd(14)} ${entry.tier.padEnd(12)} ${entry.via}${entry.note ? ` (${entry.note})` : ""}\n`);
+    for (const [id, entry] of Object.entries(claudeCodeProfile)) process.stdout.write(`  ${id.padEnd(21)} ${entry.tier.padEnd(12)} ${entry.via}${entry.note ? ` (${entry.note})` : ""}\n`);
   }
 } else {
-  process.exitCode = await runCoreCommand(argv, { hooks: createDefaultClaudeHooks(), binaryName: "cpa" });
+  process.exitCode = await runCoreCommand(argv, { hooks: createDefaultClaudeHooks(), binaryName: "cpa", builderCapabilities: claudeCodeBuilderCapabilities });
 }

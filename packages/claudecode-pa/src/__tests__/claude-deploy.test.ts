@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { closeDb, getDeploymentEvents, queryDeploymentStatuses, runCoreCommand, writePiForegroundCompletion, type RegistryEvent } from "@pa-platform/pa-core";
+import { BUILDER_WRITER_CLAIM_FILE, REPOSITORY_WRITE_GUARD_ENV, SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, closeDb, getDeploymentEvents, inspectTicketCheckoutWriter, queryDeploymentStatuses, runBuilderWriter, runCoreCommand, writePiForegroundCompletion, type BuilderSessionDependencies, type RegistryEvent } from "@pa-platform/pa-core";
 import { ClaudeCodeAdapter, CLAUDE_SESSION_FILE, CLAUDE_TRANSCRIPT_FILE, buildClaudeArgs, copyClaudeTranscript, defaultClaudeTranscriptPath, type ClaudeRunner } from "../adapter.js";
 import { createClaudeHooks, resolveClaudeModel } from "../deploy.js";
+import { claudeCodeBuilderCapabilities, claudeCodeProfile } from "../profile.js";
 import { CLAUDE_HOOK_EVENTS, writeClaudeEnvelope } from "../envelope.js";
 import { gate, handle, redact } from "../bridge/hook.js";
 
@@ -31,7 +32,7 @@ const coordinator = {
 const analystTeam = { name: "analyst", description: "Analyst", objective: "Analyze with the operator.", agents: [], default_mode: "analyze", claudecode_model: "claude-team-model",
   deploy_modes: [{ id: "analyze", label: "Analyze", mode_type: "interactive", provider: "openai", model: "openai/gpt-test" }] };
 const managerTeam = { name: "builder", description: "Builder", objective: "Build.", agents: [], default_mode: "manager",
-  deploy_modes: [{ id: "manager", label: "Manager", mode_type: "interactive" }] };
+  deploy_modes: [{ id: "manager", label: "Manager", mode_type: "interactive" }, { id: "implement", label: "Implement", mode_type: "interactive" }] };
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
   const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
@@ -84,10 +85,26 @@ function events(): RegistryEvent[] {
   return queryDeploymentStatuses().flatMap(status => getDeploymentEvents(status.deploy_id));
 }
 
-async function deploy(adapter: ClaudeCodeAdapter, args: string[]) {
+async function deploy(adapter: ClaudeCodeAdapter, args: string[], builderSession?: BuilderSessionDependencies) {
   const out = capture();
-  const code = await runCoreCommand(["deploy", ...args], { hooks: createClaudeHooks(adapter), binaryName: "cpa", io: out.io });
+  const code = await runCoreCommand(["deploy", ...args], { hooks: createClaudeHooks(adapter, builderSession), binaryName: "cpa", io: out.io });
   return { code, ...out };
+}
+
+/** Bare Builder seams: a ticket of the fixture repository and a Treehouse that leased one real linked checkout to it. */
+function builderFixture(fixture: Fixture, docRefs: Array<{ path: string; type?: string; primary?: boolean }> = []) {
+  const checkout = join(fixture.root, "pool", "1", "repo");
+  mkdirSync(dirname(checkout), { recursive: true });
+  git(["worktree", "add", "--detach", checkout], fixture.repo);
+  const calls: string[][] = [];
+  const treehouse = new TreehouseClient({ run: (args) => {
+    calls.push([...args]);
+    const out = args[0] === "--version" ? `v${SUPPORTED_TREEHOUSE_VERSION}\n`
+      : JSON.stringify([{ path: checkout, status: "leased", leased: true, lease_id: "lease-1", lease_holder: "pa:registered:TST-1" }]);
+    return { status: 0, stdout: Buffer.from(out), stderr: Buffer.alloc(0) };
+  } });
+  const tickets = { get: (id: string) => id === "TST-1" ? { id, project: "registered", doc_refs: docRefs } : null } as unknown as NonNullable<BuilderSessionDependencies["tickets"]>;
+  return { checkout, calls, dependencies: { treehouse, tickets } satisfies BuilderSessionDependencies };
 }
 
 test("envelope: per-launch config stays inside the deploy dir with private modes and all six hooks", () => {
@@ -191,7 +208,7 @@ test("cpa deploy: staged completion publishes started, pid and one completed suc
     assert.deepEqual(rows.map(row => row.event), ["started", "pid", "completed"]);
     const [started, , completed] = rows;
     assert.equal(started!.runtime, "claudecode"); assert.equal(started!.binary, "cpa"); assert.equal(started!.mode, "analyze");
-    assert.equal(started!.ticket_id, "TST-1"); assert.equal(started!.repo, fixture.repo); assert.match(started!.note ?? "", /runtime-profile:claudecode\/v1/);
+    assert.equal(started!.ticket_id, "TST-1"); assert.equal(started!.repo, fixture.repo); assert.match(started!.note ?? "", /runtime-profile:claudecode\/v2/);
     assert.equal(completed!.status, "success"); assert.equal(completed!.summary, "analysis done"); assert.equal(completed!.log_file, "sessions/x-session.md");
     const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!;
     const primer = readFileSync(join(deployDir, "primer.md"), "utf8");
@@ -271,7 +288,7 @@ test("adapter: resume always refuses; transcript copy accepts only this session'
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("cpa deploy: Analyst runs as an instruction-only foreground session with the team's Claude model; Manager stays unavailable", async () => {
+test("cpa deploy: Analyst runs as an instruction-only foreground session with the team's Claude model; a Builder without a known ticket is refused", async () => {
   await withFixture(async () => {
     const { adapter, launches } = fakeClaude(() => ({ exitCode: 0 }));
     const analyst = await deploy(adapter, ["analyst"]);
@@ -280,7 +297,128 @@ test("cpa deploy: Analyst runs as an instruction-only foreground session with th
     assert.equal(flag(launches[0]!.args, "--model"), "claude-team-model");
     const manager = await deploy(adapter, ["builder", "--ticket", "TST-1"]);
     assert.equal(manager.code, 1); assert.equal(launches.length, 1);
+    const refusal = manager.stderr.join("\n");
+    assert.match(refusal, /Builder Manager not started: ticket TST-1 does not belong to repository registered\./);
+    for (const field of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.ok(refusal.includes(field), field);
+    const noTicket = await deploy(adapter, ["builder", "--mode", "implement"]);
+    assert.equal(noTicket.code, 1); assert.equal(launches.length, 1);
+    assert.match(noTicket.stderr.join("\n"), /Builder Implement not started: a ticket is required\./);
+    assert.deepEqual(events().filter(row => row.team === "builder"), [], "a refused Builder leaves no registry event");
     const background = await deploy(adapter, ["analyst", "--background"]);
     assert.equal(background.code, 1); assert.equal(launches.length, 1);
   });
+});
+
+test("cpa deploy builder/implement (PAP-406): runs in the ticket checkout under its writer lease and frees it at exit", async () => {
+  await withFixture(async (fixture) => {
+    const builder = builderFixture(fixture, [{ path: "/plans/r2/analysis-package.json", type: "analysis", primary: true }, { path: "/reports/analyst.html" }]);
+    let during: ReturnType<typeof inspectTicketCheckoutWriter> | undefined;
+    const { adapter, launches } = fakeClaude((launch) => {
+      during = inspectTicketCheckoutWriter(fixture.repo, builder.checkout);
+      return { exitCode: 0 };
+    });
+    const result = await deploy(adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    const launch = launches[0]!;
+    assert.equal(launch.cwd, builder.checkout, "the session starts in the ticket checkout");
+    assert.equal(launch.env["PA_TICKET_ID"], "TST-1");
+    assert.equal(launch.env[REPOSITORY_WRITE_GUARD_ENV], undefined, "Implement has no write guard");
+    assert.equal(during?.state, "live");
+    assert.equal(during?.holder?.deploymentId, launch.env["PA_DEPLOYMENT_ID"]);
+    assert.equal(during?.holder?.runtime, "claudecode");
+    assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent", "the lease is released when the session ends");
+    const primer = readFileSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, "primer.md"), "utf8");
+    assert.match(primer, /## Approved plan\n[^\n]*TST-1/);
+    assert.match(primer, /- Analysis package \(primary\): \/plans\/r2\/analysis-package\.json/);
+    assert.match(primer, /- Report: \/reports\/analyst\.html/);
+    assert.ok(!primer.includes("## Manager working rules"));
+    assert.ok(primer.indexOf("## Approved plan") < primer.indexOf("## Runtime Tools"));
+    const started = events().find(row => row.event === "started")!;
+    assert.match(started.note ?? "", /bare-builder\/implement/);
+
+    // A second Implement while a live session holds the lease is refused by name and starts nothing.
+    const holder = fakeClaude(() => ({ exitCode: 0 }));
+    let second: Awaited<ReturnType<typeof deploy>> | undefined;
+    const first = fakeClaude(() => ({ exitCode: 0 }));
+    const outer = new ClaudeCodeAdapter({ binary: "claude-fake", hookScriptPath: hookSource, run: async (_binary, _args, opts) => {
+      opts.onPid?.(process.pid);
+      second = await deploy(holder.adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
+      return { exitCode: 0 };
+    } });
+    void first;
+    const outerResult = await deploy(outer, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
+    assert.equal(outerResult.code, 0, outerResult.stderr.join("\n"));
+    assert.equal(second?.code, 1); assert.equal(holder.launches.length, 0);
+    const refusal = second!.stderr.join("\n");
+    assert.match(refusal, /Builder Implement not started/);
+    assert.match(refusal, /d-[0-9a-f]{6}/, "the refusal names the holding deployment");
+    assert.ok(refusal.length <= 2100);
+    assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
+  });
+});
+
+test("cpa deploy builder/manager (PAP-406): canonical root, write guard, Treehouse pool add-dir, claim-aware hook gate", async () => {
+  await withFixture(async (fixture) => {
+    const builder = builderFixture(fixture);
+    const seen: Record<string, unknown> = {};
+    const { adapter, launches } = fakeClaude((launch) => {
+      const session = launch.env["PA_CPA_SESSION_ID"]!;
+      const write = (path: string) => gate({ session_id: session, tool_name: "Write", tool_input: { file_path: path }, cwd: launch.cwd }, session, launch.env);
+      const shell = (command: string) => gate({ session_id: session, tool_name: "Bash", tool_input: { command }, cwd: launch.cwd }, session, launch.env);
+      seen["canonicalWrite"] = write(join(fixture.repo, "README.md"));
+      seen["checkoutWriteBeforeClaim"] = write(join(builder.checkout, "a.txt"));
+      seen["deployDirWrite"] = write(join(launch.env["PA_DEPLOYMENT_DIR"]!, "notes.md"));
+      seen["shellWrite"] = shell("echo x > README.md");
+      seen["gitCommit"] = shell("git commit -am x");
+      seen["gitStatus"] = shell("git status");
+      seen["read"] = gate({ session_id: session, tool_name: "Read", tool_input: { file_path: join(fixture.repo, "README.md") }, cwd: launch.cwd }, session, launch.env);
+      const claim = runBuilderWriter("claim", { managerWriteSupported: claudeCodeBuilderCapabilities.managerWriteSupported, environment: launch.env,
+        session: builder.dependencies });
+      seen["claimCheckout"] = claim.checkout;
+      seen["checkoutWriteAfterClaim"] = write(join(builder.checkout, "a.txt"));
+      seen["canonicalWriteAfterClaim"] = write(join(fixture.repo, "README.md"));
+      seen["holderDuring"] = inspectTicketCheckoutWriter(fixture.repo, builder.checkout);
+      seen["claimFile"] = existsSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, BUILDER_WRITER_CLAIM_FILE));
+      return { exitCode: 0 };
+    });
+    const result = await deploy(adapter, ["builder", "--ticket", "TST-1"], builder.dependencies);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    const launch = launches[0]!;
+    assert.equal(launch.cwd, fixture.repo, "the Manager starts at the canonical root");
+    assert.ok(launch.env[REPOSITORY_WRITE_GUARD_ENV]?.startsWith(launch.env["PA_DEPLOYMENT_DIR"]!));
+    const addDirs = launch.args.slice(launch.args.indexOf("--add-dir") + 1);
+    assert.ok(addDirs.includes(join(fixture.root, "pool")), `the Treehouse pool is an added directory: ${addDirs.join(" ")}`);
+    for (const key of ["canonicalWrite", "checkoutWriteBeforeClaim", "shellWrite", "gitCommit", "canonicalWriteAfterClaim"]) {
+      const decision = seen[key] as { allow: boolean; reason?: string };
+      assert.equal(decision.allow, false, key); assert.match(decision.reason ?? "", /REPOSITORY_WRITE_GUARD/, key);
+    }
+    for (const key of ["deployDirWrite", "gitStatus", "read", "checkoutWriteAfterClaim"]) assert.deepEqual(seen[key], { allow: true }, key);
+    assert.equal(seen["claimCheckout"], builder.checkout);
+    assert.equal(seen["claimFile"], true);
+    const during = seen["holderDuring"] as ReturnType<typeof inspectTicketCheckoutWriter>;
+    assert.equal(during.state, "live"); assert.equal(during.holder?.deploymentId, launch.env["PA_DEPLOYMENT_ID"]);
+    // Finalize frees a claim the Manager still holds.
+    assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
+    assert.ok(!existsSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, BUILDER_WRITER_CLAIM_FILE)));
+    const primer = readFileSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, "primer.md"), "utf8");
+    assert.match(primer, /No approved plan is attached to this ticket\./);
+    assert.match(primer, /## Manager working rules/); assert.match(primer, /cpa delegate/); assert.match(primer, /cpa builder-writer claim/);
+    assert.ok(!/\bppa\b/.test(primer));
+
+    // From a linked worktree the Manager is refused before any launch.
+    process.chdir(builder.checkout);
+    const linked = await deploy(adapter, ["builder", "--ticket", "TST-1"], builder.dependencies);
+    process.chdir(fixture.repo);
+    assert.equal(linked.code, 1); assert.equal(launches.length, 1);
+  });
+});
+
+test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", () => {
+  for (const id of ["BB-CHECKOUT-LEASE", "BB-WRITE-GUARD", "BB-DELEGATE-HEADLESS", "BB-PA-TOOLS", "BB-MANAGER-WRITE"]) {
+    assert.ok(["native", "emulated", "degraded", "unsupported"].includes(claudeCodeProfile[id]!.tier), id);
+  }
+  assert.equal(claudeCodeProfile["BB-DELEGATE-HEADLESS"]!.tier, "unsupported");
+  assert.equal(claudeCodeBuilderCapabilities.headlessSupported(), false);
+  assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
 });

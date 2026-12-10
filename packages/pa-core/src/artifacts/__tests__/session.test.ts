@@ -65,7 +65,7 @@ async function post(record: ReviewRecord, route: string, body: unknown): Promise
   return fetch(`${origin}/${record.token}/${route}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
-for (const adapter of ["pi", "opencode"] as const) {
+for (const adapter of ["pi"] as const) {
   test(`${adapter}: owned loopback start/status/idempotence, immutable snapshot, durable export and bounded stop`, async t => {
     const f = fixture(t, adapter);
     const start = performance.now();
@@ -332,7 +332,7 @@ test("foreign adapter/deployment/private-state/PID-reuse reject without guessed 
   const f = fixture(t);
   const result = await startReview(f.context, f.artifact.manifest, f.assets, f.launch);
   const id = result.payload["sessionId"] as string;
-  assert.throws(() => reviewStatus({ ...f.context, adapter: "opencode" }, id), codeIs("ARTIFACT_OWNER_CONFLICT"));
+  assert.throws(() => reviewStatus({ ...f.context, adapter: "claudecode" }, id), codeIs("ARTIFACT_OWNER_CONFLICT"));
   await assert.rejects(stopReview({ ...f.context, deployment: "d-fedcba" }, id), codeIs("ARTIFACT_OWNER_CONFLICT"));
   const fd = sessionDirectory(f.context, id);
   const original = readReviewRecord(fd, f.context, id);

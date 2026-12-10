@@ -5,14 +5,12 @@ import { dirname, join } from "node:path";
 import { getDb } from "../registry/db.js";
 import { RegistryDocumentJournal } from "../registry/documents.js";
 import { TicketStore } from "../tickets/store.js";
-import { DocumentPackageService, type DocumentPackageHost } from "../documents/package-service.js";
 import { documentPackageSha, type DocumentPackage } from "../documents/package-contract.js";
 import { digest } from "../workflows/contracts.js";
 
 export interface DocumentRuntimeFixture {
   root: string; repo: string; config: string; db: Database.Database; journal: RegistryDocumentJournal; store: TicketStore;
-  subject: DocumentPackage; host: DocumentPackageHost; service: DocumentPackageService; sha256: string;
-  call(input: Record<string, unknown>): Promise<Record<string, unknown>>; revision(): number; prepare(): Promise<string>; close(): void;
+  subject: DocumentPackage; sha256: string; close(): void;
 }
 export function documentRuntimeFixture(): DocumentRuntimeFixture {
   const env = { ...process.env }, root = mkdtempSync(join(tmpdir(), "pa-documents-")), config = join(root, "config"), repo = join(root, "repo"), tickets = join(root, "tickets");
@@ -28,20 +26,6 @@ export function documentRuntimeFixture(): DocumentRuntimeFixture {
       mkdirSync(dirname(join(root, source)), { recursive: true }); writeFileSync(join(root, source), raw);
       return { id: role, role: ["mockup", "contract"].includes(role) ? "specification" : role as "brief" | "requirements" | "uat", mediaType: "text/markdown", source, description: role, bytes: raw.length, sha256: digest(raw) };
     }), references: [{ locator: "https://example.invalid/informative", version: "dated observation", description: "Never fetched or approved as specification" }], effects: { publish: true, queue: true, route: { team: "builder", mode: "orchestrator" } } };
-  const nativeEvidence = Buffer.from("synthetic-native-evidence-not-human-acceptance");
-  const host: DocumentPackageHost = { artifactRoot: root, tickets: store, authenticate: () => ({ deploymentId: "d-abcdef", repoKey: "example", repoRoot: repo, ticket: "EX-1", identitySha256: "a".repeat(64) }), assertEffectAvailable() {},
-    capture: async () => ({ outcome: "approved", principal: "synthetic-source-test", evidenceSha256: digest(nativeEvidence), nativeEvidence }) };
-  const service = new DocumentPackageService(journal, host), sha256 = documentPackageSha(subject);
-  const call = (input: Record<string, unknown>) => service.execute(JSON.stringify(input));
-  const revision = () => journal.events("example", "EX-1").length;
-  const prepare = async () => {
-    const frozen = await call({ action: "freeze", package: subject, expectedRevision: revision() });
-    if (frozen.ok !== true) throw Error(JSON.stringify(frozen));
-    const captured = await call({ action: "capture", sha256, expectedRevision: revision() });
-    if (captured.ok !== true) throw Error(JSON.stringify(captured));
-    const decision = (captured.result as { decisions: { decisionId: string }[] }).decisions.at(-1)!;
-    return decision.decisionId;
-  };
-  return { root, repo, config, db, journal, store, subject, host, service, sha256, call, revision, prepare,
+  return { root, repo, config, db, journal, store, subject, sha256: documentPackageSha(subject),
     close() { db.close(); process.env = env; rmSync(root, { recursive: true, force: true }); } };
 }

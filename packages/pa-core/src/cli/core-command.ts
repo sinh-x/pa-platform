@@ -18,6 +18,7 @@ import { runDeployCommand, STATUS_WAIT_OVERRIDE_ENV } from "./commands/deploy.js
 import { runEvaluateCommand } from "./commands/evaluate.js";
 import { runTicketCommand } from "./commands/ticket.js";
 import { runBulletinCommand } from "./commands/bulletin.js";
+import { runBuilderWriterCommand, runDelegateCommand, type BuilderCliCapabilities } from "./commands/builder.js";
 import { runHealthCommand } from "./commands/health.js";
 import { runTrashCommand } from "./commands/trash.js";
 import { runTimersCommand } from "./commands/timers.js";
@@ -54,6 +55,8 @@ export interface RunCoreCommandOptions {
   repoOperatorHost?: RepoOperatorCliHost;
   /** Trusted native fixture only; never an agent tool or argv field. */
   sensitivePolicyHost?: SensitivePolicyCliHost;
+  /** The calling runtime's Builder capability tiers; never read from argv. */
+  builderCapabilities?: BuilderCliCapabilities;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -100,6 +103,8 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "registry") return runRegistryCommand(rest, io);
     if (command === "ticket") return runTicketCommand(rest, io, opts.binaryName === "ppa");
     if (command === "bulletin") return runBulletinCommand(rest, io);
+    if (command === "delegate") return runDelegateCommand(rest, io, opts.binaryName ?? defaultBinaryName(), opts.builderCapabilities);
+    if (command === "builder-writer") return runBuilderWriterCommand(rest, io, opts.binaryName ?? defaultBinaryName(), opts.builderCapabilities);
     if (command === "health") return runHealthCommand(rest, io);
     if (command === "trash") return runTrashCommand(rest, io);
     if (command === "codectx") return runCodeCtxCommand(rest, io);
@@ -141,6 +146,8 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  registry            Manage the deployment registry");
   io.stdout("  ticket              Manage tickets");
   io.stdout("  bulletin            Manage bulletins");
+  io.stdout("  delegate            Builder Manager: print the command that starts the child Implement session");
+  io.stdout("  builder-writer      Builder Manager: claim, release or inspect the ticket checkout writer lease");
   io.stdout("  health              Show system health report");
   io.stdout("  trash               Manage trash");
   io.stdout("  codectx             Manage code context");

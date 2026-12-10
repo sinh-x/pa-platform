@@ -24,7 +24,7 @@ function fixture(fn) {
 function bundled(directory) {
   // Actual consumer modules, no mock evaluator or alternate policy implementation.
   const core = join(directory, "core.ts"), entry = join(directory, "entry.ts");
-  writeFileSync(core, ["security-policy", "sensitive-patterns", "safety-policy", "source-content-security", "activity/index"].map(name => `export * from ${JSON.stringify(join(root, `packages/pa-core/src/${name}.ts`))};`).join("\n"));
+  writeFileSync(core, ["security-policy", "sensitive-patterns", "safety-policy", "source-content-security", "activity/index", "policies/repository-write-guard"].map(name => `export * from ${JSON.stringify(join(root, `packages/pa-core/src/${name}.ts`))};`).join("\n"));
   writeFileSync(entry, `export * from './core.ts';\nexport { interceptToolCall } from ${JSON.stringify(join(root, "packages/pi-pa/src/pi-extension/safety.ts"))};\nexport { bindLocalReadTool } from ${JSON.stringify(join(root, "packages/pi-pa/src/pi-extension/bound-local-read.ts"))};\nexport { filterLocalToolResult } from ${JSON.stringify(join(root, "packages/pi-pa/src/pi-extension/local-content-security.ts"))};`);
   buildSync({ entryPoints: [entry], outfile: join(directory, "policy.mjs"), bundle: true, platform: "node", format: "esm", target: "node22", alias: { "@pa-platform/pa-core": core }, logLevel: "silent" });
 }

@@ -68,10 +68,14 @@ deploy_modes:
 - Foreground only. No `--resume`, `--background`, `--force`, or `--ticket-worktree`.
 - Plain interactive modes only. Modes with a workflow profile (document profile or capability policy) need `ppa`.
 - `analyst/analyze` runs on CPA as an instruction-only foreground session, under the same conditions as on Pi.
-- Not available yet: `rogue-one` and `builder/manager`. Manager depends on Pi-native supervision; the bare
-  Builder work is tracked in PAP-406.
+- Not available yet: `rogue-one`.
+- `builder/implement` and `builder/manager` run on CPA as bare Builder sessions (PAP-406). They need `--ticket`.
+  Implement works in the ticket's Treehouse checkout under its single-writer lease. Manager starts at the
+  canonical root behind the repository write guard; see "Bare Builder operations" in
+  [the capability reference](pa-capability-reference.md). `cpa profile` lists what this runtime provides.
 - Anthropic models only.
-- No in-session PA tools, status views or agent materialization yet; the agent uses `cpa` in the shell.
+- No in-session PA tools, status views or agent materialization yet; the agent uses `cpa` in the shell,
+  including `cpa delegate` and `cpa builder-writer` in a Manager session.
 
 ## Environment
 

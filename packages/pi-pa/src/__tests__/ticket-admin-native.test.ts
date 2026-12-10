@@ -9,17 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, parseModeCapabilityBinding, MODE_CAPABILITY_SESSION, READONLY_DOCUMENT_SESSION,
-  TicketStore, resolveTrustedTicketMutationContext, getTicketsDir, RegistryDocumentJournal, creationDigest, documentPackageSha, workflowDigest, associateDeploymentTicket, getDb, queryDeploymentStatus, type DocumentPackage } from "@pa-platform/pa-core";
+  TicketStore, resolveTrustedTicketMutationContext, getTicketsDir, RegistryDocumentJournal, creationDigest, readDocumentSources, workflowDigest, associateDeploymentTicket, getDb, queryDeploymentStatus, type DocumentPackage } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity, recordPiReadonlyRoleProcessIdentity, PI_PROCESS_IDENTITY_FILE } from "../process-identity.js";
 import { authenticatePiOrdinaryReportCaller, authenticatePiTicketCaller } from "../ticket-session.js";
-import { mutatePiDocument } from "../document-native.js";
 import { DOCUMENT_SESSION_VERSION } from "../document-session.js";
 import { createPaTicketTool } from "../pi-extension/ticket-tool.js";
 import { createPiSessionLifecycle, PI_PA_MODULES, registerPiSessionModules, type PiRuntime, type PiToolDefinition } from "../pi-extension/index.js";
 import registerBuilderManager from "../pi-extension/builder-manager.js";
 import type { ManagerCaller } from "../builder-manager.js";
 import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
-import { registerDocumentModule, assertPolicyDocumentTool } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule, assertPolicyDocumentTool } from "../pi-extension/capability-session.js";
 
 const modes = [["requirements", "analyze"], ["requirements", "review-auto"], ["analyst", "analyze"], ["builder", "orchestrator"], ["builder", "implement"],
   ["builder", "worker"], ["coordinator", "coordinate"], ["instruction-lab", "develop"], ["review", "verify"], ["rollout", "rollout"], ["repo-setup", "setup"], ["rogue-one", "rogue-one"]] as const;
@@ -153,7 +152,7 @@ function loadReportModules() {
   registerPiSessionModules({ registerTool(t) { assert.equal(tools.has(t.name), false, `Duplicate registration: ${t.name}`); tools.set(t.name, t); },
     setActiveTools(names) { activeSets.push(names); },
     on(event: string, handler: (event: unknown, context: unknown) => unknown) { if (event === "session_start") handlers.push(handler); } }, lifecycle,
-  [registerOrdinaryReportModule, registerDocumentModule]);
+  [registerOrdinaryReportModule, registerCapabilitySessionModule]);
   const start = async (context: unknown) => { for (const h of handlers) await h({}, context); };
   return { lifecycle, tools, activeSets, start };
 }
@@ -198,7 +197,7 @@ test("ordinary foreground report registers at load time; Pi still owns activatio
   const retained = launch(repo, config, 271, "requirements", "analyze", false);
   getDb().prepare("UPDATE registry_events SET note=? WHERE deployment_id=? AND event='started'").run(DOCUMENT_SESSION_VERSION, retained.id);
   const doc = await mountReportTools(retained);
-  assert.equal(doc.tools.has("pa_document"), true);
+  assert.equal(doc.tools.has("pa_document"), false);
   assert.equal(doc.tools.has("pa_ticket_report"), false);
   await doc.lifecycle.shutdown();
 }));
@@ -425,7 +424,7 @@ test("all current public modes: direct native administration for selected and cr
       const lifecycle = createPiSessionLifecycle(() => {});
       registerPiSessionModules({ registerTool(tool) { tools.set(tool.name, tool); }, setActiveTools(names) { active = names; },
         on(event: string, handler: (event: unknown, context: unknown) => unknown) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); } }, lifecycle,
-      [pi => { pi.registerTool?.(createPaTicketTool()); }, registerDocumentModule]);
+      [pi => { pi.registerTool?.(createPaTicketTool()); }, registerCapabilitySessionModule]);
       for (const handler of handlers.get("session_start") ?? []) await handler({}, f.context);
       assert.deepEqual(active, ["pa_ticket"]);
       const input = { action: "create", project: "other", requestId: `guarded-${team}-${mode}`, fields: { title: "Infrastructure" } };
@@ -439,7 +438,7 @@ test("all current public modes: direct native administration for selected and cr
         const omittedHandlers: ((event: unknown, context: unknown) => unknown)[] = [], omittedTools = new Set<string>(); let omittedActive: string[] = [];
         const omittedLifecycle = createPiSessionLifecycle(() => {});
         registerPiSessionModules({ registerTool(t) { omittedTools.add(t.name); }, setActiveTools(names) { omittedActive = names; },
-          on(name: string, handler: (event: unknown, context: unknown) => unknown) { if (name === "session_start") omittedHandlers.push(handler); } }, omittedLifecycle, [registerDocumentModule]);
+          on(name: string, handler: (event: unknown, context: unknown) => unknown) { if (name === "session_start") omittedHandlers.push(handler); } }, omittedLifecycle, [registerCapabilitySessionModule]);
         for (const handler of omittedHandlers) await handler({}, f.context);
         assert.equal(omittedTools.has("pa_ticket"), false); assert.deepEqual(omittedActive, [], "explicit module omission does not fabricate an executable tool");
         await omittedLifecycle.shutdown();
@@ -447,7 +446,7 @@ test("all current public modes: direct native administration for selected and cr
     }
   }
 }));
-test("real native document publication and its own queue intent remain distinct from generic administration", async () => fixture(async (_root, repo, config) => {
+test("retained publication and queue records remain distinct from generic administration", async () => fixture(async (_root, repo, config) => {
   const f = launch(repo, config, 202, "requirements", "analyze", false), tool = createPaTicketTool();
   getDb().prepare("UPDATE registry_events SET note=? WHERE deployment_id=? AND event='started'").run(DOCUMENT_SESSION_VERSION, f.id);
   const context = { ...f.context, ui: { select: async (_title: string, choices: string[]) => choices[0] } };
@@ -464,28 +463,21 @@ test("real native document publication and its own queue intent remain distinct 
   });
   const subject: DocumentPackage = { schemaVersion: "pa-document-package/v1", packageId: "native", revision: 1, repository: { key: "selected", root: repo }, ticket: id,
     predecessor: null, members, references: [], effects: { publish: true, queue: true, route: { team: "builder", mode: "orchestrator" } } };
-  const journal = new RegistryDocumentJournal(getDb()), revision = () => journal.events("selected", id).length;
-  const document = (request: Record<string, unknown>) => mutatePiDocument(JSON.stringify(request), context);
-  const frozen = await document({ action: "freeze", package: subject, expectedRevision: 0 }); assert.equal(frozen.ok, true, JSON.stringify(frozen));
-  const sha256 = documentPackageSha(subject);
-  const captured = await document({ action: "capture", sha256, expectedRevision: revision() }); assert.equal(captured.ok, true, JSON.stringify(captured));
-  const decision = journal.events("selected", id).find(e => e.data.kind === "decision")!.data;
-  assert.equal(decision.kind, "decision"); if (decision.kind !== "decision") throw Error("Missing native decision");
-  const coordinates = { sha256, decisionId: decision.decisionId };
-  const published = await document({ action: "publish", ...coordinates, expectedRevision: revision() }); assert.equal(published.ok, true, JSON.stringify(published));
+  const journal = new RegistryDocumentJournal(getDb());
+  const subjectSha256 = journal.freeze(subject, 0, readDocumentSources(subject, artifactRoot));
+  const evidence = Buffer.from("Synthetic historical decision bytes");
+  const decisionId = "fixture-decision", operationId = "fixture-publication";
+  journal.append("selected", id, 1, { kind: "decision", subjectSha256, decisionId, outcome: "approved", principal: "fixture", evidenceSha256: workflowDigest(evidence), callerIdentity: "a".repeat(64) }, [evidence]);
+  journal.append("selected", id, 2, { kind: "intent", subjectSha256, operationId, decisionId, operation: "publish" });
+  journal.append("selected", id, 3, { kind: "result", subjectSha256, operationId, outcome: "completed", code: "FIXTURE" });
   const generic = (content: string) => tool.execute("generic", { action: "comment", project: "selected", id, content }, undefined, undefined, context);
   assert.notEqual((await generic("Completed publication is history")).isError, true);
-  const update = TicketStore.prototype.update;
-  try {
-    TicketStore.prototype.update = () => { throw Error("Synthetic interruption before native queue"); };
-    assert.equal((await document({ action: "queue", ...coordinates, expectedRevision: revision() })).ok, false);
-  } finally { TicketStore.prototype.update = update; }
+  journal.append("selected", id, 4, { kind: "intent", subjectSha256, operationId: "fixture-queue", decisionId, operation: "queue" });
   const pendingBefore = journal.events("selected", id);
   const pendingReply = await generic("Comment preserves the pending queue owner");
   assert.notEqual(pendingReply.isError, true, pendingReply.content[0]!.text);
   assert.deepEqual(journal.events("selected", id), pendingBefore, "append does not settle the original document intent");
-  const queued = await document({ action: "queue", ...coordinates, expectedRevision: revision() }); assert.equal(queued.ok, true, JSON.stringify(queued));
-  assert.equal(new TicketStore().get(id)!.status, "pending-implementation");
+  journal.append("selected", id, 5, { kind: "result", subjectSha256, operationId: "fixture-queue", outcome: "completed", code: "FIXTURE" });
   assert.notEqual((await generic("Settled native queue is not a blanket stage fence")).isError, true);
 }));
 test("ordinary native comments and status do not alter or depend on a peer deployment", async () => fixture(async (_root, repo, config) => {

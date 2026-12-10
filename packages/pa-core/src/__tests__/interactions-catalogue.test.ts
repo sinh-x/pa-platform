@@ -80,26 +80,15 @@ test("PAP-335 policy foundation exposes no file effect or native approval bindin
   assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(row => row.operationId !== "sensitive-policy.replace")).includes("missing-effect-variant"));
 });
 
-test("PPA auto refresh writes only coordination data and never becomes a native approval/launch binding", () => {
-  for (const id of ["auto.help", "auto.list", "auto.status"]) assert.equal(operation(id).effectClass, "read");
-  const scan = operation("auto.scan");
-  assert.equal(scan.effectClass, "write"); assert.deepEqual(scan.cliForms, ["auto scan", "auto --json"]);
-  assert.equal(operation("auto.foreground").effectClass, "launch");
-  assert.equal(operation("auto.tick").effectClass, "write");
-  assert.equal(operation("auto.units").effectClass, "read");
-  assert.deepEqual(operation("auto.foreground").nativeForms, []);
-  assert.deepEqual(scan.nativeForms, []); assert.deepEqual(scan.channels, ["cli"]); assert.equal(scan.nativeBinding, null);
-  assert.match(scan.reason, /not a pure read/);
-  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "auto.scan" ? { ...row, effectClass: "read" } : row)).includes("effect-regression"));
-  assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(row => row.operationId !== "auto.scan")).includes("missing-effect-variant"));
+test("retired auto, document, handoff and workspace surfaces are not discoverable", () => {
+  for (const row of interactionCatalogue) {
+    assert.doesNotMatch(row.operationId, /^(auto|document|handoff|workspace)\./);
+    for (const form of [...row.cliForms, ...row.nativeForms, ...row.aliases]) {
+      assert.doesNotMatch(form, /^(auto|document)( |$)|^pa_(handoff|workspace|document):|--local-review/);
+    }
+  }
 });
-test("shortlist foreground is a provider/choice effect while retained report pages stay observational", () => {
-  const foreground = operation("auto.shortlist.foreground"), read = operation("auto.shortlist.read");
-  assert.equal(foreground.effectClass, "launch"); assert.equal(read.effectClass, "read");
-  assert.deepEqual(foreground.nativeForms, []); assert.equal(foreground.nativeBinding, null); assert.equal(foreground.delegationBinding, null);
-  assert.match(foreground.reason, /No ranking\/default\/noninteractive/);
-  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === foreground.operationId ? { ...row, effectClass: "read" } : row)).includes("effect-regression"));
-});
+
 test("status owner routes are inventoried without promoting source discovery to authority", () => {
   for (const action of ["inspect", "set"]) {
     const row = operation(`ticket.status.${action}`);
@@ -190,7 +179,7 @@ test("PAP-334 generic and selected status owners stay distinct from unchanged fi
 });
 
 test("native-only owners are accounted for without inventing CLI commands or grants", () => {
-  for (const id of ["ticket.intake.create", "document.native.confirm", "document.native.branch-inspect", "workspace.run", "workflow.native.request-step", "decision.native.adopt", "preparation.retry", "execution.report", "phase-report.observe-delivery", "feature.update", "borrow.approval"]) {
+  for (const id of ["ticket.intake.create", "workflow.native.request-step", "decision.native.adopt", "preparation.retry", "execution.report", "phase-report.observe-delivery", "feature.update", "borrow.approval"]) {
     const row = operation(id);
     assert.deepEqual(row.channels, ["native"]);
     assert.deepEqual(row.cliForms, []);
@@ -198,118 +187,30 @@ test("native-only owners are accounted for without inventing CLI commands or gra
     assert.equal(row.nativeForms.length, 1);
   }
   assert.equal(operation("execution.report").effectClass, "write", "report publishes durable evidence");
-  assert.equal(operation("document.native.check").effectClass, "read", "structural checks do not freeze snapshots");
   assert.equal(operation("preparation.status").effectClass, "read");
-  assert.equal(operation("workspace.run").effectClass, "write");
-  assert.equal(operation("document.native.publication-diagnose").effectClass, "read");
-  assert.equal(operation("document.native.publication-retire").effectClass, "write");
-  assert.deepEqual(operation("document.native.publication-retire").channels, ["native"]);
-  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "workspace.run" ? { ...row, channels: ["cli"] } : row)).includes("invalid-channel"));
+  assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === "preparation.retry" ? { ...row, channels: ["cli"] } : row)).includes("invalid-channel"));
 });
 
-test("new handoff source dispatch is explicit and does not widen retained document owners or claim installed admission", () => {
-  for (const action of ["intake", "stage", "plan", "prepare-review", "review", "revoke", "publish", "complete-branch", "queue", "open", "status", "plan-status", "show", "preflight", "request", "decide", "refresh"]) {
-    const row = operation(`handoff.${action}`);
-    assert.deepEqual(row.nativeForms, [`pa_handoff:${action}`]); assert.deepEqual(row.cliForms, []);
-    assert.equal(row.nativeBinding, null); assert.equal(row.sourceHandler, "packages/pi-pa/src/pi-extension/handoff-tool.ts");
-    assert.equal(row.effectClass, ["status", "plan-status", "show", "preflight"].includes(action) ? "read" : action === "open" ? "resource" : "write");
-  }
-  for (const id of ["document.native.plan", "document.native.complete-branch", "document.native.open"]) {
-    assert.equal(interactionCatalogue.some(row => row.operationId === id), false);
-  }
-  // The new tool is selected only by its explicit immutable capability. Retained
-  // document/session modules do not directly dispatch low-level finite owners.
-  assert.doesNotMatch(readFileSync(resolve(root, "packages/pa-core/src/index.ts"), "utf8"), /(?:handoff-git|handoff-native-branch)\.js/);
-  for (const path of ["packages/pi-pa/src/pi-extension/document-tool.ts", "packages/pi-pa/src/document-session.ts"]) {
-    const source = readFileSync(resolve(root, path), "utf8");
-    assert.doesNotMatch(source, /(?:handoff-native-branch|handoff-git|handoff-contract|handoff-intake|handoff-planning|handoff-lifecycle|handoff-review|handoff-publication|reader-publication)\.js/);
-  }
-  // Primer resource composition is text projection, not another CLI dispatcher.
-  assert.equal(operation("document.native.branch-inspect").effectClass, "read");
-  assert.equal(operation("document.native.branch-inspect").nativeBinding, null);
-});
-
-test("local review discovery distinguishes unauthenticated journal writes, listener resources and native-only effects", () => {
-  for (const [id, effect] of [["document.review.help", "read"], ["document.review.stdin", "write"], ["document.review.serve", "resource"]] as const) {
+test("serve start and restart remain operator-owned resources", () => {
+  for (const id of ["serve.start", "serve.restart"]) {
     const row = operation(id);
-    assert.equal(row.effectClass, effect);
-    assert.deepEqual(row.channels, ["cli"]); assert.deepEqual(row.nativeForms, []);
-    assert.equal(row.nativeBinding, null);
-    assert.match(row.supportedNextStep, /ppa document review --help/);
-    assert.doesNotMatch(row.supportedNextStep, /current session/);
-    assert.match(row.requiredContext.join(" "), /no caller authentication/);
-    assert.doesNotMatch(row.requiredContext.join(" "), /authenticated caller/);
-  }
-  assert.match(operation("document.review.stdin").reason, /show reads; request\/revoke persist/);
-  assert.match(operation("document.review.serve").reason, /allocates a server resource/);
-  assert.match(operation("handoff.revoke").owner, /v2 request-only.*original pre-request/);
-  for (const id of ["document.review.stdin", "document.review.serve", "handoff.request", "handoff.decide", "handoff.refresh"]) {
-    assert.ok(validateInteractionCatalogue(interactionCatalogue.map(row => row.operationId === id ? { ...row, effectClass: "read" } : row)).includes("effect-regression"));
-    assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(row => row.operationId !== id)).includes("missing-effect-variant"));
-  }
-  for (const action of ["preflight", "refresh", "publish", "complete-branch", "queue"]) {
-    assert.deepEqual(operation(`handoff.${action}`).cliForms, []);
-    assert.equal(interactionCatalogue.some(row => row.cliForms.some(form => form.startsWith(`document review ${action}`))), false);
-  }
-  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
-  for (const path of ["packages/pa-core/src/documents/local-review.ts", "packages/pa-core/src/documents/handoff-preflight.ts",
-    "packages/pa-core/src/tickets/handoff-intent.ts", "packages/pi-pa/src/local-review-cli.ts", "packages/pi-pa/src/local-review-server.ts"]) {
-    assert.ok(Object.hasOwn(manifest.sources, path), `untracked local review owner: ${path}`);
-  }
-});
-
-test("general server review opt-in remains an operator resource, never decision or runner authority", () => {
-  for (const [id, form] of [["serve.start", "serve --local-review"], ["serve.restart", "serve restart --local-review"]] as const) {
-    const row = operation(id);
-    assert.ok(row.cliForms.includes(form));
     assert.equal(row.effectClass, "resource"); assert.equal(row.targetDisposition, "operator-only");
     assert.deepEqual(row.channels, ["cli"]); assert.deepEqual(row.nativeForms, []);
     assert.equal(row.nativeBinding, null); assert.equal(row.delegationBinding, null);
     assert.match(row.reason, /allocates a server resource/);
-    assert.match(row.reason, /POST \/api\/documents\/local-review/);
-    assert.match(row.reason, /127\.0\.0\.1.*::1/);
-    assert.match(row.reason, /local-unverified.*not authenticated human consent/);
-    assert.match(row.reason, /No CLI\/API effect parity/);
-    assert.match(row.reason, /no publication, ref\/link, queue or runner authority/);
-    assert.match(row.requiredContext.join(" "), /no caller authentication/);
-    assert.doesNotMatch(row.requiredContext.join(" "), /authenticated caller/);
     assert.match(row.supportedNextStep, /serve --help/);
-    assert.doesNotMatch(row.supportedNextStep, /current session/);
     assert.ok(validateInteractionCatalogue(interactionCatalogue.map(entry => entry.operationId === id ? { ...entry, effectClass: "read" } : entry)).includes("effect-regression"));
     assert.ok(validateInteractionCatalogue(interactionCatalogue.map(entry => entry.operationId === id ? { ...entry, targetDisposition: "native-supported" } : entry)).includes("operator-boundary"));
     assert.ok(validateInteractionCatalogue(interactionCatalogue.filter(entry => entry.operationId !== id)).includes("missing-effect-variant"));
   }
-  assert.ok(operation("serve.restart").aliases.includes("restart --local-review"));
-  for (const id of ["serve.stop", "serve.status"]) {
-    assert.equal([...operation(id).cliForms, ...operation(id).aliases].some(form => form.includes("--local-review")), false);
-  }
-  for (const action of ["publish", "complete-branch", "queue", "refresh"]) {
-    assert.deepEqual(operation(`handoff.${action}`).channels, ["native"]);
-    assert.deepEqual(operation(`handoff.${action}`).cliForms, []);
-  }
-  // HTTP is a transport dependency, not a fictitious channel/tool in the
-  // source discovery contract, which supports only CLI/native descriptions.
-  for (const row of interactionCatalogue) {
-    assert.equal(row.nativeForms.some(form => /pa_local_review|pa_review_server/.test(form)), false);
-  }
 });
 
-test("historical Analyst selection, own-deployment sources and review convergence retain finite effect owners", () => {
+test("historical Analyst selection and ticket status retain finite effect owners", () => {
   assert.match(operation("deploy.launch").reason, /Historical analyst\/analyze v2 bindings remain selection contracts only/);
   assert.match(operation("deploy.launch").reason, /ticket administration grants no workflow, source\/Git, branch or approval authority/i);
   for (const action of ["inspect", "set"]) {
     assert.match(operation(`ticket.status.${action}`).reason, /natively bound analyst\/analyze/);
   }
-  const draft = operation("document.native.draft"), check = operation("document.native.check"), freeze = operation("document.native.freeze");
-  assert.equal(draft.effectClass, "write"); assert.equal(check.effectClass, "read"); assert.equal(freeze.effectClass, "write");
-  for (const row of [draft, check, freeze]) {
-    assert.deepEqual(row.channels, ["native"]); assert.deepEqual(row.cliForms, []);
-    assert.match(row.reason, /own-deployment.*selected policy/);
-    assert.match(row.reason, /no repository write/);
-  }
-  assert.match(operation("handoff.review").reason, /original request.*canonical.*decision/);
-  assert.match(operation("handoff.review").reason, /detachment.*not.*Cancel/);
-  assert.match(operation("handoff.review").reason, /v1.*foreground/);
   const session = readFileSync(resolve(root, "packages/pi-pa/src/document-session.ts"), "utf8");
   assert.match(session, /documentTicketMutationContext\(caller: PiDocumentCaller, tool: "pa_document" \| "pa_handoff" \| "pa_ticket_status"\)/);
   assert.match(session, /if \(caller\.capabilities && !capabilityToolSelected\(caller\.capabilities\.policy, tool\)\) throw new DocumentPackageError\("DOCUMENT_AUTHORITY"\)/);
@@ -323,8 +224,8 @@ test("PAP-316 inventory covers selection, source intake and real bridge ingress 
     "packages/pa-core/src/deploy/plan.ts", "packages/pa-core/src/deploy/repository-admission.ts",
     "packages/pa-core/src/deploy/repository-ref-error.ts", "packages/pa-core/src/deploy/ticket-concurrency.ts",
     "packages/pi-pa/src/process-identity.ts", "packages/pa-core/src/documents/package-contract.ts",
-    "packages/pa-core/src/documents/package-tools.ts", "packages/pa-core/src/documents/package-service.ts",
-    "packages/pa-core/src/agent-api/routes/local-review.ts", "packages/pa-core/src/agent-api/index.ts",
+    "packages/pa-core/src/documents/package-tools.ts", "packages/pa-core/src/documents/handoff-origin.ts",
+    "packages/pi-pa/src/pi-extension/capability-session.ts", "packages/pa-core/src/agent-api/index.ts",
     "packages/pa-core/src/serve-lifecycle.ts", "packages/pa-core/src/cli/commands/serve.ts"]) {
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked PAP-316 effect/identity dependency: ${path}`);
   }
@@ -614,7 +515,6 @@ test("PAP-362 discloses only native report and branch observation forms", () => 
   }
   assert.deepEqual(interactionCatalogue.filter(row => row.nativeForms.some(form => form.startsWith("pa_ticket_branch:"))).map(row => row.operationId).sort(),
     ["ticket.branch.capabilities", "ticket.branch.inspect"]);
-  assert.equal(operation("handoff.complete-branch").effectClass, "write");
 });
 
 test("PAP-369 describes ordinary report access without widening document permission or adding CLI forms", () => {
@@ -767,11 +667,7 @@ test("PAP-324 naming-policy reconciliation tracks pure matching and observation 
   for (const path of ["packages/pa-core/src/documents/handoff-policy.ts", "packages/pa-core/src/config.ts",
     "packages/pa-core/src/tickets/git-validation.ts", "packages/pi-pa/src/document-session.ts"])
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked policy/observation dependency: ${path}`);
-  assert.equal(operation("handoff.plan-status").effectClass, "read");
-  for (const action of ["plan", "prepare-review", "review", "publish", "complete-branch", "queue"]) {
-    const row = operation(`handoff.${action}`);
-    assert.equal(row.effectClass, "write"); assert.equal(row.nativeBinding, null);
-  }
+
 });
 
 test("PAP-303 inventory tracks private observation/lifecycle dependencies without advertising peer effects", () => {
@@ -852,7 +748,7 @@ test("PAP-336 boot module preserves operator-only serve effects and adds no CLI 
   assert.match(module, /config = lib\.mkIf cfg\.enable/);
   assert.ok(module.includes('ExecStart = "${cfg.package}/bin/ppa serve --host 127.0.0.1 --port ${toString cfg.port}";'));
   assert.doesNotMatch(module, /--background|--force|--cors|0\.0\.0\.0/);
-  assert.deepEqual(operation("serve.start").cliForms, ["serve", "serve --background", "serve --force", "serve --host", "serve --port", "serve --cors", "serve --local-review"]);
+  assert.deepEqual(operation("serve.start").cliForms, ["serve", "serve --background", "serve --force", "serve --host", "serve --port", "serve --cors"]);
   for (const id of ["serve.start", "serve.stop", "serve.restart"]) {
     const row = operation(id);
     assert.equal(row.effectClass, "resource");

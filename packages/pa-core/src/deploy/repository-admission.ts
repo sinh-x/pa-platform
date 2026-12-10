@@ -192,6 +192,8 @@ export interface ResolveRepositoryAdmissionEvidenceOptions {
   readonly runtime: RuntimeName;
   /** From the selected profile, not a request flag. Confers no checkout custody. */
   readonly plainInteractive?: boolean;
+  /** Bare Builder Implement only: the deployment that already holds this checkout's writer lease. */
+  readonly ownWriterLeaseDeploymentId?: string;
   readonly background?: boolean;
   readonly dryRun?: boolean;
   readonly force?: boolean;
@@ -364,6 +366,10 @@ export interface AcquireRepositoryMutationLeaseOptions {
   readonly processFingerprint?: ProcessFingerprint;
   readonly gitSnapshot?: RepositoryGitSnapshot;
   readonly branchTransitionPolicy?: RepositoryBranchTransitionPolicy;
+  /** Bare Builder sessions only (PAP-406): a schema-valid lease whose holder
+   * process is proven dead is quarantined and replaced without force, on every
+   * runtime. A live holder, pending settlement and malformed evidence still reject. */
+  readonly replaceDeadHolder?: boolean;
   readonly dependencies?: Partial<RepositoryAdmissionDependencies>;
 }
 
@@ -523,10 +529,18 @@ export function assertRepositoryGitIdentity(worktreeRoot: string, expectedGitDir
   assertExpectedGitIdentity(assertCanonicalRoot(worktreeRoot), expectedGitDir, expectedGitCommonDir);
 }
 
-function assertOrdinaryCheckoutVacant(worktreeRoot: string): void {
+/** True when the checkout's implement lease belongs to `deploymentId` (a bare Builder session's own writer lease). */
+function implementLeaseOwnedBy(gitDir: string, deploymentId: string | undefined): boolean {
+  if (!deploymentId) return false;
+  try { return readValidLeaseUnlocked(join(gitDir, REPOSITORY_IMPLEMENT_LEASE_FILE))?.deploymentId === deploymentId; }
+  catch { return false; }
+}
+
+function assertOrdinaryCheckoutVacant(worktreeRoot: string, ownWriterLeaseDeploymentId?: string): void {
   const gitDir = repositoryPhysicalGitDir(worktreeRoot);
   if ([REPOSITORY_CHILD_SETTLEMENT_FILE, REPOSITORY_SCOPED_IMPLEMENT_FILE, REPOSITORY_MUTATION_LEASE_FILE, REPOSITORY_IMPLEMENT_LEASE_FILE,
-    REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE].some(file => reviewReservationPresent(join(gitDir, file)))) {
+    REPOSITORY_MUTATION_BORROWER_FILE, REPOSITORY_REVIEW_RESERVATION_FILE].some(file => reviewReservationPresent(join(gitDir, file))
+      && !(file === REPOSITORY_IMPLEMENT_LEASE_FILE && implementLeaseOwnedBy(gitDir, ownWriterLeaseDeploymentId)))) {
     throw new Error("Session not started: the checkout has retained execution custody.\n\n" + formatBoundedFiveFieldDiagnostic({
       condition: "Ordinary startup is blocked on this checkout.", source: "Checkout custody evidence.",
       reason: "Another operation owns the checkout or has unresolved ownership evidence; an ordinary session cannot take it over.",
@@ -539,12 +553,12 @@ function assertOrdinaryCheckoutVacant(worktreeRoot: string): void {
 /** Serialize the synchronous launch/admission boundary with existing custody
  * owners. This allocates no custody and promises no exclusive session lifetime;
  * an asynchronous adapter must recheck again at its actual runtime gate. */
-export function withOrdinaryRepositoryStartup<T>(plan: Pick<ExecutionPlan, "repoRoot" | "worktreeRoot" | "repositoryGitDir" | "repositoryGitCommonDir">, start: () => T): T {
+export function withOrdinaryRepositoryStartup<T>(plan: Pick<ExecutionPlan, "repoRoot" | "worktreeRoot" | "repositoryGitDir" | "repositoryGitCommonDir"> & Partial<Pick<ExecutionPlan, "builderWriterLeaseOwner">>, start: () => T): T {
   const location = repositoryLeaseLocation(plan.repoRoot, plan.worktreeRoot, "orchestrator");
   return withMutationMutex(location.mutexPath, () => {
     assertExpectedGitIdentity(location.worktree, plan.repositoryGitDir, plan.repositoryGitCommonDir);
     assertExpectedGitIdentity(location.root, undefined, plan.repositoryGitCommonDir);
-    assertOrdinaryCheckoutVacant(location.worktree);
+    assertOrdinaryCheckoutVacant(location.worktree, plan.builderWriterLeaseOwner);
     return start();
   });
 }
@@ -1033,7 +1047,7 @@ export function resolveRepositoryAdmissionEvidence(options: ResolveRepositoryAdm
   const worktreeRoot = assertCanonicalRoot(options.worktreeRoot ?? canonicalRepoRoot);
   const launchMode: RepositoryAdmissionLaunchMode = options.dryRun ? "dry-run" : options.background ? "background" : "foreground";
   if (options.plainInteractive) {
-    if (launchMode !== "dry-run") assertOrdinaryCheckoutVacant(worktreeRoot);
+    if (launchMode !== "dry-run") assertOrdinaryCheckoutVacant(worktreeRoot, options.ownWriterLeaseDeploymentId);
     return Object.freeze({ plainInteractive: true, access: "non-locking", launchMode, ownershipIntent: "none", force: Boolean(options.force) });
   }
   const access = classifyRepositoryAccess(options.team, options.mode);
@@ -2085,7 +2099,8 @@ export function acquireRepositoryMutationLease(options: AcquireRepositoryMutatio
     }
 
     let inspection = inspectLeaseUnlocked(root, leasePath, dependencies.getProcessFingerprint);
-    if (options.runtime === "pi" && inspection.state !== "absent") return {
+    const replaceDeadHolder = options.replaceDeadHolder === true && inspection.state === "stale";
+    if (options.runtime === "pi" && inspection.state !== "absent" && !replaceDeadHolder) return {
       status: "rejected", evidenceState: inspection.state, leasePath,
       diagnostic: settlementDiagnostic("live or unreconciled legacy ownership blocks takeover; PID death and force are not settlement") };
     if (inspection.state === "live") {
@@ -2123,7 +2138,7 @@ export function acquireRepositoryMutationLease(options: AcquireRepositoryMutatio
         }),
       };
     }
-    if (inspection.state !== "absent" && (options.runtime === "pi" || !options.force)) {
+    if (inspection.state !== "absent" && !replaceDeadHolder && (options.runtime === "pi" || !options.force)) {
       return {
         status: "rejected",
         evidenceState: inspection.state,

@@ -8,6 +8,8 @@
 // are fail-open (a broken logger must never block work).
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+// Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
+import { evaluateRepositoryWriteGuardFromEnvironment } from "@pa-platform/pa-core/repository-write-guard";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "claudecode";
@@ -26,6 +28,7 @@ interface HookPayload {
 }
 
 export interface GateDecision { allow: boolean; reason?: string }
+const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 
 /** Same secret shapes as pa-core redactDiagnostic; kept local to avoid loading pa-core per tool call. */
 export function redact(value: string): string {
@@ -46,13 +49,22 @@ export function bounded(value: unknown): string {
  * worktree tools and `git worktree` mutations are denied. A payload from a
  * different session than the one PA launched is denied as well.
  */
-export function gate(payload: HookPayload, expectedSessionId: string | undefined): GateDecision {
+export function gate(payload: HookPayload, expectedSessionId: string | undefined, env: NodeJS.ProcessEnv = {}): GateDecision {
   if (expectedSessionId && payload.session_id !== expectedSessionId) return { allow: false, reason: "This tool call does not belong to the PA-launched session." };
   const tool = payload.tool_name ?? "";
   if (tool === "EnterWorktree" || tool === "ExitWorktree") return { allow: false, reason: "PA manages worktrees for this deployment. Work in the current directory." };
   if (tool === "Bash") {
     const command = typeof payload.tool_input?.["command"] === "string" ? payload.tool_input["command"] as string : "";
     if (/\bgit\b[^|;&\n]*\bworktree\s+(?:add|remove|move|prune|repair)\b/.test(command)) return { allow: false, reason: "PA manages worktrees for this deployment. `git worktree` changes are not allowed in this session." };
+    const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "shell", command, cwd: payload.cwd ?? process.cwd() });
+    if (!guard.allowed) return { allow: false, reason: guard.reason };
+  }
+  // Same decision as Pi's tool gate: file-write tools name their target in one of these fields.
+  for (const key of ["file_path", "notebook_path", "path"]) {
+    const target = payload.tool_input?.[key];
+    if (typeof target !== "string" || !WRITE_TOOLS.has(tool)) continue;
+    const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "write", path: target, cwd: payload.cwd ?? process.cwd() });
+    if (!guard.allowed) return { allow: false, reason: guard.reason };
   }
   return { allow: true };
 }
@@ -73,7 +85,7 @@ function describeToolInput(payload: HookPayload): string {
 
 export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | undefined {
   if (event === "PreToolUse") {
-    const decision = gate(payload, env["PA_CPA_SESSION_ID"]);
+    const decision = gate(payload, env["PA_CPA_SESSION_ID"], env);
     if (!decision.allow) {
       try { activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${decision.reason}`), "tool_denied", { tool: payload.tool_name }); } catch { /* the denial stands */ }
       return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } });

@@ -85,6 +85,8 @@ export interface ExecutionPlan {
   readonly ticketWorktreeSelection?: TicketWorktreeSelectionEvidence;
   readonly modeCapabilityBinding?: import("../mode-capabilities.js").ModeCapabilityBinding;
   readonly reviewCheckout?: ReviewCheckoutEvidence;
+  /** Bare Builder Implement (PAP-406): this deployment holds the checkout's single-writer lease. */
+  readonly builderWriterLeaseOwner?: string;
   readonly rogue_one?: true;
   readonly invocation_channel?: DeploymentInvocationChannel;
   readonly ticket?: string;
@@ -127,6 +129,8 @@ export interface ResolveExecutionPlanOptions {
   reviewCheckout?: ReviewCheckoutEvidence;
   /** Trusted PPA planner only, after reading the exact retained Analyst run. */
   analystManagerObservation?: true;
+  /** Set by Builder session admission after it took the checkout's writer lease for this deployment. */
+  builderWriterLease?: true;
 }
 
 import { READONLY_DOCUMENT_PROFILE, hasModeResources, ModeCapabilityError, modeCapabilityRouteMatches, parseModeCapabilityBinding } from "../mode-capabilities.js";
@@ -216,6 +220,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     worktreeRoot: repository.worktreeRoot,
     runtime: options.runtime,
     plainInteractive,
+    ...(plainInteractive && options.builderWriterLease ? { ownWriterLeaseDeploymentId: options.deploymentId } : {}),
     background: options.request.background,
     dryRun: options.request.dryRun,
     force: options.request.force,
@@ -298,6 +303,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     ...(options.treehouse ? { treehouse: Object.freeze({ ...options.treehouse }) } : {}),
     ...(options.ticketWorktreeSelection ? { ticketWorktreeSelection: Object.freeze({ ...options.ticketWorktreeSelection }) } : {}),
     ...(options.reviewCheckout ? { reviewCheckout: Object.freeze({ ...options.reviewCheckout }) } : {}),
+    ...(plainInteractive && options.builderWriterLease ? { builderWriterLeaseOwner: options.deploymentId } : {}),
     ...(options.modeCapabilityBinding ? { modeCapabilityBinding: parseModeCapabilityBinding(options.modeCapabilityBinding) } : {}),
     // Channel is launch evidence for every route, not a rogue-one capability.
     // In particular, setup must retain the CLI owner's channel in its immutable

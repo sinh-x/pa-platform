@@ -2,7 +2,7 @@
 // for a plain interactive PA team/mode. pa-core owns admission, the plan, the
 // primer and the registry; this file translates them into a launch and reports back.
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
   PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent,
@@ -11,6 +11,8 @@ import {
   resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
   type CoreExecutionHooks, type DeployDiagnostics, type DeployHookResult, type DeployMode, type DeployRequest, type ExecutionPlan,
   type PaEnvKey, type RegistryEvent, type RuntimeAdapter, type TeamConfig,
+  REPOSITORY_WRITE_GUARD_ENV, TreehouseClient, admitBuilderImplement, admitBuilderManager, approvedPlanReferences, bareBuilderMode,
+  type BuilderImplementSession, type BuilderManagerSession, type BuilderSessionDependencies,
 } from "@pa-platform/pa-core";
 import { ClaudeCodeAdapter, resumeUnsupportedDiagnostic } from "./adapter.js";
 import { CLAUDE_CODE_PROFILE_VERSION } from "./profile.js";
@@ -19,8 +21,14 @@ export const CLAUDE_DEFAULT_MODEL_ENV = "PA_CPA_DEFAULT_MODEL";
 export const CLAUDE_PERMISSION_MODE_ENV = "PA_CPA_PERMISSION_MODE";
 const ANTHROPIC = "anthropic";
 
-export function createClaudeHooks(adapter: RuntimeAdapter = new ClaudeCodeAdapter()): CoreExecutionHooks {
-  return { deploy: (request, diagnostics) => deployWithClaude(request, adapter, diagnostics) };
+export function createClaudeHooks(adapter: RuntimeAdapter = new ClaudeCodeAdapter(), builderSession: BuilderSessionDependencies = {}): CoreExecutionHooks {
+  return { deploy: (request, diagnostics) => deployWithClaude(request, adapter, diagnostics, builderSession) };
+}
+
+/** Parent directories of the repository's Treehouse checkouts, so a Manager can edit in the ticket checkout after a writer claim. */
+export function treehousePoolDirectories(repoRoot: string, treehouse: TreehouseClient = new TreehouseClient()): string[] {
+  try { return [...new Set(treehouse.status(repoRoot).map(entry => dirname(dirname(entry.path))))].filter(path => path !== "/").sort(); }
+  catch { return []; }
 }
 
 export function createDefaultClaudeHooks(): CoreExecutionHooks { return createClaudeHooks(); }
@@ -67,7 +75,7 @@ function deploymentContext(plan: ExecutionPlan, team: TeamConfig, deploymentId: 
   return `<deployment-context>\ndeployment_id: ${deploymentId}\nteam_name: ${team.name}\nmode: ${plan.mode}\nticket_id: ${plan.ticket ?? "none"}\ncwd: ${plan.repositoryCwd}\nrepo: ${plan.repositoryCwd}\nobjective: ${plan.objective}\ntimeout_seconds: ${plan.timeoutSeconds}\ndeployment_runtime_limit: none\n${renderEnvVarsBlock(plan.environment)}\n</deployment-context>`;
 }
 
-export async function deployWithClaude(request: DeployRequest, adapter: RuntimeAdapter = new ClaudeCodeAdapter(), _diagnostics?: DeployDiagnostics): Promise<DeployHookResult> {
+export async function deployWithClaude(request: DeployRequest, adapter: RuntimeAdapter = new ClaudeCodeAdapter(), _diagnostics?: DeployDiagnostics, builderSession: BuilderSessionDependencies = {}): Promise<DeployHookResult> {
   // The CLI gate rejects these first; direct callers get the same answers.
   if (request.resume) return failed(request, resumeUnsupportedDiagnostic());
   if (request.background) return failed(request, "Deployment not started: CPA runs foreground sessions only.");
@@ -97,15 +105,32 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     PA_PROVIDER: ANTHROPIC, PA_MODEL: modelLabel, PA_TEAM_MODEL: request.teamModel ?? "", PA_AGENT_MODEL: request.agentModel ?? "",
   };
 
+  // Bare Builder (PAP-406): Implement works in the ticket checkout under its writer
+  // lease; Manager stays at the canonical root behind the write guard. Same pa-core
+  // admission as Pi. A dry run plans at the launch directory and takes no effect.
+  const bare = request.dryRun ? undefined : bareBuilderMode(team.name, mode);
+  let session: BuilderImplementSession | BuilderManagerSession | undefined;
+  const releaseSession = (): void => {
+    const status = session?.release();
+    if (status && !["released", "none", "absent", "token-mismatch"].includes(status)) process.stderr.write(`Writer lease not released for deployment ${deploymentId} (${status}). The next launch replaces it once this process has ended.\n`);
+    session = undefined;
+  };
   let plan: ExecutionPlan;
   try {
+    if (bare) {
+      const admission = { ticket, repo: request.repo, cwd: process.cwd(), runtime: "claudecode" as const, deploymentId, deploymentDirectory: deployDir };
+      session = bare === "implement" ? admitBuilderImplement(admission, builderSession) : admitBuilderManager(admission, builderSession);
+    }
+    const { repo: _repo, ...withoutRepo } = request;
     plan = resolveExecutionPlan({
-      request: { ...request, ...(ticket ? { ticket } : {}), provider: ANTHROPIC, model: modelLabel, invocationChannel: "cli" },
+      request: { ...(session?.kind === "implement" ? withoutRepo : request), ...(ticket ? { ticket } : {}), provider: ANTHROPIC, model: modelLabel, invocationChannel: "cli" },
       teamConfig: team, mode, runtime: "claudecode", deploymentId, deploymentDir: deployDir,
       activityLogPath: paths.activityLogPath, environment, timeoutSeconds: budget.seconds,
+      ...(session?.kind === "implement" ? { cwd: session.checkout, builderWriterLease: true as const } : {}),
     });
     if (plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
-  } catch (error) { return failed(request, bounded(error), deploymentId); }
+    if (session?.kind === "implement" && plan.worktreeRoot !== session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
+  } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
   const primerPath = resolve(deployDir, "primer.md");
   try {
@@ -115,16 +140,19 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel,
       templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(plan.ticket ? { TICKET_ID: plan.ticket } : {}) },
       extraInstructions: deploymentContext(plan, team, deploymentId),
+      ...(bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: plan.ticket, planReferences: approvedPlanReferences(plan.ticket, builderSession.tickets) } } : {}),
     });
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
-  } catch (error) { return failed(request, bounded(error), deploymentId); }
+  } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
   const note = (body: string, kind: "text" | "error" = "text"): void => appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind, source: "claudecode", body }), paths.activityLogPath);
-  const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground" };
+  const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground",
+    ...(session?.kind === "manager" ? { [REPOSITORY_WRITE_GUARD_ENV]: session.guardPath } : {}) };
   const sessionId = adapter.allocateSessionId?.();
   const spawnOptions = {
     primerPath, deployId: deploymentId, model: selection.model, env, sessionId, executionPlan: plan,
     logFile: resolve(deployDir, "cpa.log"), autonomy: process.env[CLAUDE_PERMISSION_MODE_ENV]?.trim() || undefined,
+    ...(session?.kind === "manager" ? { additionalDirectories: treehousePoolDirectories(session.repoRoot, builderSession.treehouse) } : {}),
   };
 
   if (request.dryRun) {
@@ -145,9 +173,10 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       agents: (mode?.agents ?? team.agents.map(agent => agent.name)), models: { team: modelLabel },
       ticketId: plan.ticket, objective: plan.objective, provider: ANTHROPIC, repo: plan.repositoryCwd, repoRoot: plan.repoRoot,
       worktreeRoot: plan.worktreeRoot, runtime: "claudecode", binary: "cpa", effectiveTimeoutSeconds: plan.timeoutSeconds,
-      invocationChannel: plan.invocation_channel, note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}`,
+      invocationChannel: plan.invocation_channel, note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
     });
-  } catch (error) { return failed(request, bounded(error), deploymentId); }
+  } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
+  if (session?.kind === "implement") process.stdout.write(`Ticket checkout: ${session.checkout}\n`);
   process.stdout.write(`Deployment: ${deploymentId}\nModel: ${modelLabel} (from ${selection.source})\n`);
   if (sessionId) writeFileSync(resolve(deployDir, adapter.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 });
 
@@ -157,6 +186,8 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     exitCode = result.exitCode; errorMessage = result.errorMessage;
     signal = typeof result.metadata?.["signal"] === "string" ? result.metadata["signal"] as string : undefined;
   } catch (error) { errorMessage = bounded(error); }
+  // Finalize on every exit, clean or crashed: free the writer lease (Implement) or a claim the Manager still holds.
+  finally { releaseSession(); }
   return finalizeClaudeDeployment({ request, team, deploymentId, deployDir, exitCode, errorMessage, signal });
 }
 

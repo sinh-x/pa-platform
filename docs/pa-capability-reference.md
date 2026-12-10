@@ -20,6 +20,29 @@ Config pin: PAPC `0bc95dc4c0e19c064802cce0cec512d210d5760a` (PAPC-123). Runtime 
 | `rollout/rollout` (default) | Approved local merge path, required ticket | Ordinary interaction is not review acceptance or merge approval. Release remains separately authorized. | Task tracking, Delivery Workflow, HTML reporting, charter, Rollout role |
 | `rogue-one/rogue-one` (default) | Explicit general-purpose foreground deployment, optional ticket | Ordinary profile, selected PAPC capture/retention. PA admission exception is not a bypass of sensitive content, host safety or other operation owners. | No workflow guides or agents declared by this mode |
 
+
+## Bare Builder operations (PAP-406)
+
+A bare Builder session is `builder/implement` or `builder/manager` when the mode has no document profile and no
+capability policy. It runs the same way on Pi (`ppa`) and Claude Code (`cpa`); pa-core owns admission, the
+checkout lease and the write guard. `ppa profile` and `cpa profile` list each runtime's tier per capability.
+
+| Operation | Pi | Claude Code | What it does |
+|---|---|---|---|
+| Start Implement | `ppa deploy builder --mode implement --ticket <ID> --repo <key>` | `cpa deploy builder --mode implement --ticket <ID> --repo <key>` | Acquires or reuses the ticket's Treehouse checkout, takes its single-writer lease for the session, and starts the session in that checkout. The lease is released when the session ends. A lease whose holder process is gone is replaced without `--force`. |
+| Start Manager | `ppa deploy builder --mode manager --ticket <ID>` from the canonical root | `cpa deploy builder --mode manager --ticket <ID>` from the canonical root | Starts at the canonical root with the write guard on. Takes no lease at start. |
+| Delegate | tool `pa_delegate`, or `ppa delegate` | `cpa delegate` | Prints the command that starts the child Implement session. Starts nothing; the operator runs it. `--headless` is refused on both runtimes. |
+| Claim the writer lease | tool `pa_builder_writer` action `claim`, or `ppa builder-writer claim` | `cpa builder-writer claim` | The Manager takes the ticket checkout's single-writer lease and may then write only inside that checkout. No Implement can start for the ticket meanwhile. |
+| Release the writer lease | `pa_builder_writer` action `release`, or `ppa builder-writer release` | `cpa builder-writer release` | Gives the lease back. Also happens when the Manager session ends. |
+| Writer status | `pa_builder_writer` action `status`, or `ppa builder-writer status` | `cpa builder-writer status` | Shows who is writing in the ticket checkout. Changes nothing. |
+
+The write guard refuses a Manager's file-write tools and recognisable shell writes into any registered repository
+checkout, with code `REPOSITORY_WRITE_GUARD`. It is a guardrail, not confinement: a program started from the shell
+can still write. Reads, `git status`, `git log`, `git diff` and the deployment's own directory are always allowed.
+
+The Pi-native Builder Manager rows below describe the earlier machinery. They apply only to a `builder/manager`
+mode that still selects a document profile or capability policy, and are due for removal after PAP-406 UAT.
+
 ## 2. Launch variants and protected handoffs
 
 Use `ppa deploy <team> --list-modes` to inspect the available selection; `ppa deploy <team> --mode <mode> …` is a launch, not a discovery operation. The pinned modes above are not evidence that another config/profile or historical run is compatible. The owner of the omitted or blocked route must correct it; do not switch to a broader mode to evade it.

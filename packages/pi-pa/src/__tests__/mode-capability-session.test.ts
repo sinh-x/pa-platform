@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, createModeCapabilityBinding, parseModeCapabilityPolicy, TicketStore, getDeploymentEvents } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { authenticatePiDocumentCaller, confirmationDocumentCaller, workspaceDocumentCaller } from "../document-session.js";
-import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule } from "../pi-extension/capability-session.js";
 import { createPublicWebTool } from "../pi-extension/web-read-tool.js";
 import { createPaTicketIntakeTool } from "../pi-extension/ticket-intake-tool.js";
 import { registerPiSessionModules, createPiSessionLifecycle, type PiToolDefinition, type PiRuntime } from "../pi-extension/index.js";
@@ -42,16 +42,15 @@ test("native immutable policy drives exposure and actual custom/builtin/delegate
       const lifecycle = createPiSessionLifecycle(() => {});
       registerPiSessionModules(runtime, lifecycle, [pi => {
         for (const name of ["pa_ticket", "bash", "write", "pa_web_read", "functions.pa_ticket"]) pi.registerTool!({ name, label: name, description: "fixture", parameters: Type.Object({}), execute: async () => { effects++; return { content: [{ type: "text", text: "fixture" }], details: {} }; } });
-      }, registerDocumentModule]);
+      }, registerCapabilitySessionModule]);
       const emit = (name: string, event: unknown = {}, ctx = context) => (handlers.get(name) ?? []).map(h => h(event, ctx));
       emit("session_start");
       return { tools, emit, lifecycle, active: () => active };
     };
-    launch("d-289001", ["ticket.read-comment", "context.read", "document.package", "document.workspace"]);
+    launch("d-289001", ["ticket.read-comment", "context.read"]);
     const session = register(), caller = authenticatePiDocumentCaller(context);
     assert.ok(confirmationDocumentCaller(caller)); assert.ok(workspaceDocumentCaller(caller));
-    assert.deepEqual(session.active().sort(), ["pa_ticket", "read", "pa_document", "pa_workspace"].sort());
-    assert.ok(session.tools.has("pa_document")); assert.ok(session.tools.has("pa_workspace"));
+    assert.deepEqual(session.active().sort(), ["pa_ticket", "read"]);
     await session.tools.get("pa_ticket")!.execute("fixture", {}, undefined, undefined, context); assert.equal(effects, 1);
     for (const name of ["bash", "write", "pa_web_read", "functions.pa_ticket"]) {
       assert.equal(session.emit("tool_call", { toolName: name, input: {} })[0]?.block, true);
@@ -75,14 +74,14 @@ test("native immutable policy drives exposure and actual custom/builtin/delegate
     assert.equal(empty.emit("tool_call", { toolName: "pa_ticket", input: {} })[0], undefined, "ticket infrastructure is independent of document selection; the real ticket service still validates each request");
     // Historical opt-in baseline: additions to the source inventory must not
     // silently widen what this installed-policy fixture represents.
-    const baselineCapabilities = ["document.package", "document.workspace", "ticket.read-comment", "ticket.intake", "capability.discover",
+    const baselineCapabilities = ["ticket.read-comment", "ticket.intake", "capability.discover",
       "bulletin.read", "registry.read", "status.read", "template.draft", "human.question", "session.todo", "context.read"];
-    assert.throws(() => parseModeCapabilityPolicy({ version: "pa-mode-capabilities/v1", allow: [...baselineCapabilities, "document.local-review"] }), /CAPABILITY_POLICY_INVALID/);
+    assert.throws(() => parseModeCapabilityPolicy({ version: "pa-mode-capabilities/v1", allow: [...baselineCapabilities, "document.local-review"] }), /CAPABILITY_UNKNOWN/);
     launch("d-289003", baselineCapabilities);
     const baseline = register();
-    assert.deepEqual(baseline.active().sort(), ["pa_document", "pa_workspace", "pa_ticket", "pa_ticket_intake", "pa_capabilities",
+    assert.deepEqual(baseline.active().sort(), ["pa_ticket", "pa_ticket_intake", "pa_capabilities",
       "pa_bulletin", "pa_registry", "pa_status", "pa_template", "question", "todo", "read"].sort());
-    for (const tool of ["pa_handoff", "pa_ticket_report", "pa_ticket_branch"]) {
+    for (const tool of ["pa_document", "pa_workspace", "pa_handoff", "pa_ticket_report", "pa_ticket_branch"]) {
       assert.equal(baseline.tools.has(tool), false);
       assert.equal(baseline.emit("tool_call", { toolName: tool, input: {} })[0]?.block, true);
     }

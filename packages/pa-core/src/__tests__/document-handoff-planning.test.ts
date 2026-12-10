@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { observeNativeHandoffPlan, planNativeHandoffTicket, type NativeHandoffPlanningHost } from "../documents/handoff-planning.js";
 import { HANDOFF_SESSION_VERSION } from "../documents/handoff-intake.js";
-import { stageNativeHandoffTicket } from "../documents/handoff-lifecycle.js";
 import { completeNativeHandoffBranch } from "../documents/handoff-native-branch.js";
 import { documentPackageSha, type DocumentPackage } from "../documents/package-contract.js";
 import { handoffBranchIntentSha } from "../documents/handoff-contract.js";
@@ -395,47 +394,6 @@ for (const fault of ["missing-source", "incomplete-origin", "foreign-marker", "r
     assert.throws(() => f.run(request), /DOCUMENT_UNCERTAIN/);
     assert.deepEqual(readFileSync(join(f.dir, "EX-1.json")), before); assert.equal(f.git("show-ref"), refs); assert.equal(f.plans().length, count);
   } finally { f.close(); }
-});
-
-for (const point of ["none", "intent", "ticket", "audit"] as const) test(`finite native stage composition and original ${point} recovery preserve refs and branch history`, () => {
-  const f = fixture();
-  try {
-    const plan = f.run(), branches = plan.ticket.linkedBranches;
-    const request = { ticket: "EX-1", requestId: "analysis", expectedTicketVersion: creationDigest(f.store.get("EX-1")), stage: "analysis" };
-    if (point !== "none") {
-      f.host.afterPersist = stage => { if (stage === point) throw Error("stage reply lost"); };
-      assert.throws(() => stageNativeHandoffTicket(f.store, f.host, request), /stage reply lost/); delete f.host.afterPersist;
-    }
-    const result = stageNativeHandoffTicket(f.store, f.host, request);
-    assert.equal(result.ticket.status, "requirement-review"); assert.equal(result.ticket.assignee, "requirements/team-manager");
-    assert.deepEqual(result.ticket.linkedBranches, branches); assert.equal(result.queue, "not-performed");
-    assert.deepEqual(stageNativeHandoffTicket(f.store, f.host, request), { ...result, reused: true });
-    assert.throws(() => stageNativeHandoffTicket(f.store, f.host, { ...request, stage: "review" }), /TICKET_HANDOFF_CONFLICT/);
-    for (const stage of ["review", "changes-requested"] as const) {
-      const next = stageNativeHandoffTicket(f.store, f.host, { ...request, requestId: stage, stage, expectedTicketVersion: creationDigest(f.store.get("EX-1")) });
-      assert.equal(next.ticket.status, stage === "review" ? "pending-approval" : "requirement-review");
-      assert.equal(next.ticket.assignee, stage === "review" ? "sinh" : "requirements/team-manager");
-      assert.deepEqual(next.ticket.linkedBranches, branches);
-    }
-  } finally { f.close(); }
-});
-
-test("stage admission preserves advanced assignment/primary and denies imported effects or stale native caller", () => {
-  for (const fault of ["advanced", "primary", "caller", "foreign-owner", "async", "import"] as const) {
-    const f = fixture();
-    try {
-      // Inert starting-state fixtures, not lifecycle authority or live repair.
-      if (fault === "advanced" || fault === "primary") writeFileSync(join(f.dir, "EX-1.json"), JSON.stringify({ ...f.store.get("EX-1"),
-        ...(fault === "advanced" ? { status: "implementing", assignee: "builder/team-manager" } : { doc_refs: [{ type: "attachment", path: "history.md", primary: true }] }) }));
-      if (fault === "caller") f.host.assertAvailable = () => { f.caller.sessionId = "changed"; };
-      if (fault === "foreign-owner") appendRegistryEvent({ ...f.start, deployment_id: "d-123456" });
-      if (fault === "async") f.host.assertAvailable = async () => {};
-      const request = { ticket: "EX-1", requestId: "analysis", expectedTicketVersion: creationDigest(f.store.get("EX-1")), stage: "analysis", ...(fault === "import" ? { assignee: "sinh" } : {}) };
-      const before = readFileSync(join(f.dir, "EX-1.json"));
-      assert.throws(() => stageNativeHandoffTicket(f.store, f.host, request));
-      assert.deepEqual(readFileSync(join(f.dir, "EX-1.json")), before); assert.equal(f.plans().length, 0);
-    } finally { f.close(); }
-  }
 });
 
 test("caller desired input cannot import observations, grants, identities, duplicate keys or foreign repository policy", () => {

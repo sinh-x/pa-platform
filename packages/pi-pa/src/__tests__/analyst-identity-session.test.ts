@@ -5,22 +5,19 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, READONLY_DOCUMENT_SESSION, parseModeCapabilityBinding, TicketStore, getDb, getAiUsageDir, getDeploymentEvents, documentPackageSha, workflowDigest, verifyLocalReviewOrigin, RegistryHandoffReviewJournal, type DocumentPackage, type RuntimeAdapter } from "@pa-platform/pa-core";
+import { closeDb, emitStartedEvent, emitPidEvent, ensureDeployDir, MODE_CAPABILITY_SESSION, READONLY_DOCUMENT_SESSION, parseModeCapabilityBinding, TicketStore, getDeploymentEvents, type RuntimeAdapter } from "@pa-platform/pa-core";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { authenticatePiDocumentCaller, selectsDocumentSession } from "../document-session.js";
 import { deployWithPi } from "../deploy.js";
-import { mutatePiHandoff } from "../handoff-native.js";
-import { mutatePiDocument } from "../document-native.js";
-import { registerDocumentModule, assertPolicyDocumentTool } from "../pi-extension/document-tool.js";
-import { createHandoffTool } from "../pi-extension/handoff-tool.js";
+import { registerCapabilitySessionModule, assertPolicyDocumentTool } from "../pi-extension/capability-session.js";
 
 const binding = { schemaVersion: "pa-mode-capability-binding/v2", configRoot: "/tmp/committed-fixture", configRevision: "a".repeat(40),
   resourcePath: "teams/analyst.yaml", resourceSha256: "b".repeat(64), profile: "pa-document-policy/v1",
-  policy: { version: "pa-mode-capabilities/v1", allow: ["document.handoff", "document.local-review", "document.package"] }, repoKey: "example",
+  policy: { version: "pa-mode-capabilities/v1", allow: ["capability.discover", "ticket.intake"] }, repoKey: "example",
   identity: { publicTeam: "analyst", publicMode: "analyze", effectiveTeam: "requirements", effectiveMode: "analyze", actor: "requirements/analyze" },
   resources: [{ path: "teams/analyst.yaml", sha256: "b".repeat(64) }] };
 
-for (const generic of [false, true]) test(`${generic ? "PAP-318 generic v3" : "PAP-316 fixed v2"} session closes native intake/plan/origin/publication/link/queue without env impersonation`, async () => {
+for (const generic of [false, true]) test(`${generic ? "PAP-318 generic v3" : "PAP-316 fixed v2"} session registers native ticket intake without reviving handoff or accepting env impersonation`, async () => {
   const publicTeam = generic ? "evidence-lab" : "analyst", publicMode = generic ? "report" : "analyze";
   const selected = generic ? { ...binding, schemaVersion: "pa-mode-capability-binding/v3", profile: "pa-readonly-document/v1", resourcePath: `teams/${publicTeam}.yaml`,
     identity: { ...binding.identity, publicTeam, publicMode }, resources: [{ path: `teams/${publicTeam}.yaml`, sha256: binding.resourceSha256 }] } : binding;
@@ -46,42 +43,17 @@ for (const generic of [false, true]) test(`${generic ? "PAP-318 generic v3" : "P
     assert.equal(caller.profile, profile);
     assert.throws(() => authenticatePiDocumentCaller(context, { ...process.env, PA_DEPLOYMENT_DIR: join(root, "foreign-deployment") }));
     const events = new EventEmitter(), registered = new Set<string>(); let active: string[] = [];
-    registerDocumentModule({ on: events.on.bind(events), registerTool: tool => { registered.add(tool.name); }, setActiveTools: names => { active = names; } });
+    registerCapabilitySessionModule({ on: events.on.bind(events), registerTool: tool => { registered.add(tool.name); }, setActiveTools: names => { active = names; } });
     events.emit("session_start", {}, context);
-    assert.deepEqual(active.sort(), ["pa_document", "pa_handoff"]);
-    assert.ok(registered.has("pa_handoff")); assert.equal(registered.has("pa_workspace"), false);
-    assert.throws(() => assertPolicyDocumentTool("d-316101", { toolName: "functions.pa_handoff", input: {} }, context), /CAPABILITY_OMITTED/);
-    const call = (action: string, input: Record<string, unknown> = {}) => mutatePiHandoff(JSON.stringify({ schemaVersion: "pa-handoff-native/v2", action, ...input }), context);
-    const intake = await call("intake", { title: "Disposable Analyst intake", content: "Synthetic requirements only." });
-    const ticket = "EX-001", store = new TicketStore();
-    assert.equal(store.get(ticket)?.title, "Disposable Analyst intake");
-    const planned = await call("plan", { ticket, requestId: "identity-plan", expectedTicketVersion: intake.ticketVersion, branch: "feature/EX-001-identity" });
-    await call("stage", { ticket, requestId: "identity-review", expectedTicketVersion: planned.ticketVersion, stage: "review" });
-    const document: DocumentPackage = { schemaVersion: "pa-document-package/v1", packageId: "public-analyst", revision: 1, repository: { key: "example", root: repo }, ticket, predecessor: null,
-      members: (["brief", "requirements", "uat"] as const).map(role => {
-        const raw = role === "brief" ? "Synthetic decision brief." : role === "requirements" ? "# FR-1\n# AC-1\nCoverage: TS-1\n" : "# TS-1\nCoverage: FR-1, AC-1\n";
-        const source = `agent-teams/requirements/artifacts/reviews/${ticket}/r001/${role}.md`;
-        mkdirSync(join(getAiUsageDir(), source, ".."), { recursive: true }); writeFileSync(join(getAiUsageDir(), source), raw);
-        return { id: role, role, mediaType: "text/markdown", source, description: role, bytes: Buffer.byteLength(raw), sha256: workflowDigest(raw) };
-      }), references: [], effects: { publish: true, queue: true, route: { team: "builder", mode: "orchestrator" } } };
-    const frozen = await mutatePiDocument(JSON.stringify({ action: "freeze", package: document, expectedRevision: 0 }), context);
-    assert.equal(frozen.ok, true, JSON.stringify(frozen));
-    const prepared = await call("prepare-review", { documentSubjectSha256: documentPackageSha(document), planRequestId: "identity-plan", effects: { publish: true, branchRef: true, queue: true } });
-    const subjectSha256 = prepared.subjectSha256;
-    const requested = await call("request", { subjectSha256, expectedRevision: 0 });
-    const decision = await call("decide", { subjectSha256, expectedRevision: 0, requestKey: requested.requestKey, outcome: "approved" });
-    for (const action of ["publish", "complete-branch", "queue"]) await call(action, { subjectSha256, decisionId: decision.decisionId });
-    assert.equal(store.get(ticket)!.status, "pending-implementation"); assert.equal(store.get(ticket)!.assignee, "builder/team-manager");
-    const statusTool = await createHandoffTool(caller.handoffIdentitySha256!).execute("identity-status", { request: JSON.stringify({ schemaVersion: "pa-handoff-native/v2", action: "show", subjectSha256 }) }, undefined, undefined, context);
-    assert.equal(statusTool.isError, undefined, statusTool.content[0]!.text);
-    assert.match(statusTool.content[0]!.text, /local-unverified/);
-    getDb().pragma("synchronous = FULL");
-    const journal = new RegistryHandoffReviewJournal(getDb(), false), saved = journal.subject(String(subjectSha256));
-    if (saved.subject.schemaVersion !== "pa-handoff-review/v2") assert.fail("wrong origin contract");
-    verifyLocalReviewOrigin(getDb(), store, saved.subject, saved.intent);
-    assert.equal(store.inspectHandoffWithIntent(saved.subject.origin.planIdentity)!.record.actor, "requirements/analyze");
-    assert.equal(getDeploymentEvents("d-316101").find(event => event.event === "ticket-associated")!.actor, "requirements/analyze");
-    assert.equal(authenticatePiDocumentCaller(context).ticket, "EX-001");
+    assert.deepEqual(active.sort(), ["pa_capabilities", "pa_ticket_intake"]);
+    for (const name of ["pa_handoff", "pa_document", "pa_workspace"]) {
+      assert.equal(registered.has(name), false);
+      assert.throws(() => assertPolicyDocumentTool("d-316101", { toolName: name, input: {} }, context), /CAPABILITY_OMITTED/);
+    }
+    assert.ok(registered.has("pa_ticket_intake"));
+    assert.equal(authenticatePiDocumentCaller(context).ticket, null);
+    assert.equal(new TicketStore().list().length, 0);
+    assert.equal(getDeploymentEvents("d-316101").some(event => event.event === "ticket-associated"), false);
     for (const changes of [{ PA_TEAM: "requirements" }, { PA_MODE: "investigate" }, { PA_PI_EXECUTION_MODE: "background" }]) {
       assert.throws(() => authenticatePiDocumentCaller(context, { ...process.env, ...changes }));
     }

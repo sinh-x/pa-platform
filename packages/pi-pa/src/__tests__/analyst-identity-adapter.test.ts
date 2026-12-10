@@ -18,22 +18,20 @@ const childSource = `import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { authenticatePiDocumentCaller } from ${JSON.stringify(source("document-session.ts"))};
-import { registerDocumentModule } from ${JSON.stringify(source("pi-extension/document-tool.ts"))};
-import { mutatePiDocument } from ${JSON.stringify(source("document-native.ts"))};
+import { registerCapabilitySessionModule } from ${JSON.stringify(source("pi-extension/capability-session.ts"))};
 try {
   const context = { cwd: process.cwd(), mode: 'tui', sessionManager: { getSessionId: () => 'identity-native-child' } };
   const caller = authenticatePiDocumentCaller(context);
   const events = new EventEmitter(), tools = new Map(); let active;
-  registerDocumentModule({ on: events.on.bind(events), registerTool: tool => tools.set(tool.name, tool), setActiveTools: names => { active = names; } });
+  registerCapabilitySessionModule({ on: events.on.bind(events), registerTool: tool => tools.set(tool.name, tool), setActiveTools: names => { active = names; } });
   events.emit('session_start', {}, context);
-  assert.deepEqual(active, ['pa_document']); assert.ok(tools.has('pa_document'));
-  const request = JSON.stringify({action:'capabilities'});
-  const direct = await mutatePiDocument(request, context);
-  const registered = await tools.get('pa_document').execute('identity-adapter', {request}, undefined, undefined, context);
-  assert.equal(direct.ok, true); assert.notEqual(registered.isError, true);
+  assert.deepEqual(active, ['pa_capabilities']); assert.ok(tools.has('pa_capabilities'));
+  const request = JSON.stringify({schemaVersion:'pa-interactions/v1',action:'list',limit:1});
+  const registered = await tools.get('pa_capabilities').execute('identity-adapter', {request}, undefined, undefined, context);
+  assert.notEqual(registered.isError, true);
   const anchor = JSON.parse(readFileSync(process.env.PA_DEPLOYMENT_DIR + '/pi-process-identity.json', 'utf8'));
   assert.equal(anchor.processFingerprint.pid, process.pid);
-  writeFileSync(process.env.IDENTITY_RESULT, JSON.stringify({ok:true, pid:process.pid, team:process.env.PA_TEAM, primer:process.argv.at(-1), caller, active, direct, registered}));
+  writeFileSync(process.env.IDENTITY_RESULT, JSON.stringify({ok:true, pid:process.pid, team:process.env.PA_TEAM, primer:process.argv.at(-1), caller, active, registered}));
 } catch (error) {
   writeFileSync(process.env.IDENTITY_RESULT, JSON.stringify({ok:false, message:error.message, stack:error.stack})); process.exitCode=1;
 }
@@ -51,7 +49,7 @@ async function fixture(run: (f: Fixture) => Promise<void>): Promise<void> {
     writeFileSync(join(config, "docs/objective.md"), "Captured native objective.\n");
     writeFileSync(join(config, "skills/global/method/SKILL.md"), "Captured selected method.\n");
     writeFileSync(join(config, "skills/global/reference/SKILL.md"), "Captured reference method, never promoted to an active controller.\n");
-    writeFileSync(join(config, "teams/analyst.yaml"), `name: analyst\nobjective: fallback must not load\nagents: []\ndefault_mode: analyze\ndeploy_modes:\n - id: analyze\n   label: Analyze\n   provider: openai\n   model: fixture\n   objective: docs/objective.md\n   document_profile: pa-document-policy/v1\n   capability_policy: {version: pa-mode-capabilities/v1, allow: [document.package]}\n   skills:\n    - {name: method, inject-as: global-skill}\n    - {name: reference, inject-as: reference}\n`);
+    writeFileSync(join(config, "teams/analyst.yaml"), `name: analyst\nobjective: fallback must not load\nagents: []\ndefault_mode: analyze\ndeploy_modes:\n - id: analyze\n   label: Analyze\n   provider: openai\n   model: fixture\n   objective: docs/objective.md\n   document_profile: pa-document-policy/v1\n   capability_policy: {version: pa-mode-capabilities/v1, allow: [capability.discover]}\n   skills:\n    - {name: method, inject-as: global-skill}\n    - {name: reference, inject-as: reference}\n`);
     for (const path of [config, repo]) {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: path, stdio: "pipe" });
       git("init", "-b", "develop"); git("add", "."); git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Disposable identity source");
@@ -94,7 +92,7 @@ test("PAP-316 production adapter writes Analyst child anchor and selected tools 
   assert.equal(result.status, "success", `${result.reason ?? ""}\n${existsSync(f.result) ? readFileSync(f.result, "utf8") : "child not released"}`);
   assert.ok(result.deploymentId);
   const observed = JSON.parse(readFileSync(f.result, "utf8"));
-  assert.equal(observed.ok, true); assert.equal(observed.team, "analyst"); assert.deepEqual(observed.active, ["pa_document"]);
+  assert.equal(observed.ok, true); assert.equal(observed.team, "analyst"); assert.deepEqual(observed.active, ["pa_capabilities"]);
   const anchor = readPiProcessIdentity(result.deploymentId, getDeployPaths(result.deploymentId).deployDir);
   assert.equal(anchor.pid, observed.pid);
   assert.equal(getDeploymentEvents(result.deploymentId).find(event => event.event === "pid")?.pid, observed.pid);
