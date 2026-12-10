@@ -16,30 +16,6 @@ if (process.argv[2] === "sessions") {
     const { runSessionsCommand } = await import("./session-cli.js");
     process.exitCode = await runSessionsCommand(process.argv.slice(3), io);
   }
-} else if (process.argv[2] === "auto") {
-  const { AutoWaitlistStore } = await import("@pa-platform/pa-core");
-  const { runAutoCommand } = await import("./auto-cli.js");
-  const { runPiAutoPolicyCommand } = await import("./auto-policy-cli.js");
-  const { runAutoShortlistForeground, runAutoShortlistReadCommand } = await import("./auto-shortlist-cli.js");
-  const { runAutoForeground } = await import("./auto-foreground.js");
-  const { piAutoForegroundHooks } = await import("./auto-runtime.js");
-  const { publishAutoNotice, runAutoBackgroundCommand } = await import("./auto-background.js");
-  process.exitCode = process.argv[3] === "policy"
-    ? await runPiAutoPolicyCommand(process.argv.slice(4), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) })
-    : process.argv[3] === "shortlist"
-    ? process.argv.length === 4 && process.stdin.isTTY
-      ? await runAutoShortlistForeground()
-      : runAutoShortlistReadCommand(process.argv.slice(4), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) })
-    : ["tick", "units"].includes(process.argv[3] ?? "")
-    ? await runAutoBackgroundCommand(process.argv.slice(3), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) })
-    : process.argv.length === 3 && process.stdin.isTTY
-    ? await runAutoForeground(undefined, { ...piAutoForegroundHooks, changed: journal => {
-      try {
-        const notice = publishAutoNotice(journal, new AutoWaitlistStore().read());
-        if (notice?.delivery === "unavailable") process.stderr.write("Desktop notification unavailable. The item is saved; run ppa auto. No approval or launch is inferred from notification delivery.\n");
-      } catch { process.stderr.write("Desktop notification outcome is unknown. Keep the saved item and inspect ppa auto status; do not repeat a launch.\n"); }
-    } })
-    : runAutoCommand(process.argv.slice(3), { stdout: s => process.stdout.write(`${s}\n`), stderr: s => process.stderr.write(`${s}\n`) });
 } else if (process.argv[2] === "workflow" || process.argv[2] === "decision") {
   const { runWorkflowCommand } = await import("@pa-platform/pa-core");
   const { piWorkflowReadHost } = await import("./workflow-host.js");
@@ -135,7 +111,6 @@ if (process.argv[2] === "sessions") {
   const { piBuilderCapabilities } = await import("./profile.js");
   process.exitCode = await runCoreCommand(process.argv.slice(2), { hooks: createDefaultPiHooks(), binaryName: "ppa", builderCapabilities: piBuilderCapabilities });
   if (process.argv.length === 2 || process.argv[2] === "--help") {
-    const { AUTO_USAGE } = await import("./auto-cli.js");
     const { BUILDER_MANAGER_USAGE } = await import("./builder-manager-cli.js");
     const { EVIDENCE_WORKSPACE_USAGE } = await import("./evidence-workspace-cli.js");
     const { CHILD_RECONCILIATION_USAGE } = await import("./child-reconciliation.js");
@@ -144,7 +119,7 @@ if (process.argv[2] === "sessions") {
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
     const { usesBundledPi } = await import("./selected-pi-launch.js");
     const piRuntime = usesBundledPi() ? "PPA uses its bundled Pi; no system Pi is needed." : "This source build uses Pi on PATH.";
-    process.stdout.write(`\n${piRuntime}\n${AUTO_USAGE}\n${EVIDENCE_WORKSPACE_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (local ticket status inspection and versioned edits; no approval or launch).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n${BUILDER_MANAGER_USAGE}\n`);
+    process.stdout.write(`\n${piRuntime}\n${EVIDENCE_WORKSPACE_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (local ticket status inspection and versioned edits; no approval or launch).\nPi-only: document describe --format json; document review --help (unauthenticated local v2 decisions; no publication/ref/queue effects).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n${BUILDER_MANAGER_USAGE}\n`);
   }
 }
 
