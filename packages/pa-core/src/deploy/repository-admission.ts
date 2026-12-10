@@ -192,6 +192,7 @@ export interface ResolveRepositoryAdmissionEvidenceOptions {
   readonly runtime: RuntimeName;
   /** From the selected profile, not a request flag. Confers no checkout custody. */
   readonly plainInteractive?: boolean;
+  readonly generalSession?: boolean;
   /** Bare Builder Implement only: the deployment that already holds this checkout's writer lease. */
   readonly ownWriterLeaseDeploymentId?: string;
   readonly background?: boolean;
@@ -1046,6 +1047,7 @@ export function resolveRepositoryAdmissionEvidence(options: ResolveRepositoryAdm
   const canonicalRepoRoot = assertCanonicalRoot(options.canonicalRepoRoot);
   const worktreeRoot = assertCanonicalRoot(options.worktreeRoot ?? canonicalRepoRoot);
   const launchMode: RepositoryAdmissionLaunchMode = options.dryRun ? "dry-run" : options.background ? "background" : "foreground";
+  if (options.generalSession) return Object.freeze({ access: "non-locking", launchMode, ownershipIntent: "none", force: Boolean(options.force) });
   if (options.plainInteractive) {
     if (launchMode !== "dry-run") assertOrdinaryCheckoutVacant(worktreeRoot, options.ownWriterLeaseDeploymentId);
     return Object.freeze({ plainInteractive: true, access: "non-locking", launchMode, ownershipIntent: "none", force: Boolean(options.force) });

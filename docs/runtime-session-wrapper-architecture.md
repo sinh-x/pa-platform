@@ -192,7 +192,7 @@ pa-core produces the `ExecutionPlan`. No runtime package computes a path.
 |---|---|---|
 | Ordinary (no repo/ticket) | Plan without mutation authority | `plan.repositoryCwd` |
 | `--repo R` | Repository admission + mutation lease (slot `orchestrator` or `implement`) | Canonical root |
-| `--ticket T --ticket-worktree` | Treehouse `selectExisting` → linked worktree. Lease evidence, physical Git identity and ticket-linked branch are verified; ticket slot acquired. | `lease.path` |
+| `--ticket T --ticket-worktree` | Treehouse `selectExisting` → linked worktree. Lease evidence, physical Git identity and ticket-linked branch are verified; no ticket slot is acquired. | `lease.path` |
 | Prepared builder admission | Prepared receipt consumption | Prepared worktree |
 | Background builder / dirty borrow | Requires `RC-HEADLESS`, so admission-gated per profile | Per plan |
 
@@ -282,7 +282,25 @@ keeps its existing, separately governed resume path; nothing here changes it.
 
 ## 10. Runtime profiles
 
-Each profile row covers: capability → tier → mechanism → limitation → workaround and its location.
+The implemented profile data lives in `packages/pa-core/src/deploy/runtime-profile.ts`.
+`cpa profile` displays the same Claude Code entries used for admission.
+
+PAPC can declare `session_kind: general` on an interactive, ticket-optional
+mode with no document profile or capability policy. An explicit
+`session_kind: managed` keeps ordinary admission. An omitted declaration defaults
+to managed except for the legacy undeclared Rogue-One mapping. The mode may list
+`requires: [RC-ID, RC-PRIMER]` (for example). Unknown kinds and capability IDs
+are configuration errors. Only `native` and `emulated` entries satisfy a requirement;
+`degraded` and `unsupported` refuse before deployment allocation. Capability fit
+is necessary but does not grant a route, tool or effect. In particular, Pi's
+`RC-HEADLESS` does not enable a background general session, and Pi resume is
+separately governed outside this requirement check.
+
+The general launch plan carries the existing `rogue_one` flag and exports
+`PA_ROGUE_ONE`; those stored names do not select a team. Pi resume checks the
+original native flag and retained configuration, not the live PAPC declaration.
+CPA accepts fresh foreground general launches, not resume or a Pi-style
+configuration snapshot. The configuration supplies guide paths on both runtimes.
 
 ### 10.1 Pi / PPA (reference profile)
 
@@ -311,35 +329,38 @@ Other Pi-specific workarounds already in place: a pinned, qualified Pi host
 (`pi-pa/runtime/selected-*`) because upstream Pi builds are not trusted by
 default. Background terminal reconciliation (PAP-238, PAP-391).
 
-### 10.2 Claude Code / CPA (second profile, `claudecode/v1`)
+### 10.2 Claude Code / CPA (`claudecode/v2`)
 
 | Cap | Tier | Mechanism | Limitation → workaround (location) |
 |-----|------|-----------|-------------------------------------|
 | RC-ID | native | `--session-id <uuid>` from `allocateSessionId()` | The retired CPA could not capture the id from a foreground TUI → fixed by pre-allocation |
 | RC-PRIMER | native | `--append-system-prompt-file <envelope>/primer.md` | Keeps Claude's default system prompt; kickoff prompt as argv |
-| RC-TOOLS | native | Plugin-bundled **MCP stdio server** (`--plugin-dir`, `--mcp-config --strict-mcp-config`) | Tools are namespaced `mcp__…`, so primer tool names differ → the primer tool reference comes from `describeTools()` (`claudecode-pa/src/adapter.ts`) |
-| RC-GATE | native | `PreToolUse` hook (allow/deny/ask, input rewrite) | Hooks are separate processes → a fast Node handler importing pa-core policy (`claudecode-pa/src/bridge/hook.mjs`), fail-closed |
-| RC-TOOLSET | **emulated** (static native, dynamic emulated) | `--tools`, `permissions.allow` / `deny` at launch | Cannot change tools mid-session → `PreToolUse` deny + MCP handler refusal by current phase (`src/workarounds/rc-toolset.ts`). The model may still *see* tools it cannot use. |
-| RC-TOOLSET (bash) | **emulated** | Built-in Bash cannot be replaced | Hook-gate built-in Bash with the pa-core shell-operand policy, or deny it and expose an MCP `bash` (`src/workarounds/rc-toolset-bash.ts`). Decide in phase 4. |
-| RC-LIFE | native | `SessionStart`, `SessionEnd` hooks | `SessionEnd` on signal is unverified → the wrapper copies the transcript after exit if the hook did not (`src/workarounds/rc-life-end.ts`) |
-| RC-OBS | native | `UserPromptSubmit`, `PostToolUse`, `SubagentStop`, `PreCompact` hooks | — |
+| RC-TOOLS | **degraded** | Shared PA commands via `cpa` in the shell | No in-session PA tools (MCP is not implemented) |
+| RC-GATE | **degraded** | `PreToolUse` checks worktree changes and the session ID (`claudecode-pa/src/bridge/hook.ts`) | No general PA command or file-path policy (PAP-414) |
+| RC-TOOLSET | **emulated** | `--tools` allowlist and permissions at launch | Cannot change tools mid-session |
+| RC-LIFE | native | `SessionStart`, `SessionEnd` hooks | `SessionEnd` on signal is unverified; the wrapper copies the transcript after exit |
+| RC-OBS | native | `UserPromptSubmit`, `PostToolUse`, `Stop` hooks | Activity goes to `activity.jsonl` |
 | RC-TRANSCRIPT | native | `transcript_path` in hook input (`~/.claude/projects/<slug>/<uuid>.jsonl`) | Lives outside the envelope → copied to `transcript.claudecode.jsonl` at `SessionEnd` / exit |
-| RC-COMPLETE | native (via RC-TOOLS) | MCP `pa_registry complete` → `runtime-completion.json` | `Stop` hook reminds once if nothing was staged; never loops |
-| RC-ISOLATE | native | `--setting-sources`, `--settings <envelope>`, `--strict-mcp-config`, `--plugin-dir` | Exact isolation value and whether project `CLAUDE.md` loads are unverified (§12). Never write `~/.claude` (the retired CPA did). |
-| RC-SKILLS | native | Selected skills copied into the envelope plugin `skills/` | Plugin skill namespacing is unverified → the primer lists resolved names |
-| RC-AGENTS | native | `--agents <envelope>/claudecode/agents.json` built from `team.agents` / `mode.agents`; omitted and `Agent` denied for `solo` | Sub-agents share the parent's tool gates (good); per-agent model mapping limited to Claude models |
-| RC-MODEL | **degraded** | `--model` | Anthropic only → a non-anthropic mode provider is an admission blocker unless `--model` names a Claude model. The retired CPA silently ignored it. |
-| RC-WORKSPACE | native + gate | Spawn `cwd = plan.repositoryCwd`; no `--add-dir` | Claude has its own worktree features → deny `EnterWorktree` / `ExitWorktree` (and the `--worktree` flag) in settings + hook (`src/workarounds/rc-workspace.ts`) |
+| RC-COMPLETE | **emulated** | `cpa registry complete` stages completion | No in-session `pa_registry` tool |
+| RC-ISOLATE | native | `--restricted`, `--settings`, `--strict-mcp-config`, `--plugin-dir` | Claude Code's bundled skills remain available |
+| RC-SKILLS | native | Selected skills copied into the envelope plugin `skills/` | Listed as `pa:<skill>` |
+| RC-AGENTS | **degraded** | Primer roster only | No agent materialization |
+| RC-MODEL | **degraded** | `--model` | Anthropic only; Pi's non-Anthropic provider/model pair is not used for CPA |
+| RC-WORKSPACE | **degraded** | Planned cwd, Claude Code restrictions, and worktree denials | No general PA shell or file-path containment |
 | RC-PROC | native | `spawn` with `stdio: inherit`, PID, signal forwarding | No pre-runtime exec gate like Pi's → all admission completes before `spawn()`; acceptable because nothing runs before it |
-| RC-UI | **degraded** | No custom overlay/shortcut API. Plugin slash commands, `statusLine`, `PreToolUse` `ask` | `pa-context` / `pa-git-context` → `/pa-context`, `/pa-git-context` snapshot commands + `statusLine` fed by neutral collectors (`src/bridge/commands/`, `src/bridge/statusline.mjs`). `question` / select → `ask`, MCP elicitation if supported, else ask in chat. Modes requiring interactive select are rejected in v1. |
-| RC-HEADLESS | native (later phase) | `-p --output-format stream-json` | Not in v1; builder children stay Pi-only until qualified |
+| RC-UI | **emulated** | Shared context reader via the Claude status line and `/pa:context` | No Pi overlay controls |
+| RC-TICKET-WORKTREE | **emulated** | Shared Treehouse selection and CPA sandbox settings | Selects existing checkouts only; no checkout custody |
+| RC-HEADLESS | unsupported | — | Foreground only; builder children stay Pi-only |
 | RC-RESUME | unsupported | — | `resume()` throws; `cpa deploy --resume` rejected (§9) |
 
-CPA v1 mode support (consequence of the profile): ordinary interactive and work
-modes, with or without `--repo` / `--ticket-worktree`. **Rejected at admission:**
-`document_profile` modes, workflow-pinned modes, builder background children,
-modes that require interactive select. `repo-setup` is rejected until
-`pa_repo_setup` is on MCP.
+CPA admits ordinary interactive and general foreground modes with a compatible
+capability list. It rejects work and workflow-profile modes,
+background launch, force and resume. General launch skips the ordinary checkout
+vacancy test but still authenticates repository identity and takes no custody.
+Other native admission boundaries continue to apply. PAP-406's bare Builder is a separate
+route: its `BB-*` capabilities are shown by `cpa profile`, but are not general `requires`
+IDs. Declaring a general mode cannot replace the `builder/implement` or `builder/manager`
+admission checks or confer their privileges.
 
 #### CPA launch (illustrative)
 

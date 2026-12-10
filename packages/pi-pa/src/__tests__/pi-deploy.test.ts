@@ -1138,7 +1138,7 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
     assert.equal(spawned?.executionPlan?.repositoryAdmission.access, "non-locking");
     assert.equal(spawned?.executionPlan?.repositoryAdmission.ownershipIntent, "none");
     assert.equal(gitState.readCommands().some((args) => args[0] === "status"), false);
-    assert.match(readFileSync(spawned!.primerPath, "utf8"), /ROGUE-ONE ACTIVE/);
+    assert.match(readFileSync(spawned!.primerPath, "utf8"), /GENERAL SESSION ACTIVE/);
     const primer = readFileSync(spawned!.primerPath, "utf8");
     assert.match(primer, /configured objective fixture/); assert.match(primer, /Rogue selected agent fixture/); assert.match(primer, /Rogue selected skill fixture/);
     assert.match(primer, /## Evidence Routes\nIf a managed check or phase report is unavailable/);
@@ -1148,8 +1148,7 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
     assert.equal(spawned?.env.PA_PROVIDER, "openai-codex"); assert.equal(spawned?.env.PA_MODEL, "gpt-6.2-sol");
     assert.equal(spawned?.env.PA_MODE, "direct"); assert.equal(spawned?.executionPlan?.skills.length, 1);
     assert.match(spawned!.executionPlan!.skills[0]!.path, /rogue-one-config\/skills\/global\/rogue-fixture\/SKILL.md$/);
-    assert.deepEqual(warnings.filter(line => line.includes("legacy general-session default")), warnings);
-    assert.equal(warnings.length, 1);
+    assert.equal(warnings.filter(line => line.includes("session_kind: general")).length, 1);
     const started = getDeploymentEvents(result.deploymentId!)[0];
     assert.equal(started?.rogue_one, true);
     assert.equal(started?.invocation_channel, "cli");
@@ -1157,26 +1156,73 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
   });
 });
 
-test("a declared general Pi mode retains the selected team and audit notice", async () => {
+test("PAP-412 PPA dry-run prints one compatibility notice for old PAPC and none after declaration", async () => {
   await withPiEnv(async root => {
     writeRogueOneTeamConfig(root);
-    const teamDir = join(root, "teams");
-    const source = readFileSync(join(teamDir, "rogue-one.yaml"), "utf8");
-    const explicit = source.replaceAll("mode_type: interactive", "mode_type: interactive\n    session_kind: general\n    requires: [config_retention, audit_notice]");
-    writeFileSync(join(teamDir, "helper.yaml"), explicit.replace("name: rogue-one", "name: helper"));
-    writeFileSync(join(teamDir, "rogue-one.yaml"), explicit);
-    for (const team of ["helper", "rogue-one"]) {
-      let seen: SpawnOpts | undefined;
-      const warnings: string[] = [];
-      const result = await deployWithPi({ team, repo: "pa-platform" }, stubAdapter({ onSpawn: opts => { seen = opts; } }), { stderr: line => warnings.push(line) });
-      assert.equal(result.status, "success", result.reason);
-      assert.equal(seen?.executionPlan?.rogue_one, true);
-      assert.equal(seen?.executionPlan?.team, team);
-      const primer = readFileSync(seen!.primerPath, "utf8");
-      assert.match(primer, team === "helper" ? /GENERAL SESSION ACTIVE/ : /ROGUE-ONE ACTIVE/);
-      assert.match(primer, /Retained Configuration/);
-      assert.ok(!warnings.some(line => line.includes("legacy general-session default")));
-    }
+    const teamPath = join(root, "teams/rogue-one.yaml");
+    const diagnostics: string[] = [];
+    const hooks = createPiHooks(stubAdapter({ onSpawn: () => assert.fail("dry-run must not spawn") }));
+    const invoke = () => runCoreCommand(["deploy", "rogue-one", "--dry-run", "--repo", "pa-platform"], {
+      binaryName: "ppa", hooks, io: { stdout: () => {}, stderr: line => diagnostics.push(line) },
+    });
+    const assertNoticeCount = (expected: number) => assert.equal(diagnostics.join("\n").split("\n").filter(line => line.includes("session_kind: general")).length, expected);
+    assert.equal(await invoke(), 0, diagnostics.join("\n"));
+    assertNoticeCount(1);
+    diagnostics.length = 0;
+    writeFileSync(teamPath, readFileSync(teamPath, "utf8").replaceAll("    mode_type: interactive", "    mode_type: interactive\n    session_kind: general"));
+    assert.equal(await invoke(), 0, diagnostics.join("\n"));
+    assertNoticeCount(0);
+    assert.deepEqual(queryDeploymentStatuses(), []);
+  });
+});
+
+test("PAP-412 a declared helper dry-run and retained resume use the general session path", async () => {
+  await withPiEnv(async root => {
+    writeRogueOneTeamConfig(root);
+    const file = join(root, "teams/helper.yaml");
+    writeFileSync(file, readFileSync(join(root, "teams/rogue-one.yaml"), "utf8")
+      .replace("name: rogue-one", "name: helper")
+      .replace("    mode_type: interactive", "    mode_type: interactive\n    session_kind: general\n    requires: [RC-HEADLESS]"));
+    const warnings: string[] = [];
+    let first: SpawnOpts | undefined, continued: SpawnOpts | undefined;
+    const adapter = stubAdapter({ onSpawn: opts => { first = opts; }, onResume: opts => { continued = opts; } });
+    const hooks = createPiHooks(adapter);
+    const stdout: string[] = [];
+    const io = { stdout: (line: string) => stdout.push(line), stderr: (line: string) => warnings.push(line) };
+    const cli = (args: string[]) => runCoreCommand(["deploy", "helper", ...args], { binaryName: "ppa", hooks, io });
+    const request = { team: "helper", repo: "pa-platform" };
+    const dry = await cli(["--dry-run", "--repo", "pa-platform"]);
+    assert.equal(dry, 0, warnings.join("\n"));
+    const preview = /Deployment pending: (d-[a-f0-9]{6})/.exec(stdout.join("\n"))?.[1] ?? stdout.join("\n").match(/d-[a-f0-9]{6}/)?.[0];
+    assert.ok(preview);
+    assert.match(readFileSync(join(getDeployPaths(preview).deployDir, "primer.md"), "utf8"), /Team: helper[\s\S]+## Evidence Routes[\s\S]+GENERAL SESSION ACTIVE/);
+    assert.equal(warnings.some(line => line.includes("compatibility mode")), false);
+    const fresh = await deployWithPi(request, adapter);
+    assert.equal(fresh.status, "success", fresh.reason);
+    assert.equal(first?.executionPlan?.rogue_one, true);
+    assert.equal(first?.env.PA_ROGUE_ONE, "1");
+    rmSync(file);
+    const resumed = await cli(["--resume", fresh.deploymentId!, "--repo", "pa-platform"]);
+    assert.equal(resumed, 0, warnings.join("\n"));
+    assert.equal(continued?.executionPlan?.rogue_one, true);
+    assert.match(readFileSync(continued!.primerPath, "utf8"), /Rogue shared guide fixture/);
+  });
+});
+
+test("PAP-412 a managed start cannot acquire general admission on resume", async () => {
+  await withPiEnv(async root => {
+    const file = join(root, "teams/helper.yaml");
+    const managed = "name: helper\nobjective: Fixture\nagents: []\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    mode_type: interactive\n";
+    writeFileSync(file, managed);
+    const adapter = stubAdapter({});
+    const initial = await deployWithPi({ team: "helper", repo: "pa-platform" }, adapter);
+    assert.equal(initial.status, "success", initial.reason);
+    const before = readdirSync(join(root, "deployments"));
+    writeFileSync(file, `${managed}    session_kind: general\n`);
+    const stopped = await deployWithPi({ team: "helper", repo: "pa-platform", resume: initial.deploymentId }, stubAdapter({ onResume: () => assert.fail("unexpected resume") }));
+    assert.equal(stopped.status, "failed");
+    assert.match(stopped.reason ?? "", /deployment mode selection rejected/);
+    assert.deepEqual(readdirSync(join(root, "deployments")), before);
   });
 });
 
@@ -1265,8 +1311,7 @@ for (const original of ["valid", "legacy", "tampered", "identity-tampered"] as c
           assert.match(preflight?.reason ?? "", blocked);
           assert.equal(configReads, 0, "no current-team or retained workflow config fallback");
         } finally { read.mock.restore(); syncBuiltinESMExports(); }
-        // The core CLI checks native general-session lineage before reading
-        // live mode configuration. It must reject before allocation or start.
+        // The CLI also uses retained identity before live configuration.
         const errors: string[] = [];
         const code = await runCoreCommand(["deploy", "helper", "--mode", "direct", "--resume", id, "--repo", "pa-platform"], {
           binaryName: "ppa", hooks: createPiHooks(adapter, dependencies), io: { stdout: () => {}, stderr: value => errors.push(value) },

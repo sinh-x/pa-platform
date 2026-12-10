@@ -31,7 +31,7 @@ signalled exit is recorded as `crashed`.
 | Activity log | hooks append to `<deploy dir>/activity.jsonl` |
 | Session tasks | Claude Code's `TaskCreate`, `TaskGet`, `TaskList`, and `TaskUpdate`; `cpa status <id>` shows the last saved task snapshot during and after a session |
 | Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
-| Tool gate | `PreToolUse` hook, fail-closed; denies Claude Code worktree tools and `git worktree` changes |
+| Tool gate | `PreToolUse` rejects foreign session calls, Claude Code worktree tools and covered `git worktree` mutations. It does not enforce PA's general command or file-path policy (PAP-414). |
 
 ## Directory trust and task evidence
 
@@ -80,46 +80,35 @@ deploy_modes:
     model: openai/gpt-6.2-sol
 ```
 
+## General sessions (PAP-412)
+
+Run `cpa deploy rogue-one --dry-run` to review the selected PAPC mode and primer without starting Claude Code.
+Remove `--dry-run` to start a foreground session. The same path supports other PAPC modes declared `session_kind: general`.
+A legacy Rogue-One configuration without a declaration remains compatible and prints one notice.
+
+The mode must be interactive, ticket-optional and free of `document_profile` and `capability_policy`.
+Set `requires` only for capabilities the mode actually needs. CPA refuses unmet requirements before creating a
+launch record and names the missing IDs and the runtimes that provide them. See `cpa profile` for current tiers.
+
+General sessions use PAPC's selected objective and guides and log their launch route in both the primer and activity log.
+They start in the authenticated repository or linked checkout without checking its vacancy or taking ownership. A held
+checkout can have an active writer; the launch grants no custody or right to modify its work. Ordinary sessions still
+check vacancy. CPA retains the selected configuration for inspection, but cannot resume the session through PA.
+
 ## Limits in this version
 
-- Foreground only. No `--resume`, `--background`, or `--force`.
-- For a non-Builder mode, `cpa deploy <team> --ticket <id> --ticket-worktree` selects an existing physical checkout whose lease and branch match the ticket. If missing, ask Builder Manager to create and link it; CPA never allocates or returns it.
-- Selection enables Claude Code's required Bash sandbox and disables unsandboxed retries. It allows the selected checkout, Git metadata needed by Git, deployment output, and Claude's temporary directory. Native file-tool writes are checked separately against the checkout and deployment output. The command guard is not a general shell interpreter or an isolation boundary for operator-entered shell commands.
-- Plain interactive modes only. Modes with a workflow profile (document profile or capability policy) need `ppa`.
-- `analyst/analyze` runs on CPA as an instruction-only foreground session, under the same conditions as on Pi.
-- `rogue-one` runs as a general session when the selected mode's required capabilities are available. General sessions retain selected instructions and record the general-session audit notice. They still require a registered repository and the ordinary Claude Code safety hooks; they do not acquire Builder authority.
-- `builder/implement` and `builder/manager` run on CPA as bare Builder sessions (PAP-406). They need `--ticket`.
+- Foreground only. No `--resume`, `--background`, or `--force`. The Agent API does not start general sessions.
+- For an eligible non-Builder mode, `cpa deploy <team> --ticket <id> --ticket-worktree` selects an existing physical checkout whose lease and branch match the ticket. If missing, ask Builder Manager to create and link it; CPA never allocates or returns it.
+- Explicit selection enables Claude Code's required Bash sandbox and disables unsandboxed retries. Native file-tool writes are checked against the checkout and deployment output. The command guard is not a general shell interpreter or a boundary for operator-entered shell commands.
+- Ordinary interactive, general, and bare Builder sessions are supported. Document profiles and workflow capability policies need `ppa`.
+- `analyst/analyze` runs on CPA as an instruction-only foreground session.
+- `builder/implement` and `builder/manager` run on CPA as bare Builder sessions (PAP-406), not general sessions. They need `--ticket`.
   Implement works in the ticket's Treehouse checkout under its single-writer lease. Manager starts at the
   canonical root behind the repository write guard; see "Bare Builder operations" in
-  [the capability reference](pa-capability-reference.md). `cpa profile` lists what this runtime provides.
+  [the capability reference](pa-capability-reference.md). `cpa profile` lists these separate Builder capabilities.
 - Anthropic models only.
 - No additional native PA management tools or agent materialization; the agent uses `cpa` in the shell,
   including `cpa delegate` and `cpa builder-writer` in a Manager session.
-
-## Declaring general modes
-
-Mode configuration defaults to `managed`. For an unprivileged, ticket-optional interactive mode,
-configure the session kind and required runtime capabilities in the paired team configuration:
-
-```yaml
-deploy_modes:
-  - id: direct
-    label: Direct
-    mode_type: interactive
-    session_kind: general
-    requires: [config_retention, audit_notice, task_tracking, status_context]
-```
-
-Each required capability must be native or emulated in the selected runtime; degraded or unsupported
-capabilities block launch before a deployment is created. See `ppa profile --json` and
-`cpa profile --json` for the `sessionCapabilities` table. A capability in this table does not grant
-access to tools or override their native admission. General modes cannot replace the reserved Builder,
-Analyst, Requirements, or repository-setup routes and do not run through the Agent API.
-
-An undeclared `rogue-one` mode retains its existing behavior with a deprecation notice. The
-`rogue_one` registry field and `rogue-one-config` paths retain their historical names. The config
-owner can add `session_kind` and `requires` to the paired schema and team config without changing the
-registry. CPA still cannot resume or run in the background.
 
 ## Environment
 

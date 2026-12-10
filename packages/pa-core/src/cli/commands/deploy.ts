@@ -1,7 +1,7 @@
-import { assertDeployResumeMode, assertSessionCapabilities, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, parseDeployPlanningSeconds, resolveDeployMode, RogueOneConfig, RogueOneConfigError, SessionCapabilityError, sessionKind, validateDeployRequestFields } from "../../deploy/index.js";
+import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, resolveSessionKind, SessionDeclarationError, RuntimeCapabilityError, assertRuntimeCapabilities, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
-import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
+import { RogueOneConfig, RogueOneConfigError, isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
 import { runtimeForBinary } from "../../deploy/runtime-config.js";
 import { supportsTicketWorktree } from "../../deploy/runtime-profile.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
@@ -176,7 +176,7 @@ export function printDeployHelp(io: Required<CliIo>): void {
   }
   io.stdout("");
   io.stdout("Rogue-one:");
-  io.stdout("  Foreground ppa deploy rogue-one uses the selected PAPC mode and instructions while retaining its native admission exception; no bypass flag is used.");
+  io.stdout("  PAPC mode configuration selects foreground general sessions (for example, ppa deploy rogue-one).");
   io.stdout("  It bypasses PA ticket/Git/lease/workflow/review admission, not identity, sensitive-input, runtime, hook, host, tool, logging, or registry boundaries.");
 }
 
@@ -243,6 +243,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (ticketWorktree && actual.name === "builder") { reject("resolved builder team cannot request selection-only intent"); return 1; }
       return validated.request.listModes ? printDeployModes(validated.request.team, io) : validateDeployConfig(validated.request.team, io, binaryName, ticketWorktree);
     } catch (error) {
+      if (error instanceof SessionDeclarationError) { io.stderr(error.message); return 1; }
       if (!selectionIntent) throw error;
       reject(error instanceof Error ? error.message : String(error)); return 1;
     }
@@ -263,16 +264,20 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // Keep the request (and binaryName) intact: a missing selection is not a default rewrite.
   let plainInteractive: boolean;
   try {
-    if (launcherRuntime === "pi" && request.resume && RogueOneConfig.assertResumeTeam(request, "pi")) {
-      // The adapter preflight owns original snapshot selection on continuation.
+    if (launcherRuntime === "pi" && RogueOneConfig.assertResumeTeam(request, "pi")) {
+      // The Pi preflight owns original snapshot selection, without live PAPC.
       plainInteractive = false;
     } else {
       const team = loadTeamConfig(request.team);
+      // Keep existing protection ahead of fresh mode parsing on resume, even
+      // when a public selector has been relabelled as general.
+      if (request.resume && !request.dryRun && resolveSessionKind(team, team.deploy_modes?.find(entry => entry.id === (request.mode ?? team.default_mode))).kind === "general") {
+        assertRepositoryIsolationResumeAvailable(request.resume);
+      }
       const mode = resolveDeployMode(team, request.mode);
-      const general = sessionKind(team, mode) === "general";
-      if (general && team.name !== request.team) throw new RogueOneConfigError("contract");
-      if (general && request.background) throw new RogueOneConfigError("route");
-      if (launcherRuntime) assertSessionCapabilities(launcherRuntime, team, mode);
+      const general = resolveSessionKind(team, mode).kind === "general";
+      if (general && request.team !== team.name) throw new DeployModeSelectionError("execution plan");
+      assertRuntimeCapabilities(launcherRuntime, mode?.requires);
       plainInteractive = !general && !request.ticketWorktree && isPlainInteractiveMode(mode);
       if (launcherRuntime === "claudecode" && !isPlainInteractiveMode(mode)) {
         io.stderr(claudeCodeUnsupported(`mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides`,
@@ -284,12 +289,12 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
         assertRepositoryIsolationAvailable(selection);
         assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);
       }
-      if (!general) assertDeployResumeMode(team, request.resume, plainInteractive ? mode : undefined);
+      assertDeployResumeMode(team, request.resume, general || plainInteractive ? mode : undefined);
     }
   }
   catch (error) {
-    if (!(error instanceof DeployModeSelectionError) && !(error instanceof RepositoryIsolationUnavailableError)
-      && !(error instanceof SessionCapabilityError) && !(error instanceof RogueOneConfigError)) throw error;
+    if (!(error instanceof DeployModeSelectionError || error instanceof RepositoryIsolationUnavailableError
+      || error instanceof RogueOneConfigError || error instanceof SessionDeclarationError || error instanceof RuntimeCapabilityError)) throw error;
     io.stderr(error.message);
     return 1;
   }
@@ -430,7 +435,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   return 0;
 }
 
-/** CPA v1 (PAP-405): foreground, fresh, plain interactive sessions only. */
+/** CPA supports fresh foreground interactive sessions, including general modes. */
 function claudeCodeUnsupported(reason: string, correction: string): string {
   return "Deployment not started: this request is not supported by CPA.\n" + formatBoundedFiveFieldDiagnostic({
     condition: "unsupported CPA deployment route; no session was started", source: "CPA deploy admission",
@@ -462,8 +467,9 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
   io.stdout("  --model <id>         Claude model (default: the CPA default model)");
   io.stdout("  --dry-run           Write the primer and print the launch plan without starting Claude Code");
   io.stdout("");
-  io.stdout("Not supported by CPA: --resume, --background, --force, and modes with a document_profile or capability_policy.");
-  io.stdout("General sessions are available when CPA provides all the selected mode's required capabilities.");
+  io.stdout("General sessions (for example, cpa deploy rogue-one) run when CPA provides the mode's required capabilities.");
+  io.stdout("Not supported by CPA: --resume, --background, --force, or modes");
+  io.stdout("with a document_profile or capability_policy. Use ppa for modes that need those profiles.");
   io.stdout("");
   io.stdout("Builder: builder/implement and builder/manager need --ticket. Implement runs in the ticket's");
   io.stdout("Treehouse checkout under its single-writer lease. Manager runs at the canonical root behind");

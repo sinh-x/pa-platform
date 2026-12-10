@@ -58,7 +58,7 @@ function statusLine(snapshot: PaContextSnapshot, input: unknown): string {
 }
 
 async function loadContext(id: string, view: View, options: { deadline?: number; signal?: AbortSignal } = {}): Promise<{ result: ContextResult; ticketState: ContextTicketState } | undefined> {
-  const remaining = () => Math.max(1, Math.floor(options.deadline === undefined ? 500 : options.deadline - performance.now()));
+  const remaining = () => Math.max(1, Math.floor(options.deadline === undefined ? 2_000 : options.deadline - performance.now()));
   const reader = new ContextNativeReader({ deadlineMs: remaining() });
   const abort = () => reader.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
@@ -77,7 +77,7 @@ async function loadContext(id: string, view: View, options: { deadline?: number;
     let ticketState: ContextTicketState = ticket ? { status: "unavailable" } : { status: "none" };
     if (view === "ticket" && ticket && project) {
       // Use another reader: the first child may still be closing even after delivering its result.
-      const detail = await new ContextNativeReader().readResult({ kind: "ticket", deploymentId: id, cwd: location.cwd, project, ticket });
+      const detail = await new ContextNativeReader({ deadlineMs: remaining() }).readResult({ kind: "ticket", deploymentId: id, cwd: location.cwd, project, ticket });
       if (detail.ok) {
         result.ticket = detail.value;
         ticketState = { status: "ready", ticket: detail.value, readAt: Date.now() };

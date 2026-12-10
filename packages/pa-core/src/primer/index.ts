@@ -17,7 +17,7 @@ import { isPlainInteractiveMode } from "../deploy/control.js";
 import type { RepositoryAdmissionEvidence } from "../deploy/repository-admission.js";
 import type { TicketWorktreeSelectionEvidence, TreehouseLaunchEvidence } from "../deploy/plan.js";
 import type { ToolReference } from "../runtime-api/types.js";
-import { ROGUE_ONE_TEAM, rogueOneAuditNotice, type DeploymentInvocationChannel } from "../deploy/rogue-one.js";
+import { rogueOneAuditNotice, type DeploymentInvocationChannel } from "../deploy/rogue-one.js";
 
 export interface PrimerRepositoryContext {
   repoKey: string;
@@ -93,8 +93,7 @@ export function renderBuilderSessionBlocks(context: BuilderPrimerContext, runtim
 
 export function generatePrimer(options: GeneratePrimerOptions): string {
   assertSupportedRuntime(options.runtime);
-  if (options.rogueOneConfig) options = { ...options, templateVars: { ...options.teamConfig.variables, ...options.templateVars } };
-  if (options.rogueOne === true && !options.rogueOneConfig) return generateGeneralSessionPrimer(options);
+  if (options.rogueOne) options = { ...options, templateVars: { ...options.teamConfig.variables, ...options.templateVars } };
   const mode = selectMode(options.teamConfig, options.mode);
   // Source/report composition grants no native authority. Require V2 capture
   // only for explicit native Analyst composition; production launch admission
@@ -171,7 +170,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     ``,
     `## Team`,
     demoteAuthoritativeAdditionalInstructionsHeading(options.teamConfig.description),
-    ...(options.rogueOneConfig && options.teamConfig.context ? [adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime)] : []),
+    ...(options.rogueOne && options.teamConfig.context ? [adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime)] : []),
     ``,
     `## Agents`,
     renderAgents(agents, options, options.runtime, emitted),
@@ -185,7 +184,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     `## Skills`,
     renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
     renderCapturedReferences(options, mode, budget !== undefined),
-    ...(options.rogueOne ? [renderRogueOneEvidenceRoutes(), generalAuditHeading(options.teamConfig.name), rogueOneAuditNotice(options.invocationChannel ?? "cli", options.teamConfig.name)] : []),
+    ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli", options.runtime)] : []),
   ].filter((part) => part !== "").join("\n");
   if (countAuthoritativeAdditionalInstructionsHeadings(body) !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
@@ -193,63 +192,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   return `${body}\n${renderSizeSignal(body, mode?.id, budget)}`;
 }
 
-// Bare launches share only these platform-owned guides. Do not select team,
-// mode, or repository guides for the bare profile.
-const rogueOneSharedGuides = [
-  "docs/workflow/pi-task-tracking.md",
-  "docs/workflow/design-charter.md",
-  "docs/workflow/html-reporting.md",
-];
-
-function generalAuditHeading(team: string): string {
-  return team === ROGUE_ONE_TEAM ? "## Rogue-One Audit Notice" : "## General Session Audit Notice";
-}
-
-function generateGeneralSessionPrimer(options: GeneratePrimerOptions): string {
-  const userObjective = adaptContentForRuntime(
-    applyTemplateVars(options.objective?.trim() || "No user objective was provided.", options.templateVars ?? {}),
-    options.runtime,
-  );
-  const toolReference = demoteAuthoritativeAdditionalInstructionsHeading(
-    adaptContentForRuntime(options.toolReference?.markdown ?? defaultToolReference(options.runtime), options.runtime),
-  );
-  const extra = options.extraInstructions
-    ? demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(options.extraInstructions.trim(), options.runtime))
-    : undefined;
-  const repository = options.repository ?? resolvePrimerRepositoryContext(extra);
-  const context = repository ? applyCanonicalRepositoryEvidence(extra, repository) : extra;
-  const channel = options.invocationChannel ?? "cli";
-  const artifactRouting = renderAdministrativeArtifactRouting(options);
-  const sharedGuides = renderProjectAgentGuides(rogueOneSharedGuides, options.resolveFile, options.runtime);
-  const body = [
-    "# PA Deployment Primer",
-    "",
-    `Runtime: ${options.runtime}`,
-    `Team: ${options.teamConfig.name}`,
-    `Mode: ${options.mode ?? (options.teamConfig.name === ROGUE_ONE_TEAM ? ROGUE_ONE_TEAM : options.teamConfig.default_mode ?? "default")}`,
-    "",
-    "## Additional Instructions",
-    demoteAuthoritativeAdditionalInstructionsHeading(userObjective),
-    "",
-    "## Deployment Context",
-    renderTicketWorktreeSelection(options.ticketWorktreeSelection) ?? "",
-    context ?? "Canonical deployment context unavailable.",
-    "",
-    ...(artifactRouting ? [artifactRouting, ""] : []),
-    "## Runtime Tools",
-    toolReference,
-    "",
-    sharedGuides,
-    "",
-    renderRogueOneEvidenceRoutes(),
-    "",
-    generalAuditHeading(options.teamConfig.name),
-    rogueOneAuditNotice(channel, options.teamConfig.name),
-  ].join("\n");
-  return `${body}\n${renderSizeSignal(body, options.mode ?? options.teamConfig.name)}`;
-}
-
-function renderRogueOneEvidenceRoutes(): string {
+function renderGeneralEvidenceRoutes(): string {
   return [
     "## Evidence Routes",
     "If a managed check or phase report is unavailable, that route did not run the check or publish the report. This says nothing about a separate file save or product evidence producer.",

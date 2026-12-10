@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import yaml from "js-yaml";
-import { parseSessionRequirements } from "./deploy/session-kind.js";
 import { isDeployPlanningSeconds, parseDeployPlanningSeconds } from "./deploy/planning-budget.js";
+import { isRuntimeCapabilityId } from "./deploy/runtime-profile.js";
+import { generalModeConflict, SessionDeclarationError } from "./deploy/session-kind.js";
 import { validateReadonlyDocumentConfig } from "./readonly-document-config.js";
 import { READONLY_DOCUMENT_PROFILE, MODE_CAPABILITY_MAX_BYTES, MODE_CAPABILITY_PROFILE, ModeCapabilityError, parseModeCapabilityPolicy } from "./mode-capabilities.js";
 import type { Agent, DeployMode, Hierarchy, HierarchyMember, RuntimeName, SkillEntry, TeamConfig } from "./types.js";
@@ -45,6 +46,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
     const modeRecord = asRecord(mode, `deploy_modes[${index}]`);
     rejectRemovedRuntimeConfig(modeRecord, `deploy_modes[${index}].runtimes`);
     validateFlatModePair(modeRecord, index);
+    const session = parseSessionDeclaration(modeRecord, index);
     const publicPolicy = modeRecord["document_profile"] === READONLY_DOCUMENT_PROFILE || raw["name"] === "analyst" && modeRecord["id"] === "analyze" && modeRecord["document_profile"] === MODE_CAPABILITY_PROFILE;
     if (modeRecord["document_profile"] !== undefined && !publicPolicy && (!["pa-document-package/v1", "pa-document-workspace/v2", "pa-document-confirmation/v3", "pa-document-interactions/v4", MODE_CAPABILITY_PROFILE].includes(String(modeRecord["document_profile"])) || raw["name"] !== "requirements" || modeRecord["id"] !== "analyze")) {
       if (policyPresent) throw new ModeCapabilityError("CAPABILITY_PROFILE");
@@ -68,7 +70,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
       agents: modeRecord["agents"] as string[] | undefined,
       skills,
       mode_type: modeRecord["mode_type"] as DeployMode["mode_type"],
-      ...parseSessionRequirements(modeRecord),
+      ...session,
       solo: modeRecord["solo"] as boolean | undefined,
       model,
       provider,
@@ -158,6 +160,36 @@ function runtimePreference(raw: Record<string, unknown>, path: string): { runtim
     const model = raw["claudecode_model"];
     if (typeof model !== "string" || model.trim() === "" || /\s/.test(model)) throw new Error(`${path}.claudecode_model must be a non-empty model name without spaces`);
     result.claudecode_model = model;
+  }
+  return result;
+}
+
+function parseSessionDeclaration(mode: Record<string, unknown>, index: number): Pick<DeployMode, "session_kind" | "requires"> {
+  const path = `deploy_modes[${index}]`;
+  const result: Pick<DeployMode, "session_kind" | "requires"> = {};
+  const kind = mode.session_kind;
+  if (Object.hasOwn(mode, "session_kind")) {
+    if (kind !== "general" && kind !== "managed") {
+      const shown = typeof kind === "string" && /^[a-z]{1,16}$/.test(kind) ? ` (${kind})` : "";
+      throw new SessionDeclarationError(`${path}.session_kind has an invalid value${shown}; expected general or managed`);
+    }
+    if (kind === "general") {
+      const conflict = generalModeConflict(mode);
+      if (conflict) throw new SessionDeclarationError(`${path}: ${conflict}`);
+    }
+    result.session_kind = kind;
+  }
+  if (Object.hasOwn(mode, "requires")) {
+    if (!Array.isArray(mode.requires)) throw new SessionDeclarationError(`${path}.requires must be a list of runtime capability IDs`);
+    const parsed: NonNullable<DeployMode["requires"]> = [];
+    for (const value of mode.requires) {
+      if (!isRuntimeCapabilityId(value)) {
+        const shown = typeof value === "string" && /^RC-[A-Z]{1,16}$/.test(value) ? ` (${value})` : "";
+        throw new SessionDeclarationError(`${path}.requires contains an unknown capability ID${shown}`);
+      }
+      if (!parsed.includes(value)) parsed.push(value);
+    }
+    result.requires = parsed;
   }
   return result;
 }

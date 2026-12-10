@@ -6,13 +6,13 @@ import { TicketStore } from "../tickets/store.js";
 import type { DeployMode, RuntimeName, SkillEntry, TeamConfig } from "../types.js";
 import { assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, resolveDeployMode, type DeployRequest } from "./control.js";
 import { assertMatchingRuntime, assertSupportedRuntime } from "./runtime-config.js";
-import { supportsTicketWorktree } from "./runtime-profile.js";
 import { validateReviewCheckoutCorrelationEvidence, type ReviewCheckoutCorrelationEvidence } from "./correlation.js";
 import { resolveRepositoryAdmissionEvidence } from "./repository-admission.js";
 import type { RepositoryAdmissionEvidence, RepositoryAdmissionOperation, RepositoryBranchTransitionPolicy, RepositoryGitSnapshot } from "./repository-admission.js";
 import type { PaEnvKey } from "../primer/index.js";
 import type { DeploymentInvocationChannel } from "./rogue-one.js";
-import { assertSessionCapabilities, sessionKind, usesLegacyGeneralSession } from "./session-kind.js";
+import { generalModeConflict, resolveSessionKind, SessionDeclarationError } from "./session-kind.js";
+import { assertRuntimeCapabilities, supportsTicketWorktree } from "./runtime-profile.js";
 
 export interface ExecutionPlanSkill {
   name: string;
@@ -154,13 +154,18 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   assertSupportedRuntime(options.runtime);
   if (options.request.runtime !== undefined) assertMatchingRuntime(options.request.runtime, options.runtime);
   const mode = resolveDeployMode(options.teamConfig, options.request.mode);
-  const rogueOne = sessionKind(options.teamConfig, mode) === "general";
-  if ((rogueOne || usesLegacyGeneralSession(options.request.team)) && options.request.team !== options.teamConfig.name) throw new DeployModeSelectionError("execution plan");
-  assertSessionCapabilities(options.runtime, options.teamConfig, mode);
+  const rogueOne = resolveSessionKind(options.teamConfig, mode).kind === "general";
+  if (rogueOne && (options.request.team !== options.teamConfig.name || options.treehouse || options.reviewCheckout
+    || options.allowDirtyInheritedBorrow || options.analystManagerObservation || options.modeCapabilityBinding || options.builderWriterLease)) throw new DeployModeSelectionError("execution plan");
+  if (rogueOne) {
+    const conflict = generalModeConflict(mode!);
+    if (conflict) throw new SessionDeclarationError(conflict);
+  }
+  assertRuntimeCapabilities(options.runtime, mode?.requires);
   if (options.mode !== undefined && options.mode.id !== mode?.id) {
     throw new DeployModeSelectionError("execution plan");
   }
-  const plainPrior = rogueOne ? undefined : assertDeployResumeMode(options.teamConfig, options.request.resume, options.request.ticketWorktree ? undefined : mode);
+  const plainPrior = assertDeployResumeMode(options.teamConfig, options.request.resume, options.request.ticketWorktree && !rogueOne ? undefined : mode);
   const modeName = mode?.id ?? "default";
   const invocationChannel: DeploymentInvocationChannel = options.request.invocationChannel ?? "cli";
   const capabilityBinding = options.modeCapabilityBinding ? parseModeCapabilityBinding(options.modeCapabilityBinding) : undefined;
@@ -170,8 +175,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   if (options.teamConfig.deploy_modes?.some(entry => entry.document_profile === READONLY_DOCUMENT_PROFILE) && !readonlyProfile) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   if (readonlyProfile && (rogueOne || capabilityBinding?.schemaVersion !== "pa-mode-capability-binding/v3" || options.request.force || options.allowDirtyInheritedBorrow
     || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
-  const claudePlainSelection = options.runtime === "claudecode" && !!options.ticketWorktreeSelection && isPlainInteractiveMode(mode);
-  if (!readonlyProfile && !plainInteractive && !claudePlainSelection && (options.request.team === "analyst" || options.teamConfig.name === "analyst")
+  if (!readonlyProfile && !plainInteractive && (options.request.team === "analyst" || options.teamConfig.name === "analyst")
     && (!capabilityBinding || capabilityBinding.schemaVersion !== "pa-mode-capability-binding/v2" || options.request.team !== "analyst"
       || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   const repository = resolveRepoExecutionPath(options.request.repo, options.cwd ?? process.cwd(), {
@@ -185,7 +189,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   // borrows builder custody or receives a general source-write role. Actual
   // candidate writes still require native process/registry authentication and
   // the existing repository/capacity owners.
-  if ((options.teamConfig.name === "repo-setup" || options.request.team === "repo-setup") && (options.teamConfig.name !== "repo-setup" || options.request.team !== "repo-setup" || options.runtime !== "pi" || modeName !== "setup"
+  if ((options.teamConfig.name === "repo-setup" || options.request.team === "repo-setup") && (rogueOne || options.teamConfig.name !== "repo-setup" || options.request.team !== "repo-setup" || options.runtime !== "pi" || modeName !== "setup"
     || mode?.require_ticket || options.request.ticket || options.request.ticketWorktree || options.request.background || options.request.resume
     || options.request.force || options.request.objective !== undefined || invocationChannel !== "cli" || repository.worktreeKind !== "primary"
     || options.treehouse || options.ticketWorktreeSelection || options.reviewCheckout)) {
@@ -224,6 +228,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     worktreeRoot: repository.worktreeRoot,
     runtime: options.runtime,
     plainInteractive,
+    generalSession: rogueOne,
     ...(plainInteractive && options.builderWriterLease ? { ownWriterLeaseDeploymentId: options.deploymentId } : {}),
     background: options.request.background,
     dryRun: options.request.dryRun,
@@ -310,7 +315,7 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
     ...(options.reviewCheckout ? { reviewCheckout: Object.freeze({ ...options.reviewCheckout }) } : {}),
     ...(plainInteractive && options.builderWriterLease ? { builderWriterLeaseOwner: options.deploymentId } : {}),
     ...(options.modeCapabilityBinding ? { modeCapabilityBinding: parseModeCapabilityBinding(options.modeCapabilityBinding) } : {}),
-    // Channel is launch evidence for every route, not a rogue-one capability.
+    // Channel is launch evidence for every route, not a session capability.
     // In particular, setup must retain the CLI owner's channel in its immutable
     // started event; the native consumer must never infer it from a null row.
     invocation_channel: invocationChannel,

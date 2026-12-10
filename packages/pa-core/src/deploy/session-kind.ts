@@ -1,51 +1,48 @@
-import type { DeployMode, RuntimeName, TeamConfig } from "../types.js";
+import type { DeployMode, TeamConfig } from "../types.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
-import { isRogueOneTeam } from "./rogue-one.js";
-import { RUNTIME_SESSION_PROFILES, SESSION_CAPABILITIES, runtimeProvides, type SessionCapability } from "./runtime-profile.js";
 
-export type SessionKind = "managed" | "general";
-const GENERAL_BASE = ["interactive", "config_retention", "audit_notice"] as const;
+export type SessionKind = "general" | "managed";
+export type SessionKindSelection = Readonly<{
+  kind: SessionKind;
+  source: "declared" | "compatibility" | "default" | "registry";
+}>;
 
-/** Only this compatibility seam knows the pre-declaration selector. */
-export function usesLegacyGeneralSession(team: string, mode?: DeployMode): boolean {
-  return mode?.session_kind === undefined && isRogueOneTeam(team);
+/** Legacy single-mode selection only. An explicit declaration always wins. */
+export function usesLegacyGeneralSelection(team: Pick<TeamConfig, "name" | "deploy_modes">): boolean {
+  return team.name === "rogue-one" && !team.deploy_modes?.some(mode => mode.session_kind !== undefined);
 }
 
-export function sessionKind(team: Pick<TeamConfig, "name">, mode?: DeployMode): SessionKind {
-  return mode?.session_kind ?? (usesLegacyGeneralSession(team.name, mode) ? "general" : "managed");
+/** A selected mode decides fresh launches; authenticated start evidence decides resume. */
+export function resolveSessionKind(team: Pick<TeamConfig, "name" | "deploy_modes">, mode?: DeployMode, start?: { rogue_one?: boolean }): SessionKindSelection {
+  if (start) return { kind: start.rogue_one === true ? "general" : "managed", source: "registry" };
+  if (mode?.session_kind !== undefined) return { kind: mode.session_kind, source: "declared" };
+  if (mode && usesLegacyGeneralSelection(team)) return { kind: "general", source: "compatibility" };
+  return { kind: "managed", source: "default" };
 }
 
-export function sessionKindWarning(team: TeamConfig, mode?: DeployMode): string | undefined {
-  return usesLegacyGeneralSession(team.name, mode)
-    ? "Using the legacy general-session default for rogue-one. Ask the config owner to declare session_kind: general on the selected mode."
-    : undefined;
+export const LEGACY_GENERAL_NOTICE = "Using compatibility mode for this general session. Ask the PAPC configuration owner to set session_kind: general on the selected mode.";
+
+/** Also used at the plan boundary, where a typed mode need not have come from YAML. */
+export function generalModeConflict(mode: {
+  mode_type?: unknown; require_ticket?: unknown; document_profile?: unknown; capability_policy?: unknown;
+}): string | undefined {
+  if (mode.mode_type !== "interactive") return "a general session requires mode_type: interactive";
+  if (mode.require_ticket !== undefined && mode.require_ticket !== false) return "a general session cannot require a ticket (require_ticket)";
+  if (mode.document_profile !== undefined) return "a general session cannot carry document_profile";
+  if (mode.capability_policy !== undefined) return "a general session cannot carry capability_policy";
+  return undefined;
 }
 
-export function parseSessionRequirements(raw: Record<string, unknown>): Pick<DeployMode, "session_kind" | "requires"> {
-  const kind = raw["session_kind"], requirements = raw["requires"];
-  if (Object.hasOwn(raw, "session_kind") && kind !== "general" && kind !== "managed") throw new Error("Mode session_kind must be managed or general.");
-  if (Object.hasOwn(raw, "requires") && (!Array.isArray(requirements) || requirements.length > SESSION_CAPABILITIES.length
-    || !requirements.every(id => SESSION_CAPABILITIES.includes(id as SessionCapability)) || new Set(requirements).size !== requirements.length)) {
-    throw new Error("Mode requires must list unique, recognized runtime capability IDs.");
+export class SessionDeclarationError extends Error {
+  constructor(reason: string) {
+    const headline = "Deployment configuration is not valid.\n";
+    super(headline + formatBoundedFiveFieldDiagnostic({
+      condition: "the selected configuration could not be validated; no session was started",
+      source: "PAPC deployment mode declaration",
+      reason,
+      correction: "ask the PAPC owner to correct the mode declaration. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: identify the selected configuration",
+      resumeAction: "validate the corrected configuration before retrying; launch admission is checked again",
+    }, 2000 - headline.length));
+    this.name = "SessionDeclarationError";
   }
-  return { ...(kind ? { session_kind: kind as SessionKind } : {}), ...(Array.isArray(requirements) ? { requires: [...requirements] as SessionCapability[] } : {}) };
-}
-
-export class SessionCapabilityError extends Error {
-  constructor(missing: SessionCapability) {
-    const providers = (Object.keys(RUNTIME_SESSION_PROFILES) as Array<keyof typeof RUNTIME_SESSION_PROFILES>).filter(runtime => runtimeProvides(runtime, missing));
-    super("Deployment not started: the runtime does not provide a capability required by the selected mode.\n" + formatBoundedFiveFieldDiagnostic({
-      condition: "No deployment was created",
-      source: "Selected mode requirements and platform runtime profile",
-      reason: `Missing capability: ${missing}. Runtimes that provide it: ${providers.join(", ") || "none"}`,
-      correction: "Choose a listed runtime or ask the configuration owner to review the requirement. Impact: none to ask. Actor: operator. New approval: no separate approval to ask. Prerequisite: a runtime that meets all mode requirements",
-      resumeAction: "Retry only with a compatible runtime and mode; admission is checked again",
-    }, 1800));
-    this.name = "SessionCapabilityError";
-  }
-}
-
-export function assertSessionCapabilities(runtime: RuntimeName, team: TeamConfig, mode?: DeployMode): void {
-  const required = new Set<SessionCapability>([...(sessionKind(team, mode) === "general" ? GENERAL_BASE : []), ...(mode?.requires ?? [])]);
-  for (const capability of required) if (!runtimeProvides(runtime, capability)) throw new SessionCapabilityError(capability);
 }

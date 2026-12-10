@@ -954,12 +954,13 @@ export function queryReadonlyOrdinaryResume(deployId: string): DeploymentStatus 
 
 /** Snapshot all retained launch identities, without ordinary-writer admission rules.
  * Raw rows matter: display projections may omit malformed binding evidence. */
-export function queryReadonlyIsolationLineage(deployId: string, runtime?: string): Array<{ team: string; mode?: string; binding?: string; note?: string }> {
+interface IsolationLineageIdentity { team: string; mode?: string; binding?: string; note?: string; rogue_one?: true }
+export function queryReadonlyIsolationLineage(deployId: string, runtime?: string): IsolationLineageIdentity[] {
   const db = openReadonlyRegistryDatabase(true);
   try {
     return db.transaction(() => {
       const seen = new Set<string>();
-      const result: Array<{ team: string; mode?: string; binding?: string; note?: string }> = [];
+      const result: IsolationLineageIdentity[] = [];
       let id: unknown = deployId;
       let lineageRuntime = runtime;
       while (id !== null && id !== undefined && id !== "") {
@@ -975,15 +976,19 @@ export function queryReadonlyIsolationLineage(deployId: string, runtime?: string
           || (lineageRuntime !== undefined && start.runtime !== lineageRuntime)) throw new Error("incomplete isolation identity");
         lineageRuntime ??= start.runtime;
         const keys = ["team", "mode", "runtime", "binary", "mode_capability_binding", "resumed_from_deployment_id"];
-        if (keys.some(key => (current[key] ?? null) !== (start[key] ?? null))) throw new Error("isolation identity changed");
+        if (keys.some(key => (current[key] ?? null) !== (start[key] ?? null))
+          || (current.rogue_one ?? 0) !== (start.rogue_one ?? 0)) throw new Error("isolation identity changed");
         for (const row of [current, ...events]) {
-          if (keys.some(key => row[key] !== null && row[key] !== undefined && row[key] !== start[key])) throw new Error("conflicting isolation identity");
+          if (keys.some(key => row[key] !== null && row[key] !== undefined && row[key] !== start[key])
+            // Legacy event writers encode omitted flags as zero on non-start rows.
+            || row.rogue_one != null && (![0, 1].includes(row.rogue_one as number) || row.rogue_one === 1 && start.rogue_one !== 1)) throw new Error("conflicting isolation identity");
           if (row.mode !== null && row.mode !== undefined && typeof row.mode !== "string"
             || row.mode_capability_binding !== null && row.mode_capability_binding !== undefined && typeof row.mode_capability_binding !== "string") throw new Error("invalid isolation identity");
           if (row.note !== null && row.note !== undefined && typeof row.note !== "string") throw new Error("invalid isolation protocol evidence");
           result.push({ team: start.team, ...(typeof row.mode === "string" ? { mode: row.mode } : {}),
             ...(typeof row.mode_capability_binding === "string" ? { binding: row.mode_capability_binding } : {}),
-            ...(typeof row.note === "string" ? { note: row.note } : {}) });
+            ...(typeof row.note === "string" ? { note: row.note } : {}),
+            ...(start.rogue_one === 1 ? { rogue_one: true as const } : {}) });
         }
         id = start.resumed_from_deployment_id;
       }

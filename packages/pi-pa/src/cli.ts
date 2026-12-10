@@ -52,13 +52,10 @@ if (process.argv[2] === "sessions") {
 } else if (process.argv[2] === "profile") {
   // What this runtime provides for a bare Builder: natively, by workaround, or not at all.
   const { PI_PROFILE_VERSION, piProfile } = await import("./profile.js");
-  const { RUNTIME_SESSION_PROFILES } = await import("@pa-platform/pa-core");
-  const sessionCapabilities = RUNTIME_SESSION_PROFILES.pi.capabilities;
-  if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify({ version: PI_PROFILE_VERSION, capabilities: piProfile, sessionCapabilities }, null, 2)}\n`);
+  if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify({ version: PI_PROFILE_VERSION, capabilities: piProfile }, null, 2)}\n`);
   else {
     process.stdout.write(`Runtime profile ${PI_PROFILE_VERSION}\n`);
     for (const [id, entry] of Object.entries(piProfile)) process.stdout.write(`  ${id.padEnd(21)} ${entry.tier.padEnd(12)} ${entry.via}${entry.note ? ` (${entry.note})` : ""}\n`);
-    for (const [id, tier] of Object.entries(sessionCapabilities)) process.stdout.write(`  ${id.padEnd(21)} ${tier}\n`);
   }
 } else if (process.argv.includes("--version") || process.argv.includes("-V")) {
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string };

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
+import { assertRepositoryGitIdentity, formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
 import { CLAUDE_ORDINARY_TOOLS, writeClaudeEnvelope, type ClaudeEnvelope } from "./envelope.js";
 import { CPA_SELECTED_CHECKOUT_ENV } from "./bridge/worktree-policy.js";
 
@@ -129,6 +129,14 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     if (opts.mode !== "foreground") return { exitCode: 1, errorMessage: "CPA runs foreground sessions only" };
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId,
       [CPA_SELECTED_CHECKOUT_ENV]: opts.executionPlan?.ticketWorktreeSelection?.worktreeRoot ?? "" };
+    const plan = opts.executionPlan;
+    if (plan?.rogue_one) {
+      assertRepositoryGitIdentity(plan.repoRoot, plan.repositoryGitCommonDir, plan.repositoryGitCommonDir);
+      assertRepositoryGitIdentity(plan.worktreeRoot, plan.repositoryGitDir, plan.repositoryGitCommonDir);
+    } else {
+      // A parent shell's historical flag is not selection evidence for CPA.
+      delete env.PA_ROGUE_ONE;
+    }
     const result = await this.run(this.binary, args, { cwd, env, onPid: opts.onPid });
     const transcript = copyClaudeTranscript(deployDir, cwd, sessionId);
     return {
