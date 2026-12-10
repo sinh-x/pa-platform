@@ -25,6 +25,14 @@
       "types": "./dist/tickets/planned-actual.d.ts",
       "import": "./dist/tickets/planned-actual.js"
     },
+    "./task-store": {
+      "types": "./dist/deploy/task-store.d.ts",
+      "import": "./dist/deploy/task-store.js"
+    },
+    "./task-snapshot": {
+      "types": "./dist/deploy/task-snapshot.d.ts",
+      "import": "./dist/deploy/task-snapshot.js"
+    },
     "./repository-write-guard": {
       "types": "./dist/policies/repository-write-guard.d.ts",
       "import": "./dist/policies/repository-write-guard.js"

@@ -16,6 +16,7 @@ import {
 } from "@pa-platform/pa-core";
 import { ClaudeCodeAdapter, resumeUnsupportedDiagnostic } from "./adapter.js";
 import { CLAUDE_CODE_PROFILE_VERSION } from "./profile.js";
+import { claudeTrustWarning } from "./trust.js";
 
 export const CLAUDE_DEFAULT_MODEL_ENV = "PA_CPA_DEFAULT_MODEL";
 export const CLAUDE_PERMISSION_MODE_ENV = "PA_CPA_PERMISSION_MODE";
@@ -131,6 +132,9 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     if (plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
     if (session?.kind === "implement" && plan.worktreeRoot !== session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
+
+  const trustWarning = claudeTrustWarning(plan.repoRoot);
+  if (trustWarning) process.stderr.write(`${trustWarning}\n`);
 
   const primerPath = resolve(deployDir, "primer.md");
   try {

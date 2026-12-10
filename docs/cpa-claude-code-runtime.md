@@ -9,6 +9,8 @@ as `runtime: claudecode`, `binary: cpa`. The generic model is in
 ```bash
 cpa deploy <team> [--mode <id>] [--ticket <ID>] [--objective <text>] [--model <claude model>] [--dry-run]
 cpa profile [--json]     # what this runtime provides natively, by workaround, or not at all
+cpa trust --check        # read-only check for registered repositories and the PA usage directory
+cpa trust apply          # preview directories and ask before updating Claude Code's trust state
 cpa ticket | bulletin | status | registry | repos ...   # shared pa-core commands
 ```
 
@@ -22,11 +24,24 @@ signalled exit is recorded as `crashed`.
 | Item | How |
 | --- | --- |
 | Primer (team, mode, objective, repository, bulletins) | `--append-system-prompt-file <deploy dir>/primer.md` |
-| Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; nothing is written to `~/.claude` except Claude Code's own transcript |
+| Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; the launcher does not change your trust settings |
 | Selected PA skills | copied into a per-launch plugin, listed as `pa:<skill>` |
 | Activity log | hooks append to `<deploy dir>/activity.jsonl` |
+| Session tasks | Claude Code's `TaskCreate`, `TaskGet`, `TaskList`, and `TaskUpdate`; `cpa status <id>` shows the last saved task snapshot during and after a session |
 | Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
 | Tool gate | `PreToolUse` hook, fail-closed; denies Claude Code worktree tools and `git worktree` changes |
+
+## Directory trust and task evidence
+
+Launch never writes trust. `cpa trust --check` exits nonzero if any listed path is not trusted.
+Close other Claude Code sessions before `cpa trust apply`; it backs up the private Claude Code state
+file before changing trust and reports what it read back. `--yes` explicitly skips confirmation.
+The check before replacement detects changes it observes, but Claude Code does not share a lock
+with this command. If another session later overwrites a trust flag, verify with `cpa trust --check`.
+
+Keep one task in progress, complete dependencies first, and finish or cancel the current task before
+moving on. Deleted tasks remain visible as cancelled in PA status. Copying the native list is
+best-effort: a read or write failure preserves the last good snapshot and is recorded in activity.
 
 ## Choosing the runtime and model
 

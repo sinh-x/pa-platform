@@ -14,7 +14,7 @@ export const PA_PLUGIN_NAME = "pa";
  * command-running tools unless they are named, so the list is explicit. Names the
  * installed Claude Code does not know are ignored by it.
  */
-export const CLAUDE_ORDINARY_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "NotebookEdit", "WebSearch", "WebFetch", "TodoWrite", "AskUserQuestion"] as const;
+export const CLAUDE_ORDINARY_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "NotebookEdit", "WebSearch", "WebFetch", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "AskUserQuestion"] as const;
 
 export interface ClaudeEnvelope {
   readonly root: string;

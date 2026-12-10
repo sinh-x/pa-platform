@@ -111,6 +111,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
         "Use `cpa` in the shell for PA platform commands: `cpa ticket`, `cpa bulletin`, `cpa status`, `cpa registry`, `cpa branch`. It runs the shared pa-core command set.",
         "In a Builder Manager session, `cpa delegate` prints the command that starts the child Implement session, and `cpa builder-writer claim|release|status` manages the ticket checkout's writer lease.",
         "Use only the tools exposed in this Claude Code session. Selected PA skills are listed as `pa:<skill>`.",
+        "Use TaskCreate, TaskGet, TaskList and TaskUpdate to track work. For work with two or more steps, create tasks before changing the target repository. Complete or cancel the current task before starting the next or ending the session; use TaskList if state is uncertain.",
         "PA manages worktrees: do not create, switch or remove git worktrees in this session.",
         "This session is foreground only and cannot be resumed through PA.",
       ].join("\n"),
@@ -125,7 +126,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     const cwd = opts.executionPlan?.repositoryCwd ?? this.cwd ?? process.cwd();
     if (opts.mode === "dry-run") return { sessionId, exitCode: 0, logFile: opts.logFile, metadata: { binary: this.binary, args, cwd } };
     if (opts.mode !== "foreground") return { exitCode: 1, errorMessage: "CPA runs foreground sessions only" };
-    const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId };
     const result = await this.run(this.binary, args, { cwd, env, onPid: opts.onPid });
     const transcript = copyClaudeTranscript(deployDir, cwd, sessionId);
     return {

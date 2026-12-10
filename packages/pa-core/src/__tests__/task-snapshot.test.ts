@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import {
   DEPLOYMENT_TASK_SNAPSHOT_VERSION,
@@ -138,7 +138,7 @@ test("deployment task snapshot writer atomically installs mode 0600 and preserve
     rename: () => { throw new Error("injected replacement failure"); },
   }), /injected replacement failure/);
   assert.equal(readFileSync(path, "utf8"), `${JSON.stringify(prior)}\n`);
-  assert.deepEqual(readdirSync(root), ["deployment-tasks.json"]);
+  assert.deepEqual(readdirSync(root), [basename(deploymentTaskSnapshotPath(root))]);
 });
 
 test("task section renders shared lifecycle markers, active state, dependencies, freshness, and stable order", () => {

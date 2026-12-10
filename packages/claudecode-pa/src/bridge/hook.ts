@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
 import { evaluateRepositoryWriteGuardFromEnvironment } from "@pa-platform/pa-core/repository-write-guard";
+import { handleTaskEvent } from "./tasks.js";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "claudecode";
@@ -84,8 +85,11 @@ function describeToolInput(payload: HookPayload): string {
 }
 
 export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | undefined {
+  const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
   if (event === "PreToolUse") {
-    const decision = gate(payload, env["PA_CPA_SESSION_ID"], env);
+    const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
+    const taskReason = safety.allow ? handleTaskEvent(event, payload, env, observe) : undefined;
+    const decision: GateDecision = taskReason ? { allow: false, reason: taskReason } : safety;
     if (!decision.allow) {
       try { activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${decision.reason}`), "tool_denied", { tool: payload.tool_name }); } catch { /* the denial stands */ }
       return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } });
@@ -103,7 +107,10 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
     }
     activity(env, "text", "Claude Code session started", "session_start", { session_id: payload.session_id, start_source: payload.source });
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
-  else if (event === "PostToolUse") activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
+  else if (event === "PostToolUse") {
+    handleTaskEvent(event, payload, env, observe);
+    activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
+  }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
   else if (event === "SessionEnd") activity(env, "text", "Claude Code session ended", "session_end", { reason: payload.reason });
   return undefined;
