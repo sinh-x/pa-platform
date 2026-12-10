@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
 import { CLAUDE_ORDINARY_TOOLS, writeClaudeEnvelope, type ClaudeEnvelope } from "./envelope.js";
+import { CPA_SELECTED_CHECKOUT_ENV } from "./bridge/worktree-policy.js";
 
 export const CLAUDE_SESSION_FILE = "session-id-claudecode.txt";
 export const CLAUDE_TRANSCRIPT_FILE = "transcript.claudecode.jsonl";
@@ -126,7 +127,8 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     const cwd = opts.executionPlan?.repositoryCwd ?? this.cwd ?? process.cwd();
     if (opts.mode === "dry-run") return { sessionId, exitCode: 0, logFile: opts.logFile, metadata: { binary: this.binary, args, cwd } };
     if (opts.mode !== "foreground") return { exitCode: 1, errorMessage: "CPA runs foreground sessions only" };
-    const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId,
+      [CPA_SELECTED_CHECKOUT_ENV]: opts.executionPlan?.ticketWorktreeSelection?.worktreeRoot ?? "" };
     const result = await this.run(this.binary, args, { cwd, env, onPid: opts.onPid });
     const transcript = copyClaudeTranscript(deployDir, cwd, sessionId);
     return {

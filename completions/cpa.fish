@@ -10,3 +10,4 @@ complete -c cpa -n '__fish_seen_subcommand_from trust; and not __fish_seen_subco
 complete -c cpa -n '__fish_seen_subcommand_from trust; and __fish_seen_subcommand_from apply' -l yes -d 'Confirm without prompting'
 complete -c cpa -n __pa_deploy_completing -l provider -x -a anthropic -d 'Claude Code provider'
 complete -c cpa -n __pa_deploy_completing -l model -r -d 'Claude model'
+complete -c cpa -n __pa_deploy_completing -l ticket-worktree -d 'Select existing ticket worktree (non-Builder; --ticket required)'

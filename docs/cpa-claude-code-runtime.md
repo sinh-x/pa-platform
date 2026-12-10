@@ -82,7 +82,9 @@ deploy_modes:
 
 ## Limits in this version
 
-- Foreground only. No `--resume`, `--background`, `--force`, or `--ticket-worktree`.
+- Foreground only. No `--resume`, `--background`, or `--force`.
+- For a non-Builder mode, `cpa deploy <team> --ticket <id> --ticket-worktree` selects an existing physical checkout whose lease and branch match the ticket. If missing, ask Builder Manager to create and link it; CPA never allocates or returns it.
+- Selection enables Claude Code's required Bash sandbox and disables unsandboxed retries. It allows the selected checkout, Git metadata needed by Git, deployment output, and Claude's temporary directory. Native file-tool writes are checked separately against the checkout and deployment output. The command guard is not a general shell interpreter or an isolation boundary for operator-entered shell commands.
 - Plain interactive modes only. Modes with a workflow profile (document profile or capability policy) need `ppa`.
 - `analyst/analyze` runs on CPA as an instruction-only foreground session, under the same conditions as on Pi.
 - Not available yet: `rogue-one`.

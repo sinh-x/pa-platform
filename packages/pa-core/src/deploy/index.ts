@@ -6,6 +6,8 @@ export * from "./planning-budget.js";
 export * from "./plan.js";
 export * from "./task-snapshot.js";
 export * from "./task-store.js";
+export * from "./ticket-worktree.js";
+export * from "./runtime-profile.js";
 export * from "./background-ownership.js";
 export * from "./repository-admission.js";
 export * from "./repository-isolation.js";

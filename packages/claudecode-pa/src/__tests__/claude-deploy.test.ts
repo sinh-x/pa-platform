@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -141,6 +141,59 @@ function builderFixture(fixture: Fixture, docRefs: Array<{ path: string; type?: 
   const tickets = { get: (id: string) => id === "TST-1" ? { id, project: "registered", doc_refs: docRefs } : null } as unknown as NonNullable<BuilderSessionDependencies["tickets"]>;
   return { checkout, calls, dependencies: { treehouse, tickets } satisfies BuilderSessionDependencies };
 }
+
+test("CPA ticket-worktree selection is read-only, binds launch roots, and requires the sandbox", async () => {
+  await withFixture(async f => {
+    const selected = builderFixture(f);
+    const head = git(["rev-parse", "HEAD"], f.repo);
+    const branch = "feature/TST-1-work";
+    git(["switch", "-c", branch], selected.checkout);
+    const ticket = join(f.aiUsage, "tickets", "TST-1.json");
+    const row = { id: "TST-1", project: "registered", title: "Selection fixture", linkedBranches: [] as unknown[] };
+    writeFileSync(ticket, JSON.stringify(row));
+    const fake = fakeClaude(launch => {
+      assert.equal(launch.cwd, selected.checkout);
+      assert.equal(launch.env["PA_REPO"], selected.checkout);
+      assert.equal(launch.env["PA_REPO_ROOT"], f.repo);
+      assert.equal(launch.env["PA_TICKET_SLOT"], "");
+      const settings = JSON.parse(readFileSync(flag(launch.args, "--settings")!, "utf8"));
+      assert.equal(settings.sandbox.enabled, true);
+      assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+      assert.equal(settings.sandbox.failIfUnavailable, true);
+      assert.deepEqual(settings.sandbox.filesystem.allowWrite, [selected.checkout, join(f.repo, ".git"), launch.env["PA_DEPLOYMENT_DIR"]]);
+      const check = (tool_name: string, tool_input: Record<string, unknown>) => gate({ session_id: launch.env["PA_CPA_SESSION_ID"], cwd: launch.cwd, tool_name, tool_input }, launch.env["PA_CPA_SESSION_ID"], launch.env);
+      assert.equal(check("Bash", { command: "printf '%s' 'git worktree add'" }).allow, true);
+      assert.equal(check("Bash", { command: "cat <<'EOF'\ngit worktree add\nEOF" }).allow, true);
+      assert.equal(check("Bash", { command: "git commit -m 'git switch as text'" }).allow, true);
+      assert.equal(check("Bash", { command: "git status", dangerouslyDisableSandbox: true }).allow, false);
+      assert.equal(check("Bash", { command: "command git -C . switch other" }).allow, false);
+      assert.equal(check("Bash", { command: "git worktree add new" }).allow, false);
+      assert.equal(check("Edit", { file_path: join(f.repo, "README.md") }).allow, false);
+      assert.equal(check("Edit", { file_path: "README.md" }).allow, true);
+      symlinkSync(f.repo, join(selected.checkout, "outside"), "dir");
+      assert.equal(check("Write", { file_path: "outside/new" }).allow, false);
+      return { exitCode: 0 };
+    });
+    const args = ["coordinator", "--ticket", "TST-1", "--ticket-worktree"];
+    const missing = await deploy(fake.adapter, args, selected.dependencies);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr.join("\n"), /Builder Manager/);
+    assert.equal(existsSync(join(f.aiUsage, "deployments")), false);
+    row.linkedBranches.push({ repo: "registered", branch, state: "materialized", baseSha: head, headSha: head });
+    writeFileSync(ticket, JSON.stringify(row));
+    const result = await deploy(fake.adapter, args, selected.dependencies);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(fake.launches.length, 1);
+    const started = events().find(event => event.event === "started")!;
+    assert.equal(started.repo_root, f.repo);
+    assert.equal(started.worktree_root, selected.checkout);
+    assert.equal(started.branch_head_sha, head);
+    assert.equal(started.builder_authority, undefined);
+    assert.match(started.ticket_worktree_selection ?? "", /lease-1/);
+    assert.ok(selected.calls.every(args => args[0] === "status" || args[0] === "--version"));
+    assert.deepEqual(JSON.parse(readFileSync(ticket, "utf8")), row);
+  });
+});
 
 test("envelope: per-launch config stays inside the deploy dir with private modes and all six hooks", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-envelope-"));
@@ -288,7 +341,7 @@ test("cpa deploy: unsupported routes are rejected before any registry event or l
       [["coordinator", "--mode", "work"], /only Pi provides/],
       [["rogue-one"], /rogue-one team is not available on CPA/],
       [["coordinator", "--provider", "openai", "--model", "gpt"], /anthropic provider only/],
-      [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /--ticket-worktree is available only to ppa/],
+      [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /exact canonical ticket record/],
     ] as const) {
       const result = await deploy(adapter, [...args]);
       assert.equal(result.code, 1, args.join(" "));

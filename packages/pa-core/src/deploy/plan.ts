@@ -6,6 +6,7 @@ import { TicketStore } from "../tickets/store.js";
 import type { DeployMode, RuntimeName, SkillEntry, TeamConfig } from "../types.js";
 import { assertDeployResumeMode, DeployModeSelectionError, isPlainInteractiveMode, resolveDeployMode, type DeployRequest } from "./control.js";
 import { assertMatchingRuntime, assertSupportedRuntime } from "./runtime-config.js";
+import { supportsTicketWorktree } from "./runtime-profile.js";
 import { validateReviewCheckoutCorrelationEvidence, type ReviewCheckoutCorrelationEvidence } from "./correlation.js";
 import { resolveRepositoryAdmissionEvidence } from "./repository-admission.js";
 import type { RepositoryAdmissionEvidence, RepositoryAdmissionOperation, RepositoryBranchTransitionPolicy, RepositoryGitSnapshot } from "./repository-admission.js";
@@ -167,7 +168,8 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   if (options.teamConfig.deploy_modes?.some(entry => entry.document_profile === READONLY_DOCUMENT_PROFILE) && !readonlyProfile) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   if (readonlyProfile && (rogueOne || capabilityBinding?.schemaVersion !== "pa-mode-capability-binding/v3" || options.request.force || options.allowDirtyInheritedBorrow
     || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
-  if (!readonlyProfile && !plainInteractive && (options.request.team === "analyst" || options.teamConfig.name === "analyst")
+  const claudePlainSelection = options.runtime === "claudecode" && !!options.ticketWorktreeSelection && isPlainInteractiveMode(mode);
+  if (!readonlyProfile && !plainInteractive && !claudePlainSelection && (options.request.team === "analyst" || options.teamConfig.name === "analyst")
     && (!capabilityBinding || capabilityBinding.schemaVersion !== "pa-mode-capability-binding/v2" || options.request.team !== "analyst"
       || options.runtime !== "pi" || !modeCapabilityRouteMatches(capabilityBinding, options.teamConfig.name, modeName))) throw new ModeCapabilityError("CAPABILITY_PROFILE");
   const repository = resolveRepoExecutionPath(options.request.repo, options.cwd ?? process.cwd(), {
@@ -255,7 +257,8 @@ export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): Exec
   }
   if (options.ticketWorktreeSelection) {
     const evidence = options.ticketWorktreeSelection;
-    if (options.runtime !== "pi" || invocationChannel !== "cli" || options.treehouse
+    if (!supportsTicketWorktree(options.runtime) || invocationChannel !== "cli" || options.treehouse
+      || options.teamConfig.name === "builder" || (options.runtime === "claudecode" && (options.request.resume || options.request.background || options.request.force || !isPlainInteractiveMode(mode)))
       || repositoryAdmission.access === "exclusive-builder" || repositoryAdmission.ownershipIntent !== "none"
       || repository.worktreeKind !== "linked" || evidence.repoKey !== repository.repoKey
       || evidence.repoRoot !== repository.repoRoot || evidence.worktreeRoot !== repository.worktreeRoot

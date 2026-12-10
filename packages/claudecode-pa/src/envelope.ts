@@ -38,7 +38,7 @@ function writePrivate(path: string, body: string): void {
   writeFileSync(path, body, { encoding: "utf8", mode: 0o600 });
 }
 
-export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills">; hookScriptPath?: string; nodePath?: string }): ClaudeEnvelope {
+export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string }): ClaudeEnvelope {
   const root = resolve(input.deployDir, "claudecode");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
@@ -51,7 +51,17 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   const settingsPath = resolve(root, "settings.json");
   const statusScript = resolve(dirname(fileURLToPath(import.meta.url)), "bridge", "statusline.js");
   const statusLine = { type: "command", command: `${shellQuote(node)} ${shellQuote(statusScript)}`, refreshInterval: 5 };
-  writePrivate(settingsPath, `${JSON.stringify({ hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] } }, null, 2)}\n`);
+  const selection = input.plan?.ticketWorktreeSelection;
+  const sandbox = selection ? {
+    enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [],
+    filesystem: {
+      allowWrite: [selection.worktreeRoot, selection.gitCommonDir, input.deployDir],
+      denyWrite: [root, resolve(selection.worktreeRoot, ".git"), resolve(selection.gitDir, "HEAD"),
+        resolve(selection.gitDir, "gitdir"), resolve(selection.gitDir, "commondir"), resolve(selection.gitCommonDir, "config"),
+        resolve(selection.gitCommonDir, "hooks")],
+    },
+  } : undefined;
+  writePrivate(settingsPath, `${JSON.stringify({ hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] }, sandbox }, null, 2)}\n`);
   files.push(settingsPath);
 
   const mcpConfigPath = resolve(root, "mcp.json");

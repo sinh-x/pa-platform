@@ -3,6 +3,7 @@ import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
 import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
 import { runtimeForBinary } from "../../deploy/runtime-config.js";
+import { supportsTicketWorktree } from "../../deploy/runtime-profile.js";
 import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../../repos.js";
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
 import { basename, resolve } from "node:path";
@@ -454,12 +455,13 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
   io.stdout("  --list-modes        List the team's modes and exit");
   io.stdout("  --validate          Check the team configuration and exit");
   io.stdout("  --ticket <id>        Ticket this session works on");
+  io.stdout("  --ticket-worktree    Select the ticket's existing linked checkout (non-Builder; requires --ticket)");
   io.stdout("  --objective <text>   Extra objective for this session");
   io.stdout("  --repo <key|path>    Registered repository to run in (default: the current repository)");
   io.stdout("  --model <id>         Claude model (default: the CPA default model)");
   io.stdout("  --dry-run           Write the primer and print the launch plan without starting Claude Code");
   io.stdout("");
-  io.stdout("Not supported by CPA: --resume, --background, --force, --ticket-worktree, the rogue-one team,");
+  io.stdout("Not supported by CPA: --resume, --background, --force, the rogue-one team,");
   io.stdout("and modes with a document_profile or capability_policy. Use ppa for those.");
   io.stdout("");
   io.stdout("Builder: builder/implement and builder/manager need --ticket. Implement runs in the ticket's");
@@ -468,17 +470,17 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
 }
 
 function ticketWorktreeBoundaryError(binaryName: string, request: DeployRequest): string | undefined {
-  if (binaryName !== "ppa" || request.invocationChannel !== "cli") {
+  if (!supportsTicketWorktree(runtimeForBinary(binaryName), binaryName) || request.invocationChannel !== "cli") {
     return ticketWorktreeDiagnostic({
-      source: "CLI binary and trusted invocation channel",
-      reason: `--ticket-worktree is available only to ppa deploy through the CLI; observed binary=${binaryName} channel=${request.invocationChannel ?? "unset"}`,
-      correction: "use ppa deploy from Pi; other adapters, direct pa-core, and Agent API invocations are unsupported",
-      resumeAction: "retry through the PPA CLI without changing adapter or API permissions",
+      source: "Runtime workspace capability and invocation channel",
+      reason: "--ticket-worktree needs a runtime adapter that supports selecting existing ticket checkouts through the CLI",
+      correction: "Use ppa deploy or cpa deploy. Impact: inspection is read-only and a launch starts a session. Actor: operator. New approval: existing admission rules apply. Prerequisite: a linked ticket checkout",
+      resumeAction: "retry through a supported CLI; admission will be checked again",
     });
   }
   if (!request.ticket) {
     return ticketWorktreeDiagnostic({
-      source: "PPA CLI request fields",
+      source: "CLI request fields",
       reason: "--ticket-worktree requires one exact --ticket value",
       correction: "add the canonical ticket ID with --ticket",
       resumeAction: "retry after confirming the ticket identifies this exact work item",

@@ -9,7 +9,8 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
-import { evaluateRepositoryWriteGuardFromEnvironment } from "@pa-platform/pa-core/repository-write-guard";
+import { evaluateRepositoryWriteGuardFromEnvironment, selectionChangesGitWorkspace } from "@pa-platform/pa-core/repository-write-guard";
+import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
 import { handleTaskEvent } from "./tasks.js";
 
 const MAX_BODY_CHARS = 2000;
@@ -53,19 +54,26 @@ export function bounded(value: unknown): string {
 export function gate(payload: HookPayload, expectedSessionId: string | undefined, env: NodeJS.ProcessEnv = {}): GateDecision {
   if (expectedSessionId && payload.session_id !== expectedSessionId) return { allow: false, reason: "This tool call does not belong to the PA-launched session." };
   const tool = payload.tool_name ?? "";
+  const checkout = env[CPA_SELECTED_CHECKOUT_ENV];
+  const cwd = payload.cwd ?? process.cwd();
   if (tool === "EnterWorktree" || tool === "ExitWorktree") return { allow: false, reason: "PA manages worktrees for this deployment. Work in the current directory." };
   if (tool === "Bash") {
     const command = typeof payload.tool_input?.["command"] === "string" ? payload.tool_input["command"] as string : "";
-    if (/\bgit\b[^|;&\n]*\bworktree\s+(?:add|remove|move|prune|repair)\b/.test(command)) return { allow: false, reason: "PA manages worktrees for this deployment. `git worktree` changes are not allowed in this session." };
-    const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "shell", command, cwd: payload.cwd ?? process.cwd() });
+    if (checkout && payload.tool_input?.["dangerouslyDisableSandbox"] === true) return { allow: false, reason: "Command not run: the selected checkout requires sandboxed shell commands." };
+    if (selectionChangesGitWorkspace(command, Boolean(checkout))) return { allow: false, reason: "Command not run: PA owns worktree and branch selection. Work on the selected branch without moving the checkout." };
+    const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "shell", command, cwd });
     if (!guard.allowed) return { allow: false, reason: guard.reason };
   }
   // Same decision as Pi's tool gate: file-write tools name their target in one of these fields.
-  for (const key of ["file_path", "notebook_path", "path"]) {
-    const target = payload.tool_input?.[key];
-    if (typeof target !== "string" || !WRITE_TOOLS.has(tool)) continue;
-    const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "write", path: target, cwd: payload.cwd ?? process.cwd() });
-    if (!guard.allowed) return { allow: false, reason: guard.reason };
+  if (WRITE_TOOLS.has(tool)) {
+    const targets = ["file_path", "notebook_path", "path"].map(key => payload.tool_input?.[key]).filter((value): value is string => typeof value === "string" && !!value);
+    if (checkout && (!targets.length || targets.some(target => !selectedFileWriteAllowed(target, cwd, checkout, env["PA_DEPLOYMENT_DIR"])))) {
+      return { allow: false, reason: "File not changed: file tools may write only inside the selected checkout or deployment output, not into protected launch or Git metadata." };
+    }
+    for (const target of targets) {
+      const guard = evaluateRepositoryWriteGuardFromEnvironment(env, { kind: "write", path: target, cwd });
+      if (!guard.allowed) return { allow: false, reason: guard.reason };
+    }
   }
   return { allow: true };
 }

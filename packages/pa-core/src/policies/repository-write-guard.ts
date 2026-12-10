@@ -248,6 +248,11 @@ function parseShell(command: string): Word[][] {
     if (char === "<") { flush(); continue; }
     if (SEPARATORS.has(char)) { end(); continue; }
     if (char === " " || char === "\t" || char === "\r") { flush(); continue; }
+    if (char === "#" && !started) {
+      const eol = text.indexOf("\n", index);
+      if (eol === -1) break;
+      end(); index = eol; continue;
+    }
     current += char; started = true;
   }
   end();
@@ -288,6 +293,53 @@ function gitWrites(args: readonly string[]): boolean {
   if (sub === "symbolic-ref") return positional.length > 1 || has("-d", "--delete");
   if (sub === "submodule") return !(positional.length === 0 || positional[0] === "status" || positional[0] === "summary");
   return true;
+}
+
+/** Inspect literal Git invocations, not words in arguments or heredoc bodies.
+ * This is a policy guardrail. Filesystem confinement is owned by the runtime sandbox.
+ */
+export function selectionChangesGitWorkspace(command: string, selectionOnly = true, depth = 0): boolean {
+  if (depth > 3) return true;
+  for (const segment of parseShell(command)) {
+    const plain = segment.filter(word => !word.redirect).map(word => word.text);
+    let i = 0;
+    while (i < plain.length) {
+      const word = plain[i]!;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || SHELL_KEYWORDS.has(word)) { i++; continue; }
+      if (!WRAPPERS.has(basename(word))) break;
+      i++;
+      while (plain[i]?.startsWith("-")) i++;
+      if (basename(word) === "timeout" && /^\d/.test(plain[i] ?? "")) i++;
+    }
+    const name = basename(plain[i] ?? "");
+    const rest = plain.slice(i + 1);
+    if (name === "eval") {
+      if (selectionChangesGitWorkspace(rest.join(" "), selectionOnly, depth + 1)) return true;
+    } else if (SHELLS.has(name)) {
+      const scriptFlag = rest.findIndex(arg => /^-[A-Za-z]*c$/.test(arg));
+      if (scriptFlag !== -1 && selectionChangesGitWorkspace(rest[scriptFlag + 1] ?? "", selectionOnly, depth + 1)) return true;
+    } else if (name === "git") {
+      let subIndex = 0;
+      while (rest[subIndex]?.startsWith("-")) {
+        const flag = rest[subIndex]!;
+        if (flag === "-C") subIndex += 2;
+        else if (["--no-optional-locks", "--no-pager", "-P", "--literal-pathspecs", "--version", "--help"].includes(flag)) subIndex++;
+        else if (selectionOnly) return true; // No global aliases or alternate metadata roots in selection-only mode.
+        else subIndex += GIT_VALUE_OPTIONS.has(flag) || flag === "--git-dir" || flag === "--work-tree" ? 2 : 1;
+      }
+      const sub = rest[subIndex];
+      const args = rest.slice(subIndex + 1);
+      if (!selectionOnly) {
+        if (sub === "worktree" && gitWrites([sub, ...args])) return true;
+        continue;
+      }
+      if (!sub || GIT_READ.has(sub) || ["add", "commit", "restore"].includes(sub)) continue;
+      if (sub === "checkout" && args[0] === "--") continue;
+      if (["worktree", "branch", "stash", "tag", "remote", "symbolic-ref", "reflog"].includes(sub) && !gitWrites([sub, ...args])) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Every recognisable write target of one command line, resolved against `cwd`. */
