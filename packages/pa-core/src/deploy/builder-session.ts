@@ -171,7 +171,8 @@ export function acquireTicketCheckoutLease(input: {
     }, holder.deploymentId);
     throw new BuilderSessionError(`${notStarted}: the ${input.ticket} checkout has ownership evidence that could not be verified.`, {
       condition: "No writer lease was taken and no session was started", source: "Single-writer lease of the ticket checkout",
-      reason: `the lease check answered ${acquisition.evidenceState}: ${acquisition.diagnostic.slice(0, 900)}`,
+      // Only the owner's reason: its own five fields must not appear inside this message's fields.
+      reason: `the lease check found ${acquisition.evidenceState} ownership evidence in ${treehouse.path}: ${(/Reason: (.*?)\. Correction:/s.exec(acquisition.diagnostic)?.[1] ?? "it could not be read as a valid lease").slice(0, 400)}`,
       correction: "Inspect the ownership evidence in the checkout with the repository owner. Impact: read-only. Actor: operator. New approval: not required. Prerequisite: keep the checkout and its evidence files",
       resumeAction: "Run the same command again once the evidence is settled; admission is checked again",
     });

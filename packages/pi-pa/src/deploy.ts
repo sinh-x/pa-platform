@@ -809,10 +809,10 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
     }
     const bareMode = plainInteractive && !request.dryRun ? bareBuilderMode(team.name, mode) : undefined;
     if (bareMode) {
-      if (request.background || request.resume) throw new BuilderSessionError(`Builder ${bareMode === "implement" ? "Implement" : "Manager"} not started: Builder sessions run in the foreground and start fresh.`, {
+      if (request.background) throw new BuilderSessionError(`Builder ${bareMode === "implement" ? "Implement" : "Manager"} not started: Builder sessions run in the foreground.`, {
         condition: "The session was not started; no checkout or lease was touched", source: "Builder session admission, launch options",
-        reason: `${request.background ? "--background" : "--resume"} was given. The writer lease is held by the foreground launcher for exactly one session`,
-        correction: `Launch again without ${request.background ? "--background" : "--resume"}. Impact: none. Actor: operator. New approval: not required. Prerequisite: a terminal for the session`,
+        reason: "--background was given. The writer lease is held by the foreground launcher for exactly one session",
+        correction: `Launch again without --background. Impact: none. Actor: operator. New approval: not required. Prerequisite: a terminal for the session`,
         resumeAction: "Run the same deploy command in the foreground; admission is checked again",
       });
       const admission = { ticket: request.ticket, repo: request.repo, cwd: planningCwd, runtime: "pi" as const, deploymentId, deploymentDirectory: deployDir };

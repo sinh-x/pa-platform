@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { assertRepositoryIsolationIngressAvailable, assertRepositoryIsolationResumeAvailable, queryReadonlyOrdinaryResume, readRecordedRuntimeSession, appendRegistryEvent, closeDb, getDeploymentEvents, getDeployPaths, getPlatformHomeDir, parseTeamYamlContent, queryDeploymentStatus, repositoryMutationLeasePath, runCoreCommand, type RuntimeAdapter } from "@pa-platform/pa-core";
-import { createPiHooks, deployWithPi } from "../deploy.js";
+import { createPiHooks, deployWithPi, type PiDeployDependencies } from "../deploy.js";
+import { SUPPORTED_TREEHOUSE_VERSION, TreehouseClient } from "@pa-platform/pa-core";
 import { PiAdapter } from "../adapter.js";
 import { registerDocumentModule } from "../pi-extension/document-tool.js";
 import { createPiExecutionModule, createPiPhaseReportModule } from "../pi-extension/prepared-workflow.js";
@@ -64,6 +65,19 @@ for (const { name, team, mode, legacy, drift, selected } of [
       PA_AI_USAGE_HOME: usage, PA_REGISTRY_DB: join(root, "registry.db") });
     for (const key of ["PA_DEPLOYMENT_ID", "PA_TEAM", "PA_MODE", "PA_TICKET_ID"]) delete process.env[key];
     process.chdir(repo);
+    // PAP-406: a bare builder/implement works in the ticket's Treehouse checkout under its writer lease,
+    // so checkout custody is observed there, not at the canonical root.
+    const checkout = join(root, "pool", "1", "repo");
+    if (team === "builder") {
+      mkdirSync(dirname(checkout), { recursive: true });
+      execFileSync("git", ["worktree", "add", "--detach", checkout], { cwd: repo, stdio: "pipe" });
+    }
+    const custodyRoot = team === "builder" ? checkout : repo;
+    const builderDependencies: PiDeployDependencies = team !== "builder" ? {} : { builderSession: {
+      treehouse: new TreehouseClient({ run: (args) => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(args[0] === "--version" ? `v${SUPPORTED_TREEHOUSE_VERSION}\n`
+        : JSON.stringify([{ path: checkout, status: "leased", leased: true, lease_id: "lease-1", lease_holder: "pa:example:EX-1" }])) }) }),
+      tickets: { get: (id: string) => id === "EX-1" ? { id, project: "example", doc_refs: [] } : null } as unknown as NonNullable<NonNullable<PiDeployDependencies["builderSession"]>["tickets"]>,
+    } };
     let spawns = 0, lateCustody: "hooks" | "preflight" | "gate" | undefined;
     let runtimeStarts = 0;
     const actualAdapter = new PiAdapter({ cwd: repo, env: {}, versionProbe: () => "0.84.4", nativeRegistryProbe: () => undefined,
@@ -77,7 +91,7 @@ for (const { name, team, mode, legacy, drift, selected } of [
     const adapter: RuntimeAdapter = { name: "pi", defaultModel: "", sessionFileName: "session-id-pi.txt", allocateSessionId: () => team === "analyst" ? actualAdapter.allocateSessionId() : "disposable-launch",
       installHooks() {
         if (drift) writeFileSync(join(config, "docs/objective.md"), "Changed AFTER immutable selection.\n");
-        if (lateCustody === "hooks") writeFileSync(repositoryMutationLeasePath(repo), "late fixture custody");
+        if (lateCustody === "hooks") writeFileSync(repositoryMutationLeasePath(custodyRoot), "late fixture custody");
       },
       describeTools: () => ({ runtime: "pi", markdown: "Disposable source tools." }), extractActivity: () => [],
       async resume(options) {
@@ -118,7 +132,7 @@ for (const { name, team, mode, legacy, drift, selected } of [
       async spawn(options) {
         if (lateCustody === "gate") {
           await Promise.resolve();
-          writeFileSync(repositoryMutationLeasePath(repo), "late fixture custody");
+          writeFileSync(repositoryMutationLeasePath(custodyRoot), "late fixture custody");
           assert.ok(options.beforeRuntimeStart);
           options.beforeRuntimeStart(process.pid);
         }
@@ -186,26 +200,27 @@ for (const { name, team, mode, legacy, drift, selected } of [
         return { sessionId: options.sessionId!, exitCode: 0, metadata: { sessionId: options.sessionId! } };
       } };
     Object.assign(adapter, { async preflight() {
-      if (lateCustody === "preflight") writeFileSync(repositoryMutationLeasePath(repo), "late fixture custody");
+      if (lateCustody === "preflight") writeFileSync(repositoryMutationLeasePath(custodyRoot), "late fixture custody");
     } });
     if (legacy && !drift) {
       for (const excluded of [{ background: true }, { resume: "d-316fff" }, { ticketWorktree: true }, { force: true }]) {
-        const rejected = await deployWithPi({ team: "analyst", repo: "example", ...excluded }, adapter);
+        const rejected = await deployWithPi({ team: "analyst", repo: "example", ...excluded }, adapter, undefined, builderDependencies);
         assert.equal(rejected.status, "failed"); assert.equal(rejected.deploymentId, undefined);
       }
       process.env.PA_DEPLOYMENT_ID = "d-316999";
-      const inherited = await deployWithPi({ team: "analyst", repo: "example" }, adapter);
+      const inherited = await deployWithPi({ team: "analyst", repo: "example" }, adapter, undefined, builderDependencies);
       assert.equal(inherited.status, "failed"); assert.equal(inherited.deploymentId, undefined);
       delete process.env.PA_DEPLOYMENT_ID;
       assert.equal(spawns, 0);
     }
     const request = { team, mode, repo: "example", ...(ticket ? { ticket } : {}) };
     if (!legacy && team === "builder") {
-      const leasePath = repositoryMutationLeasePath(repo);
+      const leasePath = repositoryMutationLeasePath(custodyRoot);
       writeFileSync(leasePath, "retained fixture custody");
-      const denied = await deployWithPi({ ...request, force: true }, adapter);
+      const denied = await deployWithPi({ ...request, force: true }, adapter, undefined, builderDependencies);
       assert.equal(denied.status, "failed");
-      assert.match(denied.reason ?? "", /checkout has retained execution custody/);
+      // Builder admission checks the ticket checkout's writer lease before the ordinary vacancy check.
+      assert.match(denied.reason ?? "", team === "builder" ? /checkout has ownership evidence that could not be verified/ : /checkout has retained execution custody/);
       assert.ok(denied.reason!.length <= 2000);
       for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) {
         assert.equal(denied.reason!.split(label).length - 1, 1);
@@ -215,7 +230,7 @@ for (const { name, team, mode, legacy, drift, selected } of [
       rmSync(leasePath);
       for (const timing of ["hooks", "preflight", "gate"] as const) {
         lateCustody = timing;
-        const delayed = await deployWithPi(request, adapter);
+        const delayed = await deployWithPi(request, adapter, undefined, builderDependencies);
         assert.equal(delayed.status, "failed", `${timing} custody must block runtime start`);
         assert.match(delayed.reason ?? "", /checkout has retained execution custody/);
         assert.equal(spawns, 0);
@@ -226,14 +241,14 @@ for (const { name, team, mode, legacy, drift, selected } of [
     }
     let result!: Awaited<ReturnType<typeof deployWithPi>>;
     if (selected || name.includes("CLI")) {
-      const hooks = createPiHooks(adapter), output: string[] = [], errors: string[] = [];
+      const hooks = createPiHooks(adapter, builderDependencies), output: string[] = [], errors: string[] = [];
       const code = await runCoreCommand(["deploy", team, "--mode", mode, "--repo", "example", ...(ticket ? ["--ticket", ticket] : [])], {
         binaryName: "ppa", io: { stdout: line => output.push(line), stderr: line => errors.push(line) },
         hooks: { ...hooks, async deploy(request, diagnostics) { result = await hooks.deploy!(request, diagnostics); return result; } },
       });
       assert.equal(code, 0, errors.join("\n"));
       assert.match(output.join("\n"), /Deployment completed/);
-    } else result = await deployWithPi(request, adapter);
+    } else result = await deployWithPi(request, adapter, undefined, builderDependencies);
     assert.ok(result);
     assert.equal(result.status, drift ? "failed" : "success", result.reason);
     assert.equal(spawns, drift ? 0 : 1);
@@ -253,12 +268,12 @@ for (const { name, team, mode, legacy, drift, selected } of [
         const retained = "d-329abc";
         appendRegistryEvent({ ...started, deployment_id: retained, repository_slot: "implement" });
         const retainedEvents = getDeploymentEvents(retained);
-        const denied = await deployWithPi({ ...request, resume: retained }, adapter);
+        const denied = await deployWithPi({ ...request, resume: retained }, adapter, undefined, builderDependencies);
         assert.equal(denied.status, "failed");
         assert.equal(denied.deploymentId, undefined);
         assert.deepEqual(getDeploymentEvents(retained), retainedEvents);
         const originalEvents = getDeploymentEvents(result.deploymentId);
-        const continued = await deployWithPi({ ...request, resume: result.deploymentId }, adapter);
+        const continued = await deployWithPi({ ...request, resume: result.deploymentId }, adapter, undefined, builderDependencies);
         assert.equal(continued.status, "success", continued.reason);
         const resumed = getDeploymentEvents(continued.deploymentId!).find(event => event.event === "started");
         assert.equal(resumed?.resumed_from_deployment_id, result.deploymentId);

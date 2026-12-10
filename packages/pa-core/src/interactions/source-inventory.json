@@ -146,7 +146,7 @@
     "packages/pa-core/src/tickets/validate.ts": "76c2434d10a59cb99aba558947be5b4364b1f7d45d3e5d27bfe7f1440e464af5",
     "packages/pa-core/src/types.ts": "5342dcfe37d9e7ff4db277e0e1969d0237a3de36c3daceeac7aa6f52b3b3af7c",
     "packages/pa-core/src/yaml-parser.ts": "50b8eb79c1b825b44ee7a34d98b893ee099f1673edbd267b45e3aab55e679490",
-    "packages/pi-pa/src/deploy.ts": "28605b514072ca54243c8adb7265bc811a7691ea57db2e95db08e5d100a20b20",
+    "packages/pi-pa/src/deploy.ts": "612f3c7686479cbddd4b0bd64792bf1e65dbe512f9b44b24982fb5519861a48c",
     "packages/pi-pa/src/readonly-helper.ts": "f6f15ec7a855baa5ff3a2ce3c4205f7bba19ec6760b7419ce206fa278e149103",
     "packages/pi-pa/src/document-confirmation-native.ts": "9372fe16478708160a0e656a712de446a27428e6f0e73596f733acf2e244da1c",
     "packages/pi-pa/src/document-native.ts": "f241013c8c1f1f8909c5a50295e71aed962d031d2a2cf2f884e500fd6bec382e",
