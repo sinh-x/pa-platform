@@ -184,7 +184,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     `## Skills`,
     renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
     renderCapturedReferences(options, mode, budget !== undefined),
-    ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli")] : []),
+    ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli", options.runtime)] : []),
   ].filter((part) => part !== "").join("\n");
   if (countAuthoritativeAdditionalInstructionsHeadings(body) !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");

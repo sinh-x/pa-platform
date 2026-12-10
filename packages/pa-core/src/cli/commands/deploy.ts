@@ -175,7 +175,7 @@ export function printDeployHelp(io: Required<CliIo>): void {
   }
   io.stdout("");
   io.stdout("Rogue-one:");
-  io.stdout("  Foreground ppa deploy rogue-one uses the selected PAPC mode and instructions while retaining its native admission exception; no bypass flag is used.");
+  io.stdout("  PAPC mode configuration selects foreground general sessions (for example, ppa deploy rogue-one).");
   io.stdout("  It bypasses PA ticket/Git/lease/workflow/review admission, not identity, sensitive-input, runtime, hook, host, tool, logging, or registry boundaries.");
 }
 
@@ -278,10 +278,6 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (general && request.team !== team.name) throw new DeployModeSelectionError("execution plan");
       assertRuntimeCapabilities(launcherRuntime, mode?.requires);
       plainInteractive = !general && !request.ticketWorktree && isPlainInteractiveMode(mode);
-      if (launcherRuntime === "claudecode" && general) {
-        io.stderr(claudeCodeUnsupported("general sessions are not yet available on CPA", "use ppa for this mode"));
-        return 1;
-      }
       if (launcherRuntime === "claudecode" && !isPlainInteractiveMode(mode)) {
         io.stderr(claudeCodeUnsupported(`mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides`,
           "choose a plain interactive mode (no document_profile or capability_policy), or launch this mode with ppa"));
@@ -438,7 +434,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   return 0;
 }
 
-/** CPA v1 (PAP-405): foreground, fresh, plain interactive sessions only. */
+/** CPA supports fresh foreground interactive sessions, including general modes. */
 function claudeCodeUnsupported(reason: string, correction: string): string {
   return "Deployment not started: this request is not supported by CPA.\n" + formatBoundedFiveFieldDiagnostic({
     condition: "unsupported CPA deployment route; no session was started", source: "CPA deploy admission",
@@ -469,8 +465,9 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
   io.stdout("  --model <id>         Claude model (default: the CPA default model)");
   io.stdout("  --dry-run           Write the primer and print the launch plan without starting Claude Code");
   io.stdout("");
-  io.stdout("Not supported by CPA: --resume, --background, --force, --ticket-worktree, the rogue-one team,");
-  io.stdout("and modes with a document_profile or capability_policy. Use ppa for those.");
+  io.stdout("General sessions (for example, cpa deploy rogue-one) run when CPA provides the mode's required capabilities.");
+  io.stdout("Not supported by CPA: --resume, --background, --force, --ticket-worktree, or modes");
+  io.stdout("with a document_profile or capability_policy. Use ppa for modes that need those profiles.");
   io.stdout("");
   io.stdout("Builder: builder/implement and builder/manager need --ticket. Implement runs in the ticket's");
   io.stdout("Treehouse checkout under its single-writer lease. Manager runs at the canonical root behind");

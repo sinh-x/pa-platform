@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { BUILDER_WRITER_CLAIM_FILE, REPOSITORY_WRITE_GUARD_ENV, SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, closeDb, getDeploymentEvents, inspectTicketCheckoutWriter, queryDeploymentStatuses, runBuilderWriter, runCoreCommand, writePiForegroundCompletion, type BuilderSessionDependencies, type RegistryEvent } from "@pa-platform/pa-core";
+import { BUILDER_WRITER_CLAIM_FILE, REPOSITORY_WRITE_GUARD_ENV, SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, closeDb, getDeploymentEvents, inspectTicketCheckoutWriter, queryDeploymentStatuses, repositoryMutationLeasePath, runBuilderWriter, runCoreCommand, writePiForegroundCompletion, type BuilderSessionDependencies, type RegistryEvent } from "@pa-platform/pa-core";
 import { ClaudeCodeAdapter, CLAUDE_SESSION_FILE, CLAUDE_TRANSCRIPT_FILE, buildClaudeArgs, copyClaudeTranscript, defaultClaudeTranscriptPath, type ClaudeRunner } from "../adapter.js";
-import { createClaudeHooks, resolveClaudeModel } from "../deploy.js";
+import { createClaudeHooks, deployWithClaude, resolveClaudeModel } from "../deploy.js";
 import { claudeCodeBuilderCapabilities, claudeCodeProfile } from "../profile.js";
 import { CLAUDE_HOOK_EVENTS, writeClaudeEnvelope } from "../envelope.js";
 import { gate, handle, redact } from "../bridge/hook.js";
@@ -46,7 +46,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   writeFileSync(join(teams, "analyst.yaml"), JSON.stringify(analystTeam)); writeFileSync(join(teams, "builder.yaml"), JSON.stringify(managerTeam));
   writeFileSync(join(config, "config.yaml"), `repos:\n  registered:\n    path: ${repo}\n`);
   for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
-  Object.assign(process.env, { PA_PLATFORM_TEAMS: teams, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
   process.chdir(repo);
   try { await run({ root, repo, aiUsage, home }); }
   finally {
@@ -74,6 +74,16 @@ function fakeClaude(script: (launch: Launch) => { exitCode: number; signal?: Nod
     return script(launch);
   };
   return { launches, adapter: new ClaudeCodeAdapter({ run, binary: "claude-fake", hookScriptPath: hookSource }) };
+}
+
+function writeGeneralTeam(root: string, name: string, declaration: Record<string, unknown> = { session_kind: "general" }): void {
+  mkdirSync(join(root, "docs"), { recursive: true });
+  writeFileSync(join(root, "docs/general.md"), "Selected PAPC guide fixture\n");
+  writeFileSync(join(root, `teams/${name}.yaml`), JSON.stringify({
+    name, description: "General task team", objective: "Configured PAPC objective", agents: [], default_mode: "direct",
+    global_docs: ["docs/general.md"],
+    deploy_modes: [{ id: "direct", label: "Direct", mode_type: "interactive", claudecode_model: "claude-general-fixture", ...declaration }],
+  }));
 }
 
 function flag(args: readonly string[], name: string): string | undefined {
@@ -268,6 +278,118 @@ test("cpa deploy --dry-run writes the primer and plan without a registry start o
     assert.equal(launches.length, 0); assert.equal(events().length, 0);
     const [deployment] = readdirSync(join(fixture.aiUsage, "deployments"));
     assert.ok(existsSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md")));
+  });
+});
+
+test("general CPA dry-runs use PAPC content and audit; only the compatibility selection warns", async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    const { adapter, launches } = fakeClaude(() => assert.fail("dry run must not start Claude"));
+    for (const [name, declaration] of [["rogue-one", {}], ["rogue-one", { session_kind: "general" }], ["helper", { session_kind: "general" }]] as const) {
+      const before = new Set(existsSync(join(aiUsage, "deployments")) ? readdirSync(join(aiUsage, "deployments")) : []);
+      writeGeneralTeam(root, name, declaration);
+      for (const binaryName of ["ppa", "cpa"] as const) {
+        const { io, stderr } = capture();
+        assert.equal(await runCoreCommand(["deploy", name, "--validate"], { binaryName, io }), 0, stderr.join("\n"));
+      }
+      const result = await deploy(adapter, [name, "--objective", "Extra task", "--dry-run"]);
+      assert.equal(result.code, 0, result.stderr.join("\n"));
+      assert.equal(result.stderr.filter(line => line.includes("session_kind: general")).length, Object.hasOwn(declaration, "session_kind") ? 0 : 1);
+      const [id] = readdirSync(join(aiUsage, "deployments")).filter(id => !before.has(id));
+      const dir = join(aiUsage, "deployments", id!);
+      const primer = readFileSync(join(dir, "primer.md"), "utf8");
+      for (const marker of ["Configured PAPC objective", "Extra task", "Selected PAPC guide fixture", "## Evidence Routes", "GENERAL SESSION ACTIVE", "Invocation channel: cli", "PA_ROGUE_ONE: 1"]) assert.ok(primer.includes(marker), marker);
+      assert.match(primer, /gate checks worktree changes and session identity\. It does not apply general command or file-path blocking/);
+      assert.ok(!existsSync(join(dir, "rogue-one-config.json")) && !existsSync(join(dir, "rogue-one-config")));
+    }
+    assert.deepEqual(events(), []); assert.deepEqual(launches, []);
+  });
+});
+
+test("CPA capability mismatch and malformed configuration stop before allocating a deployment", async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    const { adapter, launches } = fakeClaude(() => assert.fail("unexpected launch"));
+    for (const [id, diagnostic] of [["RC-HEADLESS", /RC-HEADLESS is unsupported; provided by Pi/], ["RC-TOOLS", /RC-TOOLS is degraded; provided by Pi/], ["RC-GATE", /RC-GATE is degraded; provided by Pi/]] as const) {
+      writeGeneralTeam(root, "helper", { session_kind: "general", requires: [id] });
+      const result = await deploy(adapter, ["helper"]);
+      assert.equal(result.code, 1); assert.match(result.stderr.join("\n"), diagnostic);
+      assert.equal(result.stderr.length, 1);
+      const direct = await deployWithClaude({ team: "helper" }, adapter);
+      assert.equal(direct.status, "failed"); assert.match(direct.reason ?? "", diagnostic);
+    }
+    for (const [declaration, diagnostic] of [[{ session_kind: "free" }, /session_kind.*free/], [{ requires: ["RC-FOO"] }, /requires.*RC-FOO/], [{ session_kind: "general", require_ticket: true }, /cannot require a ticket/]] as const) {
+      writeGeneralTeam(root, "helper", declaration);
+      for (const binaryName of ["ppa", "cpa"] as const) {
+        const { io, stderr } = capture();
+        assert.equal(await runCoreCommand(["deploy", "helper", "--validate"], { binaryName, io }), 1);
+        assert.match(stderr.join("\n"), diagnostic);
+        assert.equal(stderr.join("\n").split("Reason:").length, 2);
+      }
+    }
+    assert.equal(existsSync(join(aiUsage, "deployments")), false);
+    assert.equal(existsSync(join(root, "registry.db")), false);
+    assert.deepEqual(launches, []);
+  });
+});
+
+test("CPA general launch preserves held custody, checks repository identity, and records a normal lifecycle", async () => {
+  await withFixture(async ({ root, repo }) => {
+    writeGeneralTeam(root, "rogue-one");
+    const worktree = join(root, "held");
+    git(["worktree", "add", "--detach", worktree], repo);
+    const custody = repositoryMutationLeasePath(worktree), evidence = "synthetic retained custody fixture";
+    writeFileSync(custody, evidence);
+    process.chdir(worktree);
+    const { adapter, launches } = fakeClaude(() => ({ exitCode: 0 }));
+    const result = await deploy(adapter, ["rogue-one", "--ticket", "TST-1"]);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    const launch = launches[0]!, dir = launch.env.PA_DEPLOYMENT_DIR!;
+    assert.equal(launch.cwd, worktree);
+    assert.equal(launch.env.PA_WORKTREE_ROOT, worktree); assert.equal(launch.env.PA_REPO, worktree);
+    assert.equal(launch.env.PA_REPO_ROOT, repo); assert.equal(launch.env.PA_ROGUE_ONE, "1");
+    assert.equal(flag(launch.args, "--model"), "claude-general-fixture");
+    assert.deepEqual(events().map(row => row.event), ["started", "pid", "completed"]);
+    const [start, , terminal] = events();
+    assert.equal(start?.runtime, "claudecode"); assert.equal(start?.binary, "cpa"); assert.equal(start?.rogue_one, true); assert.equal(start?.invocation_channel, "cli");
+    assert.equal(terminal?.status, "partial");
+    assert.match(readFileSync(join(dir, "activity.jsonl"), "utf8"), /GENERAL SESSION ACTIVE.*Invocation channel: cli/);
+    assert.ok(!existsSync(join(dir, "rogue-one-config.json")) && !existsSync(join(dir, "rogue-one-config")));
+    const denied = await deploy(adapter, ["analyst"]);
+    assert.equal(denied.code, 1); assert.match(denied.stderr.join("\n"), /checkout has retained execution custody/);
+    assert.equal(launches.length, 1); assert.equal(events().length, 3);
+    assert.equal(readFileSync(custody, "utf8"), evidence);
+  });
+});
+
+test("CPA general sessions reject sensitive input and unsupported flags before start", async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    writeGeneralTeam(root, "rogue-one");
+    const { adapter, launches } = fakeClaude(() => assert.fail("unexpected launch"));
+    const objective = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+    const input = await deploy(adapter, ["rogue-one", "--objective", objective]);
+    assert.equal(input.code, 1); assert.ok(!input.stderr.join("\n").includes(objective));
+    assert.equal((await deployWithClaude({ team: "rogue-one", objective }, adapter)).status, "failed");
+    for (const [args, diagnostic] of [[["--resume", "d-abcdef"], /cannot be resumed/], [["--background"], /foreground sessions only/]] as const) {
+      const denied = await deploy(adapter, ["rogue-one", ...args]);
+      assert.equal(denied.code, 1); assert.match(denied.stderr.join("\n"), diagnostic);
+    }
+    assert.equal(existsSync(join(aiUsage, "deployments")), false);
+    assert.equal(existsSync(join(root, "registry.db")), false);
+    assert.deepEqual(launches, []);
+  });
+});
+
+test("CPA general declarations cannot reclassify the native Builder launch modes", async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    const { adapter, launches } = fakeClaude(() => assert.fail("unexpected launch"));
+    for (const mode of ["implement", "manager"]) {
+      writeGeneralTeam(root, "builder", { id: mode, session_kind: "general" });
+      const result = await deploy(adapter, ["builder", "--mode", mode, "--ticket", "TST-1"]);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr.join("\n"), /native Builder implement and manager modes cannot be declared general/);
+    }
+    assert.deepEqual(launches, []);
+    assert.equal(existsSync(join(aiUsage, "deployments")), false);
   });
 });
 

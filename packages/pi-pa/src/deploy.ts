@@ -1132,7 +1132,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
   emitResolutionWarning(runtimeConfig, deploymentId, paths.activityLogPath, diagnostics, audit, env);
   emitResolutionWarning({ warning: legacyGeneral ? LEGACY_GENERAL_NOTICE : undefined }, deploymentId, paths.activityLogPath, diagnostics, audit, env);
   appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: `Resolved Pi runtime ${provider}/${model}`, metadata: { provider, model, resolution: runtimeConfig.source } }), env);
-  if (plan.rogue_one) appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: rogueOneAuditNotice(plan.invocation_channel!), metadata: { rogue_one: true, invocation_channel: plan.invocation_channel, team: plan.team, mode: plan.mode } }), env);
+  if (plan.rogue_one) appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: rogueOneAuditNotice(plan.invocation_channel!, "pi"), metadata: { rogue_one: true, invocation_channel: plan.invocation_channel, team: plan.team, mode: plan.mode } }), env);
   if (request.dryRun) {
     try { selectedTicketWorktree?.reread(); writePrimer(plan); }
     catch (error) {
