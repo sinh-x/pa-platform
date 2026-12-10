@@ -27,16 +27,19 @@ try {
     const row = queryReadonlyDeploymentStatus(request.deploymentId, true);
     const start = queryReadonlyDeploymentEvents(request.deploymentId, true).find(event => event.event === "started");
     enter(2);
+    const cwd = start?.worktree_root ?? start?.repo;
     if (!row || !start || row.deploy_id !== request.deploymentId || !start.repo_root || row.repo_root !== start.repo_root
-      || (start.worktree_root ?? start.repo) !== request.cwd || (row.worktree_root ?? row.repo) !== request.cwd) throw new Error();
+      || !cwd || (row.worktree_root ?? row.repo) !== cwd || (request.cwd !== undefined && cwd !== request.cwd)) throw new Error();
     const matches = Object.entries(loadReposYaml()).filter(([, repo]) => repo.path === start.repo_root);
     if (matches.length !== 1) throw new Error();
-    return { row, start, project: matches[0][0] };
+    return { row, start, cwd, project: matches[0][0] };
   };
-  const { row, start, project } = observe();
+  const { row, start, cwd, project } = observe();
   if (request.kind === "deployment") {
     send({ ok: true, value: { status: row.status, ticket: row.ticket_id || undefined, project,
-      objective: typeof start.objective === "string" ? text(start.objective) : undefined } });
+      objective: typeof start.objective === "string" ? text(start.objective) : undefined,
+      ...(request.location ? { location: { cwd, root: start.repo_root, team: row.team, mode: row.mode,
+        provider: row.provider, model: row.models?.team, launchTicket: start.ticket_id } } : {}) } });
   } else if (request.kind === "ticket" && request.project === project && request.ticket && request.ticket === row.ticket_id) {
     enter(3);
     const ticket = readContextTicketSummary(project, request.ticket);

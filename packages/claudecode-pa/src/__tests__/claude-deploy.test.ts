@@ -76,6 +76,41 @@ function fakeClaude(script: (launch: Launch) => { exitCode: number; signal?: Nod
   return { launches, adapter: new ClaudeCodeAdapter({ run, binary: "claude-fake", hookScriptPath: hookSource }) };
 }
 
+test("shared context CLI uses verified registry coordinates, shows Git, and renders a Claude status line", async () => {
+  await withFixture(async f => {
+    const fake = fakeClaude(() => ({ exitCode: 0 }));
+    assert.equal((await deploy(fake.adapter, ["coordinator"])).code, 0);
+    const id = fake.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
+    writeFileSync(join(f.repo, "untracked.txt"), "dirty fixture");
+    for (const binaryName of ["cpa", "ppa"]) {
+      const out = capture();
+      assert.equal(await runCoreCommand(["context", "--deployment", id, "--json"], { binaryName, io: out.io }), 0, out.stderr.join("\n"));
+      const result = JSON.parse(out.stdout.join("\n"));
+      assert.equal(result.repository.cwd, f.repo);
+      assert.equal(result.repository.key, "registered");
+      assert.equal(result.git.dirty, true);
+      assert.equal(result.deployment.ticket, undefined);
+    }
+    const out = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "git"], { binaryName: "cpa", io: out.io }), 0);
+    assert.match(out.stdout.join("\n"), /Active: develop/);
+    const ticket = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "ticket"], { io: ticket.io }), 0);
+    assert.match(ticket.stdout.join("\n"), /No associated ticket/);
+    const invalid = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", "d-no-such-deployment"], { io: invalid.io }), 1);
+    assert.match(invalid.stderr.join("\n"), /^Context unavailable:/);
+    const entry = [`--import=${import.meta.resolve("tsx")}`, resolve(dirname(hookSource), "statusline.ts")];
+    const line = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id },
+      input: JSON.stringify({ cwd: f.repo, model: { display_name: "Claude Test" }, context_window: { used_percentage: 20 } }), encoding: "utf8" });
+    assert.equal(line.status, 0, line.stderr);
+    assert.match(line.stdout, /develop > Claude Test > ctx 20%\nPA:d-.*\/coordinator\/analyze\/ticket:none.*repo:registered.*git:develop\*.*todo:0\/0/);
+    const failure = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id }, input: "not JSON", encoding: "utf8" });
+    assert.equal(failure.status, 0);
+    assert.equal(failure.stdout.trim(), "PA:unavailable");
+  });
+});
+
 function flag(args: readonly string[], name: string): string | undefined {
   const index = args.indexOf(name);
   return index === -1 ? undefined : args[index + 1];
@@ -117,6 +152,9 @@ test("envelope: per-launch config stays inside the deploy dir with private modes
     assert.deepEqual(Object.keys(settings.hooks).sort(), [...CLAUDE_HOOK_EVENTS].sort());
     assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "'/usr/bin/node' '/opt/pa/hook.js' PreToolUse");
     assert.deepEqual(settings.permissions.deny, ["EnterWorktree", "ExitWorktree"]);
+    assert.equal(settings.statusLine.refreshInterval, 5);
+    assert.match(settings.statusLine.command, /bridge\/statusline\.js/);
+    assert.match(readFileSync(join(envelope.pluginDir, "commands", "context.md"), "utf8"), /cpa context --view git/);
     assert.equal(statSync(envelope.settingsPath).mode & 0o777, 0o600);
     assert.equal(statSync(envelope.root).mode & 0o777, 0o700);
     assert.deepEqual(envelope.skills, ["pa-demo"]);

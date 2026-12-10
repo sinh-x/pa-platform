@@ -11,6 +11,7 @@ cpa deploy <team> [--mode <id>] [--ticket <ID>] [--objective <text>] [--model <c
 cpa profile [--json]     # what this runtime provides natively, by workaround, or not at all
 cpa trust --check        # read-only check for registered repositories and the PA usage directory
 cpa trust apply          # preview directories and ask before updating Claude Code's trust state
+cpa context [--deployment <id>] [--view context|ticket|git] [--json]
 cpa ticket | bulletin | status | registry | repos ...   # shared pa-core commands
 ```
 
@@ -25,7 +26,8 @@ signalled exit is recorded as `crashed`.
 | --- | --- |
 | Primer (team, mode, objective, repository, bulletins) | `--append-system-prompt-file <deploy dir>/primer.md` |
 | Isolation from your personal Claude Code setup | `--restricted`, `--settings`, `--plugin-dir`, `--strict-mcp-config`; the launcher does not change your trust settings |
-| Selected PA skills | copied into a per-launch plugin, listed as `pa:<skill>` |
+| Selected PA skills and context command | copied into a per-launch plugin; use `/pa:context [context\|ticket\|git]` for the same read-only views as the CLI |
+| Status line | Claude Code asks for current context every five seconds; the second line shares the PA formatter with Pi's footer |
 | Activity log | hooks append to `<deploy dir>/activity.jsonl` |
 | Session tasks | Claude Code's `TaskCreate`, `TaskGet`, `TaskList`, and `TaskUpdate`; `cpa status <id>` shows the last saved task snapshot during and after a session |
 | Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
@@ -89,7 +91,7 @@ deploy_modes:
   canonical root behind the repository write guard; see "Bare Builder operations" in
   [the capability reference](pa-capability-reference.md). `cpa profile` lists what this runtime provides.
 - Anthropic models only.
-- No in-session PA tools, status views or agent materialization yet; the agent uses `cpa` in the shell,
+- No additional native PA management tools or agent materialization; the agent uses `cpa` in the shell,
   including `cpa delegate` and `cpa builder-writer` in a Manager session.
 
 ## Environment
