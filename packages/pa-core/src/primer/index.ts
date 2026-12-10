@@ -54,6 +54,41 @@ export interface GeneratePrimerOptions {
   configResourceRoot?: string;
   /** V2 native owner capture; never a resolver into current or retained filesystem content. */
   modeResources?: ModeResourceSnapshot;
+  /** Bare Builder session (PAP-406): approved-plan references and, for Manager, its working rules. */
+  builderSession?: BuilderPrimerContext;
+}
+
+export interface BuilderPrimerContext {
+  readonly mode: "implement" | "manager";
+  readonly ticket?: string;
+  /** Analysis packages and reports attached to the ticket; empty when none. */
+  readonly planReferences: ReadonlyArray<{ readonly path: string; readonly type?: string; readonly primary?: boolean }>;
+}
+
+export const NO_APPROVED_PLAN_SENTENCE = "No approved plan is attached to this ticket.";
+
+/** References only: the plan is read from its files, never copied into the primer. */
+export function renderBuilderSessionBlocks(context: BuilderPrimerContext, runtime: RuntimeName): string {
+  const lines = ["## Approved plan"];
+  if (context.planReferences.length === 0) lines.push(NO_APPROVED_PLAN_SENTENCE, "Ask Sinh which plan to follow before changing repository files.");
+  else {
+    lines.push(`These documents are attached to ${context.ticket ?? "the ticket"}. Read them before you start. When several revisions of a package are listed, the ticket comments say which one is approved.`);
+    for (const reference of context.planReferences) {
+      const kind = /analysis-package\.json$/.test(reference.path) ? "Analysis package" : "Report";
+      lines.push(`- ${kind}${reference.primary ? " (primary)" : ""}: ${reference.path}`);
+    }
+  }
+  if (context.mode === "manager") {
+    const delegate = runtime === "pi" ? "the `pa_delegate` tool" : "`cpa delegate` in the shell";
+    const claim = runtime === "pi" ? "the `pa_builder_writer` tool with action `claim`" : "`cpa builder-writer claim` in the shell";
+    const release = runtime === "pi" ? "`pa_builder_writer` with action `release`" : "`cpa builder-writer release`";
+    lines.push("", "## Manager working rules",
+      `Delegate by default: when repository files must change, call ${delegate}. It prints one launch command and starts nothing; ask Sinh to run it in another terminal. That starts an Implement session in the ticket checkout.`,
+      `You may do the implementation yourself when that is the better choice. First take the ticket checkout's single-writer lease with ${claim}. It returns the checkout path. While you hold the claim you may write and commit only inside that checkout, and no Implement session can start for this ticket. Give the lease back with ${release} when you are done.`,
+      "A write guard refuses your writes into any registered repository checkout, including the canonical checkout you started in, with code REPOSITORY_WRITE_GUARD. It covers file-write tools and recognisable shell writes. It is a guardrail, not confinement: do not use other programs to get around it.",
+      "Reads, `git status`, `git log` and `git diff` are always allowed, and so are files under this deployment's own directory.");
+  }
+  return lines.join("\n");
 }
 
 export function generatePrimer(options: GeneratePrimerOptions): string {
@@ -133,6 +168,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     `## Objective`,
     objective,
     ``,
+    ...(options.builderSession ? [renderBuilderSessionBlocks(options.builderSession, options.runtime), ``] : []),
     `## Runtime Tools`,
     toolReference,
     ``,
@@ -791,6 +827,8 @@ const PRIMER_SECTION_HEADERS: ReadonlySet<string> = new Set([
   "## Administrative Artifact Routing",
   "## User Objective",
   "## Objective",
+  "## Approved plan",
+  "## Manager working rules",
   "## Runtime Tools",
   "## Active Bulletins",
   "## Team",

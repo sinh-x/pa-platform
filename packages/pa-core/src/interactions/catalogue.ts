@@ -195,6 +195,13 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ...family("bulletin", "bulletin administration", [
     ["list", ["bulletin list"], "read", "native"], ["create", ["bulletin create"], "write", "operator"], ["resolve", ["bulletin resolve"], "write", "operator"],
   ]),
+  // PAP-406 bare Builder Manager operations: caller-checked inside pa-core, same owner for the CLI and the Pi tools.
+  ...family("builder", "Builder Manager session operations", [
+    ["delegate", ["delegate", "delegate --runtime <pi|claudecode>"], "write", "owner", { reason: "Prints the child Implement launch command and records one activity entry in the calling Manager deployment. Starts nothing; --headless is refused where the runtime profile declares it unsupported." }],
+    ["writer-claim", ["builder-writer claim"], "write", "owner", { reason: "Takes the ticket checkout's single-writer lease for the calling running Builder Manager only; contends with Implement admission." }],
+    ["writer-release", ["builder-writer release"], "write", "owner", { reason: "Releases only the calling Manager's own writer lease and claim record." }],
+    ["writer-status", ["builder-writer status"], "read", "owner", { reason: "Reports the ticket checkout's writer for the calling Builder Manager. Changes nothing." }],
+  ]),
   ...family("health", "health snapshots", [
     ["report", ["health", "health <category>", "health --json", "health --primer-summary"], "read", "native"],
     ["history", ["health --history"], "read", "native"], ["save", ["health --save"], "write", "owner"],

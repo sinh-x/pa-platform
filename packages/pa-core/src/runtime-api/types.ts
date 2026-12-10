@@ -66,6 +66,8 @@ export interface SpawnOpts {
   /** Token-authenticated borrowed authority transferred without parent ownership. */
   repositoryBorrower?: RuntimeRepositoryBorrowerHandoff;
   executionPlan?: import("../deploy/plan.js").ExecutionPlan;
+  /** Extra directories the session may work in besides its start directory, where the runtime needs them named. */
+  additionalDirectories?: readonly string[];
 }
 
 export interface ResumeOpts extends SpawnOpts {

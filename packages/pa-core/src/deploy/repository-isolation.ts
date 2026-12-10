@@ -26,8 +26,10 @@ export interface RepositoryIsolationSelection { team?: string; mode?: string; do
  * never from an environment flag. This is ordinary execution, NOT confinement. */
 export function repositoryIsolationSelection(team: TeamConfig, mode: DeployMode | undefined, request: DeployRequest, runtime: string): RepositoryIsolationSelection {
   return { team: team.name, mode: mode?.id, documentProfile: mode?.document_profile,
-    managerForeground: team.name === "builder" && request.team === "builder" && mode?.id === "manager" && runtime === "pi"
-      && (request.runtime === undefined || request.runtime === "pi") && Boolean(request.ticket)
+    // Pi hosts the native Manager; a bare (plain interactive) Manager runs on either live runtime.
+    managerForeground: team.name === "builder" && request.team === "builder" && mode?.id === "manager"
+      && (runtime === "pi" || (runtime === "claudecode" && isPlainInteractiveMode(mode)))
+      && (request.runtime === undefined || request.runtime === runtime) && Boolean(request.ticket)
       && !request.background && !request.resume && !request.force && !request.ticketWorktree && (request.invocationChannel ?? "cli") === "cli",
     instructionOnly: team.name === "analyst" && request.team === team.name && mode?.id === "analyze"
       && isPlainInteractiveMode(mode) && (runtime === "pi" || runtime === "claudecode") && (request.runtime === undefined || request.runtime === runtime)
@@ -105,7 +107,7 @@ export function assertRepositoryIsolationBindingAvailable(value: unknown): void 
 export function assertRepositoryIsolationIngressAvailable(sources: readonly (NodeJS.ProcessEnv | undefined)[], plan?: ExecutionPlan, foregroundPi = false, nativeManager = false): RepositoryIsolationSelection {
   try {
     const selection: RepositoryIsolationSelection = { team: plan?.team, mode: plan?.mode,
-      managerForeground: nativeManager && foregroundPi && plan?.runtime === "pi" && plan.team === "builder" && plan.mode === "manager"
+      managerForeground: (nativeManager || plan?.repositoryAdmission?.plainInteractive === true) && foregroundPi && plan?.runtime === "pi" && plan.team === "builder" && plan.mode === "manager"
         && plan.invocation_channel === "cli" && !!plan.ticket && plan.repositoryKind === "primary"
         && plan.repositoryAdmission.launchMode === "foreground" && !plan.repositoryAdmission.force && plan.repositoryAdmission.ownershipIntent === "none"
         && !plan.modeCapabilityBinding && !plan.treehouse && !plan.reviewCheckout && !plan.ticketWorktreeSelection && !plan.rogue_one,
