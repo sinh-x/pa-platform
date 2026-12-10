@@ -57,7 +57,9 @@ test("default non-editor composition registers finite intake only for fresh auth
     assert.equal(host.tools.has("pa_ticket_intake"), false);
     await host.dispatch("session_start", {}, context);
     const tool = host.tools.get("pa_ticket_intake") as PiToolDefinition; assert.ok(tool);
-    assert.ok(host.tools.has("pa_document")); assert.ok(host.tools.has("pa_workspace")); assert.ok(host.tools.has("pa_capabilities")); assert.ok(host.commands.has("pa-approve"));
+    assert.ok(host.tools.has("pa_capabilities"));
+    for (const name of ["pa_document", "pa_workspace", "pa_handoff"]) assert.equal(host.tools.has(name), false);
+    assert.equal(host.commands.has("pa-approve"), false);
     assert.equal(confirmationDocumentCaller(authenticatePiDocumentCaller(context)), true);
     assert.equal(host.tools.has("bash"), true, "secured replacement is registered, not a retained-profile grant");
     assert.ok((await host.dispatch("tool_call", { toolName: "bash", input: { command: "printf denied" } }, context)).some((r: any) => r?.block));
