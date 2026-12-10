@@ -1156,6 +1156,26 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
   });
 });
 
+test("PAP-412 PPA dry-run prints one compatibility notice for old PAPC and none after declaration", async () => {
+  await withPiEnv(async root => {
+    writeRogueOneTeamConfig(root);
+    const teamPath = join(root, "teams/rogue-one.yaml");
+    const diagnostics: string[] = [];
+    const hooks = createPiHooks(stubAdapter({ onSpawn: () => assert.fail("dry-run must not spawn") }));
+    const invoke = () => runCoreCommand(["deploy", "rogue-one", "--dry-run", "--repo", "pa-platform"], {
+      binaryName: "ppa", hooks, io: { stdout: () => {}, stderr: line => diagnostics.push(line) },
+    });
+    const assertNoticeCount = (expected: number) => assert.equal(diagnostics.join("\n").split("\n").filter(line => line.includes("session_kind: general")).length, expected);
+    assert.equal(await invoke(), 0, diagnostics.join("\n"));
+    assertNoticeCount(1);
+    diagnostics.length = 0;
+    writeFileSync(teamPath, readFileSync(teamPath, "utf8").replaceAll("    mode_type: interactive", "    mode_type: interactive\n    session_kind: general"));
+    assert.equal(await invoke(), 0, diagnostics.join("\n"));
+    assertNoticeCount(0);
+    assert.deepEqual(queryDeploymentStatuses(), []);
+  });
+});
+
 test("PAP-412 a declared helper dry-run and retained resume use the general session path", async () => {
   await withPiEnv(async root => {
     writeRogueOneTeamConfig(root);
