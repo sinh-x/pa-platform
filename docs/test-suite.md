@@ -51,7 +51,7 @@ The longest measured files were Pi `readonly-helper-contract.test.ts` (196.769 s
 | --- | --- |
 | Core artifact `render.test.ts` expected the unmaintained `completions/pa-core.fish` | Fixed to read `completions/ppa.fish`; passed. |
 | Core artifact `session.test.ts` ran the retired OpenCode adapter leg | Removed the unsupported adapter leg and retained the wrong-owner assertion; passed. |
-| Pi `analyst-workflow.test.ts`, pinned current Manager v2 launch | Reproduced; retained unchanged as the named PAP-406 baseline failure. |
+| Pi `analyst-workflow.test.ts`, pinned current Manager v2 launch | Reproduced during PAP-410 as a baseline failure: native Manager admission refuses the injected test adapter. PAP-406 then marked the case skipped; PAP-415 removes it with the Pi-native Manager. The installed workflow qualification case `analyst-v2-manager-observation` names this test and stays unmet until then. |
 | Core `document-handoff-planning.test.ts`, prior load-sensitive Git timeouts | Kept the shared planning checks and removed only cases for the deleted staging command owner. The serial timing run passed; this does not prove the earlier flake is gone. |
 | First timing pass: Core coordination worker and Pi native intake composition | Restored the path-spawned shared worker and updated the composition expectation. Both passed in the full rerun. |
 | Pi `evidence-workspace-native.test.ts`, shared assigned path | One failure in the standalone Pi run; passed three isolated reruns and the root run. Keep the test and monitor; no cause or fix was established. |

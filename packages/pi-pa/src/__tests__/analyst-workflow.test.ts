@@ -165,7 +165,11 @@ test("Analyst revision retains original approval but requires fresh capture for 
   assert.deepEqual(readFileSync(f.reportPath), f.html);
 }));
 
-test("pinned current Manager launch observes the v2 pair and independently provisioned checkout without execution", () => withAnalystWorkflow(async f => {
+// Skipped (PAP-406): native Manager admission requires a real operator terminal
+// and refuses this injected adapter, so the launch is refused before any
+// assertion runs; it fails the same way on develop. PAP-415 (P6) removes the
+// native Manager and decides whether this coverage needs a bare-Builder test.
+test("pinned current Manager launch observes the v2 pair and independently provisioned checkout without execution", { skip: "PAP-415 removes the Pi-native Manager this test launches" }, () => withAnalystWorkflow(async f => {
   const staged = f.stage();
   const { runId } = (await mutatePiWorkflow(f.admit(), f.context)).result as { runId: string };
   const status = () => f.service.status(runId);
