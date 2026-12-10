@@ -120,8 +120,8 @@ test('all required checks have finite budgets, stable identity and no success-fo
     dependencies: 'pnpm install --frozen-lockfile', typecheck: 'pnpm run typecheck', build: 'pnpm run build',
     'pairing-fixtures': 'pnpm run test:paired-gate', 'fish-timing': 'pnpm run completions:timing',
   })) assert.equal(steps[id].run, command);
-  assert.match(steps['generated-completions'].run, /pnpm run completions\ngit diff --exit-code -- completions\/ppa.fish/);
-  assert.match(steps['fish-syntax'].run, /completions\/ppa.fish/);
+  assert.match(steps['generated-completions'].run, /pnpm run completions\ngit diff --exit-code -- completions\//);
+  for (const completion of ['pa-common', 'ppa', 'cpa', 'pa']) assert.ok(steps['fish-syntax'].run.includes(`completions/${completion}.fish`));
   assert.match(steps['fish-syntax'].run, /fish --no-execute/);
   assert.equal(steps.node.with.cache, 'pnpm'); assert.equal(steps.node.with['node-version'], '22');
   assert.deepEqual(readdirSync(new URL('scripts/dev/fixtures/', root)).filter(name => name.startsWith('pap360')), [], 'retired shadow fixtures stay retired');

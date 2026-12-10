@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# PPA has one maintained Fish completion; no cross-runtime generation remains.
+# Validate maintained Fish sources without rewriting them.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-fish --no-config --no-execute "$root/completions/ppa.fish"
-printf '%s\n' 'Validated completions/ppa.fish'
+for completion in pa-common ppa cpa pa; do
+    fish --no-config --no-execute "$root/completions/$completion.fish"
+    printf 'Validated completions/%s.fish\n' "$completion"
+done

@@ -153,7 +153,7 @@ for variant in "${variant_names[@]}"; do
       ["bin", [".ppa-selected-pi", "ppa"]],
       ["libexec", ["pa-platform-node"]],
       ["share/pa-platform/packages", ["pa-core", "pi-pa"]],
-      ["share/fish/vendor_completions.d", ["ppa.fish"]],
+      ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
     ]) assert.deepEqual(readdirSync(join(root, path)).sort(), expected.sort(), path);
   '
   if [[ "$variant" == neither ]]; then
@@ -172,7 +172,10 @@ for variant in "${variant_names[@]}"; do
     "$store_output/share/pa-platform/scripts/pap-167-pi-retry-smoke.mjs" \
     "$node22_addon" \
     "$pi_addon" \
-    "$store_output/share/fish/vendor_completions.d/ppa.fish"; do
+    "$store_output/share/fish/vendor_completions.d/ppa.fish" \
+    "$store_output/share/fish/vendor_completions.d/cpa.fish" \
+    "$store_output/share/fish/vendor_completions.d/pa.fish" \
+    "$store_output/share/fish/vendor_completions.d/pa-common.fish"; do
     test -f "$artifact"
   done
 

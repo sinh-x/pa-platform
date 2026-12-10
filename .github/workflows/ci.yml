@@ -107,13 +107,13 @@ jobs:
         timeout-minutes: 1
         run: |
           pnpm run completions
-          git diff --exit-code -- completions/ppa.fish
+          git diff --exit-code -- completions/
 
       - name: Check fish completions
         id: fish-syntax
         timeout-minutes: 1
         run: |
-          for completion in completions/ppa.fish; do
+          for completion in completions/pa-common.fish completions/ppa.fish completions/cpa.fish completions/pa.fish; do
             fish --no-execute "$completion"
           done
 
