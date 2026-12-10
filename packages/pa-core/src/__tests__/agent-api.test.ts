@@ -130,7 +130,7 @@ test("withApiEnv isolates inherited principals and restores env, closes DB and r
   } finally { process.env = previous; }
 });
 
-test("agent API exposes health, tickets, bulletins, teams, and documents", async () => {
+test("agent API exposes health, tickets, bulletins, teams, and markdown folders",  async () => {
   await withApiEnv(async (root) => {
     const { app } = createAgentApiApp();
     const health = await app.request("/api/health");
@@ -228,9 +228,12 @@ test("agent API exposes health, tickets, bulletins, teams, and documents", async
 
     mkdirSync(join(root, "agent-teams", "builder", "artifacts"), { recursive: true });
     writeFileSync(join(root, "agent-teams", "builder", "artifacts", "note.md"), "# Note\n\nBody");
-    const doc = await app.request("/api/documents?path=agent-teams/builder/artifacts/note.md");
+    const folder = await app.request("/api/folders/teams/builder/artifacts");
+    assert.equal(folder.status, 200);
+    assert.equal((await folder.json() as { items: { title: string }[] }).items[0]?.title, "Note");
+    const doc = await app.request("/api/folders/teams/builder/artifacts/note.md");
     assert.equal(doc.status, 200);
-    assert.equal((await doc.json() as { metadata: { title: string } }).metadata.title, "Note");
+    assert.equal((await doc.json() as { title: string }).title, "Note");
   });
 });
 
@@ -513,17 +516,19 @@ test("agent API board stays below the 500-ticket p95 response budget", async () 
   });
 });
 
-test("agent API document, image, and folder routes reject outside-root paths with sandbox violations", async () => {
+test("agent API no longer exposes retired document or local review routes", async () => {
   await withApiEnv(async () => {
     const { app } = createAgentApiApp();
-    const documentResponse = await app.request("/api/documents?path=/tmp/outside.md");
-    assert.equal(documentResponse.status, 403);
-    assert.equal((await documentResponse.json() as { code: string }).code, "SANDBOX_VIOLATION");
+    assert.equal((await app.request("/api/documents")).status, 404);
+    assert.equal((await app.request("/api/images")).status, 404);
+    assert.equal((await app.request("/api/folders/teams/builder/note.md/sections", { method: "POST" })).status, 404);
+    assert.equal((await app.request("/api/documents/local-review", { method: "POST", body: "{}" })).status, 404);
+  });
+});
 
-    const imageResponse = await app.request("/api/images?path=/tmp/outside.png");
-    assert.equal(imageResponse.status, 403);
-    assert.equal((await imageResponse.json() as { code: string }).code, "SANDBOX_VIOLATION");
-
+test("agent API folder routes still reject outside-root paths", async () => {
+  await withApiEnv(async () => {
+    const { app } = createAgentApiApp();
     const folderResponse = await app.request("/api/folders/teams/builder/inbox%2Foutside");
     assert.equal(folderResponse.status, 403);
     assert.equal((await folderResponse.json() as { code: string }).code, "SANDBOX_VIOLATION");

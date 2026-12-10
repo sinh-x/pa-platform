@@ -2,7 +2,6 @@ import { DEFAULT_SERVE_HOST, DEFAULT_SERVE_PORT, runServeLifecycle } from "../..
 import type { ServeAction } from "../../serve-lifecycle.js";
 import type { CliIo } from "../utils.js";
 import { printError } from "../utils.js";
-import { isLocalReviewBind, localReviewBridgeFailure } from "../../agent-api/routes/local-review.js";
 
 interface ParsedServeArgs {
   port: number;
@@ -10,11 +9,10 @@ interface ParsedServeArgs {
   background: boolean;
   cors: boolean;
   force: boolean;
-  localReview: boolean;
 }
 
 function parseServeArgs(argv: string[], action: ServeAction): ParsedServeArgs | { error: string } {
-  const opts: ParsedServeArgs = { port: DEFAULT_SERVE_PORT, host: DEFAULT_SERVE_HOST, background: false, cors: false, force: false, localReview: false };
+  const opts: ParsedServeArgs = { port: DEFAULT_SERVE_PORT, host: DEFAULT_SERVE_HOST, background: false, cors: false, force: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === "--port") {
@@ -32,11 +30,8 @@ function parseServeArgs(argv: string[], action: ServeAction): ParsedServeArgs | 
     } else if (arg === "--background") opts.background = true;
     else if (arg === "--cors") opts.cors = true;
     else if (arg === "--force") opts.force = true;
-    else if (arg === "--local-review") opts.localReview = true;
     else return { error: `Unsupported serve option: ${arg}` };
   }
-  if (opts.localReview && (action === "stop" || action === "status")) return { error: localReviewBridgeFailure("OPTIONS").message };
-  if (opts.localReview && !isLocalReviewBind(opts.host)) return { error: localReviewBridgeFailure("BIND").message };
   if ((action === "stop" || action === "status") && (opts.background || opts.force || opts.cors)) return { error: `${action} only supports --host and --port options` };
   return opts;
 }
@@ -55,8 +50,7 @@ export async function runServeCommand(command: string, argv: string[], io: Requi
 }
 
 function serveUsageText(action: ServeAction): string {
-  const reviewHelp = "\n--local-review: opt in to POST /api/documents/local-review; requires --host 127.0.0.1 or ::1.\nDecisions are local-unverified, not authenticated human consent. Any local process can read eligible reviews and decide.\nNo browser/forwarding/CORS support for this route; no publication, ref, queue or runner authority.";
-  if (action === "start") return "Usage: serve [--port <port>] [--host <host>] [--background] [--cors] [--force] [--local-review]" + reviewHelp;
-  if (action === "restart") return "Usage: restart [--port <port>] [--host <host>] [--background] [--cors] [--local-review]" + reviewHelp;
+  if (action === "start") return "Usage: serve [--port <port>] [--host <host>] [--background] [--cors] [--force]";
+  if (action === "restart") return "Usage: restart [--port <port>] [--host <host>] [--background] [--cors]";
   return `Usage: ${action}`;
 }
