@@ -11,11 +11,10 @@ const normalTeam: TeamConfig = {
   name: "builder", description: "Routing fixture", objective: "Implement the scoped product change.", agents: [],
   deploy_modes: [{ id: "implement", label: "Implement" }],
 };
-const bareTeam: TeamConfig = {
-  name: "rogue-one", description: "OMITTED_TEAM", objective: "OMITTED_OBJECTIVE",
-  agents: [{ name: "omitted", role: "OMITTED_AGENT", instruction: "omitted-agent.md" }],
-  global_docs: ["omitted-guide.md"],
-  deploy_modes: [{ id: "direct", label: "Direct", objective: "omitted-mode.md", skills: [{ name: "OMITTED_SKILL", "inject-as": "shared-skill" }] }],
+const generalTeam: TeamConfig = {
+  name: "helper", description: "General task fixture", objective: "Configured task objective", agents: [],
+  global_docs: ["docs/helper.md"],
+  deploy_modes: [{ id: "direct", label: "Direct", mode_type: "interactive", session_kind: "general" }],
 };
 
 function fixture(run: (root: string) => void): void {
@@ -34,25 +33,21 @@ function fixture(run: (root: string) => void): void {
 function options(root: string, runtime: RuntimeName, bare: boolean, deploymentId = "d-316a01"): GeneratePrimerOptions {
   const repo = join(root, "product-worktree");
   return {
-    runtime, teamConfig: bare ? bareTeam : normalTeam, mode: bare ? "rogue-one" : "implement",
+    runtime, teamConfig: bare ? generalTeam : normalTeam, mode: bare ? "direct" : "implement",
     objective: "Complete the requested work.", rogueOne: bare, invocationChannel: "cli",
     repository: { repoKey: "product", repoRoot: join(root, "product"), worktreeRoot: repo },
     skillsDir: join(root, "unused-skills"),
     toolReference: { runtime, markdown: "Use only the exposed runtime tools." },
-    templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: bare ? "rogue-one" : "builder", TODAY: "2026-11-19", ...(!bare ? { TICKET_ID: "PAP-316" } : {}) },
+    templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: bare ? "helper" : "builder", TODAY: "2026-11-19", ...(!bare ? { TICKET_ID: "PAP-316" } : {}) },
     extraInstructions: `<deployment-context>\ndeployment_id: ${deploymentId}\ncwd: ${repo}\nrepo: ${repo}\n</deployment-context>\nActive plan: ${repo}/plans/stale-plan\nForeign plan: /foreign/deployments/d-111111/artifacts/plans/old`,
   };
 }
 
 for (const runtime of ["pi"] as const) {
   for (const bare of [false, true]) {
-    test(`${runtime} ${bare ? "bare" : "normal"} composition delivers current-deployment administrative routing without changing CWD or omitted resources`, () => fixture(root => {
+    test(`${runtime} ${bare ? "general" : "normal"} composition routes administrative artifacts without changing CWD or selecting extra guides`, () => fixture(root => {
       const input = options(root, runtime, bare);
-      const sharedGuides = [
-        "docs/workflow/pi-task-tracking.md",
-        "docs/workflow/design-charter.md",
-        "docs/workflow/html-reporting.md",
-      ];
+      const sharedGuides = generalTeam.global_docs!;
       const reads: string[] = [];
       input.resolveFile = (path) => {
         assert.ok(bare && sharedGuides.includes(path), `unexpected configured resource read: ${path}`);
@@ -80,7 +75,8 @@ for (const runtime of ["pi"] as const) {
       assert.match(primer, /no repository, temporary, foreign-deployment or alternate-writer fallback/);
       assert.match(primer, /not authentication, output admission or a filesystem write grant/);
       if (bare) {
-        assert.doesNotMatch(primer, /OMITTED_|## (?:Agents|Skills|Active Bulletins|Deployment Instructions)|ticket claim|builder preparation/i);
+        assert.match(primer, /Configured task objective/);
+        assert.doesNotMatch(primer, /ticket claim|builder preparation/i);
         assert.match(primer, /managed check or phase report is unavailable.*did not run the check or publish the report/);
         assert.match(primer, /ordinary authorized files.*offered file tools.*verify the saved bytes/);
         assert.match(primer, /sealed product evidence.*admitted producer, destination and exact output capture/);
@@ -128,10 +124,12 @@ test("raw environment and authored deployment-context text do not select a desti
   }
 }));
 
-test("bare composition without launcher routing context preserves its minimal context/tool boundary", () => fixture(root => {
+test("general composition without launcher routing context preserves instructions without selecting a destination", () => fixture(root => {
   const input = options(root, "pi", true);
   delete input.templateVars;
-  assert.match(generatePrimer(input), /Foreign plan: \/foreign\/deployments\/d-111111\/artifacts\/plans\/old\n\n## Runtime Tools/);
+  const primer = generatePrimer(input);
+  assert.match(primer, /Foreign plan: \/foreign\/deployments\/d-111111\/artifacts\/plans\/old[\s\S]+## Runtime Tools/);
+  assert.doesNotMatch(primer, /## Administrative Artifact Routing/);
 }));
 
 test("environment and free-form artifact-root hints cannot override the launcher-derived destination", () => fixture(root => {

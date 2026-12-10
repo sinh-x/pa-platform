@@ -248,7 +248,6 @@ test("cpa deploy: unsupported routes are rejected before any registry event or l
       [["coordinator", "--resume", "d-abcdef"], /cannot be resumed/],
       [["coordinator", "--background"], /foreground sessions only/],
       [["coordinator", "--mode", "work"], /only Pi provides/],
-      [["rogue-one"], /rogue-one team is not available on CPA/],
       [["coordinator", "--provider", "openai", "--model", "gpt"], /anthropic provider only/],
       [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /--ticket-worktree is available only to ppa/],
     ] as const) {

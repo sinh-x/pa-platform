@@ -8,12 +8,12 @@ export type SessionKindSelection = Readonly<{
 }>;
 
 /** Legacy single-mode selection only. An explicit declaration always wins. */
-export function usesLegacyGeneralSelection(team: TeamConfig): boolean {
+export function usesLegacyGeneralSelection(team: Pick<TeamConfig, "name" | "deploy_modes">): boolean {
   return team.name === "rogue-one" && !team.deploy_modes?.some(mode => mode.session_kind !== undefined);
 }
 
 /** A selected mode decides fresh launches; authenticated start evidence decides resume. */
-export function resolveSessionKind(team: TeamConfig, mode?: DeployMode, start?: { rogue_one?: boolean }): SessionKindSelection {
+export function resolveSessionKind(team: Pick<TeamConfig, "name" | "deploy_modes">, mode?: DeployMode, start?: { rogue_one?: boolean }): SessionKindSelection {
   if (start) return { kind: start.rogue_one === true ? "general" : "managed", source: "registry" };
   if (mode?.session_kind !== undefined) return { kind: mode.session_kind, source: "declared" };
   if (mode && usesLegacyGeneralSelection(team)) return { kind: "general", source: "compatibility" };

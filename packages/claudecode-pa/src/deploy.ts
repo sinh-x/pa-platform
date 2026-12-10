@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
   PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent,
-  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, isRogueOneTeam, loadConfig, loadTeamConfig,
+  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, resolveSessionKind, loadConfig, loadTeamConfig,
   readPiForegroundCompletion, clearPiForegroundCompletion, reconcileTerminalRegistryEvent, redactDiagnostic, renderEnvVarsBlock,
   resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
   type CoreExecutionHooks, type DeployDiagnostics, type DeployHookResult, type DeployMode, type DeployRequest, type ExecutionPlan,
@@ -79,14 +79,13 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   // The CLI gate rejects these first; direct callers get the same answers.
   if (request.resume) return failed(request, resumeUnsupportedDiagnostic());
   if (request.background) return failed(request, "Deployment not started: CPA runs foreground sessions only.");
-  if (isRogueOneTeam(request.team)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
 
   let team: TeamConfig, mode: DeployMode | undefined;
   try {
     team = loadTeamConfig(request.team);
     mode = resolveDeployMode(team, request.mode);
   } catch (error) { return failed(request, bounded(error)); }
-  if (isRogueOneTeam(team.name)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+  if (resolveSessionKind(team, mode).kind === "general") return failed(request, "Deployment not started: general sessions are not yet available on CPA.");
   if (!isPlainInteractiveMode(mode)) return failed(request, `Deployment not started: mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides. Use ppa for this mode.`);
 
   const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode, team });
