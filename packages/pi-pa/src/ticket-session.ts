@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { getDeployPaths, queryReadonlyDeploymentStatus, queryReadonlyDeploymentEvents, readProcessFingerprint, processIsWithinFingerprintLineage,
   resolveRepoExecutionPath, isCanonicalTicketId, parseModeCapabilityBinding, modeCapabilitySessionMatches, modeCapabilityRouteMatches,
-  hasModeResources, modeCapabilityActor, creationDigest, isRogueOneTeam, reportFail, ticketAdminFail, parseReviewEvidenceJson,
+  hasModeResources, modeCapabilityActor, creationDigest, reportFail, ticketAdminFail, parseReviewEvidenceJson,
   type OrdinaryReferenceAuthorizer, type ReportAttachmentCaller, type TicketAdminCaller, type TicketWorktreeSelectionEvidence } from "@pa-platform/pa-core";
 import { DOCUMENT_SESSION_VERSIONS } from "./document-session.js";
 import { readPiProcessIdentity } from "./process-identity.js";
@@ -34,7 +34,7 @@ function unselectedForeground(start: Start, status: Status, env: NodeJS.ProcessE
     && !DOCUMENT_SESSION_VERSIONS.some(version => start.note === version);
 }
 function ordinaryForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
-  return unselectedForeground(start, status, env) && !isRogueOneTeam(status.team) && !start.rogue_one && !status.rogue_one;
+  return unselectedForeground(start, status, env) && !start.rogue_one && !status.rogue_one;
 }
 
 /** Registry PID, immutable launch, private incarnation anchor and real lineage
@@ -120,7 +120,7 @@ export function authenticatePiPrivateReleaseCaller(context: PiTicketContext, env
 }
 
 function evidenceWorkspaceForeground(start: Start, status: Status, env: NodeJS.ProcessEnv): boolean {
-  const rogue = isRogueOneTeam(status.team);
+  const rogue = start.rogue_one === true && status.rogue_one === true;
   return unselectedForeground(start, status, env) && !start.review_checkout && !status.review_checkout
     && !start.resumed_from_deployment_id && !status.resumed_from_deployment_id
     && (rogue ? start.rogue_one === true && status.rogue_one === true && env.PA_ROGUE_ONE === "1"

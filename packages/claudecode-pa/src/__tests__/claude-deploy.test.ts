@@ -195,6 +195,47 @@ test("CPA ticket-worktree selection is read-only, binds launch roots, and requir
   });
 });
 
+test("CPA admits declared and legacy general sessions but rejects missing capabilities before allocation", async () => {
+  await withFixture(async f => {
+    process.env["PA_PLATFORM_HOME"] = f.root;
+    mkdirSync(join(f.root, "docs"));
+    writeFileSync(join(f.root, "docs", "general.md"), "Retained general source fixture");
+    const mode = { id: "direct", label: "Direct", mode_type: "interactive" };
+    const write = (name: string, declaration: Record<string, unknown>) => writeFileSync(join(f.root, "teams", `${name}.yaml`), JSON.stringify({
+      name, description: "Fixture", objective: "docs/general.md", agents: [], default_mode: "direct", deploy_modes: [{ ...mode, ...declaration }],
+    }));
+    write("needs-native", { session_kind: "general", requires: ["native_pa_tools"] });
+    write("helper", { session_kind: "general", requires: ["config_retention", "audit_notice", "task_tracking"] });
+    write("rogue-one", {});
+    const fake = fakeClaude(launch => {
+      assert.equal(launch.env["PA_ROGUE_ONE"], "1");
+      const primer = readFileSync(flag(launch.args, "--append-system-prompt-file")!, "utf8");
+      assert.match(primer, /Retained general source fixture/);
+      assert.match(primer, /## Evidence Routes/);
+      assert.ok(existsSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, "rogue-one-config.json")));
+      assert.match(primer, launch.env["PA_TEAM"] === "rogue-one" ? /ROGUE-ONE ACTIVE/ : /GENERAL SESSION ACTIVE/);
+      return { exitCode: 0 };
+    });
+    const missing = await deploy(fake.adapter, ["needs-native"]);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr.join("\n"), /Missing capability: native_pa_tools.*provide it: pi/);
+    assert.equal(existsSync(join(f.aiUsage, "deployments")), false);
+    assert.equal(fake.launches.length, 0);
+    for (const name of ["helper", "rogue-one"]) {
+      const launched = await deploy(fake.adapter, [name]);
+      assert.equal(launched.code, 0, launched.stderr.join("\n"));
+      assert.equal(launched.stderr.filter(line => line.includes("legacy general-session default")).length, name === "rogue-one" ? 1 : 0);
+      const started = events().find(event => event.event === "started" && event.team === name)!;
+      assert.equal(started.rogue_one, true);
+      assert.equal(started.runtime, "claudecode");
+      assert.match(started.note ?? "", /^pa-rogue-one-config\/v1:/);
+    }
+    const rejected = await deploy(fake.adapter, ["rogue-one", "--resume", "d-123abc"]);
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr.join("\n"), /cannot be resumed/);
+  });
+});
+
 test("envelope: per-launch config stays inside the deploy dir with private modes and all six hooks", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-envelope-"));
   try {
@@ -339,7 +380,6 @@ test("cpa deploy: unsupported routes are rejected before any registry event or l
       [["coordinator", "--resume", "d-abcdef"], /cannot be resumed/],
       [["coordinator", "--background"], /foreground sessions only/],
       [["coordinator", "--mode", "work"], /only Pi provides/],
-      [["rogue-one"], /rogue-one team is not available on CPA/],
       [["coordinator", "--provider", "openai", "--model", "gpt"], /anthropic provider only/],
       [["coordinator", "--ticket", "TST-1", "--ticket-worktree"], /exact canonical ticket record/],
     ] as const) {

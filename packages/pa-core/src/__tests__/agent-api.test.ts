@@ -807,7 +807,7 @@ test("rogue-one Agent API deploy requires configured operator identity before re
           body: JSON.stringify({ team: "rogue-one", runtime }),
         });
         assert.equal(rejected.status, 403);
-        assert.deepEqual(await rejected.json(), { error: "Rogue-one deployment requires configured operator identity", code: "FORBIDDEN" });
+        assert.deepEqual(await rejected.json(), { error: "General-session deployment requires configured operator identity", code: "FORBIDDEN" });
       }
       const accepted = await api.app.request("/api/deploy", {
         method: "POST",
@@ -817,7 +817,7 @@ test("rogue-one Agent API deploy requires configured operator identity before re
       assert.equal(accepted.status, 202);
       const unsupported = await accepted.json() as { status: string; reason: string };
       assert.equal(unsupported.status, "failed");
-      assert.match(unsupported.reason, /Only foreground PPA CLI is supported/);
+      assert.match(unsupported.reason, /require a foreground PPA or CPA CLI launch/);
     }
 
     api.cleanup();

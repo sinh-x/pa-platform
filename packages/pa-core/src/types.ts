@@ -30,6 +30,8 @@ export interface DeployMode {
   agents?: string[];
   skills?: SkillEntry[];
   mode_type?: "housekeeping" | "work" | "interactive";
+  session_kind?: import("./deploy/session-kind.js").SessionKind;
+  requires?: readonly import("./deploy/runtime-profile.js").SessionCapability[];
   solo?: boolean;
   model?: ModelName;
   provider?: ProviderName;

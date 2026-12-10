@@ -11,7 +11,8 @@ import { validateReviewCheckoutCorrelationEvidence, type ReviewCheckoutCorrelati
 import { resolveRepositoryAdmissionEvidence } from "./repository-admission.js";
 import type { RepositoryAdmissionEvidence, RepositoryAdmissionOperation, RepositoryBranchTransitionPolicy, RepositoryGitSnapshot } from "./repository-admission.js";
 import type { PaEnvKey } from "../primer/index.js";
-import { isRogueOneTeam, type DeploymentInvocationChannel } from "./rogue-one.js";
+import type { DeploymentInvocationChannel } from "./rogue-one.js";
+import { assertSessionCapabilities, sessionKind, usesLegacyGeneralSession } from "./session-kind.js";
 
 export interface ExecutionPlanSkill {
   name: string;
@@ -152,13 +153,14 @@ export function withAuthoritativeRepositoryAdmission(
 export function resolveExecutionPlan(options: ResolveExecutionPlanOptions): ExecutionPlan {
   assertSupportedRuntime(options.runtime);
   if (options.request.runtime !== undefined) assertMatchingRuntime(options.request.runtime, options.runtime);
-  if (isRogueOneTeam(options.request.team) !== isRogueOneTeam(options.teamConfig.name)) throw new DeployModeSelectionError("execution plan");
-  const rogueOne = isRogueOneTeam(options.request.team) && isRogueOneTeam(options.teamConfig.name);
   const mode = resolveDeployMode(options.teamConfig, options.request.mode);
+  const rogueOne = sessionKind(options.teamConfig, mode) === "general";
+  if ((rogueOne || usesLegacyGeneralSession(options.request.team)) && options.request.team !== options.teamConfig.name) throw new DeployModeSelectionError("execution plan");
+  assertSessionCapabilities(options.runtime, options.teamConfig, mode);
   if (options.mode !== undefined && options.mode.id !== mode?.id) {
     throw new DeployModeSelectionError("execution plan");
   }
-  const plainPrior = assertDeployResumeMode(options.teamConfig, options.request.resume, options.request.ticketWorktree ? undefined : mode);
+  const plainPrior = rogueOne ? undefined : assertDeployResumeMode(options.teamConfig, options.request.resume, options.request.ticketWorktree ? undefined : mode);
   const modeName = mode?.id ?? "default";
   const invocationChannel: DeploymentInvocationChannel = options.request.invocationChannel ?? "cli";
   const capabilityBinding = options.modeCapabilityBinding ? parseModeCapabilityBinding(options.modeCapabilityBinding) : undefined;

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { RogueOneConfigError, isRogueOneTeam, parseDeployPlanningSeconds, validateDeployRequestFields } from "../../deploy/index.js";
+import { RogueOneConfigError, parseDeployPlanningSeconds, resolveDeployMode, sessionKind, usesLegacyGeneralSession, validateDeployRequestFields } from "../../deploy/index.js";
 import { apiExecutionBlocker } from "../../deploy/runtime-config.js";
 import type { DeployRequest } from "../../deploy/index.js";
 import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
@@ -14,13 +14,13 @@ export function deployControlRoutes(authorization?: DeployControlAuthorization):
   app.post("/api/deploy", async (c) => {
     const parsed = await parseDeployRequest(() => c.req.text());
     if ("error" in parsed) return c.json({ error: parsed.error, code: "BAD_REQUEST" }, 400);
-    if (isRogueOneTeam(parsed.request.team) && !authorization?.isOperatorAuthorized(c.req.header("Authorization"), c.req.header("X-PA-Deployment-ID"))) {
-      return c.json({ error: "Rogue-one deployment requires configured operator identity", code: "FORBIDDEN" }, 403);
-    }
-    // Preserve operator authentication above. No API path may silently omit
-    // configured capture/full-retention; this consumer is not qualified yet.
-    if (isRogueOneTeam(parsed.request.team)) return c.json({ status: "failed", reason: new RogueOneConfigError("route").message, team: parsed.request.team, mode: parsed.request.mode ?? null }, 202);
     try {
+      const general = apiSelectsGeneralSession(parsed.request);
+      if (general && !authorization?.isOperatorAuthorized(c.req.header("Authorization"), c.req.header("X-PA-Deployment-ID"))) {
+        return c.json({ error: "General-session deployment requires configured operator identity", code: "FORBIDDEN" }, 403);
+      }
+      // Authorization does not qualify an API consumer of retained configuration.
+      if (general) return c.json({ status: "failed", reason: new RogueOneConfigError("route").message, team: parsed.request.team, mode: parsed.request.mode ?? null }, 202);
       const controlResponse = resolveControlOnlyResponse(parsed.request);
       if (controlResponse) return c.json(controlResponse, 202);
       if (parsed.request.runtime !== "pi") {
@@ -59,6 +59,17 @@ async function parseDeployRequest(readText: () => Promise<string>): Promise<{ re
     } catch { /* Preserve normal unknown-team diagnostics from the selected adapter. */ }
   }
   return validateDeployRequestFields(body, protectedReview ? { objectiveFormat: "protected-review-json" } : {});
+}
+
+function apiSelectsGeneralSession(request: DeployRequest): boolean {
+  try {
+    const team = loadTeamConfig(request.team);
+    return sessionKind(team, resolveDeployMode(team, request.mode)) === "general";
+  } catch {
+    // Keep the historical fence even for an unreadable legacy selection. No
+    // error path runs a runtime or interprets caller-supplied configuration.
+    return usesLegacyGeneralSession(request.team);
+  }
 }
 
 function resolveControlOnlyResponse(request: DeployRequest): Record<string, unknown> | undefined {

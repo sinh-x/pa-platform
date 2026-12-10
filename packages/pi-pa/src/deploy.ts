@@ -1,4 +1,4 @@
-import { selectTicketWorktree, TICKET_WORKTREE_SELECTION_FILE } from "@pa-platform/pa-core";
+import { assertSessionCapabilities, SessionCapabilityError, selectTicketWorktree, sessionKind, sessionKindWarning, TICKET_WORKTREE_SELECTION_FILE } from "@pa-platform/pa-core";
 import { ADVISORY_RUNTIME_VERSION, resolveAdvisoryTaskBaseline, preparedRepositoryTicketReservationPath } from "@pa-platform/pa-core";
 import { readSession } from "./session-owner.js";
 import { isRogueOneCaptureDiagnostic, RogueOneConfig, RogueOneConfigError } from "@pa-platform/pa-core";
@@ -15,7 +15,7 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, open
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bindBuilderManagerChild, BUILDER_MANAGER_START, createManagerDeployDir, managerDiagnostic, prepareBuilderManagerLaunch, selectsBuilderManager } from "./builder-manager.js";
-import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, classifyRepositoryAccess, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, getTicketsDir, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, isRogueOneTeam, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, repositoryMutationLeasePath, repositoryMutationBorrowerPath, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, rogueOneModeWarning, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
+import { beginPiLaunchLifecycle, assertDeployResumeMode, DeployModeSelectionError, resolveDeployMode, PA_PI_EXECUTION_MODE_ENV, acquireRepositoryMutationLease, acquireRepositoryTicketSlot, advanceParentAuthoritySnapshot, appendActivityEvent, assertRepositoryGitIdentity, authenticateRepositoryMutationLease, authenticateRepositoryTicketSlot, captureRepositoryGitSnapshot, createActivityEvent, emitCompletedEvent, emitPidEvent, emitStartedEvent, ensureDeployDir, ensureTerminalRegistryMarker, finalizeRepositoryMutationBorrower, finalizeRepositoryMutationLease, formatBoundedFiveFieldDiagnostic, formatDirtyBackgroundBuilderDiagnostic, formatRepositoryBorrowerDiagnostic, generatePrimer, getDeployPaths, inspectRepositoryMutationBorrower, inspectRepositoryMutationLease, loadTeamConfig, materializeTicketBranch, resolveOrdinaryTaskBaseline, normalizeRogueOneDeployRequest, readProcessFingerprint, requireTicketLinkedBranch, queryDeploymentStatus, getDeploymentEvents, reconcileTerminalRegistryEvent, refreshTicketLinkedBranchHead, registerRepositoryMutationBorrower, releaseRepositoryMutationBorrower, releaseRepositoryTicketSlot, renderEnvVarsBlock, repositoryDirtyBorrowApprovalPath, repositoryGitSnapshotsEqual, deployPlanningBudgetDiagnostic, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, resolveRuntimeConfig, rogueOneAuditNotice, updateRepositoryMutationLeaseGitSnapshot, withAuthoritativeRepositoryAdmission, type CoreExecutionHooks, type DeployDiagnostics, type DeployRequest, type ExecutionPlan, type PaEnvKey, type ProcessFingerprint, type Rating, type RegistryEvent, TicketStore, type RepositoryTicketSlotHandoff, type RuntimeAdapter, type TeamConfig, type TicketWorktreeSelectionEvidence, type TreehouseLaunchEvidence } from "@pa-platform/pa-core";
 import { PI_PARENT_LEASE_CAPABILITY_ENV, PiAdapter, assertPiExecutionRootAgreement, observedPiForegroundQuit, redactPiProtectedReviewPrimer, type PiSupervisionHandle } from "./adapter.js";
 import { environmentSecrets, PiRedactionAudit } from "./diagnostics.js";
 import { assertPiStructuredLaunchPrerequisites, resolvePiStructuredBaseline, structuredLaunchNote } from "./workflow-consumers.js";
@@ -368,7 +368,7 @@ export function createPiHooks(adapter: RuntimeAdapter = new PiAdapter(), depende
           // Ordinary history keeps runtime diagnostics with the session reader.
           assertRepositoryIsolationResumeAvailable(request.resume, selection.instructionOnly ? "pi" : undefined, selection);
         }
-        assertDeployResumeMode(team, request.resume, request.ticketWorktree ? undefined : mode);
+        if (sessionKind(team, mode) !== "general") assertDeployResumeMode(team, request.resume, request.ticketWorktree ? undefined : mode);
       }
       catch (error) {
         if (error instanceof RogueOneConfigError || error instanceof DeployModeSelectionError || error instanceof RepositoryIsolationUnavailableError) return { reason: error.message };
@@ -384,8 +384,7 @@ export function createPiHooks(adapter: RuntimeAdapter = new PiAdapter(), depende
 export function createDefaultPiHooks(): CoreExecutionHooks { return createPiHooks(); }
 
 function selectPiTeamConfig(request: DeployRequest) {
-  RogueOneConfig.assertResumeTeam(request, "pi");
-  if (isRogueOneTeam(request.team)) {
+  if (RogueOneConfig.assertResumeTeam(request, "pi")) {
     // Native lineage remains restrictive even if a protected prior is relabelled
     // as Rogue-One. Inspect it before route/config/repository selection, without
     // allocating or allowing a live configuration error to hide that blocker.
@@ -399,8 +398,12 @@ function selectPiTeamConfig(request: DeployRequest) {
   let configured: TeamConfig | undefined, plainMode: ReturnType<typeof resolveDeployMode>;
   try {
     configured = loadTeamConfig(request.team);
-    if (isRogueOneTeam(configured.name)) throw new RogueOneConfigError("contract");
     const mode = resolveDeployMode(configured, request.mode);
+    if (sessionKind(configured, mode) === "general") {
+      if (request.team !== configured.name) throw new RogueOneConfigError("contract");
+      if (request.background || (request.invocationChannel ?? "cli") !== "cli") throw new RogueOneConfigError("route");
+      return { team: configured, mode, pinned: null, plainInteractive: false, rogueConfig: undefined };
+    }
     // Coordination is the selected Manager route, not the document producer's
     // retained consumer route. Verify retained inputs separately before writer
     // admission; absent/mismatched documents do not suppress Manager status.
@@ -409,7 +412,8 @@ function selectPiTeamConfig(request: DeployRequest) {
     if (bareBuilderMode(configured.name, mode) === "manager" && request.ticket && !request.ticketWorktree) return { team: configured, mode, pinned: null, plainInteractive: true, rogueConfig: undefined };
     if (selectsBuilderManager(configured.name, mode?.id)) return { team: configured, mode, pinned: null, plainInteractive: false, rogueConfig: undefined };
     if (!request.ticketWorktree && isPlainInteractiveMode(mode)) plainMode = mode;
-  } catch {
+  } catch (error) {
+    if (error instanceof RogueOneConfigError) throw error;
     // Legacy continuation can still select its retained configuration if the
     // current configuration is missing or no longer has the requested mode.
   }
@@ -418,8 +422,9 @@ function selectPiTeamConfig(request: DeployRequest) {
   const pinned = pinnedPiWorkflowConfig(plainMode ? { ...request, mode: plainMode.id } : request);
   if (configured && plainMode && !pinned?.manager) return { team: configured, mode: plainMode, pinned: null, plainInteractive: true, rogueConfig: undefined };
   const team = pinned?.team ?? configured ?? loadTeamConfig(request.team);
-  if (isRogueOneTeam(team.name)) throw new RogueOneConfigError("contract");
-  return { team, mode: resolveDeployMode(team, request.mode), pinned, plainInteractive: false, rogueConfig: undefined };
+  const mode = resolveDeployMode(team, request.mode);
+  if (sessionKind(team, mode) === "general") throw new RogueOneConfigError("contract");
+  return { team, mode, pinned, plainInteractive: false, rogueConfig: undefined };
 }
 
 /** Holder for the bare Builder session of one launch, so the writer lease is released on every exit path. */
@@ -458,7 +463,6 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
     const { report } = (dependencies.reviewPreflight ?? inspectReviewPreflight)({ ticket: request.ticket ?? "", objective: request.objective ?? "" });
     if (report.status !== "compatible") return { status: "failed", team: request.team, mode: request.mode, reason: formatReviewPreflight(report) };
   }
-  const rogueModeDiagnostic = rogueOneModeWarning(request.team, request.mode);
   request = normalizeRogueOneDeployRequest(request);
   let team: TeamConfig;
   let pinnedConfig: ReturnType<typeof pinnedPiWorkflowConfig> = null;
@@ -469,8 +473,9 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
   let plainInteractive: boolean;
   try {
     ({ team, mode, pinned: pinnedConfig, plainInteractive, rogueConfig } = selectPiTeamConfig(request));
+    assertSessionCapabilities("pi", team, mode);
     if (rogueConfig) request = rogueConfig.continuation(request);
-    else if (isRogueOneTeam(team.name)) request = { ...request, mode: mode!.id };
+    else if (sessionKind(team, mode) === "general") request = { ...request, mode: mode!.id };
     if (plainInteractive) inheritedAttempt = undefined;
     const selection = repositoryIsolationSelection(team, mode, request, "pi");
     if (!request.dryRun || isReservedOrganizerRoute(selection)) {
@@ -486,9 +491,9 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
       && mode?.document_profile !== READONLY_DOCUMENT_PROFILE) throw new ModeCapabilityError("CAPABILITY_PROFILE");
     if (pinnedConfig?.manager && (request.resume || request.background || request.force || inheritedAttempt || request.ticketWorktree || process.env.PA_DEPLOYMENT_ID))
       throw new ModeCapabilityError("CAPABILITY_PROFILE");
-    assertDeployResumeMode(team, request.resume, request.ticketWorktree ? undefined : mode);
+    if (sessionKind(team, mode) !== "general") assertDeployResumeMode(team, request.resume, request.ticketWorktree ? undefined : mode);
   } catch (error) {
-    if (error instanceof RogueOneConfigError || error instanceof ModeCapabilityError || error instanceof RepositoryIsolationUnavailableError) return { status: "failed", team: request.team, mode: request.mode ?? null, reason: error.message };
+    if (error instanceof RogueOneConfigError || error instanceof SessionCapabilityError || error instanceof ModeCapabilityError || error instanceof RepositoryIsolationUnavailableError) return { status: "failed", team: request.team, mode: request.mode ?? null, reason: error.message };
     if (error instanceof DeployModeSelectionError) return { status: "failed", team: request.team, mode: null, reason: error.message };
     if (request.team === "analyst") return { status: "failed", team: request.team, mode: request.mode ?? null, reason: new ModeCapabilityError("CAPABILITY_PROFILE").message };
     if (!request.ticketWorktree) throw error;
@@ -503,7 +508,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
   // advisory contract. Neither model prose nor an environment flag selects it.
   let advisoryLaunch = !plainInteractive && mode?.document_profile !== READONLY_DOCUMENT_PROFILE && !dependencies.autoLaunch && dependencies.retainedRuntimeFixture === undefined && team.name === "builder" && mode?.id === "orchestrator" && !team.deploy_modes?.some(entry => entry.id === "implement") && mode.require_ticket === true && Boolean(request.ticket) && !request.resume && !pinnedConfig && !inheritedAttempt;
   const readonlyProfile = mode?.document_profile === READONLY_DOCUMENT_PROFILE;
-  const documentLaunch = selectsDocumentSession({ team: team.name, mode: mode?.id, profile: mode?.document_profile, pinned: Boolean(pinnedConfig), resume: Boolean(request.resume), inherited: Boolean(inheritedAttempt), rogue: team.name === "rogue-one", background: Boolean(request.background), ticketWorktree: Boolean(request.ticketWorktree), supportedConfig: documentSessionVersion(mode?.document_profile) !== undefined });
+  const documentLaunch = selectsDocumentSession({ team: team.name, mode: mode?.id, profile: mode?.document_profile, pinned: Boolean(pinnedConfig), resume: Boolean(request.resume), inherited: Boolean(inheritedAttempt), rogue: sessionKind(team, mode) === "general", background: Boolean(request.background), ticketWorktree: Boolean(request.ticketWorktree), supportedConfig: documentSessionVersion(mode?.document_profile) !== undefined });
   const publicAnalyst = !plainInteractive && (request.team === "analyst" || team.name === "analyst");
   // The staged omitted route and report modes must never fall through to a
   // generic launcher. No deployment ID, registry row or workspace exists yet.
@@ -588,7 +593,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
   dependencies.autoLaunch?.assertCurrent(request, { provider, model });
   // Use the same resolved mode as the execution plan and registry. An ordinary
   // team with no mode configuration has the native mode name "default", not "".
-  const requestedEnvironment = paEnv(deploymentId, deployDir, paths.activityLogPath, team, mode?.id ?? "default", request, provider, model);
+  const requestedEnvironment = paEnv(deploymentId, deployDir, paths.activityLogPath, team, mode?.id ?? "default", request, provider, model, sessionKind(team, mode) === "general");
   let activeReviewReservation: RepositoryReviewReservation | undefined;
   let reviewRuntimeTerminated = true;
   let reviewCheckout: ReviewCheckoutEvidence | undefined;
@@ -849,7 +854,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
       }
     }
     pinnedConfigRoot = pinnedConfig?.materialize(deployDir);
-    if (isRogueOneTeam(team.name)) {
+    if (sessionKind(team, mode) === "general") {
       const repository = resolveRepoExecutionPath(planningRequest.repo, planningCwd, { allowLinkedWorktreeCwd: planningRequest.repo === undefined });
       rogueConfig ??= RogueOneConfig.capture({ deploymentId, runtime: "pi", repoKey: repository.repoKey, repoRoot: repository.repoRoot, worktreeRoot: repository.worktreeRoot, ticket: request.ticket }, { ...request, timeout: budget.seconds }, team, runtimeConfig);
       rogueConfig = rogueConfig.forDeployment(deploymentId);
@@ -878,6 +883,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
     });
     if (bare.session?.kind === "implement" && plan.worktreeRoot !== bare.session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
     assertPiExecutionRootAgreement(plan, plan.environment as Record<string, string>);
+    rogueConfig?.assertLaunchIdentity({ ...plan, deploymentId });
     if (pinnedConfig?.manager) {
       const { subject } = pinnedConfig.reread();
       if (plan.team !== "builder" || plan.mode !== "manager" || plan.ticket !== subject.ticket
@@ -959,9 +965,9 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
   };
   process.stdout.write(`Deployment: ${deploymentId}\n`);
   emitResolutionWarning(runtimeConfig, deploymentId, paths.activityLogPath, diagnostics, audit, env);
-  emitResolutionWarning({ warning: rogueModeDiagnostic }, deploymentId, paths.activityLogPath, diagnostics, audit, env);
+  emitResolutionWarning({ warning: sessionKindWarning(team, mode) }, deploymentId, paths.activityLogPath, diagnostics, audit, env);
   appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: `Resolved Pi runtime ${provider}/${model}`, metadata: { provider, model, resolution: runtimeConfig.source } }), env);
-  if (plan.rogue_one) appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: rogueOneAuditNotice(plan.invocation_channel!), metadata: { rogue_one: true, invocation_channel: plan.invocation_channel, team: plan.team, mode: plan.mode } }), env);
+  if (plan.rogue_one) appendActivity(createActivityEvent({ deployId: deploymentId, kind: "text", source: "pi", body: rogueOneAuditNotice(plan.invocation_channel!, plan.team), metadata: { rogue_one: true, invocation_channel: plan.invocation_channel, team: plan.team, mode: plan.mode } }), env);
   if (request.dryRun) {
     try { selectedTicketWorktree?.reread(); writePrimer(plan); }
     catch (error) {
@@ -1791,4 +1797,4 @@ function inheritedParentContext(): { parentDeploymentId: string; parentDeploymen
   const parentIdentity = process.env["PA_TEAM"] === "builder" && process.env["PA_MODE"] === "orchestrator" && Boolean(parentDeploymentId) && Boolean(parentDeploymentDirectory);
   return parentIdentity ? { parentDeploymentId, parentDeploymentDirectory } : undefined;
 }
-function paEnv(id: string, dir: string, activity: string, team: TeamConfig, mode: string, request: DeployRequest, provider?: string, model?: string): Partial<Record<PaEnvKey | typeof PA_PI_EXECUTION_MODE_ENV, string>> { return { PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: dir, PA_ACTIVITY_LOG: activity, PA_TEAM: team.name, PA_MODE: mode, PA_TICKET_ID: request.ticket ?? "", PA_REPO: request.repo ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: model ?? "", PA_TEAM_MODEL: request.teamModel ?? "", PA_AGENT_MODEL: request.agentModel ?? "", ...(isRogueOneTeam(team.name) ? { PA_ROGUE_ONE: "1" } : {}), [PA_PI_EXECUTION_MODE_ENV]: request.background ? "background" : "foreground" }; }
+function paEnv(id: string, dir: string, activity: string, team: TeamConfig, mode: string, request: DeployRequest, provider?: string, model?: string, general?: boolean): Partial<Record<PaEnvKey | typeof PA_PI_EXECUTION_MODE_ENV, string>> { return { PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: dir, PA_ACTIVITY_LOG: activity, PA_TEAM: team.name, PA_MODE: mode, PA_TICKET_ID: request.ticket ?? "", PA_REPO: request.repo ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: model ?? "", PA_TEAM_MODEL: request.teamModel ?? "", PA_AGENT_MODEL: request.agentModel ?? "", ...(general ? { PA_ROGUE_ONE: "1" } : {}), [PA_PI_EXECUTION_MODE_ENV]: request.background ? "background" : "foreground" }; }

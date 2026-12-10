@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import yaml from "js-yaml";
+import { parseSessionRequirements } from "./deploy/session-kind.js";
 import { isDeployPlanningSeconds, parseDeployPlanningSeconds } from "./deploy/planning-budget.js";
 import { validateReadonlyDocumentConfig } from "./readonly-document-config.js";
 import { READONLY_DOCUMENT_PROFILE, MODE_CAPABILITY_MAX_BYTES, MODE_CAPABILITY_PROFILE, ModeCapabilityError, parseModeCapabilityPolicy } from "./mode-capabilities.js";
@@ -67,6 +68,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
       agents: modeRecord["agents"] as string[] | undefined,
       skills,
       mode_type: modeRecord["mode_type"] as DeployMode["mode_type"],
+      ...parseSessionRequirements(modeRecord),
       solo: modeRecord["solo"] as boolean | undefined,
       model,
       provider,

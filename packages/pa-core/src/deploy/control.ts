@@ -1,7 +1,7 @@
 import type { ReadOnlyHelperCapability } from "../readonly-helper-context.js";
 import type { ApiRuntimeName, AutonomyLevel, DeploymentStatus, DeployMode, TeamConfig } from "../types.js";
-import { isRogueOneTeam } from "./rogue-one.js";
-import { selectRogueOneMode } from "./rogue-one-config.js";
+import { assertGeneralSessionMode, selectRogueOneMode } from "./rogue-one-config.js";
+import { sessionKind, usesLegacyGeneralSession } from "./session-kind.js";
 import { queryReadonlyOrdinaryResume, queryReadonlyDeploymentStatus } from "../registry/index.js";
 import { apiExecutionBlocker } from "./runtime-config.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
@@ -61,8 +61,8 @@ export class DeployModeSelectionError extends Error {
 
 /** No requested/default substitution. Teams without either selection retain their base profile. */
 export function resolveDeployMode(team: TeamConfig, requestedMode?: string): DeployMode | undefined {
-  // Configuration selects content, never the native admission exception.
-  if (isRogueOneTeam(team.name)) return selectRogueOneMode(team, requestedMode);
+  // Preserve the exact legacy selector and its diagnostics only for undeclared modes.
+  if (usesLegacyGeneralSession(team.name) && !team.deploy_modes?.some(mode => mode.session_kind !== undefined)) return selectRogueOneMode(team, requestedMode);
   const id = requestedMode ?? team.default_mode;
   if (id === undefined) return undefined;
   const matches = team.deploy_modes?.filter((mode) => mode.id === id) ?? [];
@@ -74,7 +74,8 @@ export function resolveDeployMode(team: TeamConfig, requestedMode?: string): Dep
   if (team.name === "requirements" && /^auto-(?:draft|reasoning)(?:-[a-z0-9-]+)?$/.test(id)) {
     throw new DeployModeSelectionError(requestedMode !== undefined ? "explicit request" : "configured default", id.startsWith("auto-draft"), id.startsWith("auto-reasoning"));
   }
-  return matches[0];
+  const mode = matches[0]!;
+  return sessionKind(team, mode) === "general" ? assertGeneralSessionMode(team, mode) : mode;
 }
 
 /** Profile-free interactive modes carry instructions, not native workflow authority. */
@@ -84,7 +85,7 @@ export function isPlainInteractiveMode(mode?: DeployMode): boolean {
 
 /** A resume target never converts a retired historical mode into current launch authority. */
 export function assertDeployResumeMode(team: TeamConfig, resume?: string, selectedMode?: DeployMode): DeploymentStatus | undefined {
-  if (!resume || isRogueOneTeam(team.name)) return;
+  if (!resume || sessionKind(team, selectedMode) === "general") return;
   if (isPlainInteractiveMode(selectedMode)) {
     try {
       const prior = queryReadonlyOrdinaryResume(resume);
@@ -138,9 +139,9 @@ export function validateDeployRequestFields(body: Record<string, unknown>, optio
     return { error: formatBoundedFiveFieldDiagnostic({
       condition: "ticket-worktree invocation boundary rejected",
       source: "Agent API deploy request fields",
-      reason: "ticketWorktree is a trusted PPA CLI-only request intent and is not an Agent API capability",
-      correction: "remove ticketWorktree from the API request and invoke ppa deploy with --ticket-worktree from the canonical repository when operator-authorized",
-      resumeAction: "retry only through the PPA CLI with an exact --ticket and an eligible non-builder team",
+      reason: "ticketWorktree selects an existing checkout through a supported CLI, not the Agent API",
+      correction: "Remove ticketWorktree from the API request. The operator can request selection with ppa deploy or cpa deploy; launch admission still applies. Prerequisite: a linked ticket checkout",
+      resumeAction: "retry only through a supported CLI with an exact --ticket and an eligible non-Builder team",
     }) };
   }
   const team = stringField(body, "team");

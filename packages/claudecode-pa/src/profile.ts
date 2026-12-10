@@ -28,9 +28,9 @@ export const claudeCodeProfile: Readonly<Record<string, CapabilityEntry>> = Obje
   "RC-SKILLS": { tier: "native", via: "selected skills copied into the per-launch plugin (listed as pa:<skill>)" },
   "RC-AGENTS": { tier: "degraded", via: "primer roster only", note: "--agents materialization is a later phase." },
   "RC-MODEL": { tier: "degraded", via: "--model", note: "Anthropic models only; a mode pinned to another provider falls back to the CPA default with a warning." },
-  "RC-WORKSPACE": { tier: "native", via: "spawn cwd = plan.repositoryCwd; --restricted confines file tools; worktree tools denied" },
+  "RC-WORKSPACE": { tier: "native", via: "spawn cwd follows the execution plan; selection-only worktrees require the Bash sandbox and a separate file-tool write guard" },
   "RC-PROC": { tier: "native", via: "child process PID, signal forwarding, exit code" },
-  "RC-UI": { tier: "degraded", via: "none yet", note: "pa-context and pa-git-context views are a later phase." },
+  "RC-UI": { tier: "emulated", via: "Claude status line and /pa:context backed by the shared PA context reader", note: "Pi overlays are not available on CPA." },
   "RC-HEADLESS": { tier: "unsupported", via: "not implemented" },
   "RC-RESUME": { tier: "unsupported", via: "by design" },
   // Bare Builder (PAP-406). Ids and labels are shared with Pi: BARE_BUILDER_CAPABILITY_LABELS in pa-core.

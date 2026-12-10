@@ -1148,11 +1148,35 @@ test("ppa rogue-one reaches the hook/spawn seam with captured configured content
     assert.equal(spawned?.env.PA_PROVIDER, "openai-codex"); assert.equal(spawned?.env.PA_MODEL, "gpt-6.2-sol");
     assert.equal(spawned?.env.PA_MODE, "direct"); assert.equal(spawned?.executionPlan?.skills.length, 1);
     assert.match(spawned!.executionPlan!.skills[0]!.path, /rogue-one-config\/skills\/global\/rogue-fixture\/SKILL.md$/);
-    assert.equal(warnings.length, 0);
+    assert.deepEqual(warnings.filter(line => line.includes("legacy general-session default")), warnings);
+    assert.equal(warnings.length, 1);
     const started = getDeploymentEvents(result.deploymentId!)[0];
     assert.equal(started?.rogue_one, true);
     assert.equal(started?.invocation_channel, "cli");
     assert.deepEqual(started?.agents, ["selected-agent"]); assert.match(started?.note ?? "", /^pa-rogue-one-config\/v1:/);
+  });
+});
+
+test("a declared general Pi mode retains the selected team and audit notice", async () => {
+  await withPiEnv(async root => {
+    writeRogueOneTeamConfig(root);
+    const teamDir = join(root, "teams");
+    const source = readFileSync(join(teamDir, "rogue-one.yaml"), "utf8");
+    const explicit = source.replaceAll("mode_type: interactive", "mode_type: interactive\n    session_kind: general\n    requires: [config_retention, audit_notice]");
+    writeFileSync(join(teamDir, "helper.yaml"), explicit.replace("name: rogue-one", "name: helper"));
+    writeFileSync(join(teamDir, "rogue-one.yaml"), explicit);
+    for (const team of ["helper", "rogue-one"]) {
+      let seen: SpawnOpts | undefined;
+      const warnings: string[] = [];
+      const result = await deployWithPi({ team, repo: "pa-platform" }, stubAdapter({ onSpawn: opts => { seen = opts; } }), { stderr: line => warnings.push(line) });
+      assert.equal(result.status, "success", result.reason);
+      assert.equal(seen?.executionPlan?.rogue_one, true);
+      assert.equal(seen?.executionPlan?.team, team);
+      const primer = readFileSync(seen!.primerPath, "utf8");
+      assert.match(primer, team === "helper" ? /GENERAL SESSION ACTIVE/ : /ROGUE-ONE ACTIVE/);
+      assert.match(primer, /Retained Configuration/);
+      assert.ok(!warnings.some(line => line.includes("legacy general-session default")));
+    }
   });
 });
 
@@ -1241,14 +1265,13 @@ for (const original of ["valid", "legacy", "tampered", "identity-tampered"] as c
           assert.match(preflight?.reason ?? "", blocked);
           assert.equal(configReads, 0, "no current-team or retained workflow config fallback");
         } finally { read.mock.restore(); syncBuiltinESMExports(); }
-        // The core CLI has a separate static team-selection read before this
-        // adapter's preflight. It must still reject before allocation or start.
+        // The core CLI checks native general-session lineage before reading
+        // live mode configuration. It must reject before allocation or start.
         const errors: string[] = [];
         const code = await runCoreCommand(["deploy", "helper", "--mode", "direct", "--resume", id, "--repo", "pa-platform"], {
           binaryName: "ppa", hooks: createPiHooks(adapter, dependencies), io: { stdout: () => {}, stderr: value => errors.push(value) },
         });
-        const cliBlocker = modeType === "interactive" && original !== "identity-tampered" ? /deployment mode selection rejected/ : blocked;
-        assert.equal(code, 1); assert.match(errors.join("\n"), cliBlocker);
+        assert.equal(code, 1); assert.match(errors.join("\n"), blocked);
         assert.deepEqual(effects, []);
         closeDb();
         assert.deepEqual(readFileSync(join(root, "registry.db")), registry);

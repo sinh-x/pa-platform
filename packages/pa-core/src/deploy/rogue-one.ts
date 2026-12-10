@@ -7,7 +7,7 @@ export const ROGUE_ONE_TEAM = "rogue-one";
 export const ROGUE_ONE_MODE = "rogue-one";
 export const ROGUE_ONE_ENV = "PA_ROGUE_ONE";
 
-/** Exact resolved team identity is the only rogue-one activation signal. */
+/** Name used only for interpreting pre-declaration configuration. */
 export function isRogueOneTeam(team: string): boolean {
   return team === ROGUE_ONE_TEAM;
 }
@@ -22,6 +22,7 @@ export function normalizeRogueOneDeployRequest(request: DeployRequest): DeployRe
   return request;
 }
 
-export function rogueOneAuditNotice(channel: DeploymentInvocationChannel): string {
-  return `ROGUE-ONE ACTIVE: exact team selection intentionally bypasses PA ticket, Git-status, repository-lease, workflow-approval, and final-review admission. Canonical repository identity, sensitive-input validation, runtime/provider validation, adapter safety hooks, host/tool constraints, activity logging, and registry lifecycle remain active. Invocation channel: ${channel}. This evidence does not assert direct human approval.`;
+export function rogueOneAuditNotice(channel: DeploymentInvocationChannel, team = ROGUE_ONE_TEAM): string {
+  const headline = team === ROGUE_ONE_TEAM ? "ROGUE-ONE ACTIVE" : "GENERAL SESSION ACTIVE";
+  return `${headline}: the selected general session intentionally bypasses PA ticket, Git-status, repository-lease, workflow-approval, and final-review admission. Canonical repository identity, sensitive-input validation, runtime/provider validation, adapter safety hooks, host/tool constraints, activity logging, and registry lifecycle remain active. Invocation channel: ${channel}. This evidence does not assert direct human approval.`;
 }

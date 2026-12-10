@@ -1,4 +1,4 @@
-import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, isRogueOneTeam, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
+import { assertDeployResumeMode, assertSessionCapabilities, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, parseDeployPlanningSeconds, resolveDeployMode, RogueOneConfig, RogueOneConfigError, SessionCapabilityError, sessionKind, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
 import { isRogueOneCaptureDiagnostic } from "../../deploy/rogue-one-config.js";
@@ -263,16 +263,17 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   // Keep the request (and binaryName) intact: a missing selection is not a default rewrite.
   let plainInteractive: boolean;
   try {
-    if (isRogueOneTeam(request.team)) {
-      // The adapter preflight owns original snapshot selection on resume.
-      // Loading live PAPC here would prevent full-retention continuation.
+    if (launcherRuntime === "pi" && request.resume && RogueOneConfig.assertResumeTeam(request, "pi")) {
+      // The adapter preflight owns original snapshot selection on continuation.
       plainInteractive = false;
-      if (!request.dryRun) assertRepositoryIsolationResumeAvailable(request.resume);
     } else {
       const team = loadTeamConfig(request.team);
-      if (isRogueOneTeam(team.name)) throw new DeployModeSelectionError("execution plan");
       const mode = resolveDeployMode(team, request.mode);
-      plainInteractive = !request.ticketWorktree && isPlainInteractiveMode(mode);
+      const general = sessionKind(team, mode) === "general";
+      if (general && team.name !== request.team) throw new RogueOneConfigError("contract");
+      if (general && request.background) throw new RogueOneConfigError("route");
+      if (launcherRuntime) assertSessionCapabilities(launcherRuntime, team, mode);
+      plainInteractive = !general && !request.ticketWorktree && isPlainInteractiveMode(mode);
       if (launcherRuntime === "claudecode" && !isPlainInteractiveMode(mode)) {
         io.stderr(claudeCodeUnsupported(`mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides`,
           "choose a plain interactive mode (no document_profile or capability_policy), or launch this mode with ppa"));
@@ -283,11 +284,12 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
         assertRepositoryIsolationAvailable(selection);
         assertRepositoryIsolationResumeAvailable(request.resume, undefined, selection);
       }
-      assertDeployResumeMode(team, request.resume, plainInteractive ? mode : undefined);
+      if (!general) assertDeployResumeMode(team, request.resume, plainInteractive ? mode : undefined);
     }
   }
   catch (error) {
-    if (!(error instanceof DeployModeSelectionError) && !(error instanceof RepositoryIsolationUnavailableError)) throw error;
+    if (!(error instanceof DeployModeSelectionError) && !(error instanceof RepositoryIsolationUnavailableError)
+      && !(error instanceof SessionCapabilityError) && !(error instanceof RogueOneConfigError)) throw error;
     io.stderr(error.message);
     return 1;
   }
@@ -441,7 +443,6 @@ function claudeCodeRouteBlocker(request: DeployRequest): string | undefined {
   if (request.resume) return claudeCodeUnsupported("CPA sessions cannot be resumed through PA", "start a new session with cpa deploy, without --resume");
   if (request.background) return claudeCodeUnsupported("CPA runs foreground sessions only", "remove --background, or use ppa for background work");
   if (request.force) return claudeCodeUnsupported("--force has no meaning for a CPA session, which takes no repository ownership", "remove --force");
-  if (isRogueOneTeam(request.team)) return claudeCodeUnsupported("the rogue-one team is not available on CPA yet", "use ppa deploy rogue-one, or choose another team");
   return undefined;
 }
 
@@ -461,8 +462,8 @@ function printClaudeCodeDeployHelp(io: Required<CliIo>): void {
   io.stdout("  --model <id>         Claude model (default: the CPA default model)");
   io.stdout("  --dry-run           Write the primer and print the launch plan without starting Claude Code");
   io.stdout("");
-  io.stdout("Not supported by CPA: --resume, --background, --force, the rogue-one team,");
-  io.stdout("and modes with a document_profile or capability_policy. Use ppa for those.");
+  io.stdout("Not supported by CPA: --resume, --background, --force, and modes with a document_profile or capability_policy.");
+  io.stdout("General sessions are available when CPA provides all the selected mode's required capabilities.");
   io.stdout("");
   io.stdout("Builder: builder/implement and builder/manager need --ticket. Implement runs in the ticket's");
   io.stdout("Treehouse checkout under its single-writer lease. Manager runs at the canonical root behind");

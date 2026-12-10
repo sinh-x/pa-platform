@@ -6,7 +6,8 @@ import { dirname, resolve } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
   PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent,
-  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, isRogueOneTeam, loadConfig, loadTeamConfig,
+  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, loadConfig, loadTeamConfig,
+  assertSessionCapabilities, sessionKind, sessionKindWarning, resolveRepoExecutionPath, RogueOneConfig, RogueOneConfigError, rogueOneAuditNotice,
   readPiForegroundCompletion, clearPiForegroundCompletion, reconcileTerminalRegistryEvent, redactDiagnostic, renderEnvVarsBlock,
   resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
   type CoreExecutionHooks, type DeployDiagnostics, type DeployHookResult, type DeployMode, type DeployRequest, type ExecutionPlan,
@@ -92,14 +93,20 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   if (request.resume) return failed(request, resumeUnsupportedDiagnostic());
   if (request.background) return failed(request, "Deployment not started: CPA runs foreground sessions only.");
   if (request.force) return failed(request, "Deployment not started: CPA does not support --force.");
-  if (isRogueOneTeam(request.team)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
 
   let team: TeamConfig, mode: DeployMode | undefined;
   try {
     team = loadTeamConfig(request.team);
     mode = resolveDeployMode(team, request.mode);
+    assertSessionCapabilities("claudecode", team, mode);
+    if (sessionKind(team, mode) === "general") {
+      if (team.name !== request.team) throw new RogueOneConfigError("contract");
+      if ((request.invocationChannel ?? "cli") !== "cli") throw new RogueOneConfigError("route");
+    }
   } catch (error) { return failed(request, bounded(error)); }
-  if (isRogueOneTeam(team.name)) return failed(request, "Deployment not started: the rogue-one team is not available on CPA yet.");
+  const general = sessionKind(team, mode) === "general";
+  const warning = sessionKindWarning(team, mode);
+  if (warning) (_diagnostics?.stderr ?? (text => process.stderr.write(`${text}\n`)))(warning);
   if (!isPlainInteractiveMode(mode)) return failed(request, `Deployment not started: mode ${team.name}/${mode?.id ?? "default"} needs a workflow profile that only Pi provides. Use ppa for this mode.`);
 
   const budget = resolveDeployPlanningBudget({ timeout: request.timeout, mode, team });
@@ -134,20 +141,30 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     session = undefined;
   };
   let plan: ExecutionPlan;
+  let retained: RogueOneConfig | undefined;
+  let retainedRoot: string | undefined;
   try {
     if (bare) {
       const admission = { ticket, repo: request.repo, cwd: process.cwd(), runtime: "claudecode" as const, deploymentId, deploymentDirectory: deployDir };
       session = bare === "implement" ? admitBuilderImplement(admission, builderSession) : admitBuilderManager(admission, builderSession);
     }
     const { repo: _repo, ...withoutRepo } = request;
+    if (general) {
+      const repository = selected?.evidence ?? resolveRepoExecutionPath(request.repo, process.cwd(), { allowLinkedWorktreeCwd: request.repo === undefined });
+      retained = RogueOneConfig.capture({ deploymentId, runtime: "claudecode", repoKey: repository.repoKey, repoRoot: repository.repoRoot, worktreeRoot: repository.worktreeRoot, ticket },
+        { ...request, timeout: budget.seconds }, team, { provider: ANTHROPIC, model: modelLabel, source: selection.source === "cli" ? "cli" : selection.source === "mode" ? "mode" : "default" });
+      retainedRoot = retained.materialize(deploymentId);
+    }
     plan = resolveExecutionPlan({
       request: { ...(session?.kind === "implement" || selected ? withoutRepo : request), ...(ticket ? { ticket } : {}), provider: ANTHROPIC, model: modelLabel, invocationChannel: "cli" },
       teamConfig: team, mode, runtime: "claudecode", deploymentId, deploymentDir: deployDir,
       activityLogPath: paths.activityLogPath, environment, timeoutSeconds: budget.seconds,
       ...(session?.kind === "implement" ? { cwd: session.checkout, builderWriterLease: true as const } : {}),
       ...(selected ? { cwd: selected.evidence.worktreeRoot, ticketWorktreeSelection: selected.evidence } : {}),
+      ...(retainedRoot ? { skillsDir: resolve(retainedRoot, "skills/global") } : {}),
     });
-    if (!selected && plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
+    retained?.assertLaunchIdentity({ ...plan, deploymentId });
+    if (!general && !selected && plan.repositoryAdmission.plainInteractive !== true) throw new Error("Deployment not started: CPA supports plain interactive sessions only.");
     if (session?.kind === "implement" && plan.worktreeRoot !== session.checkout) throw new Error("Deployment not started: the planned working directory is not the ticket checkout.");
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
@@ -160,7 +177,9 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       runtime: "claudecode", teamConfig: team, mode: plan.mode, objective: plan.userObjectiveOverride,
       repository: { repoKey: plan.repoKey, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot },
       repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel,
-      ticketWorktreeSelection: plan.ticketWorktreeSelection,
+      ticketWorktreeSelection: plan.ticketWorktreeSelection, rogueOne: plan.rogue_one,
+      ...(retained && retainedRoot ? { rogueOneConfig: { root: retainedRoot, read: path => retained!.read(path) }, skillsDir: resolve(retainedRoot, "skills/global"),
+        resolveFile: path => { retained!.read(path); return resolve(retainedRoot!, path); } } : {}),
       templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(plan.ticket ? { TICKET_ID: plan.ticket } : {}) },
       extraInstructions: deploymentContext(plan, team, deploymentId),
       ...(bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: plan.ticket, planReferences: approvedPlanReferences(plan.ticket, builderSession.tickets) } } : {}),
@@ -170,7 +189,8 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 
   const note = (body: string, kind: "text" | "error" = "text"): void => appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind, source: "claudecode", body }), paths.activityLogPath);
-  const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground",
+  if (plan.rogue_one) note(rogueOneAuditNotice(plan.invocation_channel ?? "cli", plan.team));
+  const env: Record<string, string> = { ...(plan.environment as Record<string, string>), [PA_PI_EXECUTION_MODE_ENV]: "foreground", PA_ROGUE_ONE: plan.rogue_one ? "1" : "",
     ...(session?.kind === "manager" ? { [REPOSITORY_WRITE_GUARD_ENV]: session.guardPath } : {}) };
   const sessionId = adapter.allocateSessionId?.();
   const spawnOptions = {
@@ -191,7 +211,8 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   try {
     // Same vacancy check Pi makes for ordinary sessions: no live builder owns this checkout.
     selected?.reread(); // The selection reader may itself lock existing custody evidence.
-    withOrdinaryRepositoryStartup(plan, () => undefined);
+    if (!general || selected) withOrdinaryRepositoryStartup(plan, () => undefined);
+    retained?.assertCurrent();
     clearPiForegroundCompletion(deployDir);
     emitStartedEvent({
       deploymentId, team: team.name, mode: plan.mode, primer: `deployments/${deploymentId}/primer.md`,
@@ -200,7 +221,8 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       worktreeRoot: plan.worktreeRoot, runtime: "claudecode", binary: "cpa", effectiveTimeoutSeconds: plan.timeoutSeconds,
       ...(selected ? { ticketWorktreeSelection: JSON.stringify(selected.evidence), branchState: "materialized" as const,
         branchBaseSha: selected.evidence.baseSha, branchHeadSha: selected.evidence.headSha } : {}),
-      invocationChannel: plan.invocation_channel, note: `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
+      invocationChannel: plan.invocation_channel, rogueOne: plan.rogue_one,
+      note: retained?.note ?? `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
     });
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
   if (selected || session?.kind === "implement") process.stdout.write(`Ticket checkout: ${plan.worktreeRoot}\n`);
@@ -210,6 +232,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   let exitCode = 1, errorMessage: string | undefined, signal: string | undefined;
   try {
     selected?.reread();
+    retained?.assertCurrent();
     const result = await adapter.spawn({ ...spawnOptions, mode: "foreground", onPid: pid => emitPidEvent({ deploymentId, team: team.name, pid }) });
     exitCode = result.exitCode; errorMessage = result.errorMessage;
     signal = typeof result.metadata?.["signal"] === "string" ? result.metadata["signal"] as string : undefined;

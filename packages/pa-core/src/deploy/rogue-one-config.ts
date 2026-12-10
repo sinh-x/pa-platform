@@ -16,6 +16,8 @@ import { assertRepositoryIsolationResumeAvailable, readRecordedRuntimeSession } 
 import { ConfigScriptDependencies, ConfigScriptDependencyError, CONFIG_RESOURCE_PREFIX, CONFIG_RESOURCE_ROOTS } from "./config-script-dependencies.js";
 import { Lexer, walkTokens } from "marked";
 import { agentSkillResource } from "../teams/index.js";
+import { assertSessionCapabilities, sessionKind, usesLegacyGeneralSession } from "./session-kind.js";
+import { ROGUE_ONE_TEAM } from "./rogue-one.js";
 
 const VERSION = "pa-rogue-one-config/v1", FILE = "rogue-one-config.json", PREFIX = `${VERSION}:`;
 const MAX_FILE = 1_048_576, MAX_TOTAL = 16 * MAX_FILE, MAX_FILES = 256, MAX_ARCHIVE = 24 * MAX_FILE;
@@ -23,9 +25,9 @@ const hash = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex")
 type Cause = "selection" | "contract" | "resource" | "drift" | "snapshot" | "legacy" | "conflict" | "route" | "policy";
 const reasons: Record<Cause, string> = {
   policy: "Required PA-owned security defaults are unavailable; retained configuration cannot replace current security policy.",
-  route: "This configured Rogue-One route has no qualified full-retention consumer. Only foreground PPA CLI is supported; background and API launch are unavailable.",
+  route: "General sessions with retained configuration require a foreground PPA or CPA CLI launch. Background and API launch are unavailable.",
   selection: "The selected mode is missing, unknown or ambiguous.",
-  contract: "Rogue-One supports only ticket-optional, profile-free interactive configuration; configured content cannot grant native authority.",
+  contract: "General sessions support only ticket-optional, profile-free interactive configuration; configured content cannot grant native authority or change a protected team route.",
   resource: "The selected configuration resource closure is missing, unsafe, unsupported or exceeds its bounds.",
   drift: "Selected configuration changed during capture; no coherent retained configuration was established.",
   snapshot: "The original native configuration snapshot or its deployment binding cannot be verified; current PAPC is not a substitute.",
@@ -43,15 +45,15 @@ const captureReasons = {
 } as const;
 type CaptureIssue = keyof typeof captureReasons;
 type CaptureDiagnostic = { issue: CaptureIssue; locator?: string };
-const captureHeadline = "Deployment not started: Rogue-One configuration could not be retained.";
-const captureCondition = "Condition: The selected configuration must be retained and verified before Pi can start.";
+const captureHeadline = "Deployment not started: the general session's configuration could not be retained.";
+const captureCondition = "Condition: The selected configuration must be retained and verified before the runtime can start.";
 /** Preserve the owning diagnostic across the CLI's argument/selection wrapper.
  * This checks presentation only; it is never used for admission. */
 export function isRogueOneCaptureDiagnostic(message: string): boolean {
   return message.startsWith(`${captureHeadline}\n${captureCondition}\n`);
 }
 function formatCaptureDiagnostic({ issue, locator }: CaptureDiagnostic): string {
-  return [captureHeadline, captureCondition, "Source: Rogue-One configuration retention check.",
+  return [captureHeadline, captureCondition, "Source: General-session configuration retention check.",
     `Reason: ${captureReasons[issue]}${locator ? ` Configuration file: ${locator}.` : ""}`,
     "Correction: Ask the configuration owner to inspect the selected input. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the selection and any retained evidence.",
     "Resume Action: Retry the original deployment request after the owner confirms the required inputs are complete, supported and stable. Admission is checked again.",
@@ -59,7 +61,7 @@ function formatCaptureDiagnostic({ issue, locator }: CaptureDiagnostic): string 
 }
 export class RogueOneConfigError extends Error {
   constructor(readonly cause: Cause, policy?: SecurityPolicyError, capture?: CaptureDiagnostic) {
-    super(capture ? formatCaptureDiagnostic(capture) : cause === "policy" && policy instanceof SecurityPolicyError ? policy.message : `Rogue-One configuration is blocked.\nCondition: Configuration validation must succeed before runtime start.\nSource: Native retained-configuration owner.\nReason: ${reasons[cause]}\nCorrection: Ask the runtime/configuration owner to inspect the original selection and retained evidence. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the original session and partial results.\nResume Action: Recheck the same request only after owner reconciliation. Admission is checked again before any runtime start.`);
+    super(capture ? formatCaptureDiagnostic(capture) : cause === "policy" && policy instanceof SecurityPolicyError ? policy.message : `General-session configuration is blocked.\nCondition: Configuration validation must succeed before runtime start.\nSource: Native retained-configuration owner.\nReason: ${reasons[cause]}\nCorrection: Ask the runtime/configuration owner to inspect the original selection and retained evidence. Impact: none. Actor: agent or operator. New approval: not required to ask; repairs need their owner. Prerequisite: preserve the original session and partial results.\nResume Action: Recheck the same request only after owner reconciliation. Admission is checked again before any runtime start.`);
     this.name = "RogueOneConfigError";
   }
 }
@@ -104,8 +106,13 @@ function body(raw: Uint8Array, reject: (issue: "unsupported" | "unsafe") => neve
 }
 export function selectRogueOneMode(team: TeamConfig, requested?: string): DeployMode {
   const id = requested ?? team.default_mode, modes = team.deploy_modes?.filter(mode => mode.id === id);
-  if (team.name !== "rogue-one" || typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || modes?.length !== 1) return fail("selection");
-  const mode = modes[0]!;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || modes?.length !== 1 || sessionKind(team, modes[0]) !== "general") return fail("selection");
+  return assertGeneralSessionMode(team, modes[0]!);
+}
+
+export function assertGeneralSessionMode(team: TeamConfig, mode: DeployMode): DeployMode {
+  // General configuration cannot repurpose roles with their own admission or tooling.
+  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(team.name) || ["builder", "analyst", "requirements", "repo-setup"].includes(team.name.toLowerCase())) fail("contract");
   if (mode.mode_type !== "interactive" || mode.require_ticket === true || mode.document_profile !== undefined || mode.capability_policy !== undefined) fail("contract");
   if (!Array.isArray(team.agents) || new Set(team.agents.map(agent => agent.name)).size !== team.agents.length
     || mode.agents && (new Set(mode.agents).size !== mode.agents.length || mode.agents.some(name => !team.agents.some(agent => agent.name === name)))) fail("contract");
@@ -148,6 +155,8 @@ function references(from: string, value: string, inline = false, instruction = t
 interface Resource { path: string; sha256: string; content: string }
 interface Snapshot {
   schemaVersion: typeof VERSION; deploymentId: string; runtime: RuntimeName; configRoot: string;
+  /** Historical v1 archives omit this field and belong only to rogue-one. */
+  team?: string;
   repoKey: string; repoRoot: string; worktreeRoot: string; ticket: string | null; mode: string;
   request: Pick<DeployRequest, "objective" | "provider" | "model" | "teamModel" | "agentModel" | "timeout" | "autonomy">;
   runtimeConfig: EffectiveRuntimeConfig; files: Resource[]; absent: string[];
@@ -160,7 +169,7 @@ function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (rel
   const pending: { path: string; optional: boolean }[] = [], seen = new Set<string>();
   const scripts = new ConfigScriptDependencies(read), instructions = new Set<string>();
   const add = (relative: string) => { instructions.add(path(relative, invalidPath)); pending.push({ path: relative, optional: false }); };
-  const addInline = (value: string) => { for (const reference of references("teams/rogue-one.yaml", value, true, true, undefined, invalidPath)) { instructions.add(reference.path); pending.push(reference); } };
+  const addInline = (value: string) => { for (const reference of references(`teams/${team.name}.yaml`, value, true, true, undefined, invalidPath)) { instructions.add(reference.path); pending.push(reference); } };
   const objective = mode.objective ?? team.objective;
   if (typeof objective !== "string") fail("contract");
   const objectiveFile = !objective.includes("\n") && objective.endsWith(".md");
@@ -236,10 +245,17 @@ function put(file: string, raw: Uint8Array): void {
  * The launcher still owns current admission, session identity and revocation. */
 export class RogueOneConfig {
   private constructor(private readonly snapshot: Snapshot, private readonly raw: Uint8Array, private readonly current: () => void) {}
-  get team(): TeamConfig { return parseTeamYamlContent(this.read("teams/rogue-one.yaml")); }
+  get team(): TeamConfig { return parseTeamYamlContent(this.read(`teams/${this.snapshot.team ?? ROGUE_ONE_TEAM}.yaml`)); }
   get mode(): DeployMode { return selectRogueOneMode(this.team, this.snapshot.mode); }
   get runtimeConfig(): EffectiveRuntimeConfig { return Object.freeze({ ...this.snapshot.runtimeConfig }); }
   get note(): string { return `${PREFIX}${hash(this.raw)}`; }
+  assertLaunchIdentity(context: RogueOneConfigContext & { team: string; mode: string }): void {
+    const captured = this.snapshot;
+    if (context.deploymentId !== captured.deploymentId || context.runtime !== captured.runtime
+      || context.team !== (captured.team ?? ROGUE_ONE_TEAM) || context.mode !== captured.mode
+      || context.repoKey !== captured.repoKey || context.repoRoot !== captured.repoRoot || context.worktreeRoot !== captured.worktreeRoot
+      || (context.ticket ?? null) !== captured.ticket) fail("conflict");
+  }
   get resources(): readonly Readonly<{ path: string; sha256: string }>[] {
     return Object.freeze(this.snapshot.files.map(({ path, sha256 }) => Object.freeze({ path, sha256 })));
   }
@@ -251,28 +267,29 @@ export class RogueOneConfig {
   /** Classify native originals before loading the requested team's configuration.
    * Isolation keeps its existing priority; neither public labels nor live PAPC
    * can turn a Rogue-One lineage into a generic historical continuation. */
-  static assertResumeTeam(request: Pick<DeployRequest, "team" | "resume">, runtime: RuntimeName): void {
-    if (!request.resume) return;
-    let rogue = request.team === "rogue-one";
+  static assertResumeTeam(request: Pick<DeployRequest, "team" | "resume">, runtime: RuntimeName): boolean {
+    if (!request.resume) return false;
+    let rogue = usesLegacyGeneralSession(request.team);
     let starts: ReturnType<typeof queryReadonlyDeploymentEvents>;
     let lineage: ReturnType<typeof queryReadonlyIsolationLineage>;
     try {
       const events = queryReadonlyDeploymentEvents(request.resume, true);
-      rogue ||= events.some(event => event.team === "rogue-one" || event.rogue_one || event.note?.startsWith("pa-rogue-one-config/"));
+      rogue ||= events.some(event => usesLegacyGeneralSession(event.team) || event.rogue_one || event.note?.startsWith(PREFIX));
       starts = events.filter(event => event.event === "started");
       lineage = queryReadonlyIsolationLineage(request.resume);
-      rogue ||= lineage.some(prior => prior.team === "rogue-one" || prior.note?.startsWith("pa-rogue-one-config/"));
+      rogue ||= lineage.some(prior => (prior.team && usesLegacyGeneralSession(prior.team)) || prior.note?.startsWith(PREFIX));
     } catch {
       // Generic historical requests retain strict mode selection precedence.
       // Their existing admission still rejects unavailable lineage afterwards.
-      if (!rogue) return;
-      assertRepositoryIsolationResumeAvailable(request.resume, request.team === "rogue-one" ? runtime : undefined);
+      if (!rogue) return false;
+      assertRepositoryIsolationResumeAvailable(request.resume, usesLegacyGeneralSession(request.team) ? runtime : undefined);
       return fail("snapshot");
     }
-    if (!rogue) return;
-    assertRepositoryIsolationResumeAvailable(request.resume, request.team === "rogue-one" ? runtime : undefined);
+    if (!rogue) return false;
+    assertRepositoryIsolationResumeAvailable(request.resume, usesLegacyGeneralSession(request.team) ? runtime : undefined);
     if (starts.length !== 1) fail("snapshot");
-    if (request.team !== "rogue-one" || starts[0]!.team !== "rogue-one" || lineage.some(prior => prior.team !== "rogue-one")) fail("conflict");
+    if (starts[0]!.team !== request.team || lineage.some(prior => prior.team !== request.team)) fail("conflict");
+    return true;
   }
   static capture(context: RogueOneConfigContext, request: DeployRequest, selected: TeamConfig, runtimeConfig: EffectiveRuntimeConfig, observeResource?: (relative: string) => void): RogueOneConfig {
     try {
@@ -319,9 +336,12 @@ export class RogueOneConfig {
         }
         return content;
       };
-      const team = parseTeamYamlContent(read("teams/rogue-one.yaml") ?? fail("resource"));
-      if (!isDeepStrictEqual(team, selected)) reject("drift", "teams/rogue-one.yaml");
+      if (request.team !== selected.name) fail("contract");
+      const teamPath = path(`teams/${selected.name}.yaml`);
+      const team = parseTeamYamlContent(read(teamPath) ?? fail("resource"));
+      if (!isDeepStrictEqual(team, selected)) reject("drift", teamPath);
       const mode = selectRogueOneMode(team, request.mode);
+      assertSessionCapabilities(context.runtime, team, mode);
       closure(team, mode, context.repoKey, read, reject);
       const assertCurrent = () => {
         if (getPlatformHomeDir() !== root || getTeamsDir() !== join(root, "teams") || getSkillsDir() !== join(root, "skills/global")) reject("drift");
@@ -339,7 +359,8 @@ export class RogueOneConfig {
       };
       const overrides: Snapshot["request"] = {};
       for (const key of ["objective", "provider", "model", "teamModel", "agentModel", "timeout", "autonomy"] as const) if (request[key] !== undefined) Object.assign(overrides, { [key]: request[key] });
-      const snapshot: Snapshot = { schemaVersion: VERSION, ...context, ticket: context.ticket ?? null, configRoot: root, mode: mode.id, request: overrides, runtimeConfig,
+      const snapshot: Snapshot = { schemaVersion: VERSION, ...context, ticket: context.ticket ?? null, configRoot: root, mode: mode.id,
+        ...(team.name === ROGUE_ONE_TEAM ? {} : { team: team.name }), request: overrides, runtimeConfig,
         files: [...observed].sort(([a], [b]) => a.localeCompare(b)).map(([path, value]) => ({ path, content: value.content, sha256: hash(Buffer.from(value.content)) })), absent: [...absent].sort() };
       assertCurrent(); const raw = Buffer.from(JSON.stringify(snapshot));
       if (raw.byteLength > MAX_ARCHIVE) reject("budget");
@@ -359,7 +380,7 @@ export class RogueOneConfig {
       const starts = queryReadonlyDeploymentEvents(id, true).filter(event => event.event === "started");
       if (starts.length !== 1) fail("snapshot");
       const start = starts[0]!;
-      if (start.team !== "rogue-one" || !start.rogue_one || start.builder_authority || start.mode_capability_binding || start.parent_deployment_id) fail("snapshot");
+      if (!start.rogue_one || start.builder_authority || start.mode_capability_binding || start.parent_deployment_id) fail("snapshot");
       if (!start.note?.startsWith(PREFIX)) fail("legacy");
       const dir = getDeployPaths(id).deployDir; directory(dir);
       const raw = retainedRead(join(dir, FILE), MAX_ARCHIVE);
@@ -370,7 +391,9 @@ export class RogueOneConfig {
         || start.mode !== value.mode || start.runtime !== value.runtime || start.provider !== value.runtimeConfig.provider || start.models?.team !== value.runtimeConfig.model
         || value.runtime !== context.runtime || value.repoKey !== context.repoKey || value.repoRoot !== context.repoRoot || value.worktreeRoot !== context.worktreeRoot || value.ticket !== (context.ticket ?? null)
         || start.repo_root !== value.repoRoot || start.worktree_root !== value.worktreeRoot || (start.ticket_id ?? null) !== value.ticket) fail("snapshot");
-      if (request.team !== "rogue-one" || request.mode !== undefined && request.mode !== value.mode) fail("conflict");
+      const retainedTeam = value.team ?? ROGUE_ONE_TEAM;
+      if (start.team !== retainedTeam) fail("snapshot");
+      if (request.team !== retainedTeam || request.mode !== undefined && request.mode !== value.mode) fail("conflict");
       for (const key of ["objective", "provider", "model", "teamModel", "agentModel", "timeout", "autonomy"] as const) if (request[key] !== undefined && request[key] !== value.request[key]) fail("conflict");
       if (!Array.isArray(value.files) || !Array.isArray(value.absent) || value.files.length + value.absent.length > MAX_FILES) fail("snapshot");
       const assertPolicy = () => {
@@ -386,8 +409,11 @@ export class RogueOneConfig {
       }
       if (new Set(value.absent).size !== value.absent.length || value.absent.some(relative => files.has(path(relative)))) fail("snapshot");
       const read = (relative: string, optional: boolean) => files.get(relative) ?? (optional && value.absent.includes(relative) ? null : fail("snapshot"));
-      const team = parseTeamYamlContent(read("teams/rogue-one.yaml", false)!);
-      closure(team, selectRogueOneMode(team, value.mode), value.repoKey, read);
+      const team = parseTeamYamlContent(read(path(`teams/${retainedTeam}.yaml`), false)!);
+      if (team.name !== retainedTeam) fail("snapshot");
+      const mode = selectRogueOneMode(team, value.mode);
+      assertSessionCapabilities(context.runtime, team, mode);
+      closure(team, mode, value.repoKey, read);
       return new RogueOneConfig(value, Buffer.from(raw), () => {
         assertRepositoryIsolationResumeAvailable(id, context.runtime);
         if (readRecordedRuntimeSession(id, `session-id-${context.runtime}.txt`) !== session) fail("snapshot");
