@@ -21,6 +21,23 @@ import {
   type EditorFactory,
 } from "./fixtures/pi-composed-host.js";
 
+test("analyst/analyze and builder/implement composition omit retired tools and commands", async () => {
+  for (const [team, mode] of [["analyst", "analyze"], ["builder", "implement"]]) {
+    process.env.PA_TEAM = team;
+    process.env.PA_MODE = mode;
+    const host = new FakeComposedHost();
+    const lifecycle = createPiSessionLifecycle();
+    const context = createHostContext("tui", process.cwd());
+    registerSessionModules(host.runtime, lifecycle);
+    try {
+      await host.dispatch("session_start", {}, context);
+      assert.ok(host.tools.has("pa_ticket"));
+      for (const name of ["pa_handoff", "pa_document", "pa_workspace"]) assert.equal(host.tools.has(name), false, `${team}/${mode}: ${name}`);
+      for (const name of ["pa-review", "pa-approve"]) assert.equal(host.commands.has(name), false, `${team}/${mode}: ${name}`);
+    } finally { await lifecycle.shutdown({}, context); }
+  }
+});
+
 const PROPER_WRAPPED = Symbol.for("pi-proper-history.wrapped");
 const TRANSCRIPT_CLEANUP = Symbol.for("pi-proper-base.transcript-cleanup");
 type ScheduledCallback = () => void;

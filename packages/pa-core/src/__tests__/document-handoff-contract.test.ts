@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { join } from "node:path";
 import { DocumentPackageError } from "../documents/package-contract.js";
 import {
   HANDOFF_INTENT_VERSION, HANDOFF_REQUEST_VERSION, HANDOFF_REVIEW_VERSION,
   handoffBranchIntentSha, handoffReviewSubjectSha, parseHandoffBranchIntent, parseHandoffRequest, parseHandoffReviewSubject,
   type HandoffBranchIntent, type HandoffReviewSubject,
 } from "../documents/handoff-contract.js";
-import { documentRuntimeFixture } from "./document-runtime-fixture.js";
 import { validateBranchNameForTicket } from "../tickets/git-validation.js";
 
 const sha = (digit: string) => digit.repeat(64);
@@ -157,32 +153,4 @@ test("P1 desired requests exclude all caller-supplied observations, paths, progr
   rejects(() => parseHandoffRequest('{"schemaVersion":"pa-handoff-request/v1","action":"open","deliverySha256":"' + sha("c") + '","delivery\\u0053ha256":"' + sha("c") + '"}'));
   rejects(() => parseHandoffRequest(" ".repeat(65537)));
   rejects(() => parseHandoffRequest("\ud800"));
-});
-
-test("P1 disposable owner reproduction: retained service has inspection/companions but no handoff effect or full reader", async () => {
-  const f = documentRuntimeFixture();
-  try {
-    f.host.workspaceProfile = true; f.host.confirmationProfile = true;
-    f.host.inspectBranch = () => ({ code: "MISSING_LINK", launchReady: false, authorityGranted: false });
-    const capabilities = (await f.call({ action: "capabilities" })).result as Record<string, unknown>;
-    assert.equal(capabilities.sourceWriting, false);
-    assert.equal(capabilities.branchBridge, "read-only-existing-owner-inspection");
-    assert.equal(capabilities.preview, "safe-static-html-companion");
-    assert.equal((await f.call({ action: "freeze", package: f.subject, expectedRevision: 0 })).ok, true);
-    const revision = f.revision(), ticketPath = join(f.root, "tickets", "EX-1.json"), before = readFileSync(ticketPath);
-    const presentation = await f.call({ action: "present", sha256: f.sha256 });
-    assert.equal(presentation.ok, true);
-    const result = presentation.result as Record<string, unknown>;
-    assert.equal(result.schemaVersion, "pa-document-presentation/v1");
-    assert.equal(Object.hasOwn(result, "entry"), false);
-    assert.equal(Object.hasOwn(result, "index"), false);
-    const manifest = JSON.parse(readFileSync(fileURLToPath(result.manifest as string), "utf8"));
-    assert.equal(manifest.members.length, f.subject.members.length);
-    for (const action of ["plan", "review", "complete-branch", "open"]) {
-      const reply = await f.call({ action, subjectSha256: sha("b") });
-      assert.equal(reply.ok, false); assert.equal(reply.code, "DOCUMENT_INPUT");
-    }
-    assert.equal(f.revision(), revision);
-    assert.deepEqual(readFileSync(ticketPath), before);
-  } finally { f.close(); }
 });

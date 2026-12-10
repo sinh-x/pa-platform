@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { hasModeResources, isModeCapabilitySession, modeCapabilityActor, modeCapabilityRouteMatches, modeCapabilitySessionMatches, parseModeCapabilityBinding } from "../mode-capabilities.js";
+import { hasModeResources, isModeCapabilitySession, modeCapabilityActor, modeCapabilityRouteMatches, modeCapabilitySessionMatches, parseHistoricalHandoffBinding } from "../mode-capabilities.js";
 import { getAiUsageDir, getTicketsDir } from "../paths.js";
 import { listRepos } from "../repos.js";
 import { openDurableRegistryDatabase, openReadonlyRegistryDatabase } from "../registry/db.js";
@@ -23,7 +23,7 @@ export function verifyContentReviewOrigin(db: Database.Database, journal: Regist
     || start.repo !== document.repository.root || start.repo_root !== document.repository.root || start.worktree_root !== document.repository.root
     || start.rogue_one || start.builder_authority || start.treehouse_path || start.ticket_slot_id || start.repository_permit
     || start.parent_deployment_id || start.resumed_from_deployment_id || start.fallback || start.review_checkout || start.ticket_worktree_selection) documentReject("DOCUMENT_AUTHORITY");
-  const raw = text(start.mode_capability_binding, undefined, 65536), binding = parseModeCapabilityBinding(strictJson(Buffer.from(raw), 65536));
+  const raw = text(start.mode_capability_binding, undefined, 65536), binding = parseHistoricalHandoffBinding(strictJson(Buffer.from(raw), 65536));
   if (JSON.stringify(binding) !== raw || digest(raw) !== subject.selectionSha256 || !modeCapabilitySessionMatches(binding, start.note)
     || !modeCapabilityRouteMatches(binding, start.team, start.mode) || hasModeResources(binding) && binding.repoKey !== document.repository.key
     || !["document.local-review", "document.handoff", "document.package"].every(id => binding.policy.allow.includes(id))) documentReject("DOCUMENT_AUTHORITY");

@@ -17,7 +17,7 @@ import { registerOperationModule } from "./operation-tool.js";
 import { registerTemplateModule } from "./template-tool.js";
 import { registerJsonWorkflowModule } from "./workflow.js";
 import { isManagerObservationLaunch, MANAGER_OBSERVATION_TOOLS } from "../workflow-manager.js";
-import { registerDocumentModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./document-tool.js";
+import { registerCapabilitySessionModule, documentToolDeployment, policyDocumentDeployment, assertNativeDocumentTool } from "./capability-session.js";
 import { registerOrdinaryReportModule } from "./ordinary-report-tool.js";
 import { EVIDENCE_WORKSPACE_TOOL, unavailableWorkspaceResult } from "./evidence-workspace-tool.js";
 export { createEvidenceWorkspaceModule } from "./evidence-workspace-tool.js";
@@ -437,7 +437,7 @@ export const PI_PA_NON_EDITOR_MODULES: readonly PiExtensionModule[] = [
   registerJsonWorkflowModule,
   registerOrdinaryReportModule,
   registerPrivateReleaseModule,
-  registerDocumentModule,
+  registerCapabilitySessionModule,
   registerRepoSetupModule,
   registerQuestionModule,
   registerTodoModule,

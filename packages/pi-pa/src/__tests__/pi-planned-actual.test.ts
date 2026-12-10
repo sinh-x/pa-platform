@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { HandoffReviewService, LocalHandoffReviewService } from "../../../pa-core/src/documents/handoff-review.js";
 import { handoffBranchIntentSha, type HandoffBranchIntent, type HandoffReviewSubject } from "../../../pa-core/src/documents/handoff-contract.js";
 import { nativeHandoffPlanIdentity } from "../../../pa-core/src/documents/handoff-planning.js";
-import { localHandoffReviewHooks } from "../../../pa-core/src/documents/local-review.js";
+import { verifyLocalReviewOrigin } from "../../../pa-core/src/documents/handoff-origin.js";
 import { creationDigest } from "../../../pa-core/src/tickets/create-intent.js";
 import { MODE_CAPABILITY_SESSION } from "../../../pa-core/src/mode-capabilities.js";
 import { withRepositoryRefAdmission } from "../../../pa-core/src/deploy/repository-admission.js";
@@ -98,7 +98,11 @@ for (const version of ["v1", "v2"] as const) test(`retained combined ${version} 
       const review = new HandoffReviewService(journal, { artifactRoot: f.root, tickets: f.store, authenticate: () => caller, assertAvailable() {}, async capture(request) { return Buffer.from(JSON.stringify({ schemaVersion: "pa-handoff-native-evidence/v1", method: "pi-native-handoff-review", request, outcome: "approved", principal: `local-uid:${process.getuid?.()}`, interactionId: "fixture-retained", boundary: "native-foreground-not-hostile-same-uid-isolation" })); } });
       await review.review(subjectSha, 0);
     } else {
-      const review = new LocalHandoffReviewService(journal, { artifactRoot: f.root, tickets: f.store, ...localHandoffReviewHooks(f.db, f.store, journal, f.root) });
+      // Seed saved v2 history without reintroducing the retired transport.
+      const review = new LocalHandoffReviewService(journal, { artifactRoot: f.root, tickets: f.store,
+        assertOrigin: (saved, branch) => verifyLocalReviewOrigin(f.db, f.store, saved, branch),
+        withApprovalBoundary: (_subject, _intent, run) => ({ status: "current", value: run() }),
+      });
       const pending = await review.request(subjectSha, 0); await review.decide(subjectSha, 0, String(pending.requestKey), "approved");
     }
     const saved = journal.events(subjectSha), ticketBytes = readFileSync(join(f.root, "tickets/EX-1.json"));

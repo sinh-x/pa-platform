@@ -54,6 +54,21 @@ test("doc-ref helpers normalize, badge, and derive titles", () => {
   });
 });
 
+test("PPA ticket show preserves stored requirements and UAT references", () => {
+  withTicketEnv((_root, dir) => {
+    mkdirSync(dir, { recursive: true });
+    const refs = [
+      { type: "req", path: "archive/requirements.md", primary: true, addedAt: "2026-01-01T00:00:00.000Z", addedBy: "requirements" },
+      { type: "uat", path: "archive/uat.md", primary: false, addedAt: "2026-01-01T00:00:00.000Z", addedBy: "requirements" },
+    ];
+    writeFileSync(join(dir, "PAP-1.json"), JSON.stringify({ id: "PAP-1", project: "pa-platform", title: "Retained ticket", status: "done", doc_refs: refs }));
+    const out: string[] = [], err: string[] = [];
+    assert.equal(runTicketCommand(["show", "PAP-1", "--json"], { stdout: line => out.push(line), stderr: line => err.push(line) }, true), 0);
+    assert.deepEqual(err, []);
+    assert.deepEqual(JSON.parse(out.join("\n")).doc_refs, refs);
+  });
+});
+
 test("assignee matching supports team and agent filters", () => {
   const teams = new Set(["builder"]);
   assert.equal(matchAssignee("builder/team-manager", "builder", teams), true);

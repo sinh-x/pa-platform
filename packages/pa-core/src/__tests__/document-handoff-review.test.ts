@@ -341,19 +341,6 @@ for (const fault of ["unpublished", "revoked", "missing-provenance", "tampered-b
   } finally { f.close(); }
 });
 
-test("retained native document publication proves predecessor only; successor still requires its own new finite decision", async () => {
-  const f = await fixture();
-  try {
-    const oldDecision = await f.prepare();
-    assert.equal((await f.call({ action: "publish", sha256: f.sha256, expectedRevision: f.revision(), decisionId: oldDecision })).ok, true);
-    const next = await successor(f);
-    await assert.rejects(() => f.publication.publish(next.sha, oldDecision), /DOCUMENT_AUTHORITY/);
-    assert.equal((await f.publication.publish(next.sha, next.decision.decisionId)).publication, "verified");
-    assert.equal(f.publication.completeBranch(next.sha, next.decision.decisionId).completion, "verified");
-    assert.equal(f.captures(), 1, "retained decision is not translated into a handoff grant or repeated");
-  } finally { f.close(); }
-});
-
 test("successor queue consumes only its own finite grant after exact successor ref/link readback", async () => {
   const f = await fixture({ publish: true, branchRef: true, queue: true });
   try {

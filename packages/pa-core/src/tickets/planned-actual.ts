@@ -7,7 +7,7 @@ import type { TicketStore } from "./store.js";
 import type { Ticket } from "./types.js";
 import { ContentReviewService, type ContentReviewHost, type ContentReviewView } from "../documents/content-review.js";
 import type { RegistryHandoffReviewJournal } from "../registry/handoff-reviews.js";
-import { verifyLocalReviewOrigin } from "../documents/local-review.js";
+import { verifyLocalReviewOrigin } from "../documents/handoff-origin.js";
 import type Database from "better-sqlite3";
 import { inspectFullDocumentReader } from "../documents/reader-publication.js";
 import { documentText, validateDocumentBytes } from "../documents/package-tools.js";
