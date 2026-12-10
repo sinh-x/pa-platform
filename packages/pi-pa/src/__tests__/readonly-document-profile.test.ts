@@ -21,18 +21,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { authenticatePiDocumentCaller } from ${JSON.stringify(source("document-session.ts"))};
-import { authenticatePiHandoffCaller } from ${JSON.stringify(source("handoff-native.ts"))};
-import { registerDocumentModule, assertPolicyDocumentTool } from ${JSON.stringify(source("pi-extension/document-tool.ts"))};
+import { registerCapabilitySessionModule, assertPolicyDocumentTool } from ${JSON.stringify(source("pi-extension/capability-session.ts"))};
 try {
   const context = { cwd: process.cwd(), mode: 'tui', sessionManager: { getSessionId: () => 'readonly-profile-child' } };
   const caller = authenticatePiDocumentCaller(context);
   const events = new EventEmitter(), tools = new Map(); let active;
-  registerDocumentModule({ on: events.on.bind(events), registerTool: tool => tools.set(tool.name, tool), setActiveTools: names => { active = names; } });
+  registerCapabilitySessionModule({ on: events.on.bind(events), registerTool: tool => tools.set(tool.name, tool), setActiveTools: names => { active = names; } });
   events.emit('session_start', {}, context);
   const direct = (name, request) => tools.get(name).execute('profile-test', { request: JSON.stringify(request) }, undefined, undefined, context);
-  if (!active.includes('pa_handoff')) assert.throws(() => authenticatePiHandoffCaller(context));
+  for (const name of ['pa_document', 'pa_handoff', 'pa_workspace']) assert.ok(!active.includes(name) && !tools.has(name));
   assert.throws(() => assertPolicyDocumentTool(caller.deploymentId, {toolName:'functions.pa_handoff',input:{}}, context));
-  if (active.includes('pa_document')) assert.notEqual((await direct('pa_document', {action:'capabilities'})).isError, true);
   let intake;
   if (active.includes('pa_ticket_intake')) {
     const packet = {schemaVersion:'pa-ticket-intake/v1',action:'create',requestId:'same-original',kind:'intake',project:'example',title:'Synthetic profile intake',type:'feature',priority:'medium',estimate:'M',assignee:'sinh'};
@@ -51,7 +49,7 @@ try {
 function definition(team: string, modes: string[], edited = false) {
   return { name: team, description: "PAPC-owned report policy", agents: [{ name: edited ? "editor" : "reader", role: "Evidence and reporting", instruction: edited ? "docs/edited.md" : "docs/agent.md" }, { name: "inactive", role: "Not selected", instruction: "docs/absent.md" }],
     default_mode: modes[0], deploy_modes: modes.map((id, i) => ({ id, label: id, provider: "openai", model: "fixture", agents: [edited ? "editor" : "reader"], objective: `docs/${id}.md`,
-      document_profile: READONLY_DOCUMENT_PROFILE, capability_policy: { version: "pa-mode-capabilities/v1", allow: edited ? ["human.question"] : team === "analyst" && i === 0 ? ["document.package", "document.handoff", "document.local-review"] : ["context.read", "ticket.intake", ...(id === "research" ? ["web.public-read"] : [])] },
+      document_profile: READONLY_DOCUMENT_PROFILE, capability_policy: { version: "pa-mode-capabilities/v1", allow: edited ? ["human.question"] : team === "analyst" && i === 0 ? ["ticket.report-read", "ticket.branch-observe"] : ["context.read", "ticket.intake", ...(id === "research" ? ["web.public-read"] : [])] },
       skills: [{ name: "method", "inject-as": "reference" }], global_docs: ["docs/common.md"], project_guides: { example: ["docs/project.md"], foreign: ["docs/not-selected.md"] } })) };
 }
 interface Fixture { root: string; config: string; repo: string; result: string; input: ReadStream; commit(): void; author(team: string, modes: string[], edited?: boolean): void }

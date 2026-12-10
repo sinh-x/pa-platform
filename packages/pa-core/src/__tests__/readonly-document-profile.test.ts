@@ -14,7 +14,7 @@ const policy = (allow: string[]) => parseModeCapabilityPolicy({ version: "pa-mod
 function config(name = "analyst", ids = ["analyze", "investigate", "research"]) {
   return { name, description: "Config-owned workflow", agents: [{ name: "evidence", role: "Document researcher", instruction: "docs/agent.md" }, { name: "inactive", role: "Unselected", instruction: "docs/missing.md" }],
     default_mode: ids[0], global_docs: ["docs/common.md"], deploy_modes: ids.map((id, i) => ({ id, label: id, agents: ["evidence"], objective: `docs/${id}.md`,
-      document_profile: READONLY_DOCUMENT_PROFILE, capability_policy: policy(i === 0 ? ["document.package", "document.handoff", "document.local-review"] : ["ticket.intake", "context.read"]),
+      document_profile: READONLY_DOCUMENT_PROFILE, capability_policy: policy(i === 0 ? ["ticket.report-read", "ticket.branch-observe"] : ["ticket.intake", "context.read"]),
       project_guides: { example: ["docs/project.md"], elsewhere: ["docs/not-selected.md"] }, skills: [{ name: "method", "inject-as": "reference" }] })) };
 }
 function fixture(run: (root: string, commit: () => void) => void) {
@@ -73,7 +73,7 @@ test("PAP-318 committed three modes and config-only add/edit/rename bind exact i
     assert.equal(modeCapabilityRouteMatches(binding, "analyst", mode), true); assert.equal(modeCapabilityRouteMatches(binding, "requirements", "analyze"), false);
     assert.equal(modeCapabilitySessionMatches(binding, MODE_CAPABILITY_SESSION), false); assert.equal(modeCapabilitySessionMatches(binding, READONLY_DOCUMENT_SESSION), true);
     assert.deepEqual(binding.resources.map(file => file.path).sort(), ["primers/budgets.yaml", "teams/analyst.yaml", `docs/${mode}.md`, "docs/agent.md", "docs/common.md", "docs/reference.md", "docs/project.md", "skills/global/method/SKILL.md", "skills/global/method/details.md"].sort());
-    assert.deepEqual([...selectedCapabilityTools(binding.policy)].sort(), mode === "analyze" ? ["pa_document", "pa_handoff"] : ["pa_ticket_intake", "read"]);
+    assert.deepEqual([...selectedCapabilityTools(binding.policy)].sort(), mode === "analyze" ? ["pa_ticket_branch", "pa_ticket_report"] : ["pa_ticket_intake", "read"]);
     const primer = generatePrimer({ runtime: "pi", teamConfig: selection.team, mode, requirementsDocument: true, modeResources: selection.resources,
       repository: { repoKey: "example", repoRoot: "/tmp/product" }, resolveFile() { assert.fail("No mutable fallback"); } });
     for (const expected of [`Team: analyst`, `Mode: ${mode}`, "Config-defined agent", "requirements/analyze", "budget=9000", "selected-resource:docs/reference.md", "selected-resource:skills/global/method/details.md"]) assert.ok(primer.includes(expected), expected);

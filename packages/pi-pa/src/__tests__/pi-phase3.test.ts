@@ -21,7 +21,7 @@ import { BUNDLED_EDITOR_FACTORIES } from "../pi-extension/bundled-editors.js";
 import { registerRepoSetupModule } from "../pi-extension/repo-setup.js";
 import { registerLocalSourceToolsModule } from "../pi-extension/local-source-tools.js";
 import { registerLocalContentResultModule } from "../pi-extension/local-content-security.js";
-import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule } from "../pi-extension/capability-session.js";
 import { registerOrdinaryReportModule } from "../pi-extension/ordinary-report-tool.js";
 import { registerPrivateReleaseModule } from "../pi-extension/private-release-tool.js";
 import { registerHerdrLifecycleModule } from "../pi-extension/herdr-lifecycle.js";
@@ -95,7 +95,7 @@ test("trusted entrypoint registers only selected editors while preserving attrib
   assert.ok(PI_PA_MODULES.includes(registerHerdrLifecycleModule), "default-off lifecycle is composed without adding a peer tool");
   assert.ok(PI_PA_MODULES.includes(registerLocalSourceToolsModule), "secured built-in overrides retain shared admission");
   assert.ok(PI_PA_MODULES.includes(registerLocalContentResultModule), "local result protection is a separate module, not a role grant");
-  assert.ok(PI_PA_MODULES.includes(registerDocumentModule), "document tools register lazily only after native session authentication");
+  assert.ok(PI_PA_MODULES.includes(registerCapabilitySessionModule), "selected tools register lazily only after native session authentication");
   assert.ok(PI_PA_MODULES.includes(registerRepoSetupModule), "the bounded setup module is registered, but inactive for the ordinary fixture role");
   const expectedEditorCommands = BUNDLED_EDITOR_FACTORIES.flatMap((factory) => {
     if (factory.startsWith("pi-vimmode@")) return ["vimmode"];

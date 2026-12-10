@@ -18,7 +18,7 @@ test("inert client examples use actual strict local schemas and original revocat
   const fixture = record(JSON.parse(readFileSync(fixturePath, "utf8")));
   assert.equal(fixture.inert, true);
   assert.equal(fixture.trust, "local-unverified"); assert.equal(fixture.authentication, "not-provided");
-  assert.deepEqual(parseModeCapabilityPolicy(fixture.policy).allow, ["document.handoff", "document.local-review", "document.package"]);
+  assert.throws(() => parseModeCapabilityPolicy(fixture.policy), /CAPABILITY_UNKNOWN/, "historical examples are not live selections");
   const requests = record(fixture.localRequests);
   for (const example of Object.values(requests)) {
     assert.deepEqual(parseLocalReviewRequest(JSON.stringify(example)), example);
@@ -65,7 +65,7 @@ test("completion validation leaves the maintained PPA source byte-identical", ()
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
 
-test("fish completes exact document review paths without protected/artifact review collision", t => {
+test("fish omits retired commands and keeps ticket documents and protected review distinct", t => {
   const fish = spawnSync("fish", ["--version"], { encoding: "utf8" });
   if (fish.error && "code" in fish.error && fish.error.code === "ENOENT") { t.skip("fish is unavailable; generation checks remain separate"); return; }
   assert.equal(fish.status, 0, fish.stderr);
@@ -76,15 +76,11 @@ test("fish completes exact document review paths without protected/artifact revi
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.split("\n").filter(Boolean).map(row => row.split("\t")[0]!);
   };
-  assert.ok(complete("ppa document ").includes("review"));
-  assert.ok(complete("ppa document review ").includes("serve"));
-  assert.ok(complete("ppa document review --").includes("--request-stdin"));
-  assert.ok(complete("ppa document review --").includes("--help"));
-  assert.ok(complete("ppa document review serve --").includes("--port"));
-  assert.ok(complete("ppa document review serve --").includes("--help"));
-  assert.equal(complete("ppa document review serve --").includes("--request-stdin"), false);
-  assert.equal(complete("ppa document review ").includes("preflight"), false);
-  assert.equal(complete("ppa document describe ").includes("review"), false);
+  assert.ok(!complete("ppa ").includes("auto"));
+  assert.ok(!complete("ppa ").includes("document"));
+  assert.ok(complete("ppa ticket ").includes("document"));
+  assert.ok(complete("ppa ticket document --").includes("--request"));
+  assert.ok(!complete("ppa serve --").includes("--local-review"));
   assert.ok(complete("ppa review ").includes("preflight"));
   for (const path of ["ppa review ", "ppa artifact review ", "ppa document ", "ppa document describe "]) {
     assert.equal(complete(`${path}--`).includes("--request-stdin"), false, path);

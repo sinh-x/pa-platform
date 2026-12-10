@@ -7,7 +7,7 @@ import { withAnalystWorkflow } from "./analyst-workflow-fixture.js";
 import { authenticatePiWorkflowCaller } from "../workflow-native.js";
 import { mutatePiWorkflow } from "../workflow-host.js";
 import { authenticatePiPreparationCaller } from "../pi-extension/prepared-workflow.js";
-import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule } from "../pi-extension/capability-session.js";
 import { createPiSessionLifecycle, registerPiSessionModules, type PiRuntime, type PiToolDefinition } from "../pi-extension/index.js";
 import { createJsonWorkflowModule, registerJsonWorkflowModule } from "../pi-extension/workflow.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
@@ -22,7 +22,7 @@ function workflowTools(context: PiWorkflowContext, treehouse?: TreehouseClient) 
   registerPiSessionModules({ registerTool: tool => tools.set(tool.name, tool as PiToolDefinition),
     setActiveTools: names => { active.clear(); for (const name of names) active.add(name); },
     on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-  } as PiRuntime, createPiSessionLifecycle(), [treehouse ? createJsonWorkflowModule({ managerTreehouse: treehouse }) : registerJsonWorkflowModule, registerDocumentModule]);
+  } as PiRuntime, createPiSessionLifecycle(), [treehouse ? createJsonWorkflowModule({ managerTreehouse: treehouse }) : registerJsonWorkflowModule, registerCapabilitySessionModule]);
   for (const handler of handlers.get("session_start") ?? []) handler({}, context);
   return { active, handlers, execute: async (tool: string, request: unknown) => JSON.parse((await tools.get(tool)!.execute("fixture", { request: JSON.stringify(request) }, undefined, undefined, context)).content[0]!.text) };
 }

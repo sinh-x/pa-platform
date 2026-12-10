@@ -22,7 +22,7 @@ function fixture(profile = "pa-document-policy/v1") {
   const skill = join(root, "skills", "pa-requirements-workflow"); mkdirSync(skill, { recursive: true });
   const process = "Complete selected process body.\nKeep every process paragraph, not just a token.\n";
   writeFileSync(join(skill, "SKILL.md"), process);
-  const team = parseTeamYamlContent(`name: requirements\ndescription: Handoff composition fixture\nobjective: Fallback objective\nglobal_docs: [aid.md, dispatch.md]\nagents: []\ndeploy_modes:\n  - id: analyze\n    label: Analyze\n    document_profile: ${profile}\n${profile === "pa-document-policy/v1" ? "    capability_policy:\n      version: pa-mode-capabilities/v1\n      allow: [document.package, ordinary.read]\n" : ""}    objective: objective.md\n    skills:\n      - name: pa-requirements-workflow\n        inject-as: shared-skill\n`);
+  const team = parseTeamYamlContent(`name: requirements\ndescription: Handoff composition fixture\nobjective: Fallback objective\nglobal_docs: [aid.md, dispatch.md]\nagents: []\ndeploy_modes:\n  - id: analyze\n    label: Analyze\n    document_profile: ${profile}\n${profile === "pa-document-policy/v1" ? "    capability_policy:\n      version: pa-mode-capabilities/v1\n      allow: [ticket.report-read, ordinary.read]\n" : ""}    objective: objective.md\n    skills:\n      - name: pa-requirements-workflow\n        inject-as: shared-skill\n`);
   const options = { runtime: "pi" as const, requirementsDocument: true, teamConfig: team, mode: "analyze", resolveFile: (path: string) => join(root, path), skillsDir: join(root, "skills") };
   return { root, bodies, process, options, close: () => rmSync(root, { recursive: true, force: true }) };
 }

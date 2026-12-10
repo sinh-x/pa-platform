@@ -293,7 +293,7 @@ function __ppa_deploy_completing
 end
 
 # Only the actual general-server start/restart paths accept this opt-in.
-# Do not offer it for stop/status or the Pi-only document review listener.
+# Do not offer it for stop/status.
 function __ppa_serve_can_start
     set -l words (commandline -opc)
     if test "$words[2]" = restart
@@ -326,7 +326,6 @@ complete -c ppa -n __fish_use_subcommand -a stop -d 'Stop API server through ada
 complete -c ppa -n __fish_use_subcommand -a restart -d 'Restart API server through adapter hook'
 complete -c ppa -n __fish_use_subcommand -a serve-status -d 'Show API server status through adapter hook'
 complete -c ppa -n '__fish_seen_subcommand_from serve; and not __fish_seen_subcommand_from stop restart status' -a 'stop restart status' -d 'Serve action'
-complete -c ppa -n __ppa_serve_can_start -l local-review -d 'Opt in to loopback local-unverified review; no authentication or runner grant'
 complete -c ppa -n __fish_use_subcommand -a schedule -d 'Schedule a systemd timer'
 complete -c ppa -n __fish_use_subcommand -a timers -d 'List PA systemd timers'
 complete -c ppa -n __fish_use_subcommand -a remove-timer -d 'Remove a systemd timer'
@@ -613,22 +612,12 @@ complete -c ppa -n '__fish_seen_subcommand_from sessions; and not __fish_seen_su
 complete -c ppa -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from dashboard' -l port -r -d 'Required explicit loopback port (1–65535)'
 complete -c ppa -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from dashboard' -l help -d 'Show dashboard trust boundary without listening'
 
-# Pi-only document discovery and unauthenticated local-unverified v2 review
+# Exact ticket document link command matching
 function __ppa_document_path
     set -l words (commandline -opc)
     test (count $words) -eq (math 1 + (count $argv)); or return 1
     test (string join / -- $words[2..-1]) = (string join / -- $argv)
 end
-complete -c ppa -n __fish_use_subcommand -a document -d 'Document discovery and local-unverified review'
-complete -c ppa -n '__ppa_document_path document' -a describe -d 'Describe exact native document fields'
-complete -c ppa -n '__ppa_document_path document' -a review -d 'Inspect or decide eligible v2 reviews; no authentication'
-complete -c ppa -n '__ppa_document_path document' -l help -d 'Show document interface help'
-complete -c ppa -n '__ppa_document_path document describe' -l format -r -a json
-complete -c ppa -n '__ppa_document_path document review' -l request-stdin -d 'Read one strict local review JSON request; may persist a decision'
-complete -c ppa -n '__ppa_document_path document review' -a serve -d 'Explicitly expose local review on numeric loopback'
-complete -c ppa -n '__ppa_document_path document review' -l help -d 'Show local review grammar and trust limits'
-complete -c ppa -n '__ppa_document_path document review serve' -l port -r -d 'Required loopback port (1–65535)'
-complete -c ppa -n '__ppa_document_path document review serve' -l help -d 'Show local review server help'
 complete -c ppa -n '__ppa_document_path ticket' -a document -d 'Inspect or edit ordinary ticket links'
 complete -c ppa -f -n '__ppa_document_path ticket document' -l request -r -d 'One pa-ticket-reference/v1 JSON request'
 complete -c ppa -n '__ppa_document_path ticket document' -l help -d 'Show ordinary ticket link grammar'
@@ -639,12 +628,3 @@ complete -c ppa -n '__fish_seen_subcommand_from operation; and not __fish_seen_s
 complete -c ppa -n '__fish_seen_subcommand_from operation' -l format -r -a pa-operation-result/v1
 complete -c ppa -n '__fish_seen_subcommand_from operation run' -l command -r -d 'Safe bounded shell command'
 complete -c ppa -n '__fish_seen_subcommand_from operation run' -l timeout -r -d 'Per-operation seconds (max 14400)'
-
-# Pi-only auto inspection and native foreground owners; no choice or approval flags
-complete -c ppa -n __fish_use_subcommand -a auto -d 'Inspect or resume PAP/PAPC work; native human choices only'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and not __fish_seen_subcommand_from scan list status tick units shortlist policy' -a 'scan list status tick units shortlist policy'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and __fish_seen_subcommand_from policy; and not __fish_seen_subcommand_from status adopt revoke withdraw' -a 'status adopt revoke withdraw'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and __fish_seen_subcommand_from shortlist' -l view -r -d 'Inspect an exact saved shortlist UUID; read-only'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and not __fish_seen_subcommand_from adopt revoke withdraw' -l json -d 'Versioned observation, not a grant'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and not __fish_seen_subcommand_from policy' -l section -r -a 'candidates excluded all'
-complete -c ppa -n '__fish_seen_subcommand_from auto; and not __fish_seen_subcommand_from policy' -l page -r -d 'One-based page (100 entries) '

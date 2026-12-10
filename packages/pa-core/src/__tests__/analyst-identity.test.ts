@@ -14,7 +14,7 @@ import { classifyRepositoryAccess } from "../deploy/repository-admission.js";
 import { appendRegistryEvent, closeDb } from "../registry/index.js";
 import { resolveTrustedTicketMutationContext } from "../tickets/store.js";
 
-const policy = parseModeCapabilityPolicy({ version: "pa-mode-capabilities/v1", allow: ["document.package", "document.handoff", "document.local-review", "context.read"] });
+const policy = parseModeCapabilityPolicy({ version: "pa-mode-capabilities/v1", allow: ["ticket.report-read", "ticket.branch-observe", "context.read"] });
 const hash = (raw: string) => createHash("sha256").update(raw).digest("hex");
 const yaml = `name: analyst\nobjective: fallback must not load\nagents:\n - name: analyst\n   role: requirements\n   instruction: docs/analyze.md\n - name: other\n   role: inactive\n   instruction: docs/inactive.md\nglobal_docs: [docs/common.md, docs/completion.md]\ndeploy_modes:\n - id: analyze\n   label: Analyze\n   agents: [analyst]\n   objective: docs/objective.md\n   document_profile: pa-document-policy/v1\n   capability_policy: ${JSON.stringify(policy)}\n   project_guides:\n     example: [docs/project.md]\n     unrelated: [docs/missing-unselected.md]\n   skills:\n    - name: method\n      inject-as: reference\n`;
 const files: Record<string, string> = {

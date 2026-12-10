@@ -17,9 +17,9 @@ const config = (value: unknown = policy(), profile = MODE_CAPABILITY_PROFILE) =>
 test("closed registry is exact replacement selection with immutable deterministic results", () => {
   assert.equal(new Set(MODE_CAPABILITIES.map(c => c.id)).size, MODE_CAPABILITIES.length);
   const tools = MODE_CAPABILITIES.map(c => c.tool);
-  assert.deepEqual([...new Set(tools.filter((tool, index) => tools.indexOf(tool) !== index))].sort(), ["pa_handoff", "pa_ticket_report", "read"]);
-  for (const allow of [["document.local-review"], ["document.local-review", "document.package"], ["document.local-review", "document.handoff"]]) {
-    assert.throws(() => parseModeCapabilityPolicy(policy(allow)), /CAPABILITY_POLICY_INVALID/);
+  assert.deepEqual([...new Set(tools.filter((tool, index) => tools.indexOf(tool) !== index))].sort(), ["pa_ticket_report", "read"]);
+  for (const id of ["document.local-review", "document.package", "document.handoff", "document.workspace"]) {
+    assert.throws(() => parseModeCapabilityPolicy(policy([id])), /CAPABILITY_UNKNOWN/);
   }
   assert.throws(() => parseModeCapabilityPolicy(policy(["context.read", "ordinary.read"])), /CAPABILITY_POLICY_INVALID/);
   assert.deepEqual(selectedCapabilityTools(parseModeCapabilityPolicy(policy())), []);
@@ -29,9 +29,9 @@ test("closed registry is exact replacement selection with immutable deterministi
   assert.deepEqual(all.allow, [...all.allow].sort());
   for (const entry of MODE_CAPABILITIES) {
     assert.equal(entry.profile, MODE_CAPABILITY_PROFILE); assert.ok(entry.owner); assert.ok(entry.actions);
-    const dependencies = entry.id === "document.local-review" ? ["document.handoff", "document.package"] : entry.id === "ticket.report-add" ? ["ticket.report-read"] : [];
+    const dependencies = entry.id === "ticket.report-add" ? ["ticket.report-read"] : [];
     const selected = parseModeCapabilityPolicy(policy([entry.id, ...dependencies]));
-    assert.deepEqual(selectedCapabilityTools(selected), entry.id === "document.local-review" ? ["pa_handoff", "pa_document"] : [entry.tool]);
+    assert.deepEqual(selectedCapabilityTools(selected), [entry.tool]);
     assert.equal(capabilityToolSelected(selected, entry.tool), true);
     for (const alias of [`functions.${entry.tool}`, `mcp.${entry.tool}`, entry.tool.toUpperCase(), `${entry.tool}*`]) assert.equal(capabilityToolSelected(selected, alias), false);
   }

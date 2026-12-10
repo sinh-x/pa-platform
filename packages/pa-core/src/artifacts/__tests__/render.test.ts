@@ -307,7 +307,7 @@ test("review metadata describes implemented ownership/prerequisites and invalid 
 });
 
 test("completion source advertises only bounded v1 flags and isolates overlapping status/review namespaces", () => {
-  const source = readFileSync(new URL("../../../../../completions/pa-core.fish", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../../../../completions/ppa.fish", import.meta.url), "utf8");
   const artifact = source.split("\n").filter((line) => line.startsWith("complete ") && /artifact/.test(line));
   for (const flag of ["source", "output-dir", "manifest", "session", "output", "timeout-ms", "json", "help"]) {
     assert.ok(artifact.some((line) => line.includes(`-l ${flag} `)), flag);

@@ -8,7 +8,7 @@ import { assertRepositoryIsolationIngressAvailable, assertRepositoryIsolationRes
 import { createPiHooks, deployWithPi, type PiDeployDependencies } from "../deploy.js";
 import { SUPPORTED_TREEHOUSE_VERSION, TreehouseClient } from "@pa-platform/pa-core";
 import { PiAdapter } from "../adapter.js";
-import { registerDocumentModule } from "../pi-extension/document-tool.js";
+import { registerCapabilitySessionModule } from "../pi-extension/capability-session.js";
 import { createPiExecutionModule, createPiPhaseReportModule } from "../pi-extension/prepared-workflow.js";
 import { interceptToolCall } from "../pi-extension/safety.js";
 import type { PiRuntime } from "../pi-extension/index.js";
@@ -171,7 +171,7 @@ for (const { name, team, mode, legacy, drift, selected } of [
               registerTool: ({ name }: { name: string }) => tools.push(name),
               on: (event: string, handler: (event: unknown, context: unknown) => unknown) => { if (event === "session_start") sessionStarts.push(handler); },
             } as PiRuntime;
-            registerDocumentModule(pi);
+            registerCapabilitySessionModule(pi);
             createPiExecutionModule()(pi);
             createPiPhaseReportModule()(pi);
             for (const start of sessionStarts) await start({}, { cwd: repo, mode: "tui" });

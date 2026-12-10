@@ -9,7 +9,7 @@ import { CommittedConfigSource, closeDb, createModeCapabilityBinding, emitPidEve
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { createPiPaModules, createPiSessionLifecycle, registerPiSessionModules, type PiToolDefinition, type PiToolResult } from "../pi-extension/index.js";
 import { createSecureLocalReadTool } from "../pi-extension/local-source-tools.js";
-import { assertPolicyDocumentTool } from "../pi-extension/document-tool.js";
+import { assertPolicyDocumentTool } from "../pi-extension/capability-session.js";
 import { FakeComposedHost, createHostContext } from "./fixtures/pi-composed-host.js";
 
 const resource = "skills/global/method/details.md", locator = `selected-resource:${resource}`;
