@@ -6,6 +6,8 @@ import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
+import { runLocalDataTool } from "../run-data-worker.js";
+import { registerRunDataTools } from "../run-data-tools.js";
 import { runTrackedPi } from "../run.js";
 import registerSessionUtilities from "../session-utilities-extension.js";
 import registerPaTrackExtension, { PI_SESSION_POINTER } from "../track-extension.js";
@@ -170,7 +172,7 @@ test("session utilities add only todo, question and read-only panels; todo stays
   registerSessionUtilities(host, { ...env, PA_TRACK_ONLY: undefined });
   registerSessionUtilities(host, { ...env, PA_RUN_UTILITIES: "0" });
   assert.deepEqual([tools.size, commands.size, events.size], [0, 0, 0]);
-  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0" });
+  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0", PA_RUN_TOOLS: "0" });
   assert.deepEqual([...tools.keys()], ["todo", "question"]);
   assert.equal(commands.size, 0);
   assert.ok(!events.has("tool_call"));
@@ -207,6 +209,56 @@ test("session utilities add only todo, question and read-only panels; todo stays
   } finally {
     for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
   }
+});
+
+test("tracked data tools are additive and Agent Context does not install a gate", () => {
+  const env = { PA_DEPLOYMENT_ID: "d-abc123", PA_TRACK_ONLY: "1", PA_PI_EXECUTION_MODE: "foreground", PA_RUN_EDITORS: "0" };
+  const tools: string[] = [], commands: string[] = [];
+  const host = { registerTool: (tool: PiToolDefinition) => tools.push(tool.name), registerCommand: (name: string) => commands.push(name),
+    on: (name: string) => assert.notEqual(name, "tool_call"), setActiveTools: () => assert.fail("No tool selection changes") } as PiRuntime;
+  registerSessionUtilities(host, env);
+  assert.deepEqual(tools, ["todo", "question", "pa_bulletin", "pa_registry", "pa_status", "pa_ticket"]);
+  assert.deepEqual(commands, ["pa-context", "pa-git-context", "pa-agent-context"]);
+  tools.length = commands.length = 0;
+  registerSessionUtilities(host, { ...env, PA_RUN_TOOLS: "0" });
+  assert.deepEqual(tools, ["todo", "question"]);
+  assert.ok(commands.includes("pa-agent-context"));
+});
+
+test("worker failures do not expose raw errors or return a tool-call block", async () => {
+  let status: PiToolDefinition | undefined;
+  const host = { registerTool: (tool: PiToolDefinition) => { if (tool.name === "pa_status") status = tool; } } as PiRuntime;
+  registerRunDataTools(host, { PA_TRACK_ONLY: "1" }, async () => { throw new Error("private subprocess output"); });
+  const result = await status!.execute("fixture", { id: "d-abc123" }, undefined, undefined, {});
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(JSON.stringify(result), /private subprocess output|"block"/);
+});
+
+test("tracked data worker uses the ordinary local ticket owner without managed attribution", async () => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  example:\n    path: ${f.work}\n    prefix: EXP\n`);
+    process.env.PA_DEPLOYMENT_ID = "d-abc123";
+    process.env.PA_TICKET_ID = "EXP-999";
+    const invoke = (input: object) => runLocalDataTool("pa_ticket", input);
+    const value = (result: ReturnType<typeof invoke>) => JSON.parse(result.content[0]!.text);
+    assert.equal(runLocalDataTool("pa_bulletin", { action: "list" }).content[0]!.text, "[]");
+    assert.equal(runLocalDataTool("pa_status", { id: "d-abc123" }).isError, true);
+    assert.ok(!readdirSync(f.root).includes("registry.db"), "read-only data tools do not initialize an absent registry");
+    const created = value(invoke({ action: "create", project: "example", requestId: "part-c-create", fields: { title: "Local idea" } }));
+    const scope = { project: "example", id: created.id };
+    assert.equal(created.status, "idea");
+    assert.notEqual(created.id, process.env.PA_TICKET_ID);
+    const inspected = value(invoke({ action: "inspect", ...scope }));
+    const claim = { action: "set-status", ...scope, status: "requirement-review", expectedVersion: inspected.version, requestId: "part-c-status" };
+    assert.equal(invoke({ ...claim, expectedVersion: "0".repeat(64) }).isError, true);
+    const changed = value(invoke(claim));
+    assert.equal(changed.status, "requirement-review");
+    const comment = value(invoke({ action: "comment", ...scope, content: "Ordinary comment" }));
+    assert.equal(comment.comment.author, "local");
+    assert.equal(invoke({ action: "comment", id: created.id, author: "builder/implement", content: "Spoofed" }).isError, true);
+    for (const action of ["document", "move", "archive", "update"]) assert.equal(invoke({ action, ...scope, request: "{}" }).isError, true);
+    assert.equal(value(invoke({ action: "read", id: created.id })).comments.length, 1);
+  });
 });
 
 test("the Pi track extension records activity and never blocks or rewrites", () => {

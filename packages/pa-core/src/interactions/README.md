@@ -30,7 +30,10 @@ not replace `deploy` or expose a native or delegated launch path. An explicit
 `--ticket-worktree` may lease a Treehouse slot and switch a clean checkout, but
 acquires no managed PA custody. The Claude hook
 command selects track-only behavior for that launch; inherited environment alone
-does not change the managed hook's behavior. Pi utilities are additive.
+does not change the managed hook's behavior. Pi utilities add local reads and
+ordinary ticket inspection, idea creation, comments, and status writes through
+the existing ticket owner. Those writes are locally attributed, not managed
+session authority. No general CLI dispatch or new protected tool route is added.
 
 Local Git context is a read. `pa sync` previews without writes; `pa sync --apply`
 creates missing skill links in local profiles without replacing existing entries.

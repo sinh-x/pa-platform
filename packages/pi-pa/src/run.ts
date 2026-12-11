@@ -23,8 +23,9 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
   return {
     runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
     helpNotes: [
-      "Adds session-local Todo, Question, and read-only Context and Git views.",
+      "Adds Todo, Question, local PA tools and read-only context views.",
       "Set PA_RUN_UTILITIES=0 to omit the bundle, or PA_RUN_CONTEXT=0 to omit only the views.",
+      "Set PA_RUN_TOOLS=0 to omit local PA tools, or PA_RUN_EDITORS=1 to load build-selected editors.",
     ],
     command(launch) {
       const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),

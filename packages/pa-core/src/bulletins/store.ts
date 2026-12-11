@@ -13,12 +13,14 @@ export class BulletinStore {
   private readonly resolvedDir: string;
   private readonly counterPath: string;
 
-  constructor(baseDir = getBulletinsDir()) {
+  constructor(baseDir = getBulletinsDir(), initialize = true) {
     this.activeDir = resolve(baseDir, "active");
     this.resolvedDir = resolve(baseDir, "resolved");
     this.counterPath = resolve(baseDir, "counter.json");
-    mkdirSync(this.activeDir, { recursive: true });
-    mkdirSync(this.resolvedDir, { recursive: true });
+    if (initialize) {
+      mkdirSync(this.activeDir, { recursive: true });
+      mkdirSync(this.resolvedDir, { recursive: true });
+    }
   }
 
   readActive(): Bulletin[] {

@@ -12,7 +12,7 @@
     "packages/pi-pa/src/prompt-preload.ts": "aca673654b4244dda3b76cb4873161c156709868d136ecd6d19e56a1ea93c04b",
     "packages/pi-pa/src/background-runner.ts": "0835d29e9bfe84529c5985040231f1777517a0e6041b5da5ae39a897477cd454",
     "packages/pa-core/src/deploy/background-ownership.ts": "9108cb4c57987ea523639412f5b5d0adeb69ce3a668c27c04664df1e1b757452",
-    "flake.nix": "14c296729f95188e9717396eb2dc2943a8d1035d9168c1f830e9ebfc3c665c74",
+    "flake.nix": "dacd789ee4a187c15671e8c02ff5ec90c985e95486c92a428691284f8e52ec08",
     "nix/pa-server.nix": "a48a2c1a623eb832564a6365d4a63f5e6d84417a227e2d950055fcaa09dd7831",
     "nix/ppa-session-dashboard.nix": "c51f13e104961fda4d851d04569d6978dc1ba51dd4e6eff6ccd21b79428515e3",
     "nix/selected-pi-production-payload.nix": "7d0bdbabf4f93c6f596fb7425ebb0cda3885f86d6547bc2cf0b81835fb346e37",
@@ -257,7 +257,7 @@
     "packages/pi-pa/src/builder-manager-report.ts": "1b172e3910069009c1bd1e910fdda43ac0e8cee2853d80c005ac71da3a7148ad",
     "packages/pi-pa/src/builder-manager-shell.ts": "e1dc80fb150a08a9515e35b9a341e2fff3a4db128b9ed0477a83876017ea84fa",
     "packages/pi-pa/src/project-command-contract.ts": "85178c0bbe3659703c75e5d269fc1f3b72644f0cd04efd70825681158ad37379",
-    "packages/pa-core/src/bulletins/store.ts": "b806c672e3fa15250a243c7c62e44cf5a6511ac0455200c62c3cb9a8de596457",
+    "packages/pa-core/src/bulletins/store.ts": "6350ffa94f4597cf3cd131a32dde4a8e4c0d9e5e4660f7c647ddbc1013c80478",
     "packages/pi-pa/src/pi-extension/builder-manager.ts": "4ba2a482fd7adfeb20f102bcfd04ff8912f44be9eed25b121ac0f0e5a9c6844a",
     "packages/pi-pa/src/builder-manager-delegation.ts": "b5b7ea08ba764190ec6099c9800f506b0e7ae4a4537340c862f2a7971a073b89",
     "packages/pa-core/src/deploy/session-kind.ts": "f770f7b291acd8559a56e6fd0cf01f03e2fdeefb815cb0a1861ec4033af57ae4",
@@ -288,8 +288,10 @@
     "packages/pi-pa/src/passive-extension.ts": "7ed619bdbf31e01296efc351c37ebb602fed2696393cf961ddfb1953e1eb9b1a",
     "packages/pi-pa/src/pi-extension/git-context-ui.ts": "83005d9fa3113825608223e9ec99ce7474bdd993e53dff62d0294c9612edf5dd",
     "packages/pi-pa/src/pi-extension/todo.ts": "ded876501fb90c498aca073e433ce2cf30c655fe2c64c034c815a5862f224d2f",
-    "packages/pi-pa/src/run.ts": "e23f2e316c6c79940053d48b179e4ed6ade58a7a37549d536c8a966401c877e0",
-    "packages/pi-pa/src/session-utilities-extension.ts": "f42441c6a43cbfe8c23650faa7338be0750891ebbe779fe0494dac13d0c06ecb",
+    "packages/pi-pa/src/run.ts": "c3cb3f50c0f88b4d71327d40ca8b52a0ce79c37ef9efd0603479fbed4aaefabe",
+    "packages/pi-pa/src/run-data-tools.ts": "ada2ce73e83ff3fa0f29a2836e61ca2649e06bbd5277a2383189cb1a77106803",
+    "packages/pi-pa/src/run-data-worker.ts": "7de45645edf16780861525e5b532fa6121291a5f9ffb5f428471ba959589f1bb",
+    "packages/pi-pa/src/session-utilities-extension.ts": "e19a752bd6180a94db55a8b40b842c5aa880e8e269f6f7f8259b29db039f930c",
     "packages/pi-pa/src/track-extension.ts": "438b69f3c2924d867ee845c9c1b31b585a69725ac214ed4ea9f6c915ec8163e5"
   }
 }

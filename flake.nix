@@ -267,6 +267,7 @@
             test -f "$share/packages/pi-pa/dist/passive-extension.js"
             test -f "$share/packages/pi-pa/dist/context-extension.js"
             test -f "$share/packages/pi-pa/dist/session-utilities-extension.js"
+            test -f "$share/packages/pi-pa/dist/run-data-worker.js"
 
             # Generic launcher: picks the team's preferred runtime, then runs ppa or cpa.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa \
