@@ -257,7 +257,16 @@
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/cpa \
               --unset NODE_PATH \
               --add-flags "$share/packages/claudecode-pa/dist/cli.js" \
-              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
+              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
+              --set PA_TREEHOUSE_BINARY "${treehouse}/bin/treehouse"
+
+            # Share the pinned checkout manager across both launchers and shells.
+            ln -s "${treehouse}/bin/treehouse" "$out/bin/treehouse"
+            for launcher in ppa cpa; do
+              grep -Fxq "export PA_TREEHOUSE_BINARY='${treehouse}/bin/treehouse'" "$out/bin/$launcher"
+            done
+            test "$(readlink "$out/bin/treehouse")" = "${treehouse}/bin/treehouse"
+            test "$("$out/bin/treehouse" --version)" = "v${treehouse.version}"
 
             # Opt-in standalone observer, separate from CPA's managed bridge.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-passive-claude \

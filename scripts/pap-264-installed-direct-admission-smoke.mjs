@@ -148,7 +148,7 @@ export async function isolatedDriver(root, share) {
   const leasedAt = new Date().toISOString();
   const treehouse = new TreehouseClient({ run(args, cwd) {
     assert.equal(cwd, repo);
-    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
     if (JSON.stringify(args) === JSON.stringify(["status", "--json"])) return { status: 0, stdout: Buffer.from(JSON.stringify([{ name: "1", path: checkout, status: "leased", branch,
       detached: false, flavor: "git", lease_id: "isolated-existing-lease", lease_holder: "pa:fixture-repo:PAP-264", leased_at: leasedAt, processes: [] }])), stderr: Buffer.alloc(0) };
     counts.treehouseLifecycle++; throw new Error("fixture must reuse existing lease");

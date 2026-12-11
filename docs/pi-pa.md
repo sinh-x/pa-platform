@@ -381,7 +381,7 @@ ppa deploy requirements --mode review-auto --ticket PAP-237 --repo pa-platform -
 
 The launcher requires exactly one canonical-repository ticket linked branch in
 `materialized` state with the exact branch, immutable 40-lowercase-hex base, and
-HEAD equal to the approved Feature SHA. It reads bounded Treehouse v3.1.3 status
+HEAD equal to the approved Feature SHA. It reads bounded Treehouse v3.1.8 status
 (15,000 ms timeout, 1 MiB stdout maximum) and selects exactly one existing lease
 whose holder is `pa:<repoKey>:<ticket>`—for this example,
 `pa:pa-platform:PAP-237`. Missing/duplicate leases or planned/stale/conflicting
@@ -690,7 +690,7 @@ using the worktree; do not start one while return is in progress.
 
 ## Treehouse-backed builder ticket checkouts
 
-PPA uses the pinned Treehouse v3.1.3 CLI as the checkout lifecycle manager while
+PPA uses the pinned Treehouse v3.1.8 CLI as the checkout lifecycle manager while
 PA remains authoritative for ticket branch intent, repository identity, launch
 admission, concurrency, and deployment evidence. PPA exposes no standalone
 Treehouse lifecycle command. The explicit foreground return above is separate
@@ -699,23 +699,23 @@ clean checkouts, or claim filesystem sandboxing.
 
 ### Exact runtime dependency (PAP-252)
 
-The Nix package privately fetches Treehouse **3.1.3** with fixed hashes for
-x86_64-linux and aarch64-linux (`nix/treehouse.nix`). The built `ppa` wrapper
-sets `PA_TREEHOUSE_BINARY` to that store executable, overriding inherited values;
-ambient `treehouse` on PATH is never selected. No global Treehouse downgrade or
-personal-nixos rebuild is required. `nix develop` exports the same executable.
-Outside Nix, source launches may set `PA_TREEHOUSE_BINARY` to an exact 3.1.3
-executable; absent that setting they resolve PATH once to its physical executable
-and still enforce the exact version. Other versions (including 2.3.0) reject.
+The Nix package provides Treehouse **3.1.8** with fixed hashes for x86_64-linux
+and aarch64-linux (`nix/treehouse.nix`). The `ppa` and `cpa` wrappers set
+`PA_TREEHOUSE_BINARY` to that same store executable, overriding inherited
+values; neither depends on an ambient executable. The PA package also exposes
+`treehouse` on PATH. `nix develop` selects the same version. Outside Nix,
+managed source launches require an exact 3.1.8 executable (from
+`PA_TREEHOUSE_BINARY` or PATH); other versions reject. The optional tracked
+worktree path instead checks the required JSON contract.
 
-Before **each** status/allocation command, a bounded read-only `--version` probe
-must return exactly `v3.1.3`. Missing, unsupported, malformed, NUL, invalid UTF-8,
+Before **each** managed status/allocation command, a bounded read-only `--version`
+probe must return exactly `v3.1.8`. Missing, unsupported, malformed, NUL, invalid UTF-8,
 failed or timed-out probes reject before allocation or branch materialization.
 The diagnostic identifies expected version, executable and safe actual version,
 without echoing arbitrary version stdout/stderr. Remediation is packaged PPA,
 `nix develop`, or an exact supported source executable—not a PATH-filtering shim.
 
-The reviewed upstream contract is tag `v3.1.3`: `cmd/status.go` and
+The reviewed upstream contract is tag `v3.1.8`: `cmd/status.go` and
 `internal/pool/pool.go` (`LeaseInfo`). Status explicitly validates string `branch`,
 boolean `detached`, and string `branch_error`, `recovery_reason`,
 `recovery_backup`; a named branch plus `detached: true` contradicts itself.
@@ -776,7 +776,7 @@ identity remains separately available as immutable plan `repoRoot`, deployment
 and registry `repo_root`, and repository lease evidence. Canonical branch, HEAD,
 and raw porcelain-v2 bytes must remain unchanged.
 
-An operator may instead prepare the lease with Treehouse v3.1.3, `cd` to its
+An operator may instead prepare the lease with Treehouse v3.1.8, `cd` to its
 exact physical root, and omit `--repo`:
 
 ```bash
@@ -793,7 +793,7 @@ The launcher and adapter also require Treehouse path, runtime CWD, `PA_REPO`,
 execution path to agree exactly before Pi/native-host preflight or child spawn.
 Missing, canonical-root, relative, stale, or conflicting runtime path evidence
 fails closed while preserving the Treehouse checkout and branch.
-Treehouse v3.1.3 free status rows are valid when their non-`leased` status is
+Treehouse v3.1.8 free status rows are valid when their non-`leased` status is
 paired with `lease_id: ""`, `lease_holder: ""`, and `leased_at: null`; PPA then
 makes exactly one bounded lease-acquisition call. Leased rows still require a
 complete non-empty lease ID and holder. Contradictory, malformed, duplicate,

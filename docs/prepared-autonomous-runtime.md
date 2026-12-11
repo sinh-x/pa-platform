@@ -121,7 +121,7 @@ different attempts, and cancellation/revocation/drift never publishes a retry pr
 Status is allowlisted and never spreads protected host fields; oversized output
 rejects instead of truncating a receipt into misleading evidence.
 
-The resource adapter uses pinned Treehouse v3.1.3 acquire-or-reuse/status, the existing
+The resource adapter uses pinned Treehouse v3.1.8 acquire-or-reuse/status, the existing
 repository capacity owner and checkout-specific vacant admission mutex. Any retained
 lease/borrower/reviewer record blocks without cleanup, even if stale or malformed.
 It performs a fixed `origin` fetch for the configured develop branch, then materializes

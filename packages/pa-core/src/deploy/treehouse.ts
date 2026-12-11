@@ -5,7 +5,7 @@ import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 
 export const MAX_TREEHOUSE_JSON_BYTES = 1024 * 1024;
 export const TREEHOUSE_TIMEOUT_MS = 15_000;
-export const SUPPORTED_TREEHOUSE_VERSION = "3.1.3";
+export const SUPPORTED_TREEHOUSE_VERSION = "3.1.8";
 const MAX_VERSION_BYTES = 256;
 const MAX_FIELD = 4_096;
 
@@ -128,7 +128,7 @@ export class TreehouseClient {
   private readStatus(canonicalRepoRoot: string): { entries: readonly TreehouseStatusEntry[]; states: readonly unknown[]; processCounts: readonly (number | undefined)[] } {
     const value = parseJson(this.invoke(["status", "--json"], canonicalRepoRoot), "status --json");
     if (!Array.isArray(value)) {
-      throw treehouseError("status JSON must be one top-level array", "reconcile the pinned Treehouse v3.1.3 executable and retry");
+      throw treehouseError("status JSON must be one top-level array", `reconcile the pinned Treehouse v${SUPPORTED_TREEHOUSE_VERSION} executable and retry`);
     }
     const entries = value.map((item, index) => parseStatusEntry(item, `status[${index}]`));
     rejectDuplicates(entries);
@@ -179,7 +179,7 @@ export class TreehouseClient {
     const result = this.run(args, root);
     if (result.error || result.status !== 0) {
       const detail = result.error?.message ?? (result.stderr.toString("utf8").trim() || `exit ${result.status ?? "unknown"}`);
-      throw treehouseError(`treehouse ${args.join(" ")} failed: ${bounded(detail, 600)}`, "verify Treehouse v3.1.3 and preserve any lease created before retrying",
+      throw treehouseError(`treehouse ${args.join(" ")} failed: ${bounded(detail, 600)}`, `verify Treehouse v${SUPPORTED_TREEHOUSE_VERSION} and preserve any lease created before retrying`,
         result.error ?? (result.status === 127 ? Object.assign(new Error("evidence command unavailable (exit 127)"), { code: "COMMAND_UNAVAILABLE" }) : undefined));
     }
     if (result.stdout.length === 0) throw treehouseError(`treehouse ${args.join(" ")} returned empty stdout`, "require bounded machine-readable JSON output");
@@ -191,7 +191,7 @@ export class TreehouseClient {
 function parseStatusEntry(value: unknown, label: string): TreehouseStatusEntry {
   if (!isRecord(value)) throw treehouseError(`${label} is not an object`, "repair malformed Treehouse status evidence");
   const allowed = new Set(["name", "path", "status", "processes", "leased", "lease_id", "lease_holder", "leased_at", "flavor", "owner_pid", "owner_started_at", "pending_process", "pending_thread", "locked", "destroying", "blocked", "caught", "checked_at", "branch", "detached", "branch_error", "recovery_reason", "recovery_backup"]);
-  if (Object.keys(value).some((key) => !allowed.has(key))) throw treehouseError(`${label} contains an unexpected field`, "use the pinned Treehouse v3.1.3 JSON contract");
+  if (Object.keys(value).some((key) => !allowed.has(key))) throw treehouseError(`${label} contains an unexpected field`, `use the pinned Treehouse v${SUPPORTED_TREEHOUSE_VERSION} JSON contract`);
   for (const field of ["name", "status", "flavor", "owner_started_at", "pending_process", "pending_thread", "checked_at", "branch", "branch_error", "recovery_reason", "recovery_backup"] as const) {
     if (value[field] !== undefined && (typeof value[field] !== "string" || value[field].length > MAX_FIELD || value[field].includes("\0"))) throw treehouseError(`${label}.${field} has an unexpected type or malformed value`, "repair malformed Treehouse status evidence");
   }
@@ -230,7 +230,7 @@ function parseStatusEntry(value: unknown, label: string): TreehouseStatusEntry {
 function parseLease(value: unknown, label: string): TreehouseLeaseEvidence {
   if (!isRecord(value)) throw treehouseError(`${label} JSON is not an object`, "require the pinned Treehouse lease JSON schema");
   const allowed = new Set(["name", "path", "status", "leased", "lease_id", "lease_holder", "leased_at", "flavor", "base_branch"]);
-  if (Object.keys(value).some((key) => !allowed.has(key))) throw treehouseError(`${label} contains an unexpected field`, "use the pinned Treehouse v3.1.3 JSON contract");
+  if (Object.keys(value).some((key) => !allowed.has(key))) throw treehouseError(`${label} contains an unexpected field`, `use the pinned Treehouse v${SUPPORTED_TREEHOUSE_VERSION} JSON contract`);
   for (const field of ["name", "status", "flavor", "base_branch"] as const) if (value[field] !== undefined && (typeof value[field] !== "string" || value[field].length > MAX_FIELD || value[field].includes("\0"))) throw treehouseError(`${label}.${field} has an unexpected type or malformed value`, "repair malformed Treehouse allocation evidence");
   if (value["status"] !== undefined && value["status"] !== "leased") throw treehouseError(`${label}.status contradicts allocation`, "preserve and reconcile the allocation");
   if (value["leased"] !== undefined && value["leased"] !== true) throw treehouseError(`${label}.leased must be true`, "preserve and reconcile the allocation");
@@ -306,7 +306,7 @@ function bounded(value: string, max: number): string { return value.length <= ma
 function treehouseError(reason: string, resume: string, cause?: Error): Error {
   return new Error(formatBoundedFiveFieldDiagnostic({
     condition: "Treehouse ticket checkout admission",
-    source: "bounded Treehouse v3.1.3 JSON subprocess boundary",
+    source: `bounded Treehouse v${SUPPORTED_TREEHOUSE_VERSION} JSON subprocess boundary`,
     reason,
     correction: "preserve all Treehouse leases and branches; do not return, prune, destroy, or force",
     resumeAction: resume,

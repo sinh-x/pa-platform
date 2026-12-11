@@ -166,8 +166,8 @@ test("a failed command surfaces its exit, its stderr or its spawn error", () => 
 
 test("an unsupported or unreadable Treehouse version stops before any JSON command", () => {
   const cases: Array<readonly [TreehouseCommandResult | Error, RegExp]> = [
-    [result("v3.1.2\n"), /expected Treehouse v3\.1\.3; executable .*; actual v3\.1\.2/],
-    [result("3.1.3\n"), /actual 3\.1\.3/],
+    [result("v3.1.3\n"), /expected Treehouse v3\.1\.8; executable .*; actual v3\.1\.3/],
+    [result("3.1.8\n"), /actual 3\.1\.8/],
     [result("treehouse built with secret-token\n"), /actual unrecognized version output/],
     [result(VERSION, 1), /actual version probe failed/],
     [result("x".repeat(300)), /actual invalid bounded version output/],

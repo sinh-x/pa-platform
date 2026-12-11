@@ -285,7 +285,7 @@ async function resourceFixture(run: (f: ReturnType<typeof setup> & { checkout: s
       const treehouse = new TreehouseClient({ run(args, cwd) {
         assert.equal(cwd, f.repo);
         const result = (value: unknown) => ({ status: 0, stdout: Buffer.from(JSON.stringify(value)), stderr: Buffer.alloc(0) });
-        if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+        if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
         const lease = { path: checkout, lease_id: "native-fixture-lease", lease_holder: "pa:fixture-repo:PAP-256", leased_at: "2026-10-17T00:00:00Z" };
         if (args[0] === "status") return result([{ name: "1", path: checkout, status: leased ? "leased" : "available", branch: "", detached: true, flavor: "git", lease_id: leased ? lease.lease_id : "", lease_holder: leased ? lease.lease_holder : "", leased_at: leased ? lease.leased_at : null, processes: [] }]);
         if (args[0] === "get") { gets++; leased = true; return result({ ...lease, base_branch: "develop" }); }
@@ -562,7 +562,7 @@ async function ordinaryFixture(run: (f: ReturnType<typeof setup> & { checkout: s
     let spawns = 0; let forbidden = 0;
     const treehouse = new TreehouseClient({ run(args, cwd) {
       assert.equal(cwd, f.repo);
-      if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+      if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
       if (args[0] === "status") return { status: 0, stdout: Buffer.from(JSON.stringify([{ name: "1", path: checkout, status: "leased", branch: "feature/PAP-256-fixture", detached: false, flavor: "git", lease_id: "ordinary-fixture-lease", lease_holder: "pa:fixture-repo:PAP-256", leased_at: time, processes: [] }])), stderr: Buffer.alloc(0) };
       forbidden++; throw new Error("ordinary launch must reuse the existing lease");
     } });

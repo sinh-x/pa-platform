@@ -193,7 +193,7 @@ test("pinned current Manager launch observes the v2 pair and independently provi
   const treehouse = new TreehouseClient({ run(args, cwd) {
     assert.equal(cwd, f.repo); const command = args.join(" "); commands.push(command);
     assert.ok(["--version", "status --json"].includes(command), command);
-    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.3\n" : JSON.stringify(provisioned ? [
+    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.8\n" : JSON.stringify(provisioned ? [
       { path: f.checkout, branch, status: "leased", leased: true, lease_id: leaseId, lease_holder: `pa:example:${f.ticket}` },
     ] : [])) };
   } });

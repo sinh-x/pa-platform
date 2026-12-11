@@ -104,7 +104,7 @@ async function prepare(f: ReturnType<typeof ticketOwnerFixture>, queued: boolean
     assert.equal(cwd, canonical);
     const command = args.join(" "); calls.push(command);
     if (command !== "--version") { assert.equal(command, "status --json"); onStatus?.(); }
-    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.3\n" : JSON.stringify([
+    return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(command === "--version" ? "v3.1.8\n" : JSON.stringify([
       { path: checkout, status: "leased", leased: true, lease_id: leaseId, lease_holder: holder },
     ])) };
   } });
@@ -336,7 +336,7 @@ test("a detached background worker commits and checks once while its Manager rem
     const original = { deploymentId: actor.deploymentId, requestId: input.requestId }, workerId = "d-392004";
     const fixtureTreehouse = join(f.root, "treehouse");
     const treehouseStatus = JSON.stringify([{ path: f.checkout, status: "leased", leased: true, lease_id: f.selector.leaseId, lease_holder: `pa:${repo}:${ticket}` }]);
-    writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.3\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
+    writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.8\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
     mkdirSync(dirname(getDeployPaths(workerId).deployDir), { recursive: true });
     const dir = createManagerDeployDir(workerId);
     mkdirSync(join(dir, "builder-phase"), { mode: 0o700 });
@@ -801,7 +801,7 @@ test("selected gate binds the real stopped worker process and retains exit witho
   const fixtureTreehouse = join(f.root, "treehouse");
   const treehouseStatus = JSON.stringify([{ path: f.checkout, status: "leased", leased: true,
     lease_id: binding.treehouse_lease_id, lease_holder: binding.treehouse_lease_holder }]);
-  writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.3\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
+  writeFileSync(fixtureTreehouse, `#!/bin/sh\ncase "$*" in --version) printf 'v3.1.8\\n';; 'status --json') printf '%s\\n' '${treehouseStatus}';; *) exit 1;; esac\n`, { mode: 0o700 });
   const workerModule = new URL("../builder-phase-worker.ts", import.meta.url).href;
   const loader = import.meta.resolve("tsx");
   const childScript = `

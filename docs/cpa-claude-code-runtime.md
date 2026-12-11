@@ -134,6 +134,8 @@ Pass the ticket ID explicitly and run from the primary checkout or one of its li
 
 If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. It never forces a switch or changes ticket metadata. If the worktree is dirty or Git refuses, the session starts on the reported branch; check it before editing. Without a linked branch, the current branch or detached HEAD is kept. `--dry-run` only inspects the pool and never acquires a lease or switches branches; if there is no assigned checkout yet, the preview uses the primary directory as a placeholder.
 
+PA's Nix package now provides `treehouse` **3.1.8** on PATH. Both `cpa` and `ppa` use that same bundled binary. When upgrading, remove a separate Treehouse package from the same Nix profile or system package list to avoid a `bin/treehouse` collision. Check `command -v treehouse` and `treehouse --version` afterward. Upgrade through Nix, not `treehouse update`.
+
 The lease stays with the ticket on exit. To release it later, first confirm with `treehouse status` that the exact path is still leased to this ticket and no session or unfinished work needs it. From the repository, run `treehouse return <path>` with that exact worktree path only when you intend to release it. Treehouse may terminate lingering processes; do not use return to resolve an uncertain or failed launch.
 
 The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
