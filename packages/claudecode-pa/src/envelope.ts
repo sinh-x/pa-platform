@@ -49,7 +49,7 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   const files: string[] = [];
 
   const hooks: Record<string, unknown> = {};
-  for (const event of CLAUDE_HOOK_EVENTS) hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}` }] }];
+  for (const event of CLAUDE_HOOK_EVENTS) hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}${input.trackOnly ? " --track-only" : ""}` }] }];
   const settingsPath = resolve(root, "settings.json");
   const statusScript = resolve(dirname(fileURLToPath(import.meta.url)), "bridge", "statusline.js");
   const statusLine = { type: "command", command: `${shellQuote(node)} ${shellQuote(statusScript)}`, refreshInterval: 5 };

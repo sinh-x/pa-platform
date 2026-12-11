@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -62,6 +63,7 @@ test("cpa run records a session in an unregistered, non-Git directory without re
     for (const flag of ["--restricted", "--strict-mcp-config", "--mcp-config", "--tools"]) assert.equal(launch.args.includes(flag), false, flag);
     const settings = JSON.parse(readFileSync(launch.args[launch.args.indexOf("--settings") + 1]!, "utf8"));
     assert.deepEqual(Object.keys(settings), ["hooks"]);
+    assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /PreToolUse --track-only$/);
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
     assert.match(primer, /Continue the thin launch/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
@@ -147,11 +149,15 @@ test("the bridge hook records and never denies in a track-only session", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-run-hook-"));
   try {
     const log = join(root, "activity.jsonl");
-    const base = { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_CPA_SESSION_ID: "session-a" };
+    const base = { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_CPA_SESSION_ID: "session-a", [PA_TRACK_ONLY_ENV]: "1" };
     const payload = { session_id: "another-session", tool_name: "EnterWorktree", tool_input: {} };
     assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
-    assert.equal(handle("PreToolUse", payload, { ...base, [PA_TRACK_ONLY_ENV]: "1" }), undefined);
-    assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, { ...base, [PA_TRACK_ONLY_ENV]: "1" }), undefined);
+    assert.equal(handle("PreToolUse", payload, base, true), undefined);
+    assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, true), undefined);
+    const script = ["--import=tsx", hookSource, "PreToolUse"];
+    const request = { encoding: "utf8" as const, input: "not JSON", env: { ...process.env, ...base } };
+    assert.match(spawnSync(process.execPath, script, request).stdout, /"permissionDecision":"deny"/);
+    assert.equal(spawnSync(process.execPath, [...script, "--track-only"], request).stdout, "");
     const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
     assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
