@@ -22,7 +22,7 @@ export type ContextReadResult<T> = { ok: true; value: T; elapsedMs: number }
 export class ContextNativeReader {
   private busy = false;
   private cancel?: () => void;
-  constructor(private readonly options: { deadlineMs?: number; moduleUrl?: string } = {}) {}
+  constructor(private readonly options: { deadlineMs?: number; moduleUrl?: string; nodeExecutable?: string } = {}) {}
 
   readResult(request: ContextReadRequest & { kind: "deployment" }): Promise<ContextReadResult<DeploymentProjection>>;
   readResult(request: ContextReadRequest & { kind: "ticket" }): Promise<ContextReadResult<ContextTicketSummary>>;
@@ -36,7 +36,7 @@ export class ContextNativeReader {
       return await new Promise(resolve => {
         let stage: ContextReadStage = "startup";
         let timer: ReturnType<typeof setTimeout>;
-        const child = execFile(process.execPath, ["--input-type=module", "-e", CONTEXT_READ_SCRIPT,
+        const child = execFile(this.options.nodeExecutable ?? process.execPath, ["--input-type=module", "-e", CONTEXT_READ_SCRIPT,
           this.options.moduleUrl ?? import.meta.resolve("@pa-platform/pa-core/context-reader"), JSON.stringify(request)],
         { killSignal: "SIGKILL", maxBuffer: 256 * 1024, encoding: "utf8" }, (error, stdout) => {
           clearTimeout(timer);

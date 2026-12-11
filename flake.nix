@@ -259,6 +259,14 @@
               --add-flags "$share/packages/claudecode-pa/dist/cli.js" \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
 
+            # Opt-in standalone observer, separate from CPA's managed bridge.
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-passive-claude \
+              --unset NODE_PATH \
+              --add-flags "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
+            test -f "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
+            test -f "$share/packages/pi-pa/dist/passive-extension.js"
+            test -f "$share/packages/pi-pa/dist/context-extension.js"
+
             # Generic launcher: picks the team's preferred runtime, then runs ppa or cpa.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa \
               --unset NODE_PATH \

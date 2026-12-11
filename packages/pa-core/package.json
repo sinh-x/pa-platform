@@ -45,6 +45,14 @@
       "types": "./dist/policies/repository-write-guard.d.ts",
       "import": "./dist/policies/repository-write-guard.js"
     },
+    "./ticket-association": {
+      "types": "./dist/registry/index.d.ts",
+      "import": "./dist/registry/index.js"
+    },
+    "./passive-recording": {
+      "types": "./dist/passive-recording.d.ts",
+      "import": "./dist/passive-recording.js"
+    },
     "./runtime-api": {
       "types": "./dist/runtime-api/index.d.ts",
       "import": "./dist/runtime-api/index.js"

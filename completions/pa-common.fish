@@ -570,6 +570,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __fish_use_subcommand -a context -d 'Show read-only deployment context'
     complete -c "$binary" -n '__fish_seen_subcommand_from context' -l deployment -r -a '(__pa_deployments)' -d 'Deployment ID'
     complete -c "$binary" -n '__fish_seen_subcommand_from context' -l view -x -a 'context ticket git' -d 'Context view'
+    complete -c "$binary" -n '__fish_seen_subcommand_from context' -l local -d 'Read Git context for the current directory'
     complete -c "$binary" -n '__fish_seen_subcommand_from context' -l json -d 'Output JSON'
     if test "$binary" != ppa
     complete -c "$binary" -f -n __pa_deploy_completing -l repo -d 'Registered key or primary path' -r -a '(__pa_projects)'

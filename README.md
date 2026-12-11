@@ -34,6 +34,10 @@ ppa deploy builder --mode implement
 
 Unsupported runtime selections reject before allocation or spawn; they are never translated to another adapter. Historical runtime identifiers remain readable as opaque metadata, but unsupported sessions cannot be resumed. No operational history, operator credentials or unrelated tools are removed. Provider/model support through Pi is unchanged.
 
+### Thin PA sessions
+
+`pa run pi` and `pa run claude` track sessions without changing the runtime's tool permissions. Pi includes the compact PA footer and context panels; Claude Code can [opt into a PA status line](docs/cpa-claude-code-runtime.md#optional-pa-status-line-for-claude-code). Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
+
 ### Runtime compatibility and paired rollout
 
 Pi is the only selectable deployment runtime. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.

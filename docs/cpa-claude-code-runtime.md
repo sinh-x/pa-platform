@@ -80,6 +80,22 @@ deploy_modes:
     model: openai/gpt-6.2-sol
 ```
 
+## Optional PA status line for Claude Code
+
+`cpa run` does not replace your status line. If you want PA's view in Claude Code, set `statusLine` in your user settings. This example assumes a Nix profile install; use your actual absolute `cpa` path if different.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"$HOME/.nix-profile/bin/cpa\" context --statusline",
+    "refreshInterval": 5
+  }
+}
+```
+
+Without a deployment, it shows the local working directory, Git branch, model and context-window usage when available, without inventing a PA ticket or task count. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+
 ## Tracked sessions: `cpa run` (PAP-419)
 
 `cpa run` starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session. `ppa run` does the same for Pi, and `pa run [claude|pi]` routes to either. The shared behaviour lives in `packages/pa-core/src/deploy/tracked-run.ts`; a runtime supplies only its command line and transcript location.
@@ -104,7 +120,7 @@ What it does:
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
 - No registered-repository requirement, admission checks, leases, ticket checkout selection or configuration snapshot. It works in any directory, including one that is not a Git repository.
-- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH, not the bundled Pi, and does not load the PA Pi extension, so the `pa_*` tools are not available; use `ppa` in the shell.
+- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH and adds the [standalone context views](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
 - No worktree or branch restrictions and no task-rule denials.
 
 The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.

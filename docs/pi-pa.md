@@ -21,7 +21,11 @@ After editing skills or package metadata in the config checkout, run `/reload` i
 
 ## Tracked sessions: `ppa run` (PAP-419)
 
-`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for the options and behaviour shared with `cpa run`. Set `PA_PPA_PI_BIN` to use a different Pi executable.
+`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable.
+
+The thin launch adds an extension with the compact PA footer, **Alt+I** (`/pa-context`) and **Alt+G** (`/pa-git-context`). It does not load managed tools. The sidebar reads verified PA information when available; it does not change ticket associations or report managed task counts. A Git reference chosen here lasts only for the current session and does not write project settings. Set `PA_RUN_CONTEXT=0` if your profile already provides these views or you prefer the launch without them.
+
+For plain `pi`, you can add the shipped `share/pa-platform/packages/pi-pa/dist/context-extension.js` (absolute path under your PA installation) to the `extensions` array in user settings. The local Git view does not require a deployment. [Passive recording](passive-session-recording.md) is a separate opt-in.
 
 ## Protected review v1 preflight
 

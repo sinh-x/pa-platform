@@ -11,6 +11,7 @@ import { resolveDeployMode } from "../deploy/control.js";
 import { resolvePreferredRuntime, runtimeBinaryName, type PreferredRuntimeSource } from "../deploy/runtime-config.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { RuntimeName } from "../types.js";
+import { runSkillsSync } from "./commands/skills-sync.js";
 
 /** Deploy flags that take a value, so the next token is not the team name. */
 const VALUE_FLAGS = new Set(["--mode", "--objective", "--objective-file", "--repo", "--ticket", "--timeout", "--provider", "--model", "--team-model", "--agent-model", "--resume", "--runtime"]);
@@ -79,6 +80,7 @@ export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = proc
 }
 
 export function runLauncher(argv: readonly string[]): number {
+  if (argv[0] === "sync") return runSkillsSync(argv.slice(1));
   if (argv[0] === "run") {
     let configDefault: string | undefined;
     // An unreadable configuration does not stop a tracked launch; Claude Code is used.

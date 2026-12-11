@@ -1,7 +1,7 @@
 // `ppa run` (PAP-419): the Pi side of the thin tracked launch. The shared behaviour
 // lives in pa-core `deploy/tracked-run`; this file only builds the Pi command line
 // and names the session file. It starts the `pi` on PATH with the operator's own
-// settings, extensions and skills, and adds one record-only extension.
+// settings, extensions and skills, and adds separate tracking and context extensions.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { PI_SESSION_POINTER } from "./track-extension.js";
 export const PI_RUN_BINARY_ENV = "PA_PPA_PI_BIN";
 export const PI_SESSION_FILE = "session-id-pi.txt";
 
-export interface PiRunDependencies extends TrackedRunDependencies { binary?: string; extensionPath?: string }
+export interface PiRunDependencies extends TrackedRunDependencies { binary?: string; extensionPath?: string; contextExtensionPath?: string }
 
 export function defaultTrackExtensionPath(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "track-extension.js");
@@ -24,6 +24,7 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
     runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
     command(launch) {
       const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),
+        ...(env["PA_RUN_CONTEXT"] === "0" ? [] : ["--extension", deps.contextExtensionPath ?? fileURLToPath(new URL("./context-extension.js", import.meta.url))]),
         ...launch.skills.flatMap(skill => ["--skill", skill.path]),
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...(launch.request.provider ? ["--provider", launch.request.provider] : []),
         ...launch.request.passthrough, ...(launch.prompt ? [launch.prompt] : [])];

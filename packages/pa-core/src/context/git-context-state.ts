@@ -23,7 +23,7 @@ export type GitContextFailureKind =
   | "timeout"
   | "unavailable";
 
-export type GitReferenceSource = "explicit" | "saved" | "default" | "develop" | "origin-develop";
+export type GitReferenceSource = "explicit" | "saved" | "default" | "develop" | "origin-develop" | "current";
 export type GitRefreshReason = "first-open" | "reference-change" | "event";
 
 export interface GitBranch {
@@ -116,6 +116,8 @@ export interface GitContextCollectionInput {
   cwd: string;
   /** A selector-provided branch name. It must exactly match an enumerated choice. */
   explicitReference?: string;
+  /** Standalone views can show local changes against HEAD when no comparison base exists. */
+  fallbackToActive?: boolean;
 }
 
 export type GitCommandRunner = (cwd: string, args: readonly string[], signal: AbortSignal) => Promise<string>;
@@ -250,6 +252,10 @@ async function collectGitContextAttempt(
     detectedDefault: refs.detectedDefault,
   });
   if (resolved.missingExplicit) return failure("missing-ref", now(), input.explicitReference);
+  if (!resolved.branch && input.fallbackToActive) {
+    resolved.branch = refs.branches.find(branch => branch.kind === "local" && branch.name === activeBranch);
+    if (resolved.branch) resolved.source = "current";
+  }
   if (!resolved.branch || !resolved.source) return failure("unavailable", now());
 
   let mergeBase: string;

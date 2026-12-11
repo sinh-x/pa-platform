@@ -1,6 +1,9 @@
 # Fish completions for the runtime-selecting PA entrance.
 source (dirname (status filename))/pa-common.fish
 __pa_complete_common pa
+complete -c pa -n __fish_use_subcommand -a sync -d 'Preview shared Claude Code and Pi skill links'
+complete -c pa -f -n '__fish_seen_subcommand_from sync' -l apply -d 'Create missing skill links without replacing existing entries'
+complete -c pa -f -n '__fish_seen_subcommand_from sync' -l help -d 'Show skill sync help'
 
 complete -c pa -n __pa_deploy_completing -l runtime -x -a 'pi claudecode' -d 'Runtime adapter'
 complete -c pa -n __pa_deploy_completing -l provider -x -a 'openai openai-codex anthropic' -d 'Provider (runtime-dependent)'
