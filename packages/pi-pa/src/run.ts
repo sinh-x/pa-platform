@@ -25,7 +25,9 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
     helpNotes: [
       "Adds Todo, Question, local PA tools and read-only context views.",
       "Set PA_RUN_UTILITIES=0 to omit the bundle, or PA_RUN_CONTEXT=0 to omit only the views.",
-      "Set PA_RUN_TOOLS=0 to omit local PA tools, or PA_RUN_EDITORS=1 to load build-selected editors.",
+      "Loads Vim when bundled. Set PA_RUN_EDITORS=0 to skip bundled editors.",
+      "Set PA_RUN_EDITORS=1 to load all editors included in your build.",
+      "Set PA_RUN_TOOLS=0 to omit local PA tools.",
     ],
     command(launch) {
       const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),

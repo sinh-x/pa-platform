@@ -41,7 +41,8 @@
 
       paPlatformFor = system: options@{ enableSelectedPiHost ? true, ... }:
         assert requireBooleanOption "enableSelectedPiHost" enableSelectedPiHost;
-        paPlatformForPayload system (selectedPiProductionPayloadFor system) (removeAttrs options [ "enableSelectedPiHost" ]);
+        paPlatformForPayload system (selectedPiProductionPayloadFor system)
+          ({ enablePiVimMode = true; } // removeAttrs options [ "enableSelectedPiHost" ]);
       # Null is private to the external test comparator. Neither config, public
       # package aliases, nor the public constructor can choose that route.
       paPlatformForPayload = system: selectedPi: {
@@ -416,10 +417,7 @@
 
       packages = forAllSystems (system:
         let
-          defaultPaPlatform = paPlatformFor system {
-            enablePiVimMode = false;
-            enableProperBase = false;
-          };
+          defaultPaPlatform = paPlatformFor system {};
         in (axiToolsFor system) // {
           pa-platform = defaultPaPlatform;
           selected-pi-production-payload = selectedPiProductionPayloadFor system;
@@ -581,15 +579,17 @@
               touch $out
             '';
           plugin-selection-contract =
-            assert selectionOf (paPlatformFor system {}) == neither;
+            assert selectionOf (paPlatformFor system { enablePiVimMode = false; }) == neither;
+            assert selectionOf (paPlatformFor system {}) == vimOnly;
             assert selectionOf (paPlatformFor system { enablePiVimMode = true; }) == vimOnly;
-            assert selectionOf (paPlatformFor system { enableProperBase = true; }) == properOnly;
+            assert selectionOf (paPlatformFor system { enablePiVimMode = false; enableProperBase = true; }) == properOnly;
+            assert selectionOf (paPlatformFor system { enableProperBase = true; }) == both;
             assert selectionOf (paPlatformFor system { enablePiVimMode = true; enableProperBase = true; }) == both;
-            assert selectionOf packagesForSystem.pa-platform == neither;
-            assert selectionOf packagesForSystem.ppa == neither;
-            assert selectionOf packagesForSystem.default == neither;
-            assert selectionOf overlayPackages.pa-platform == neither;
-            assert selectionOf overlayPackages.ppa == neither;
+            assert selectionOf packagesForSystem.pa-platform == vimOnly;
+            assert selectionOf packagesForSystem.ppa == vimOnly;
+            assert selectionOf packagesForSystem.default == vimOnly;
+            assert selectionOf overlayPackages.pa-platform == vimOnly;
+            assert selectionOf overlayPackages.ppa == vimOnly;
             assert !invalidVim.success;
             assert !invalidProper.success;
             pkgs.runCommand "pa-platform-plugin-selection-contract" {} ''

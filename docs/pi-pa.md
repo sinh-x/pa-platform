@@ -25,7 +25,7 @@ After editing skills or package metadata in the config checkout, run `/reload` i
 
 The thin launch adds a session utilities extension. Its `todo` tool tracks tasks on Pi's active session branch: ask Pi to add, update, or list tasks. Tasks aren't published as deployment snapshots. Its `question` tool asks for input in the terminal UI and returns `ui_unavailable` when there is no terminal UI. The compact footer and **Alt+I** (`/pa-context`) show session task progress and read verified PA information when available; they cannot change ticket associations. **Alt+G** (`/pa-git-context`) remembers the chosen Git reference for the session without writing project settings.
 
-Tracked Pi also adds read-only `pa_bulletin`, `pa_registry`, and `pa_status`, plus `pa_ticket` for ordinary ticket reads, inspection, idea creation, comments, and status changes. Local edits use the same ticket owner as ordinary PPA administration, with its integrity and version checks; they do not carry managed caller or approval authority. Managed report attachment, protected ticket intake, branch observation and protected web reading retain their native access rules and are not added. **Alt+A** (`/pa-agent-context`) opens the existing read-only session panel. `PA_RUN_EDITORS=1` opts into any editors selected in the PA build.
+Tracked Pi also adds read-only `pa_bulletin`, `pa_registry`, and `pa_status`, plus `pa_ticket` for ordinary ticket reads, inspection, idea creation, comments, and status changes. Local edits use the same ticket owner as ordinary PPA administration, with its integrity and version checks; they do not carry managed caller or approval authority. Managed report attachment, protected ticket intake, branch observation and protected web reading retain their native access rules and are not added. **Alt+A** (`/pa-agent-context`) opens the existing read-only session panel. The default PA package enables Vim editing. Set `PA_RUN_EDITORS=0` to skip bundled editors for a tracked launch, or `PA_RUN_EDITORS=1` to load all editors selected in your PA build.
 
 Pi still loads extensions from your own profile. If your profile already loads full `pi-pa` or equivalent tools and panels, set `PA_RUN_UTILITIES=0` to omit the bundle and avoid duplicates; tracking stays on. `PA_RUN_TOOLS=0` omits the local PA tools without removing Todo or Question. `PA_RUN_CONTEXT=0` omits just the bundled views. The bundle adds no tool-call interception and does not disable profile extensions.
 
@@ -887,25 +887,26 @@ PAP-189 runtime enforcement or grant post-cap review authority.
 
 ## Bundled Editor Selection and Composition
 
-> **Breaking default:** both bundled editor plugins are disabled unless the Nix package is constructed with explicit options. Updating the flake input without opting in removes the former always-enabled editor behavior. Selection happens only while building the package; `ppa`, Pi, environment variables, and runtime configuration cannot enable a plugin in an already-built output.
+The default package and aliases bundle **pi-vimmode**. **proper-base** remains off by default. Selection happens when building the package; a launch cannot enable a plugin missing from that build. `pa run pi` loads Vim when bundled, uses Pi's base editor when not, and loads other bundled editors only with `PA_RUN_EDITORS=1`.
 
-Use `lib.mkPaPlatform system { ... }` and install the resulting package. The existing `packages.<system>.pa-platform`, `ppa`, `default`, and overlay aliases deliberately select neither plugin. These are the four supported constructor combinations; copy exactly one definition into the `let` bindings of the consumer flake's `outputs` function (where the input is named `pa-platform` and `system` is the target Nix system):
+Use `lib.mkPaPlatform system { ... }` to select a different package. These are the four supported combinations (`pa-platform` is the flake input and `system` is the target Nix system):
 
 ```nix
-# Neither plugin (the default).
-ppaPackage = pa-platform.lib.mkPaPlatform system { };
+# Neither plugin.
+ppaPackage = pa-platform.lib.mkPaPlatform system {
+  enablePiVimMode = false;
+};
 ```
 
 ```nix
-# pi-vimmode only.
-ppaPackage = pa-platform.lib.mkPaPlatform system {
-  enablePiVimMode = true;
-};
+# pi-vimmode only (the default).
+ppaPackage = pa-platform.lib.mkPaPlatform system { };
 ```
 
 ```nix
 # proper-base only.
 ppaPackage = pa-platform.lib.mkPaPlatform system {
+  enablePiVimMode = false;
   enableProperBase = true;
 };
 ```
@@ -954,7 +955,7 @@ out=$(nix build --no-link --print-out-paths '.#ppa')
 sudo nixos-rebuild switch --flake '.#my-host'
 ```
 
-A build with both plugins registers `pi-vimmode` 0.9.0 first and `proper-base` 0.5.0 second. proper-base therefore remains the outer editor wrapper around the Vim editor. A one-plugin build registers only that factory; a default build retains Pi's base editor. Startup, resource discovery, `/reload`, new/resumed/forked sessions, and shutdown retain one active selected editor chain; cleanup removes stale handlers, timers, overlays, and cursor state before replacement. The selected upstream sources and defaults are bundled unchanged.
+A build with both plugins registers `pi-vimmode` 0.9.0 first and `proper-base` 0.5.0 second. proper-base therefore remains the outer editor wrapper around the Vim editor. A one-plugin build registers only that factory; a build with neither plugin retains Pi's base editor. Startup, resource discovery, `/reload`, new/resumed/forked sessions, and shutdown retain one active selected editor chain; cleanup removes stale handlers, timers, overlays, and cursor state before replacement. The selected upstream sources and defaults are bundled unchanged.
 
 When selected, pi-vimmode starts in **insert** mode. Press Esc for normal mode and `i` to return to insert mode. Its supported motions, edits, visual modes, registers, marks, macros, prompt search, and Ex-style commands retain upstream 0.9.0 behavior. `/vimmode`, `/vimmode on`, `/vimmode off`, `/vimmode status`, and `/vimmode reload` control the current runtime. This is practical modal prompt editing, not a claim of complete Vim compatibility. JSON settings remain under the `piVimMode` key; start mode, cursor style, keymap, protected overrides, status items, and other defaults are unchanged.
 

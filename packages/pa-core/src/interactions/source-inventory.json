@@ -12,7 +12,7 @@
     "packages/pi-pa/src/prompt-preload.ts": "aca673654b4244dda3b76cb4873161c156709868d136ecd6d19e56a1ea93c04b",
     "packages/pi-pa/src/background-runner.ts": "0835d29e9bfe84529c5985040231f1777517a0e6041b5da5ae39a897477cd454",
     "packages/pa-core/src/deploy/background-ownership.ts": "9108cb4c57987ea523639412f5b5d0adeb69ce3a668c27c04664df1e1b757452",
-    "flake.nix": "d61f25a8c0dc135c23e363a0a81823a6808f24a4b590899b1074ee88d624c52f",
+    "flake.nix": "d83fd6c68cd7c9cdee536a644220236248257ee3ae70117ea6ca6e20bc3c5f5d",
     "nix/treehouse.nix": "2c532c92b9b91572877cdfedaf71d6401341b8f98b2f23ef5df3b692599c9bb6",
     "nix/pa-server.nix": "a48a2c1a623eb832564a6365d4a63f5e6d84417a227e2d950055fcaa09dd7831",
     "nix/ppa-session-dashboard.nix": "c51f13e104961fda4d851d04569d6978dc1ba51dd4e6eff6ccd21b79428515e3",
@@ -289,10 +289,11 @@
     "packages/pi-pa/src/passive-extension.ts": "7ed619bdbf31e01296efc351c37ebb602fed2696393cf961ddfb1953e1eb9b1a",
     "packages/pi-pa/src/pi-extension/git-context-ui.ts": "83005d9fa3113825608223e9ec99ce7474bdd993e53dff62d0294c9612edf5dd",
     "packages/pi-pa/src/pi-extension/todo.ts": "ded876501fb90c498aca073e433ce2cf30c655fe2c64c034c815a5862f224d2f",
-    "packages/pi-pa/src/run.ts": "c3cb3f50c0f88b4d71327d40ca8b52a0ce79c37ef9efd0603479fbed4aaefabe",
+    "packages/pi-pa/src/run.ts": "e56f82cd8680771cf706dc9599c2a09ffacc2e82b93eb0c2785738020a46885a",
+    "packages/pi-pa/src/pi-extension/bundled-editors.ts": "23538fa22665db348528334e92788ca7e236e5fbdf240831c5a833d4db3b2041",
     "packages/pi-pa/src/run-data-tools.ts": "ada2ce73e83ff3fa0f29a2836e61ca2649e06bbd5277a2383189cb1a77106803",
     "packages/pi-pa/src/run-data-worker.ts": "7de45645edf16780861525e5b532fa6121291a5f9ffb5f428471ba959589f1bb",
-    "packages/pi-pa/src/session-utilities-extension.ts": "e19a752bd6180a94db55a8b40b842c5aa880e8e269f6f7f8259b29db039f930c",
+    "packages/pi-pa/src/session-utilities-extension.ts": "44647924b6e4335a23f162a9d67a41982b994ee812f56f5ff91fdff68abb64f3",
     "packages/pi-pa/src/track-extension.ts": "438b69f3c2924d867ee845c9c1b31b585a69725ac214ed4ea9f6c915ec8163e5"
   }
 }

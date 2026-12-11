@@ -10,7 +10,7 @@ import {
   createPiSessionLifecycle,
   registerPiSessionModules as registerSessionModules,
 } from "../pi-extension/index.js";
-import type { BundledEditorFactory } from "../pi-extension/bundled-editors.js";
+import { createTrackedEditorsModule, type BundledEditorFactory } from "../pi-extension/bundled-editors.js";
 import {
   FakeComposedHost,
   FakeComposedTui,
@@ -45,6 +45,21 @@ type ScheduledCallback = () => void;
 const VIM_FACTORY: BundledEditorFactory = { name: "pi-vimmode", version: "0.9.0", register: registerPiVimMode };
 const PROPER_FACTORY: BundledEditorFactory = { name: "proper-base", version: "0.5.0", register: registerProperBase };
 const BOTH_EDITOR_MODULES = createPiPaModules([VIM_FACTORY, PROPER_FACTORY]);
+
+test("tracked editor defaults to bundled Vim only and honors explicit selections", () => {
+  const selected: string[] = [];
+  const fakeVim: BundledEditorFactory = { ...VIM_FACTORY, register: () => { selected.push("vim"); } };
+  const fakeProper: BundledEditorFactory = { ...PROPER_FACTORY, register: () => { selected.push("proper"); } };
+  const register = createTrackedEditorsModule([fakeVim, fakeProper]);
+  register({}, {});
+  assert.deepEqual(selected.splice(0), ["vim"]);
+  register({}, { PA_RUN_EDITORS: "0" });
+  assert.deepEqual(selected.splice(0), []);
+  register({}, { PA_RUN_EDITORS: "1" });
+  assert.deepEqual(selected.splice(0), ["vim", "proper"]);
+  createTrackedEditorsModule([fakeProper])({}, {});
+  assert.deepEqual(selected, [], "the runtime cannot fill in a missing build selection");
+});
 
 let surroundingEnvironment: NodeJS.ProcessEnv;
 beforeEach(() => {
