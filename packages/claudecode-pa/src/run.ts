@@ -1,0 +1,38 @@
+// `cpa run` (PAP-419): the Claude Code side of the thin tracked launch. The shared
+// behaviour lives in pa-core `deploy/tracked-run`; this file only builds the
+// Claude Code command line and names the transcript.
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
+import { writeClaudeEnvelope } from "./envelope.js";
+
+export interface ClaudeRunDependencies extends TrackedRunDependencies { binary?: string; hookScriptPath?: string }
+
+export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedRuntime {
+  const env = deps.env ?? process.env;
+  return {
+    runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
+    helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
+    command(launch) {
+      // Recording and read-only display only: no tool denials, sandbox or MCP replacement.
+      const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
+        hookScriptPath: deps.hookScriptPath, trackOnly: true, trackStatusLine: env["PA_RUN_CONTEXT"] !== "0" });
+      // Claude's variadic --add-dir must end at the next flag, before any positional prompt.
+      const args = ["--add-dir", launch.deployDir, "--session-id", launch.sessionId, "--settings", envelope.settingsPath, "--plugin-dir", envelope.pluginDir,
+        "--append-system-prompt-file", launch.primerPath,
+        ...(launch.request.model ? ["--model", launch.request.model] : []), ...launch.request.passthrough,
+        ...(launch.prompt ? ["--", launch.prompt] : [])];
+      return { binary: deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude", args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId } };
+    },
+    transcript(launch) {
+      // Written by the bridge hook at session start. The transcript is not copied.
+      const pointer = resolve(launch.deployDir, "claudecode", "transcript-path.txt");
+      return existsSync(pointer) ? readFileSync(pointer, "utf8").trim() || undefined : undefined;
+    },
+  };
+}
+
+export function runTrackedClaude(argv: readonly string[], deps: ClaudeRunDependencies = {}): Promise<number> {
+  return runTrackedSession(argv, claudeTrackedRuntime(deps), deps);
+}

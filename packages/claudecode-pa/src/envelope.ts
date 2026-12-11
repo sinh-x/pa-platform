@@ -38,7 +38,9 @@ function writePrivate(path: string, body: string): void {
   writeFileSync(path, body, { encoding: "utf8", mode: 0o600 });
 }
 
-export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string }): ClaudeEnvelope {
+export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string;
+  /** `cpa run`: recording hooks and an optional read-only status line, without tool denials or sandbox settings. */
+  trackOnly?: boolean; trackStatusLine?: boolean }): ClaudeEnvelope {
   const root = resolve(input.deployDir, "claudecode");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
@@ -47,7 +49,7 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   const files: string[] = [];
 
   const hooks: Record<string, unknown> = {};
-  for (const event of CLAUDE_HOOK_EVENTS) hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}` }] }];
+  for (const event of CLAUDE_HOOK_EVENTS) hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}${input.trackOnly ? " --track-only" : ""}` }] }];
   const settingsPath = resolve(root, "settings.json");
   const statusScript = resolve(dirname(fileURLToPath(import.meta.url)), "bridge", "statusline.js");
   const statusLine = { type: "command", command: `${shellQuote(node)} ${shellQuote(statusScript)}`, refreshInterval: 5 };
@@ -61,7 +63,7 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
         resolve(selection.gitCommonDir, "hooks")],
     },
   } : undefined;
-  writePrivate(settingsPath, `${JSON.stringify({ hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] }, sandbox }, null, 2)}\n`);
+  writePrivate(settingsPath, `${JSON.stringify(input.trackOnly ? { hooks, ...(input.trackStatusLine ? { statusLine } : {}) } : { hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] }, sandbox }, null, 2)}\n`);
   files.push(settingsPath);
 
   const mcpConfigPath = resolve(root, "mcp.json");

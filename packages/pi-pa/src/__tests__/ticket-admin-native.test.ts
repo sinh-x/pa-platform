@@ -35,7 +35,7 @@ async function fixture(run: (root: string, repo: string, config: string) => Prom
     process.chdir(repo); await run(root, repo, config);
   } finally { closeDb(); process.chdir(cwd); process.env = env; rmSync(root, { recursive: true, force: true }); }
 }
-function launch(repo: string, config: string, index: number, team: string, mode: string, selected: boolean, options: { analyst?: boolean; allow?: string[]; ticket?: string } = {}) {
+function launch(repo: string, config: string, index: number, team: string, mode: string, selected: boolean, options: { analyst?: boolean; allow?: string[]; ticket?: string; rogueOne?: boolean } = {}) {
   const id = `d-334${String(index).padStart(3, "0")}`, directory = ensureDeployDir(id);
   const binding = selected ? parseModeCapabilityBinding({ schemaVersion: options.analyst ? "pa-mode-capability-binding/v2" : "pa-mode-capability-binding/v3", configRoot: config, configRevision: "a".repeat(40),
     resourcePath: `teams/${team}.yaml`, resourceSha256: "b".repeat(64), profile: options.analyst ? "pa-document-policy/v1" : "pa-readonly-document/v1", policy: { version: "pa-mode-capabilities/v1", allow: options.allow ?? [] }, repoKey: "selected",
@@ -43,11 +43,13 @@ function launch(repo: string, config: string, index: number, team: string, mode:
     resources: [{ path: `teams/${team}.yaml`, sha256: "b".repeat(64) }] }) : undefined;
   emitStartedEvent({ deploymentId: id, team, mode, runtime: "pi", binary: "ppa", repo, repoRoot: repo, worktreeRoot: repo,
     ...(options.ticket ? { ticketId: options.ticket } : {}),
+    ...(options.rogueOne ? { rogueOne: true } : {}),
     ...(binding ? { note: options.analyst ? MODE_CAPABILITY_SESSION : READONLY_DOCUMENT_SESSION, modeCapabilityBinding: JSON.stringify(binding) } : {}) });
   emitPidEvent({ deploymentId: id, team, pid: process.pid });
   Object.assign(process.env, { PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: directory, PA_TEAM: team, PA_MODE: mode, PA_REPO: repo,
     PA_REPO_ROOT: repo, PA_WORKTREE_ROOT: repo, PA_PI_EXECUTION_MODE: "foreground" });
   if (options.ticket) process.env.PA_TICKET_ID = options.ticket; else delete process.env.PA_TICKET_ID;
+  if (options.rogueOne) process.env.PA_ROGUE_ONE = "1"; else delete process.env.PA_ROGUE_ONE;
   recordPiReadonlyRoleProcessIdentity(process.env, id, directory, process.pid);
   return { id, directory, context: { cwd: repo, mode: "tui", sessionManager: { getSessionId: () => "native-admin-session", getCwd: () => repo } } };
 }
@@ -138,8 +140,10 @@ test("ordinary report identity accepts a launch ticket but not a protected or no
   assert.equal(authenticatePiOrdinaryReportCaller(f.context).caller.ticket, ticket);
   assert.throws(() => authenticatePiOrdinaryReportCaller({ ...f.context, mode: "json" }), /REPORT_DENIED/);
   assert.throws(() => authenticatePiOrdinaryReportCaller(f.context, { ...process.env, PA_PI_EXECUTION_MODE: "background" }), /REPORT_DENIED/);
-  for (const [index, team, mode, selected] of [[105, "rogue-one", "rogue-one", false], [106, "analyst", "analyze", true]] as const) {
-    const route = launch(repo, config, index, team, mode, selected, { ticket });
+  // General-session identity follows the launch record, not a team name.
+  for (const [index, team, mode, selected, rogueOne] of [[105, "coordinator", "coordinate", false, true], [106, "analyst", "analyze", true, false]] as const) {
+    const route = launch(repo, config, index, team, mode, selected, { ticket, rogueOne });
+    delete process.env.PA_ROGUE_ONE; // The retained route alone must exclude ordinary reports.
     assert.equal(authenticatePiTicketCaller(route.context).deploymentId, route.id);
     assert.throws(() => authenticatePiOrdinaryReportCaller(route.context), /REPORT_DENIED/);
   }
@@ -166,9 +170,10 @@ function invokeReport(tool: PiToolDefinition, context: unknown, action: string, 
 test("ordinary foreground report registers at load time; Pi still owns activation and calls need the bound session", async () => fixture(async (_root, repo, config) => {
   assert.ok(PI_PA_MODULES.includes(registerOrdinaryReportModule));
   for (const [index, [team, mode]] of modes.entries()) {
-    const f = launch(repo, config, 250 + index, team, mode, false);
+    const rogueOne = team === "rogue-one";
+    const f = launch(repo, config, 250 + index, team, mode, false, { rogueOne });
     const host = loadReportModules(), tool = host.tools.get("pa_ticket_report");
-    if (team === "rogue-one") assert.equal(tool, undefined);
+    if (rogueOne) assert.equal(tool, undefined);
     else {
       assert.ok(tool, `${team}/${mode}`);
       assert.equal((await invokeReport(tool, f.context, "capabilities")).details.code, "REPORT_DENIED");

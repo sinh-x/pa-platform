@@ -285,7 +285,7 @@ function resourceFixture(action: (fixture: {
   const treehouse = new TreehouseClient({ run: (args, cwd) => {
     assert.equal(cwd, repo);
     const result = (value: unknown) => ({ status: 0, stdout: Buffer.from(JSON.stringify(value)), stderr: Buffer.alloc(0) });
-    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
     const lease = { path: checkout, leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-256" };
     if (args[0] === "status") return result(controls.leased ? [lease] : controls.poolFull ? [{ ...lease, lease_id: "other-lease", lease_holder: "pa:fixture:PAP-999" }] : [{ path: checkout, leased: false }]);
     assert.deepEqual(args, ["get", "--lease", "--lease-holder", "pa:fixture:PAP-256", "--json"]);

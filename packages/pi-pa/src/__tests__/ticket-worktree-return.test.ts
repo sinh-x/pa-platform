@@ -50,7 +50,7 @@ function fixture(realBinary?: string, unmerged = false) {
   const fake = new TreehouseClient({ run: args => {
     calls.push([...args]);
     const output = (value: string, status: number | null = 0) => ({ stdout: Buffer.from(value), stderr: Buffer.alloc(0), status });
-    if (args[0] === "--version") return output("v3.1.3\n");
+    if (args[0] === "--version") return output("v3.1.8\n");
     if (args[0] === "return") {
       assert.equal(new TicketStore().get(ticket)?.comments.length, 1, "durable consent before Treehouse effect");
       assert.deepEqual(args, ["return", `--if-lease-id=${s.leaseId}`, `--if-lease-holder=${holder}`, "--", worktree]);

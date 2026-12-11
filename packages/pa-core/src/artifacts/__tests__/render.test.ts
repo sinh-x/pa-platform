@@ -307,18 +307,23 @@ test("review metadata describes implemented ownership/prerequisites and invalid 
 });
 
 test("completion source advertises only bounded v1 flags and isolates overlapping status/review namespaces", () => {
-  const source = readFileSync(new URL("../../../../../completions/ppa.fish", import.meta.url), "utf8");
-  const artifact = source.split("\n").filter((line) => line.startsWith("complete ") && /artifact/.test(line));
-  for (const flag of ["source", "output-dir", "manifest", "session", "output", "timeout-ms", "json", "help"]) {
-    assert.ok(artifact.some((line) => line.includes(`-l ${flag} `)), flag);
+  const source = (name: string) => readFileSync(new URL(`../../../../../completions/${name}`, import.meta.url), "utf8");
+  const shared = source("pa-common.fish"), ppa = source("ppa.fish");
+  assert.match(ppa, /^source \(dirname \(status filename\)\)\/pa-common\.fish$/m);
+  assert.match(ppa, /^__pa_complete_common ppa$/m);
+  const definitions = (text: string) => text.split("\n").map(line => line.trim()).filter(line => line.startsWith("complete "));
+  const sharedLines = definitions(shared), ppaLines = definitions(ppa);
+  const artifact = (lines: string[]) => lines.filter(line => line.includes("-n '__fish_seen_subcommand_from artifact"));
+  for (const [lines, flags] of [
+    [artifact(sharedLines), ["source", "output-dir", "json", "help"]],
+    [artifact(ppaLines), ["manifest", "session", "output", "timeout-ms"]],
+  ] as const) {
+    for (const flag of flags) assert.ok(lines.some(line => line.includes(`-l ${flag} `)), flag);
+    assert.equal(lines.some(line => /-l (host|port|share|open|force)\b/.test(line)), false);
   }
-  assert.ok(artifact.some((line) => line.includes("start status stop feedback")));
-  assert.equal(artifact.some((line) => /-l (host|port|share|open|force)\b/.test(line)), false);
-  for (const line of source.split("\n").filter((line) => line.includes("-l running") || line.includes("-l activity"))) {
-    assert.ok(line.includes("not __fish_seen_subcommand_from artifact"));
-  }
-  const generator = readFileSync(new URL("../../../../../scripts/dev/generate_completions.sh", import.meta.url), "utf8");
-  for (const line of generator.split("\n").filter((line) => line.includes("__fish_seen_subcommand_from review;"))) {
-    assert.ok(line.includes("not __fish_seen_subcommand_from artifact"));
-  }
+  assert.ok(artifact(ppaLines).some(line => line.includes("start status stop feedback")));
+  const status = [...sharedLines, ...ppaLines].filter(line => /-l (running|activity)\b/.test(line));
+  const review = ppaLines.filter(line => line.includes("-n '__fish_seen_subcommand_from review;"));
+  assert.ok(status.length > 0 && review.length > 0, "Check both status and top-level review namespaces");
+  for (const line of [...status, ...review]) assert.ok(line.includes("not __fish_seen_subcommand_from artifact"), line);
 });

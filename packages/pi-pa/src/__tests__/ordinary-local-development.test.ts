@@ -76,7 +76,7 @@ async function fixture(variant: "advisory" | "waw" | "ttl012" | "ttl014" | "appr
     let bodyFailure: unknown;
     const treehouse = new TreehouseClient({ run(args) {
       treehouseCalls++;
-      if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+      if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
       if (args[0] === "status") {
         if (variant === "source-drift") writeFileSync(source, readFileSync(source, "utf8") + "Changed during selection\n");
         if (variant === "comment-drift") {

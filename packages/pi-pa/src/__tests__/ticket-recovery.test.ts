@@ -61,7 +61,7 @@ async function fixture() {
   const ownerPath = repositoryMutationLeasePath(worktree);
   writeFileSync(ownerPath, JSON.stringify({ ...owner.lease, directExecutionCustody: "active", advisoryOperation: { id: operationId, caller: birth, inputSha256: workflowDigest(command), intentRef: intent.ref } }), { mode: 0o600 });
   writeFileSync(join(worktree, "a.txt"), "dirty tracked\n"); writeFileSync(join(worktree, "new\nfile.bin"), Buffer.from([0, 1, 255]));
-  const treehouse = new TreehouseClient({ run: argv => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(argv[0] === "--version" ? "v3.1.3\n" : JSON.stringify([{ path: worktree, status: "leased", leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-297", processes: [] }])) }) });
+  const treehouse = new TreehouseClient({ run: argv => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(argv[0] === "--version" ? "v3.1.8\n" : JSON.stringify([{ path: worktree, status: "leased", leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-297", processes: [] }])) }) });
   let closed = false;
   const stop = async () => { if (!closed) { const exit = new Promise(resolve => child.once("close", resolve)); child.stdin.end(); await exit; closed = true; } };
   return { dir, canonical, worktree, gitDir, common, ticketPath, ownerPath, treehouse, birth, stop, dispose: async () => { await stop(); closeDb(); rmSync(dir, { recursive: true, force: true }); } };
@@ -238,7 +238,7 @@ test("changed ticket, owner, lease or Git context cannot reuse a HEAD refresh pr
       if (change === "owner") writeFileSync(f.ownerPath, readFileSync(f.ownerPath));
       if (change === "head") advance(f);
       if (change === "git-env") process.env.GIT_DIR = f.gitDir;
-      if (change === "lease") dependencies.treehouse = new TreehouseClient({ run: argv => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(argv[0] === "--version" ? "v3.1.3\n" : JSON.stringify([{ path: f.worktree, status: "leased", leased: true, lease_id: "replacement", lease_holder: "pa:fixture:PAP-297", processes: [] }])) }) });
+      if (change === "lease") dependencies.treehouse = new TreehouseClient({ run: argv => ({ status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from(argv[0] === "--version" ? "v3.1.8\n" : JSON.stringify([{ path: f.worktree, status: "leased", leased: true, lease_id: "replacement", lease_holder: "pa:fixture:PAP-297", processes: [] }])) }) });
       const before = snapshot(f.dir), result = refreshTicketWorktreeHead(request, dependencies);
       assert.equal(result.outcome, "blocked", change); assert.equal(result.refreshCommand, undefined); assert.deepEqual(snapshot(f.dir), before);
     } finally { delete process.env.GIT_DIR; await f.dispose(); }
@@ -251,7 +251,7 @@ test("refresh reauthenticates preview under existing capacity and ticket locks, 
     const preview = inspectTicketWorktreeRecovery(workflowRequest(), { treehouse: f.treehouse, cwd: f.canonical });
     let statuses = 0, observedLocks = false;
     const treehouse = new TreehouseClient({ run: argv => {
-      if (argv[0] === "--version") return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from("v3.1.3\n") };
+      if (argv[0] === "--version") return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from("v3.1.8\n") };
       statuses++;
       if (statuses === 3) {
         for (const path of [join(f.common, "pa-ticket-builder-slots", "pa-ticket-builder-slots.lock"), join(getTicketsDir(), ".ticket-store-transaction.lock")]) {
@@ -321,7 +321,7 @@ test("source CLI propagates inspect and conditional HEAD refresh JSON, exits and
   try {
     await f.stop(); advance(f); closeDb();
     const binary = join(f.dir, "treehouse-fixture");
-    writeFileSync(binary, `#!${process.execPath}\nconst args = process.argv.slice(2); if (args.length === 1 && args[0] === '--version') process.stdout.write('v3.1.3\\n'); else if (JSON.stringify(args) === JSON.stringify(['status','--json'])) process.stdout.write(${JSON.stringify(JSON.stringify([{ path: f.worktree, status: "leased", leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-297", processes: [] }]))}); else process.exit(90);\n`);
+    writeFileSync(binary, `#!${process.execPath}\nconst args = process.argv.slice(2); if (args.length === 1 && args[0] === '--version') process.stdout.write('v3.1.8\\n'); else if (JSON.stringify(args) === JSON.stringify(['status','--json'])) process.stdout.write(${JSON.stringify(JSON.stringify([{ path: f.worktree, status: "leased", leased: true, lease_id: "fixture-lease", lease_holder: "pa:fixture:PAP-297", processes: [] }]))}); else process.exit(90);\n`);
     chmodSync(binary, 0o700);
     const cli = fileURLToPath(new URL("../cli.ts", import.meta.url)), tsx = createRequire(import.meta.url).resolve("tsx/cli");
     const run = (argv: string[]) => spawnSync(process.execPath, [tsx, cli, "pi", "ticket-worktree", ...argv], { cwd: f.canonical, env: { ...process.env, PA_TREEHOUSE_BINARY: binary, NO_COLOR: "1" }, encoding: "utf8", timeout: 30_000 });

@@ -92,8 +92,13 @@ function describeToolInput(payload: HookPayload): string {
   return bounded(`${payload.tool_name ?? "tool"}${main !== undefined ? `: ${typeof main === "string" ? main : JSON.stringify(main)}` : ""}`);
 }
 
-export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | undefined {
+export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false): string | undefined {
   const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
+  if (event === "PreToolUse" && trackOnly) {
+    // `cpa run` (PAP-419): record the call and decide nothing.
+    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
+    return undefined;
+  }
   if (event === "PreToolUse") {
     const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
     const taskReason = safety.allow ? handleTaskEvent(event, payload, env, observe) : undefined;
@@ -116,7 +121,7 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
     activity(env, "text", "Claude Code session started", "session_start", { session_id: payload.session_id, start_source: payload.source });
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
-    handleTaskEvent(event, payload, env, observe);
+    if (!trackOnly) handleTaskEvent(event, payload, env, observe);
     activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
@@ -126,13 +131,16 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
 
 function main(): void {
   const event = process.argv[2] ?? "";
+  // Only the launcher-generated hook command selects tracking. An environment
+  // marker inherited by a nested managed deployment cannot change its hook mode.
+  const trackOnly = process.argv[3] === "--track-only";
   try {
     const raw = readFileSync(0, "utf8");
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
-    const output = handle(event, payload, process.env);
+    const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {
-    if (event === "PreToolUse") {
+    if (event === "PreToolUse" && !trackOnly) {
       // Fail closed: an unreadable payload or a handler fault denies the tool call.
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "PA safety gate could not evaluate this tool call." } }));
       return;

@@ -21,6 +21,27 @@ accepts a foreground `claudecode` launch under the same conditions as Pi; Manage
 organizer and read-only document routes are unchanged. Digests renewed for flake,
 runtime types, team YAML parsing and repository isolation.
 
+## PAP-419 tracked launch and shared skills
+
+The catalogue distinguishes `run` help (read), dry-run (writes a primer and may
+prepare runtime files without starting a process or writing registry events), and
+foreground launch (starts the operator's runtime and tracks it). This entry does
+not replace `deploy` or expose a native or delegated launch path. An explicit
+`--ticket-worktree` may lease a Treehouse slot and switch a clean checkout, but
+acquires no managed PA custody. The Claude hook
+command selects track-only behavior for that launch; inherited environment alone
+does not change the managed hook's behavior. Pi utilities add local reads and
+ordinary ticket inspection, idea creation, comments, and status writes through
+the existing ticket owner. Those writes are locally attributed, not managed
+session authority. No general CLI dispatch or new protected tool route is added.
+
+Local Git context is a read. `pa sync` previews without writes; `pa sync --apply`
+creates missing skill links in local profiles without replacing existing entries.
+Passive recording has opt-in runtime entrypoints, not another launch or catalogue
+CLI form. Existing managed admission and native bindings are unchanged. The
+inventory records the changed and new PAP-419 sources as implementer
+reconciliation, not as installed qualification or approval.
+
 ## PAP-347 bounded ordinary Analyst reconciliation
 
 This supersedes only the historical blanket public-Analyst rejection below.

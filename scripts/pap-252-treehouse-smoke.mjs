@@ -7,11 +7,11 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const share = resolve(dirname(process.argv[1]), "../../..");
-assert.match(process.env.PA_TREEHOUSE_BINARY ?? "", /^\/nix\/store\/.*ppa-treehouse-3\.1\.3\/bin\/treehouse$/);
+assert.match(process.env.PA_TREEHOUSE_BINARY ?? "", /^\/nix\/store\/.*ppa-treehouse-3\.1\.8\/bin\/treehouse$/);
 const { TreehouseClient, SUPPORTED_TREEHOUSE_VERSION } = await import(pathToFileURL(join(share, "packages/pi-pa/dist/treehouse.js")));
 const { deployWithPi } = await import(pathToFileURL(join(share, "packages/pi-pa/dist/deploy.js")));
 const { closeDb } = await import(pathToFileURL(join(share, "packages/pa-core/dist/index.js")));
-assert.equal(SUPPORTED_TREEHOUSE_VERSION, "3.1.3");
+assert.equal(SUPPORTED_TREEHOUSE_VERSION, "3.1.8");
 const root = process.env.HOME;
 assert.ok(root && root.includes("pap252-"));
 const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -20,7 +20,7 @@ for (const dir of [repo, "config", "teams", "tickets"].map((p) => p === repo ? p
 git(["init", "-b", "develop"], repo);
 git(["config", "user.name", "Fixture"], repo);
 git(["config", "user.email", "fixture@example.invalid"], repo);
-writeFileSync(join(repo, "README.md"), "isolated Treehouse 3.1.3 fixture\n");
+writeFileSync(join(repo, "README.md"), "isolated Treehouse 3.1.8 fixture\n");
 git(["add", "."], repo); git(["commit", "-m", "fixture"], repo);
 const base = git(["rev-parse", "HEAD"], repo);
 process.env.PA_PLATFORM_CONFIG = join(root, "config");
@@ -88,7 +88,7 @@ try {
   const bash = execFileSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
   writeFileSync(incompatible, `#!${bash}\nif [[ "$*" == --version ]]; then printf 'v3.1.4\\n'; else touch '${root}/forbidden-command'; exit 78; fi\n`);
   chmodSync(incompatible, 0o755);
-  assert.throws(() => new TreehouseClient({ binary: incompatible }).acquireOrReuse(repo, "fixture", "PAP-254"), /expected Treehouse v3.1.3.*actual v3.1.4/);
+  assert.throws(() => new TreehouseClient({ binary: incompatible }).acquireOrReuse(repo, "fixture", "PAP-254"), /expected Treehouse v3\.1\.8.*actual v3\.1\.4/);
   assert.equal(existsSync(join(root, "forbidden-command")), false);
   assert.deepEqual(readFileSync(statePath), stateBeforeRejection, "incompatibility preserves lease state bytes");
   assert.equal(git(["show-ref"], repo), refsBeforeRejection, "incompatibility preserves branch refs");

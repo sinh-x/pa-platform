@@ -19,6 +19,20 @@ Both ordinary sessions configured this way and managed deployments load the same
 
 After editing skills or package metadata in the config checkout, run `/reload` in an active Pi session. New ordinary sessions discover the current files without reinstalling the packages.
 
+## Tracked sessions: `ppa run` (PAP-419)
+
+`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable. To start in a ticket checkout, pass `--ticket <id> --ticket-worktree`; see [Treehouse worktree selection](cpa-claude-code-runtime.md#start-in-a-tickets-worktree).
+
+The thin launch adds a session utilities extension. Its `todo` tool tracks tasks on Pi's active session branch: ask Pi to add, update, or list tasks. Tasks aren't published as deployment snapshots. Its `question` tool asks for input in the terminal UI and returns `ui_unavailable` when there is no terminal UI. The compact footer and **Alt+I** (`/pa-context`) show session task progress and read verified PA information when available; they cannot change ticket associations. **Alt+G** (`/pa-git-context`) remembers the chosen Git reference for the session without writing project settings.
+
+Tracked Pi also adds read-only `pa_bulletin`, `pa_registry`, and `pa_status`, plus `pa_ticket` for ordinary ticket reads, inspection, idea creation, comments, and status changes. Local edits use the same ticket owner as ordinary PPA administration, with its integrity and version checks; they do not carry managed caller or approval authority. Managed report attachment, protected ticket intake, branch observation and protected web reading retain their native access rules and are not added. **Alt+A** (`/pa-agent-context`) opens the existing read-only session panel. The default PA package enables Vim editing. Set `PA_RUN_EDITORS=0` to skip bundled editors for a tracked launch, or `PA_RUN_EDITORS=1` to load all editors selected in your PA build.
+
+Pi still loads extensions from your own profile. If your profile already loads full `pi-pa` or equivalent tools and panels, set `PA_RUN_UTILITIES=0` to omit the bundle and avoid duplicates; tracking stays on. `PA_RUN_TOOLS=0` omits the local PA tools without removing Todo or Question. `PA_RUN_CONTEXT=0` omits just the bundled views. The bundle adds no tool-call interception and does not disable profile extensions.
+
+For plain `pi`, add the absolute path to `share/pa-platform/packages/pi-pa/dist/session-utilities-extension.js` under your PA installation to the `extensions` array in Pi user settings. Use `context-extension.js` instead if you want only the views without task counts. The local Git view does not require a deployment. [Passive recording](passive-session-recording.md) is a separate opt-in.
+
+To set the startup model without changing PA, set `defaultProvider` and `defaultModel` in Pi's user settings (`~/.pi/agent/settings.json` by default). Use `pi --list-models` for the provider and model IDs available in your profile. `pa run pi --model <id> --provider <name>` overrides that choice for one launch.
+
 ## Protected review v1 preflight
 
 ```bash
@@ -367,7 +381,7 @@ ppa deploy requirements --mode review-auto --ticket PAP-237 --repo pa-platform -
 
 The launcher requires exactly one canonical-repository ticket linked branch in
 `materialized` state with the exact branch, immutable 40-lowercase-hex base, and
-HEAD equal to the approved Feature SHA. It reads bounded Treehouse v3.1.3 status
+HEAD equal to the approved Feature SHA. It reads bounded Treehouse v3.1.8 status
 (15,000 ms timeout, 1 MiB stdout maximum) and selects exactly one existing lease
 whose holder is `pa:<repoKey>:<ticket>`—for this example,
 `pa:pa-platform:PAP-237`. Missing/duplicate leases or planned/stale/conflicting
@@ -676,7 +690,7 @@ using the worktree; do not start one while return is in progress.
 
 ## Treehouse-backed builder ticket checkouts
 
-PPA uses the pinned Treehouse v3.1.3 CLI as the checkout lifecycle manager while
+PPA uses the pinned Treehouse v3.1.8 CLI as the checkout lifecycle manager while
 PA remains authoritative for ticket branch intent, repository identity, launch
 admission, concurrency, and deployment evidence. PPA exposes no standalone
 Treehouse lifecycle command. The explicit foreground return above is separate
@@ -685,23 +699,23 @@ clean checkouts, or claim filesystem sandboxing.
 
 ### Exact runtime dependency (PAP-252)
 
-The Nix package privately fetches Treehouse **3.1.3** with fixed hashes for
-x86_64-linux and aarch64-linux (`nix/treehouse.nix`). The built `ppa` wrapper
-sets `PA_TREEHOUSE_BINARY` to that store executable, overriding inherited values;
-ambient `treehouse` on PATH is never selected. No global Treehouse downgrade or
-personal-nixos rebuild is required. `nix develop` exports the same executable.
-Outside Nix, source launches may set `PA_TREEHOUSE_BINARY` to an exact 3.1.3
-executable; absent that setting they resolve PATH once to its physical executable
-and still enforce the exact version. Other versions (including 2.3.0) reject.
+The Nix package provides Treehouse **3.1.8** with fixed hashes for x86_64-linux
+and aarch64-linux (`nix/treehouse.nix`). The `ppa` and `cpa` wrappers set
+`PA_TREEHOUSE_BINARY` to that same store executable, overriding inherited
+values; neither depends on an ambient executable. The PA package also exposes
+`treehouse` on PATH. `nix develop` selects the same version. Outside Nix,
+managed source launches require an exact 3.1.8 executable (from
+`PA_TREEHOUSE_BINARY` or PATH); other versions reject. The optional tracked
+worktree path instead checks the required JSON contract.
 
-Before **each** status/allocation command, a bounded read-only `--version` probe
-must return exactly `v3.1.3`. Missing, unsupported, malformed, NUL, invalid UTF-8,
+Before **each** managed status/allocation command, a bounded read-only `--version`
+probe must return exactly `v3.1.8`. Missing, unsupported, malformed, NUL, invalid UTF-8,
 failed or timed-out probes reject before allocation or branch materialization.
 The diagnostic identifies expected version, executable and safe actual version,
 without echoing arbitrary version stdout/stderr. Remediation is packaged PPA,
 `nix develop`, or an exact supported source executable—not a PATH-filtering shim.
 
-The reviewed upstream contract is tag `v3.1.3`: `cmd/status.go` and
+The reviewed upstream contract is tag `v3.1.8`: `cmd/status.go` and
 `internal/pool/pool.go` (`LeaseInfo`). Status explicitly validates string `branch`,
 boolean `detached`, and string `branch_error`, `recovery_reason`,
 `recovery_backup`; a named branch plus `detached: true` contradicts itself.
@@ -762,7 +776,7 @@ identity remains separately available as immutable plan `repoRoot`, deployment
 and registry `repo_root`, and repository lease evidence. Canonical branch, HEAD,
 and raw porcelain-v2 bytes must remain unchanged.
 
-An operator may instead prepare the lease with Treehouse v3.1.3, `cd` to its
+An operator may instead prepare the lease with Treehouse v3.1.8, `cd` to its
 exact physical root, and omit `--repo`:
 
 ```bash
@@ -779,7 +793,7 @@ The launcher and adapter also require Treehouse path, runtime CWD, `PA_REPO`,
 execution path to agree exactly before Pi/native-host preflight or child spawn.
 Missing, canonical-root, relative, stale, or conflicting runtime path evidence
 fails closed while preserving the Treehouse checkout and branch.
-Treehouse v3.1.3 free status rows are valid when their non-`leased` status is
+Treehouse v3.1.8 free status rows are valid when their non-`leased` status is
 paired with `lease_id: ""`, `lease_holder: ""`, and `leased_at: null`; PPA then
 makes exactly one bounded lease-acquisition call. Leased rows still require a
 complete non-empty lease ID and holder. Contradictory, malformed, duplicate,
@@ -873,25 +887,26 @@ PAP-189 runtime enforcement or grant post-cap review authority.
 
 ## Bundled Editor Selection and Composition
 
-> **Breaking default:** both bundled editor plugins are disabled unless the Nix package is constructed with explicit options. Updating the flake input without opting in removes the former always-enabled editor behavior. Selection happens only while building the package; `ppa`, Pi, environment variables, and runtime configuration cannot enable a plugin in an already-built output.
+The default package and aliases bundle **pi-vimmode**. **proper-base** remains off by default. Selection happens when building the package; a launch cannot enable a plugin missing from that build. `pa run pi` loads Vim when bundled, uses Pi's base editor when not, and loads other bundled editors only with `PA_RUN_EDITORS=1`.
 
-Use `lib.mkPaPlatform system { ... }` and install the resulting package. The existing `packages.<system>.pa-platform`, `ppa`, `default`, and overlay aliases deliberately select neither plugin. These are the four supported constructor combinations; copy exactly one definition into the `let` bindings of the consumer flake's `outputs` function (where the input is named `pa-platform` and `system` is the target Nix system):
+Use `lib.mkPaPlatform system { ... }` to select a different package. These are the four supported combinations (`pa-platform` is the flake input and `system` is the target Nix system):
 
 ```nix
-# Neither plugin (the default).
-ppaPackage = pa-platform.lib.mkPaPlatform system { };
+# Neither plugin.
+ppaPackage = pa-platform.lib.mkPaPlatform system {
+  enablePiVimMode = false;
+};
 ```
 
 ```nix
-# pi-vimmode only.
-ppaPackage = pa-platform.lib.mkPaPlatform system {
-  enablePiVimMode = true;
-};
+# pi-vimmode only (the default).
+ppaPackage = pa-platform.lib.mkPaPlatform system { };
 ```
 
 ```nix
 # proper-base only.
 ppaPackage = pa-platform.lib.mkPaPlatform system {
+  enablePiVimMode = false;
   enableProperBase = true;
 };
 ```
@@ -940,7 +955,7 @@ out=$(nix build --no-link --print-out-paths '.#ppa')
 sudo nixos-rebuild switch --flake '.#my-host'
 ```
 
-A build with both plugins registers `pi-vimmode` 0.9.0 first and `proper-base` 0.5.0 second. proper-base therefore remains the outer editor wrapper around the Vim editor. A one-plugin build registers only that factory; a default build retains Pi's base editor. Startup, resource discovery, `/reload`, new/resumed/forked sessions, and shutdown retain one active selected editor chain; cleanup removes stale handlers, timers, overlays, and cursor state before replacement. The selected upstream sources and defaults are bundled unchanged.
+A build with both plugins registers `pi-vimmode` 0.9.0 first and `proper-base` 0.5.0 second. proper-base therefore remains the outer editor wrapper around the Vim editor. A one-plugin build registers only that factory; a build with neither plugin retains Pi's base editor. Startup, resource discovery, `/reload`, new/resumed/forked sessions, and shutdown retain one active selected editor chain; cleanup removes stale handlers, timers, overlays, and cursor state before replacement. The selected upstream sources and defaults are bundled unchanged.
 
 When selected, pi-vimmode starts in **insert** mode. Press Esc for normal mode and `i` to return to insert mode. Its supported motions, edits, visual modes, registers, marks, macros, prompt search, and Ex-style commands retain upstream 0.9.0 behavior. `/vimmode`, `/vimmode on`, `/vimmode off`, `/vimmode status`, and `/vimmode reload` control the current runtime. This is practical modal prompt editing, not a claim of complete Vim compatibility. JSON settings remain under the `piVimMode` key; start mode, cursor style, keymap, protected overrides, status items, and other defaults are unchanged.
 

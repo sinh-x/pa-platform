@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
+import registerStandaloneContext from "../context-extension.js";
+import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
+import { runLocalDataTool } from "../run-data-worker.js";
+import { registerRunDataTools } from "../run-data-tools.js";
+import { runTrackedPi } from "../run.js";
+import registerSessionUtilities from "../session-utilities-extension.js";
+import registerPaTrackExtension, { PI_SESSION_POINTER } from "../track-extension.js";
+
+const builder = { name: "builder", description: "Builder", objective: "Build the approved change.", agents: [{ name: "lead", role: "Lead" }], default_mode: "implement",
+  deploy_modes: [{ id: "implement", label: "Implement", mode_type: "interactive", skills: [{ name: "pa-session-log", "inject-as": "reference" }, { name: "absent-skill", "inject-as": "reference" }] }] };
+
+interface Fixture { root: string; work: string; skills: string }
+interface Launch { binary: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-"));
+  // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
+  const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
+  for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(teams, "builder.yaml"), JSON.stringify(builder));
+  writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
+  writeFileSync(join(config, "config.yaml"), "repos: {}\n");
+  for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  try { await run({ root, work, skills }); }
+  finally {
+    closeDb();
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; signal?: NodeJS.Signals; errorMessage?: string } = () => ({ exitCode: 0 })) {
+  const launches: Launch[] = [], stdout: string[] = [], stderr: string[] = [];
+  const run: TrackedRunner = async (binary, args, opts) => {
+    const launch = { binary, args, cwd: opts.cwd, env: opts.env };
+    launches.push(launch);
+    opts.onPid?.(process.pid);
+    return script(launch);
+  };
+  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+}
+
+test("ppa run records a Pi session without restricting Pi and shares the selected skills", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedPi(["--team", "builder", "--ticket", "PAP-419", "--model", "gpt-test", "--provider", "openai"], h.deps), 0, h.stderr.join("\n"));
+    const launch = h.launches[0]!;
+    const id = launch.env["PA_DEPLOYMENT_ID"]!;
+    assert.equal(launch.binary, "pi-fake");
+    assert.equal(launch.cwd, f.work);
+    assert.equal(launch.env[PA_TRACK_ONLY_ENV], "1");
+    // The operator's own Pi setup stays in force: discovery is not switched off and no tool list is imposed.
+    for (const flag of ["--no-skills", "--no-extensions", "--no-tools", "--tools", "--no-mcp", "--no-context-files"]) assert.equal(launch.args.includes(flag), false, flag);
+    assert.deepEqual(launch.args.flatMap((arg, i) => arg === "--extension" ? [launch.args[i + 1]] : []), ["/ext/track-extension.js", "/ext/session-utilities-extension.js"]);
+    assert.equal(launch.args[launch.args.indexOf("--skill") + 1], join(f.skills, "pa-session-log", "SKILL.md"));
+    assert.equal(launch.args.filter(arg => arg === "--skill").length, 1);
+    assert.match(h.stderr.join("\n"), /Skill not shared: absent-skill/);
+    assert.equal(launch.args[launch.args.indexOf("--model") + 1], "gpt-test");
+    assert.equal(launch.args[launch.args.indexOf("--provider") + 1], "openai");
+    assert.equal(launch.args.at(-1), "Begin the work described in your system prompt.");
+    const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt") + 1]!, "utf8");
+    assert.match(primer, /Build the approved change/);
+    assert.match(primer, new RegExp(`ppa registry complete ${id}`));
+
+    const events = getDeploymentEvents(id);
+    assert.deepEqual(events.map(event => event.event), ["started", "pid", "completed"]);
+    assert.equal(events[0]!.runtime, "pi");
+    assert.equal(events[0]!.binary, "ppa");
+    assert.equal(events[0]!.team, "builder");
+    assert.equal(events[0]!.provider, "openai");
+    assert.equal(events[0]!.ticket_id, "PAP-419");
+    assert.equal(events[2]!.status, "partial");
+    assert.match(h.stdout.join("\n"), /recorded as partial: it ended without a completion record\. To set the outcome, run: ppa registry update/);
+  });
+});
+
+test("ppa run keeps the agent's completion, reports a crash and starts plain Pi without a team", async () => {
+  await withFixture(async f => {
+    const done = harness(f, launch => {
+      writePiForegroundCompletion(launch.env["PA_DEPLOYMENT_DIR"]!, { type: "registry_complete", deploymentId: launch.env["PA_DEPLOYMENT_ID"]!, status: "success", timestamp: new Date().toISOString(), summary: "All done" });
+      mkdirSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, "pi"), { recursive: true });
+      writeFileSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, PI_SESSION_POINTER), "/sessions/one.jsonl\n");
+      return { exitCode: 0 };
+    });
+    assert.equal(await runTrackedPi(["--", "--thinking", "low"], done.deps), 0);
+    const id = done.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
+    assert.equal(getDeploymentEvents(id).at(-1)!.status, "success");
+    assert.equal(getDeploymentEvents(id)[0]!.team, UNASSIGNED_TEAM);
+    // Passthrough arguments reach Pi unchanged and no kickoff message is added.
+    assert.deepEqual(done.launches[0]!.args.slice(-2), ["--thinking", "low"]);
+    assert.ok(!done.launches[0]!.args.includes("--model") && !done.launches[0]!.args.includes("--provider"));
+    assert.match(done.stdout.join("\n"), /Transcript: \/sessions\/one\.jsonl/);
+
+    const optOut = harness(f);
+    assert.equal(await runTrackedPi([], { ...optOut.deps, env: { PA_RUN_UTILITIES: "0" } }), 0);
+    assert.ok(!optOut.launches[0]!.args.includes("/ext/session-utilities-extension.js"));
+    assert.ok(optOut.launches[0]!.args.includes("/ext/track-extension.js"));
+
+    const toolsOnly = harness(f);
+    assert.equal(await runTrackedPi([], { ...toolsOnly.deps, env: { PA_RUN_CONTEXT: "0" } }), 0);
+    assert.ok(toolsOnly.launches[0]!.args.includes("/ext/session-utilities-extension.js"));
+    assert.equal(toolsOnly.launches[0]!.env["PA_RUN_CONTEXT"], "0");
+
+    const crash = harness(f, () => ({ exitCode: 2 }));
+    assert.equal(await runTrackedPi([], crash.deps), 2);
+    assert.equal(getDeploymentEvents(crash.launches[0]!.env["PA_DEPLOYMENT_ID"]!).at(-1)!.event, "crashed");
+    assert.match(crash.stderr.join("\n"), /did not finish cleanly: Pi exited with code 2/);
+
+    const bad = harness(f);
+    assert.equal(await runTrackedPi(["--background"], bad.deps), 1);
+    assert.match(bad.stderr.join("\n"), /^Session not started: no Pi process was started and nothing was recorded\./);
+    assert.match(bad.stderr.join("\n"), /--background is not a ppa run option/);
+    const dry = harness(f);
+    const before = queryDeploymentStatuses().length;
+    assert.equal(await runTrackedPi(["--help"], dry.deps), 0);
+    assert.match(dry.stdout.join("\n"), /PA_RUN_UTILITIES=0.*PA_RUN_CONTEXT=0/);
+    assert.equal(await runTrackedPi(["--dry-run"], dry.deps), 0);
+    assert.equal(dry.launches.length, 0);
+    assert.equal(queryDeploymentStatuses().length, before);
+  });
+});
+
+test("the standalone Pi views register no tools or tool gates and cannot change the ticket", async () => {
+  const events = new Map<string, Function[]>(), commands = new Map<string, { handler: (args: string, ctx: unknown) => unknown }>();
+  const keys: string[] = [], status: Array<string | undefined> = [], notices: string[] = [];
+  const host = {
+    on: (event: string, callback: Function) => { events.set(event, [...events.get(event) ?? [], callback]); },
+    registerCommand: (command: string, handler: { handler: (args: string, ctx: unknown) => unknown }) => { commands.set(command, handler); },
+    registerShortcut: (key: string) => { keys.push(key); },
+    registerTool: () => assert.fail("Must not register a managed tool"), setActiveTools: () => assert.fail("Must not change tool choices"),
+  };
+  registerStandaloneContext(host as never, { PA_DEPLOYMENT_ID: "d-123456" });
+  assert.equal(commands.size, 0, "managed PA already owns these views");
+  registerStandaloneContext(host as never, { PA_RUN_CONTEXT: "0" });
+  assert.equal(commands.size, 0);
+  registerStandaloneContext(host as never, {});
+  assert.deepEqual([...commands.keys()], ["pa-context", "pa-git-context"]);
+  assert.deepEqual(keys, ["alt+i", "alt+g"]);
+  assert.ok(!events.has("tool_call"));
+  const ctx = { cwd: process.cwd(), hasUI: true, mode: "tui", model: { provider: "demo", id: "test" }, sessionManager: { getBranch: () => [] },
+    ui: { setStatus: (_: string, s?: string) => status.push(s), notify: (msg: string) => notices.push(msg), input: () => assert.fail("read-only view") } };
+  try {
+    for (const start of events.get("session_start")!) start({}, ctx);
+    assert.match(status[0]!, /PA:unavailable.*demo\/test/);
+    assert.doesNotMatch(status[0]!, /todo:/);
+    await commands.get("pa-context")!.handler("ticket PAP-419", ctx);
+    assert.match(notices[0]!, /^No ticket changed/);
+  } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
+});
+
+test("session utilities add only todo, question and read-only panels; todo stays in Pi's session", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-utilities-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root };
+  const tools = new Map<string, PiToolDefinition>(), commands = new Set<string>();
+  const events = new Map<string, Array<(event: unknown, context: unknown) => unknown>>();
+  const host = {
+    on: (event: string, callback: (event: unknown, ctx: unknown) => unknown) => { events.set(event, [...events.get(event) ?? [], callback]); },
+    registerCommand: (name: string) => { commands.add(name); },
+    registerTool: (tool: PiToolDefinition) => { assert.ok(!tools.has(tool.name)); tools.set(tool.name, tool); },
+    setActiveTools: () => assert.fail("Must not change active tools"),
+  } as PiRuntime;
+  registerSessionUtilities(host, { ...env, PA_TRACK_ONLY: undefined });
+  registerSessionUtilities(host, { ...env, PA_RUN_UTILITIES: "0" });
+  assert.deepEqual([tools.size, commands.size, events.size], [0, 0, 0]);
+  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0", PA_RUN_TOOLS: "0" });
+  assert.deepEqual([...tools.keys()], ["todo", "question"]);
+  assert.equal(commands.size, 0);
+  assert.ok(!events.has("tool_call"));
+  assert.doesNotMatch(tools.get("todo")!.promptGuidelines!.join(" "), /before shutdown|repository mutation/i);
+
+  let branch: unknown[] = [];
+  const ctx = { cwd: root, hasUI: false, mode: "print", sessionManager: { getBranch: () => branch } };
+  const emit = async (name: string) => { for (const handler of events.get(name) ?? []) await handler({}, ctx); };
+  const execute = (name: string, input: Record<string, unknown>) => tools.get(name)!.execute("fixture", input, undefined, undefined, ctx);
+  await emit("session_start");
+  const result = await execute("todo", { action: "add", text: "Check session utilities" });
+  assert.match((await execute("todo", { action: "list" })).content[0]!.text, /Check session utilities/);
+  branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
+  await execute("todo", { action: "start", id: 1 });
+  await emit("session_tree");
+  assert.deepEqual((await execute("todo", { action: "list" })).details.tasks, result.details.tasks);
+  branch = [];
+  await emit("session_start");
+  assert.deepEqual((await execute("todo", { action: "list" })).details.tasks, []);
+  assert.equal((await execute("question", { question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] })).details.outcome, "ui_unavailable");
+  assert.deepEqual(readdirSync(root), [], "Neither tool writes deployment artifacts");
+
+  tools.clear();
+  events.clear();
+  registerSessionUtilities(host, {});
+  assert.deepEqual([...commands], ["pa-context", "pa-git-context"]);
+  assert.deepEqual([...tools.keys()], ["todo", "question"]);
+  const status: Array<string | undefined> = [];
+  const interactive = { ...ctx, hasUI: true, mode: "tui", ui: { setStatus: (_: string, value: string | undefined) => status.push(value) } };
+  branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
+  try {
+    for (const handler of events.get("session_start") ?? []) await handler({}, interactive);
+    assert.match(status[0]!, /todo:0\/1/);
+  } finally {
+    for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
+  }
+});
+
+test("tracked data tools are additive and Agent Context does not install a gate", () => {
+  const env = { PA_DEPLOYMENT_ID: "d-abc123", PA_TRACK_ONLY: "1", PA_PI_EXECUTION_MODE: "foreground", PA_RUN_EDITORS: "0" };
+  const tools: string[] = [], commands: string[] = [];
+  const host = { registerTool: (tool: PiToolDefinition) => tools.push(tool.name), registerCommand: (name: string) => commands.push(name),
+    on: (name: string) => assert.notEqual(name, "tool_call"), setActiveTools: () => assert.fail("No tool selection changes") } as PiRuntime;
+  registerSessionUtilities(host, env);
+  assert.deepEqual(tools, ["todo", "question", "pa_bulletin", "pa_registry", "pa_status", "pa_ticket"]);
+  assert.deepEqual(commands, ["pa-context", "pa-git-context", "pa-agent-context"]);
+  tools.length = commands.length = 0;
+  registerSessionUtilities(host, { ...env, PA_RUN_TOOLS: "0" });
+  assert.deepEqual(tools, ["todo", "question"]);
+  assert.ok(commands.includes("pa-agent-context"));
+});
+
+test("worker failures do not expose raw errors or return a tool-call block", async () => {
+  let status: PiToolDefinition | undefined;
+  const host = { registerTool: (tool: PiToolDefinition) => { if (tool.name === "pa_status") status = tool; } } as PiRuntime;
+  registerRunDataTools(host, { PA_TRACK_ONLY: "1" }, async () => { throw new Error("private subprocess output"); });
+  const result = await status!.execute("fixture", { id: "d-abc123" }, undefined, undefined, {});
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(JSON.stringify(result), /private subprocess output|"block"/);
+});
+
+test("tracked data worker uses the ordinary local ticket owner without managed attribution", async () => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  example:\n    path: ${f.work}\n    prefix: EXP\n`);
+    process.env.PA_DEPLOYMENT_ID = "d-abc123";
+    process.env.PA_TICKET_ID = "EXP-999";
+    const invoke = (input: object) => runLocalDataTool("pa_ticket", input);
+    const value = (result: ReturnType<typeof invoke>) => JSON.parse(result.content[0]!.text);
+    assert.equal(runLocalDataTool("pa_bulletin", { action: "list" }).content[0]!.text, "[]");
+    assert.equal(runLocalDataTool("pa_status", { id: "d-abc123" }).isError, true);
+    assert.ok(!readdirSync(f.root).includes("registry.db"), "read-only data tools do not initialize an absent registry");
+    const created = value(invoke({ action: "create", project: "example", requestId: "part-c-create", fields: { title: "Local idea" } }));
+    const scope = { project: "example", id: created.id };
+    assert.equal(created.status, "idea");
+    assert.notEqual(created.id, process.env.PA_TICKET_ID);
+    const inspected = value(invoke({ action: "inspect", ...scope }));
+    const claim = { action: "set-status", ...scope, status: "requirement-review", expectedVersion: inspected.version, requestId: "part-c-status" };
+    assert.equal(invoke({ ...claim, expectedVersion: "0".repeat(64) }).isError, true);
+    const changed = value(invoke(claim));
+    assert.equal(changed.status, "requirement-review");
+    const comment = value(invoke({ action: "comment", ...scope, content: "Ordinary comment" }));
+    assert.equal(comment.comment.author, "local");
+    assert.equal(invoke({ action: "comment", id: created.id, author: "builder/implement", content: "Spoofed" }).isError, true);
+    for (const action of ["document", "move", "archive", "update"]) assert.equal(invoke({ action, ...scope, request: "{}" }).isError, true);
+    assert.equal(value(invoke({ action: "read", id: created.id })).comments.length, 1);
+  });
+});
+
+test("the Pi track extension records activity and never blocks or rewrites", () => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-ext-"));
+  try {
+    const log = join(root, "activity.jsonl");
+    const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
+    const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
+    registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_DEPLOYMENT_DIR: root });
+    const ctx = { sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => "one" } };
+    const results = [
+      handlers.get("session_start")!({ reason: "startup" }, ctx),
+      handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
+      handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm -rf build" } }, ctx),
+      handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
+      // A broken context must not throw into Pi.
+      handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
+      handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
+    ];
+    assert.deepEqual(results, [undefined, undefined, undefined, undefined, undefined, undefined]);
+    assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
+    const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end"]);
+    assert.equal(lines[1].body, "use [REDACTED] please");
+    assert.equal(lines[2].body, "bash: rm -rf build");
+    assert.ok(lines.every(line => line.deployId === "d-abc123" && line.source === "pi"));
+
+    // Outside a PA deployment the extension registers nothing.
+    const idle = new Map<string, unknown>();
+    registerPaTrackExtension({ on: (event: string, handler: unknown) => { idle.set(event, handler); } } as never, {});
+    assert.equal(idle.size, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

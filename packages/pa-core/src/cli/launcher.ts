@@ -11,6 +11,7 @@ import { resolveDeployMode } from "../deploy/control.js";
 import { resolvePreferredRuntime, runtimeBinaryName, type PreferredRuntimeSource } from "../deploy/runtime-config.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { RuntimeName } from "../types.js";
+import { runSkillsSync } from "./commands/skills-sync.js";
 
 /** Deploy flags that take a value, so the next token is not the team name. */
 const VALUE_FLAGS = new Set(["--mode", "--objective", "--objective-file", "--repo", "--ticket", "--timeout", "--provider", "--model", "--team-model", "--agent-model", "--resume", "--runtime"]);
@@ -61,7 +62,38 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   return { ...selection, binary, args: withoutRuntimeFlag(argv) };
 }
 
+/** Runtime words `pa run` accepts, and the launcher each one uses. */
+export const RUN_RUNTIMES: Readonly<Record<string, "cpa" | "ppa">> = { claude: "cpa", claudecode: "cpa", pi: "ppa" };
+
+/**
+ * `pa run [claude|pi] ...`: the thin tracked launch (PAP-419). Without a runtime
+ * word it uses the configured default runtime, or Claude Code when none is set.
+ */
+export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { error: string } {
+  const named = argv[1] !== undefined && argv[1] !== "help" && !argv[1].startsWith("-") ? argv[1] : undefined;
+  if (named !== undefined && !Object.hasOwn(RUN_RUNTIMES, named)) {
+    return { error: `Session not started: ${named.slice(0, 40)} is not a runtime pa run knows. Use pa run claude or pa run pi.` };
+  }
+  const name = named !== undefined ? RUN_RUNTIMES[named]! : configDefault === "pi" ? "ppa" : "cpa";
+  // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
+  return { binary: env[`PA_${name.toUpperCase()}_BIN`] || name, args: ["run", ...argv.slice(named === undefined ? 1 : 2)] };
+}
+
 export function runLauncher(argv: readonly string[]): number {
+  if (argv[0] === "sync") return runSkillsSync(argv.slice(1));
+  if (argv[0] === "run") {
+    let configDefault: string | undefined;
+    // An unreadable configuration does not stop a tracked launch; Claude Code is used.
+    try { configDefault = loadConfig().defaults?.runtime; } catch { configDefault = undefined; }
+    const run = selectRun(argv, process.env, configDefault);
+    if ("error" in run) { process.stderr.write(`${run.error}\n`); return 1; }
+    const result = spawnSync(run.binary, run.args, { stdio: "inherit" });
+    if (result.error) {
+      process.stderr.write(`Session not started: ${run.binary} could not be run (${result.error.message}). Install it or put it on PATH, then retry.\n`);
+      return 127;
+    }
+    return result.status ?? 1;
+  }
   let selection: LauncherSelection;
   try { selection = selectLauncher(argv); }
   catch (error) {

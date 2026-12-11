@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { configuredClaudeCodeModel, parseTeamYamlContent, resolvePreferredRuntime } from "../index.js";
-import { selectLauncher } from "../cli/launcher.js";
+import { selectLauncher, selectRun } from "../cli/launcher.js";
 
 const base = "name: demo\ndescription: Demo\nobjective: Demo\nagents: []\n";
 
@@ -54,4 +54,15 @@ test("pa launcher selects ppa or cpa from team, mode, config and --runtime, and 
     assert.throws(() => selectLauncher(["deploy", "missing-team"]), /Team not found/);
     assert.throws(() => selectLauncher(["deploy", "plain", "--runtime", "droid"]), /retired/);
   } finally { process.env = saved; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("pa run routes to the runtime's launcher and names a runtime it does not know", () => {
+  assert.deepEqual(selectRun(["run", "--ticket", "PAP-1"], {}), { binary: "cpa", args: ["run", "--ticket", "PAP-1"] });
+  assert.deepEqual(selectRun(["run", "claude", "--team", "builder"], { PA_CPA_BIN: "/opt/cpa" }), { binary: "/opt/cpa", args: ["run", "--team", "builder"] });
+  assert.deepEqual(selectRun(["run", "pi", "--ticket", "PAP-1"], { PA_PPA_BIN: "/opt/ppa" }), { binary: "/opt/ppa", args: ["run", "--ticket", "PAP-1"] });
+  // Without a runtime word the configured default decides; Claude Code when none is set.
+  assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
+  assert.deepEqual(selectRun(["run", "help"], {}, "pi"), { binary: "ppa", args: ["run", "help"] });
+  assert.deepEqual(selectRun(["run"], {}, "claudecode"), { binary: "cpa", args: ["run"] });
+  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /^Session not started: gemini is not a runtime pa run knows\. Use pa run claude or pa run pi\.$/);
 });

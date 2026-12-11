@@ -80,6 +80,68 @@ deploy_modes:
     model: openai/gpt-6.2-sol
 ```
 
+## PA status line for Claude Code
+
+`pa run claude` and `cpa run` show the read-only PA status line by default for that launch. Set `PA_RUN_CONTEXT=0` to keep your profile's status line instead. This does not edit your profile or change Claude's tool permissions.
+
+For plain `claude`, you can opt in by setting `statusLine` in your user settings. This example assumes a Nix profile install; use your actual absolute `cpa` path if different.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"$HOME/.nix-profile/bin/cpa\" context --statusline",
+    "refreshInterval": 5
+  }
+}
+```
+
+The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. Track-only launches do not show managed task counts. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+
+## Tracked sessions: `cpa run` (PAP-419)
+
+`cpa run` starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session. `ppa run` does the same for Pi, and `pa run [claude|pi]` routes to either. The shared behaviour lives in `packages/pa-core/src/deploy/tracked-run.ts`; a runtime supplies only its command line and transcript location.
+
+```bash
+cpa run --ticket PAP-419 --objective "Continue the thin launch"
+cpa run --team builder --mode implement --ticket PAP-419
+pa run pi --ticket PAP-419        # the same launch on Pi
+cpa run --dry-run                 # show the command; start and record nothing
+cpa run -- --permission-mode plan # arguments after -- go to the runtime unchanged
+```
+
+`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. To default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
+
+What it does:
+
+- Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.
+- With `--team`, adds the team's instructions to the primer and shares the mode's skills: as `pa:<skill>` in Claude Code, and with `--skill` in Pi.
+- Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through a record-only extension in Pi. Neither denies a tool call or changes a result.
+- Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
+
+What it leaves out, compared with `cpa deploy` and `ppa deploy`:
+
+- No registered-repository requirement, managed admission, PA write leases, or configuration snapshot. Without `--ticket-worktree`, it works in any directory, including one that is not a Git repository.
+- No isolation from your own setup: your tools, MCP servers, skills, extensions and hooks stay in force. CPA adds the read-only status line for the launch unless you opt out. `ppa run` starts the `pi` on your PATH and adds [standalone session utilities](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
+- No worktree or branch restrictions and no task-rule denials.
+
+### Start in a ticket's worktree
+
+```bash
+pa run pi --ticket PAP-419 --ticket-worktree
+pa run claude --ticket PAP-419 --ticket-worktree
+```
+
+Pass the ticket ID explicitly and run from the primary checkout or one of its linked worktrees. PA uses the repository's Treehouse pool and the same `pa:<repo-key>:<ticket>` holder name as Builder. An unregistered repository uses a sanitized primary directory name. If there is no lease for the ticket, PA asks Treehouse to lease an available slot, without fetching; if no slot is available, no session starts. This is checkout selection, not an exclusive PA write claim.
+
+If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. It never forces a switch or changes ticket metadata. If the worktree is dirty or Git refuses, the session starts on the reported branch; check it before editing. Without a linked branch, the current branch or detached HEAD is kept. `--dry-run` only inspects the pool and never acquires a lease or switches branches; if there is no assigned checkout yet, the preview uses the primary directory as a placeholder.
+
+PA's Nix package now provides `treehouse` **3.1.8** on PATH. Both `cpa` and `ppa` use that same bundled binary. When upgrading, remove a separate Treehouse package from the same Nix profile or system package list to avoid a `bin/treehouse` collision. Check `command -v treehouse` and `treehouse --version` afterward. Upgrade through Nix, not `treehouse update`.
+
+The lease stays with the ticket on exit. To release it later, first confirm with `treehouse status` that the exact path is still leased to this ticket and no session or unfinished work needs it. From the repository, run `treehouse return <path>` with that exact worktree path only when you intend to release it. Treehouse may terminate lingering processes; do not use return to resolve an uncertain or failed launch.
+
+The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
+
 ## General sessions (PAP-412)
 
 Run `cpa deploy rogue-one --dry-run` to review the selected PAPC mode and primer without starting Claude Code.

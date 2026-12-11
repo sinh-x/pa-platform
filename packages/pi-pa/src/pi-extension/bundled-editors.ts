@@ -61,6 +61,17 @@ export function createBundledEditorsModule(factories: readonly BundledEditorFact
 
 export const registerBundledEditorsModule = createBundledEditorsModule(SELECTED_EDITOR_FACTORIES);
 
+export function createTrackedEditorsModule(factories: readonly BundledEditorFactory[] = SELECTED_EDITOR_FACTORIES) {
+  const vim = createBundledEditorsModule(factories.filter(factory => factory.name === "pi-vimmode"));
+  const selected = createBundledEditorsModule(factories);
+  return (pi: PiRuntime, env: NodeJS.ProcessEnv) => {
+    if (env["PA_RUN_EDITORS"] === "0") return;
+    (env["PA_RUN_EDITORS"] === "1" ? selected : vim)(pi);
+  };
+}
+
+export const registerTrackedEditors = createTrackedEditorsModule();
+
 function createBundledApi(pi: PiRuntime, options: BundledApiOptions): ExtensionAPI {
   const on = (event: string, handler: PiEventHandler): void => {
     const adapted: PiEventHandler = options.adaptContext

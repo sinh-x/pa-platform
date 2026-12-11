@@ -4,9 +4,10 @@ import type { PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
 import { contextText } from "./context-text.js";
 
-interface ContextTextHints { autoRetry?: string; loading?: string; retry?: string }
+interface ContextViewOptions { hideTasks?: boolean }
+interface ContextTextHints extends ContextViewOptions { autoRetry?: string; loading?: string; retry?: string }
 
-export function formatCompactContext(snapshot: PaContextSnapshot): string {
+export function formatCompactContext(snapshot: PaContextSnapshot, options: ContextViewOptions = {}): string {
   const parts: string[] = [];
   if (snapshot.deployment.available) {
     const identity = [snapshot.deployment.id, snapshot.deployment.team, snapshot.deployment.mode,
@@ -27,8 +28,10 @@ export function formatCompactContext(snapshot: PaContextSnapshot): string {
   }
   if (snapshot.git.available) parts.push(`git:${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? "*" : ""}${snapshot.git.stale ? "~" : ""}`);
   else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
-  const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
-  parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
+  if (!options.hideTasks) {
+    const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
+    parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
+  }
   return normalizeCompactRepositoryValue(parts.join(" • "));
 }
 
@@ -55,8 +58,7 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
     `Path: ${snapshot.repository.cwd}`,
     `Git: ${snapshot.git.available ? `${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? " (dirty)" : " (clean)"}` : "unavailable"}${snapshot.git.stale ? " (stale)" : ""}`,
     `Freshness: ${new Date(snapshot.updatedAt).toISOString()}${snapshot.stale ? " (stale)" : ""}`,
-    `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`,
-    ...taskLines,
+    ...(!hints.hideTasks ? [`Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines] : []),
   ];
 }
 

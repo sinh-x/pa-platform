@@ -58,7 +58,7 @@ constructor_expr() {
 }
 
 # Evaluate every supported-system/selection pair (8/8), and prove every
-# supported alias and overlay package remains the both-disabled constructor.
+# supported alias and overlay package selects Vim only by default.
 for system in "${supported_systems[@]}"; do
   for variant in "${variant_names[@]}"; do
     eval_expr=$(constructor_expr "$system" "${variant_vim[$variant]}" "${variant_proper[$variant]}")
@@ -71,7 +71,7 @@ for system in "${supported_systems[@]}"; do
       packages = flake.packages.${system};
       pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
       overlay = flake.overlays.default pkgs pkgs;
-      expected = (flake.lib.mkPaPlatform system {}).drvPath;
+      expected = (flake.lib.mkPaPlatform system { enablePiVimMode = true; enableProperBase = false; }).drvPath;
     in
       assert packages.pa-platform.drvPath == expected;
       assert packages.ppa.drvPath == expected;
@@ -111,8 +111,8 @@ for system in "${supported_systems[@]}"; do
 done
 
 # Build all four native outputs. The default uses the supported ppa alias.
-outputs[neither]=$(nix build "$flake_ref#ppa" --no-link --print-out-paths)
-for variant in vim-only proper-only both; do
+outputs[vim-only]=$(nix build "$flake_ref#ppa" --no-link --print-out-paths)
+for variant in neither proper-only both; do
   expr=$(constructor_expr "$host_system" "${variant_vim[$variant]}" "${variant_proper[$variant]}")
   outputs[$variant]=$(nix build --impure --expr "$expr" --no-link --print-out-paths)
 done
@@ -150,9 +150,9 @@ for variant in "${variant_names[@]}"; do
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", [".ppa-selected-pi", "ppa"]],
-      ["libexec", ["pa-platform-node"]],
-      ["share/pa-platform/packages", ["pa-core", "pi-pa"]],
+      ["bin", [".ppa-selected-pi", "cpa", "pa", "ppa", "treehouse"]],
+      ["libexec", ["pa-passive-claude", "pa-platform-node"]],
+      ["share/pa-platform/packages", ["claudecode-pa", "pa-core", "pi-pa"]],
       ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
     ]) assert.deepEqual(readdirSync(join(root, path)).sort(), expected.sort(), path);
   '

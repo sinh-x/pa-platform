@@ -7,7 +7,7 @@
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { associateDeploymentTicket } from "@pa-platform/pa-core";
+import { associateDeploymentTicket } from "@pa-platform/pa-core/ticket-association";
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type OverlayHandle, type TUI } from "@earendil-works/pi-tui";
 import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
@@ -35,6 +35,11 @@ export interface ContextUiModuleOptions {
   limiter?: ContextRefreshLimiter;
   lifecycle?: PiSessionLifecycle;
   associateTicket?: typeof associateDeploymentTicket;
+  /** Disable ticket reassociation. */
+  readOnly?: boolean;
+  /** Hide task state in views that don't provide a todo tool. */
+  hideTasks?: boolean;
+  readerNode?: string;
   /** A fixed ticket may be displayed and inspected but not reassociated here. */
   fixedTicket?: boolean;
   setInterval?: typeof setInterval;
@@ -43,6 +48,7 @@ export interface ContextUiModuleOptions {
 }
 
 export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionModule>[0], options: ContextUiModuleOptions = {}): void {
+  const hideTasks = options.hideTasks ?? options.readOnly;
   let currentContext: ExtensionContext | undefined;
   let refreshInput: ContextRefreshInput = { cwd: process.cwd() };
   let snapshot = initialContextSnapshot(refreshInput, options.collector);
@@ -53,9 +59,8 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   let periodicRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
   const limiter = options.limiter ?? new ContextRefreshLimiter();
-  const associateTicket = options.associateTicket ?? associateDeploymentTicket;
-  const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader();
-  const detailNativeReader = new ContextNativeReader();
+  const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader({ nodeExecutable: options.readerNode });
+  const detailNativeReader = new ContextNativeReader({ nodeExecutable: options.readerNode });
   const collector = { ...options.collector, nativeReader };
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
@@ -69,7 +74,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     if (disposed) return;
     ticketReader.observe(snapshot);
     if (!currentContext?.hasUI) return;
-    currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot));
+    currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot, { hideTasks }));
     sidebar?.requestRender();
   };
 
@@ -138,6 +143,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
         overlayDone = () => done();
         sidebar = new ContextSidebarComponent(tui, theme, () => snapshot, () => setOverlayVisible(false), {
           getTicketState: () => ticketReader.state,
+          hideTasks,
           onTab: tab => {
             ticketReader.setOpen(!overlayHidden && tab === "ticket");
             if (tab !== "ticket") detailNativeReader.abort();
@@ -241,6 +247,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
     if (disposed || associationGeneration !== observationGeneration) return;
     try {
+      const associateTicket = options.associateTicket ?? associateDeploymentTicket;
       const operation = () => associateTicket({
         deploymentId: deploymentId!,
         ticketId: targetTicket,
@@ -274,7 +281,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   };
 
   pi.registerCommand?.("pa-context", {
-    description: options.fixedTicket ? "Toggle PA context for this fixed ticket" : "Toggle PA context or associate a ticket with: /pa-context ticket <ticket-id>",
+    description: options.readOnly ? "Toggle read-only PA context" : options.fixedTicket ? "Toggle PA context for this fixed ticket" : "Toggle PA context or associate a ticket with: /pa-context ticket <ticket-id>",
     handler: async (args, rawContext) => {
       const trimmed = args.trim();
       if (!trimmed) {
@@ -283,6 +290,10 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       }
       const parts = trimmed.split(/\s+/);
       const context = rawContext as ExtensionContext;
+      if (options.readOnly) {
+        context.ui.notify("No ticket changed. Use /pa-context without arguments to open the read-only panel.", "info");
+        return;
+      }
       if (options.fixedTicket) {
         context.ui.notify("Builder Manager keeps the ticket selected at launch. Use /pa-context without arguments to inspect it.", "info");
         return;
@@ -368,11 +379,12 @@ export const registerContextUiModule: PiExtensionModule = (pi, lifecycle) => reg
 
 export { formatCompactContext } from "@pa-platform/pa-core/session-context";
 const PI_TEXT_HINTS = { autoRetry: "Pi checks again automatically.", loading: "Reading current ticket; you can keep editing after Esc.", retry: "Ticket details unavailable. Press r to retry this read; association is unchanged." };
-export const formatContextLines = (snapshot: PaContextSnapshot) => formatSessionContextLines(snapshot, PI_TEXT_HINTS);
+export const formatContextLines = (snapshot: PaContextSnapshot, hideTasks?: boolean) => formatSessionContextLines(snapshot, { ...PI_TEXT_HINTS, hideTasks });
 export const formatTicketLines = (snapshot: PaContextSnapshot, state: ContextTicketState) => formatSessionTicketLines(snapshot, state, PI_TEXT_HINTS);
 
 export interface ContextSidebarOptions {
   getTicketState?: () => ContextTicketState;
+  hideTasks?: boolean;
   onTab?: (tab: "context" | "ticket") => void;
   retry?: () => void;
   isFocused?: () => boolean;
@@ -427,7 +439,7 @@ export class ContextSidebarComponent {
       return truncated + " ".repeat(Math.max(0, innerWidth - visibleWidth(truncated)));
     };
     const snapshot = this.getSnapshot();
-    const logical = this.activeTab === "context" ? formatContextLines(snapshot)
+    const logical = this.activeTab === "context" ? formatContextLines(snapshot, this.options.hideTasks)
       : formatTicketLines(snapshot, this.options.getTicketState?.() ?? { status: "withheld" });
     const text = contextText(logical.join("\n"), CONTEXT_VIEW_LIMIT);
     if (this.layoutText !== text || this.layoutWidth !== innerWidth) {

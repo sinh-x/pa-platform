@@ -57,7 +57,8 @@ export function buildClaudeArgs(input: { sessionId: string; primerPath: string; 
   return args;
 }
 
-const runInherited: ClaudeRunner = (binary, args, opts) => new Promise((resolveResult) => {
+/** Runs the child attached to this terminal and survives Ctrl-C to record the outcome. */
+export const runInherited: ClaudeRunner = (binary, args, opts) => new Promise((resolveResult) => {
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(binary, [...args], { cwd: opts.cwd, env: opts.env, stdio: "inherit" });
@@ -129,6 +130,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     if (opts.mode !== "foreground") return { exitCode: 1, errorMessage: "CPA runs foreground sessions only" };
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId,
       [CPA_SELECTED_CHECKOUT_ENV]: opts.executionPlan?.ticketWorktreeSelection?.worktreeRoot ?? "" };
+    delete env["PA_TRACK_ONLY"];
     const plan = opts.executionPlan;
     if (plan?.rogue_one) {
       assertRepositoryGitIdentity(plan.repoRoot, plan.repositoryGitCommonDir, plan.repositoryGitCommonDir);

@@ -63,7 +63,14 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     ["wait", ["status --wait"], "write", "owner", { reason: "Waiting may reconcile lifecycle records or terminate processes. Do not call this wrapper from a read-only native port." }],
   ]),
   entry("context.read", ["context", "context --deployment", "context --view", "context --json"], "read", "native", `${core}context.ts`, "verified deployment context", { reason: "Observes the existing deployment, Git, task evidence and optional ticket view. Does not associate tickets or write evidence." }),
-  entry("context.statusline", ["context --statusline"], "read", "native", `${core}context.ts`, "bounded Claude status rendering", { reason: "Reads a status payload on stdin and existing deployment context. Unavailable evidence does not fail the session." }),
+  entry("context.local-git", ["context --view git", "context --view git --local"], "read", "native", `${core}context.ts`, "local Git observation", { reason: "Without a deployment selection, the Git view reads the current checkout. --local explicitly selects that checkout and cannot be combined with a named deployment. No Git fetch, write or checkout selection occurs." }),
+  entry("context.statusline", ["context --statusline"], "read", "native", `${core}context.ts`, "bounded Claude status rendering", { reason: "Reads a status payload on stdin and shows verified deployment context or local Git context when no deployment is selected or an implicit tracked location cannot be verified. Unavailable evidence does not fail the session. An explicit deployment ID keeps its verification requirement." }),
+  entry("run.help", ["run --help", "run -h", "run help"], "read", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "tracked launch help", { reason: "Shows the tracked runtime options without making a primer, starting a child or recording a deployment." }),
+  entry("run.preview", ["run --dry-run"], "write", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "tracked launch preview", { reason: "Writes a private primer and may prepare runtime launch files. Does not start a child or write a registry event; this is not a read-only command." }),
+  entry("run.launch", ["run", "run pi", "run claude", "run --team", "run --mode", "run --ticket", "run --objective", "run --model", "run --provider", "run -- <runtime arguments>"], "launch", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "foreground tracked launch", { reason: "pa run selects PPA or CPA; only the generic launcher takes the optional pi/claude selector and only PPA takes --provider. Starts the operator's runtime and records activity and lifecycle without managed deployment admission, isolation, or tool gates. Added Pi utilities do not change tool permissions. Runtime-owned settings remain in force; source discovery is not process or registry authority." }),
+  entry("run.ticket-worktree", ["run --ticket --ticket-worktree"], "launch", "operator", "packages/pa-core/src/deploy/tracked-worktree.ts", "tracked checkout selection", { reason: "An explicit ticket selects its existing Treehouse lease or requests an available slot before foreground launch. May switch a clean checkout to the linked branch. Dry-run leaves leases and branches unchanged. The lease is retained on exit; this grants no PA write custody or managed deployment admission." }),
+  entry("sync.preview", ["sync", "sync --help", "sync -h"], "read", "operator", `${core}skills-sync.ts`, "local shared skill link preview", { reason: "Generic pa launcher only. Help performs no inspection; preview validates the configured selection and checks the local skill destinations without writing to them." }),
+  entry("sync.apply", ["sync --apply"], "write", "operator", `${core}skills-sync.ts`, "local shared skill link creation", { reason: "Generic pa launcher only. After preflight, creates missing symlinks in local Claude Code and Pi profiles. Conflicts prevent the initial write; a later write failure may leave already-created links. Never replaces or removes an existing entry; grants no tool or managed profile authority." }),
   entry("cpa.trust.check", ["trust --check"], "read", "native", "packages/claudecode-pa/src/trust.ts", "directory trust check", { reason: "CPA only. Reports trust for existing registered repositories and the PA usage directory without changing Claude Code state." }),
   entry("cpa.trust.apply", ["trust apply", "trust apply --yes"], "write", "operator", "packages/claudecode-pa/src/trust.ts", "explicit directory trust update", { reason: "CPA only. Operator action backs up the existing Claude Code state and changes directory trust for the listed roots. Launch does not apply trust automatically." }),
   ...family("deploy", "deployment launcher", [
@@ -345,6 +352,8 @@ const mustNotRead = new Set(["deploy.manager", "manager.native.write", "manager.
 const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze({
   "sensitive-policy.help": "read", "sensitive-policy.status": "read", "sensitive-policy.replace": "sensitive",
   "sessions.dashboard": "resource", "sessions.dashboard-help": "read",
+  "context.local-git": "read", "run.help": "read", "run.preview": "write", "run.launch": "launch", "run.ticket-worktree": "launch",
+  "sync.preview": "read", "sync.apply": "write",
   "evidence-workspace.help": "read", "evidence-workspace.check": "read", "evidence-workspace.lookup": "read",
   "ticket.native.inspect": "read", "ticket.native.create": "write", "ticket.native.update": "write",
   "ticket.native.set-status": "write", "ticket.native.comment": "write",
@@ -356,7 +365,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "private-release.create": "write", "private-release.verify": "read",
   "phase-report.attach-actual": "write", "phase-report.observe-actual": "write", "ticket.planned-actual": "read", "resource.selected.read": "read",
 });
-const operatorFamilies = new Set(["signal", "repo-setup", "schedule"]);
+const operatorFamilies = new Set(["signal", "repo-setup", "schedule", "run", "sync"]);
 const operatorOperations = new Set(["serve.start", "serve.restart", "sensitive-policy.replace", "sessions.dashboard"]);
 export function validateInteractionCatalogue(rows: readonly CatalogueEntry[]): string[] {
   const issues = new Set<string>();

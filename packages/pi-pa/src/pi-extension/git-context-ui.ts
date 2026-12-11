@@ -36,6 +36,8 @@ export interface GitContextUiModuleOptions {
   collector?: GitContextCollectorDependencies;
   collect?: typeof collectGitContext;
   persist?: typeof persistGitContextReference;
+  /** Keep reference choices in memory rather than writing project state. */
+  sessionReferenceOnly?: boolean;
   schedulerFactory?: () => GitContextRefreshSchedulerLike;
   now?: () => number;
 }
@@ -127,7 +129,7 @@ export function registerGitContextUiModuleWithOptions(
     const generation = sessionGeneration;
     const previousState = state;
     const previousInput = collectionInput;
-    collectionInput = { cwd: collectionInput.cwd, explicitReference: selected };
+    collectionInput = { ...collectionInput, explicitReference: selected };
     collectionRevision++;
     state = {
       status: "pending",
@@ -141,7 +143,7 @@ export function registerGitContextUiModuleWithOptions(
     };
     publish();
 
-    const saved = await persist(snapshot.repositoryRoot, selected, snapshot.branches);
+    const saved = options.sessionReferenceOnly || await persist(snapshot.repositoryRoot, selected, snapshot.branches);
     if (disposed || generation !== sessionGeneration) return;
     if (!saved) {
       collectionRevision++;
@@ -249,7 +251,7 @@ export function registerGitContextUiModuleWithOptions(
     teardown();
     disposed = false;
     currentContext = rawContext as ExtensionContext;
-    collectionInput = { cwd: currentContext.cwd };
+    collectionInput = { cwd: currentContext.cwd, ...(options.sessionReferenceOnly ? { fallbackToActive: true } : {}) };
     state = unavailableState(now());
     scheduler = makeScheduler();
   });

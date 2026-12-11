@@ -103,7 +103,7 @@ test("PAP-264 actual ordinary native holder relinquishes execution before indepe
   let forbidden = 0; let spawns = 0; let bodyFailure: unknown;
   const treehouse = new TreehouseClient({ run: (args, cwd) => {
     assert.equal(cwd, repo);
-    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.3\n"), stderr: Buffer.alloc(0) };
+    if (args[0] === "--version") return { status: 0, stdout: Buffer.from("v3.1.8\n"), stderr: Buffer.alloc(0) };
     if (args[0] === "status") return { status: 0, stdout: Buffer.from(JSON.stringify([{ name: "1", path: checkout, status: "leased", branch, detached: false,
       flavor: "git", lease_id: "phase-three-fixture", lease_holder: "pa:pa-platform:PAP-198", leased_at: "2026-10-17T00:00:00Z", processes: [] }])), stderr: Buffer.alloc(0) };
     forbidden++; throw new Error("unexpected checkout lifecycle effect");
@@ -804,7 +804,7 @@ function installProtectedReviewToolFixture(root: string): void {
     flock: `#!/bin/sh\nexec ${JSON.stringify(REAL_FLOCK)} "$@"\n`,
     bash: `#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = --version ]; then printf '%s\\n' 'GNU bash, fixture'; exit 0; fi\nexec ${JSON.stringify(REAL_BASH)} "$@"\n`,
     nix: "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then printf '%s\\n' 'nix (Nix) fixture'; exit 0; fi\nexit 64\n",
-    treehouse: `#!/bin/sh\nif [ "$*" = "--version" ]; then printf 'v3.1.3\\n'; exit 0; fi\n[ "$*" = "status --json" ] || exit 64\nexec ${JSON.stringify(REAL_NODE)} -e ${JSON.stringify(`const fs=require('node:fs'); fs.appendFileSync(${JSON.stringify(join(root, "treehouse-calls"))},'status\\n'); process.stdout.write(fs.readFileSync(${JSON.stringify(join(root, "treehouse-status.json"))}))`)}\n`,
+    treehouse: `#!/bin/sh\nif [ "$*" = "--version" ]; then printf 'v3.1.8\\n'; exit 0; fi\n[ "$*" = "status --json" ] || exit 64\nexec ${JSON.stringify(REAL_NODE)} -e ${JSON.stringify(`const fs=require('node:fs'); fs.appendFileSync(${JSON.stringify(join(root, "treehouse-calls"))},'status\\n'); process.stdout.write(fs.readFileSync(${JSON.stringify(join(root, "treehouse-status.json"))}))`)}\n`,
   };
   for (const [name, script] of Object.entries(scripts)) {
     const path = join(bin, name);

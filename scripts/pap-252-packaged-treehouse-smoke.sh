@@ -2,7 +2,7 @@
 set -euo pipefail
 package=${1:?usage: pap-252-packaged-treehouse-smoke.sh /nix/store/...-pa-platform}
 script=$(realpath "$(dirname "${BASH_SOURCE[0]}")/pap-252-treehouse-smoke.mjs")
-for version in 2.3.0 3.1.3 99.0.0; do
+for version in 2.3.0 3.1.3 3.1.8 99.0.0; do
   root=$(mktemp -d -t pap252-XXXXXXXX)
   trap 'rm -rf -- "$root"' EXIT
   mkdir -p "$root/hostile" "$root/tmp" "$root/config-home"

@@ -1,0 +1,320 @@
+// Thin tracked launch (PAP-419), shared by every runtime. `cpa run` and `ppa run`
+// record a session and share team instructions and skills with it. Nothing here
+// decides managed admission, custody, isolation or tool permissions. A problem with
+// recording or with optional configuration is reported and the session still starts.
+//
+// A runtime supplies only `TrackedRuntime`: how to build its command line and
+// where its transcript is.
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
+import { getSkillsDir } from "../paths.js";
+import { generatePrimer } from "../primer/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
+import { loadTeamConfig } from "../teams/index.js";
+import type { DeployMode, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
+import { emitPidEvent, emitStartedEvent } from "./events.js";
+import { ensureDeployDir, getDeployPaths } from "./paths.js";
+import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
+
+/** Set for a tracked session: runtime bridges record activity and never deny a tool call. */
+export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
+/** Registry team label for a session started without `--team`. */
+export const UNASSIGNED_TEAM = "general";
+export const TRACKED_KICKOFF_PROMPT = "Begin the work described in your system prompt.";
+
+export interface TrackedRunRequest { team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; objective?: string; model?: string; provider?: string; dryRun: boolean; passthrough: string[] }
+export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
+export interface TrackedChildResult { exitCode: number; signal?: NodeJS.Signals | null; errorMessage?: string }
+export type TrackedRunner = (binary: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; onPid?: (pid: number) => void }) => Promise<TrackedChildResult>;
+export interface TrackedRunDependencies { run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies }
+
+export interface TrackedLaunch {
+  readonly deploymentId: string;
+  readonly deployDir: string;
+  readonly primerPath: string;
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly request: TrackedRunRequest;
+  readonly skills: ReadonlyArray<{ name: string; path: string }>;
+  /** First message for the runtime, when the session has a team or an objective and no passthrough arguments. */
+  readonly prompt?: string;
+}
+
+export interface TrackedRuntime {
+  readonly runtime: RuntimeName;
+  /** The launcher name shown in messages and written into the primer: `cpa` or `ppa`. */
+  readonly cli: string;
+  /** Readable runtime name for messages. */
+  readonly label: string;
+  /** Recorded when the request names no model. */
+  readonly defaultModel: string;
+  /** Recorded provider when the request names none. */
+  readonly provider?: string;
+  /** `--provider` is accepted only where the runtime can use it. */
+  readonly acceptsProvider?: boolean;
+  /** Runtime-specific help for additive features; does not change argument parsing. */
+  readonly helpNotes?: readonly string[];
+  /** File in the deployment folder that holds the runtime session id. */
+  readonly sessionFileName: string;
+  /** Build the command line. May write runtime files into the deployment folder. */
+  command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
+  /** Where the runtime left the conversation record, when known after exit. */
+  transcript?(launch: TrackedLaunch): string | undefined;
+}
+
+export function trackedRunHelp(runtime: TrackedRuntime): string {
+  return [
+    `Usage: ${runtime.cli} run [options] [-- <${runtime.label} arguments>]`,
+    "",
+    `Start ${runtime.label} and record the session in the PA registry. The default is the current directory.`,
+    `The session uses your own ${runtime.label} settings and permissions. PA records it`,
+    "and shares the selected team instructions and skills.",
+    ...(runtime.helpNotes ?? []),
+    "",
+    "Options:",
+    "  --team <name>       Share this team's instructions and skills",
+    "  --mode <id>         Team mode (default: the team's default mode)",
+    "  --ticket <id>       Link the session to a ticket",
+    "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
+    "  --objective <text>  What this session is for",
+    "  --model <name>      Model",
+    ...(runtime.acceptsProvider ? ["  --provider <name>   Model provider"] : []),
+    "  --dry-run           Show the command and write the primer; do not start, record, lease or switch",
+    "",
+    "Examples:",
+    `  ${runtime.cli} run --ticket PAP-419 --objective "Continue the thin launch"`,
+    `  ${runtime.cli} run --team builder --mode implement --ticket PAP-419`,
+  ].join("\n");
+}
+
+export function parseTrackedRunArgs(argv: readonly string[], runtime: Pick<TrackedRuntime, "cli" | "acceptsProvider">): TrackedRunRequest | { help: true } | { error: string; correction?: string } {
+  const valueFlags = new Set(["--team", "--mode", "--ticket", "--objective", "--model", ...(runtime.acceptsProvider ? ["--provider"] : [])]);
+  const request: TrackedRunRequest = { dryRun: false, passthrough: [] };
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === "--") { request.passthrough = argv.slice(index + 1); break; }
+    if (arg === "--help" || arg === "-h" || arg === "help") return { help: true };
+    if (arg === "--dry-run") { request.dryRun = true; continue; }
+    if (arg === "--ticket-worktree") { request.ticketWorktree = true; continue; }
+    const [name, inline] = arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
+    if (!valueFlags.has(name)) return { error: `the option ${name.slice(0, 40)} is not a ${runtime.cli} run option` };
+    const value = inline ?? argv[++index];
+    if (value === undefined || value === "") return { error: `the option ${name} needs a value` };
+    const invalidValueChar = name === "--model" ? /[^A-Za-z0-9._/:\[\]-]/ : /[^A-Za-z0-9._/:-]/;
+    if (name !== "--objective" && (value.length > 128 || !/^[A-Za-z0-9]/.test(value) || invalidValueChar.test(value))) {
+      return { error: `the value of ${name} must start with a letter or digit, be at most 128 characters, and use only letters, digits and . _ / : -${name === "--model" ? " [ ]" : ""}` };
+    }
+    request[name.slice(2) as "team" | "mode" | "ticket" | "objective" | "model" | "provider"] = value;
+  }
+  if (request.mode && !request.team) return { error: "--mode needs --team" };
+  if (request.ticketWorktree && (!request.ticket || request.ticket.length > 64 || !trackedWorktreeTicket.test(request.ticket))) {
+    return { error: "--ticket-worktree needs an explicit ticket ID such as PAP-419", correction: "Add --ticket with the intended ticket ID" };
+  }
+  return request;
+}
+
+/** Runs the child attached to this terminal and survives Ctrl-C to record the outcome. */
+export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promise((resolveResult) => {
+  let child: ReturnType<typeof spawn>;
+  try { child = spawn(binary, [...args], { cwd: opts.cwd, env: opts.env, stdio: "inherit" }); }
+  catch (error) { resolveResult({ exitCode: 127, errorMessage: error instanceof Error ? error.message : String(error) }); return; }
+  // The terminal delivers Ctrl-C to the whole foreground process group, so the
+  // child already receives it; the wrapper must survive to record the outcome.
+  const ignore = (): void => undefined;
+  const terminate = (): void => { child.kill("SIGTERM"); };
+  const hangUp = (): void => { child.kill("SIGHUP"); };
+  process.on("SIGINT", ignore);
+  process.on("SIGTERM", terminate);
+  process.on("SIGHUP", hangUp);
+  const done = (result: TrackedChildResult): void => {
+    process.off("SIGINT", ignore);
+    process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangUp);
+    resolveResult(result);
+  };
+  child.once("spawn", () => { if (child.pid !== undefined) opts.onPid?.(child.pid); });
+  child.once("error", (error) => done({ exitCode: 127, errorMessage: error.message }));
+  child.once("exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
+});
+
+function notStarted(runtime: TrackedRuntime, reason: string, correction: string): string {
+  return `Session not started: no ${runtime.label} process was started and nothing was recorded.\n` + formatBoundedFiveFieldDiagnostic({
+    condition: "Session not started", source: `${runtime.cli} run argument and team selection`, reason,
+    correction: `${correction} (impact: none; actor: requesting user; no approval to ask; prerequisite: none)`,
+    resumeAction: `run ${runtime.cli} run again with the corrected options`,
+  });
+}
+
+function short(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.length > 300 ? `${text.slice(0, 297)}...` : text;
+}
+
+function gitRoot(cwd: string): string | undefined {
+  try { return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; }
+  catch { return undefined; }
+}
+
+interface Identity { deploymentId: string; team: string; mode?: string; ticket?: string; cwd: string; objective?: string }
+
+function closingInstructions(cli: string, deploymentId: string): string {
+  return [
+    "## Recording this session",
+    `PA tracks this session as deployment ${deploymentId}. PA does not restrict it: use your normal tools and judgment.`,
+    `Use \`${cli}\` in the shell for PA commands, for example \`${cli} ticket show <id>\`, \`${cli} ticket comment\`, \`${cli} status\`.`,
+    "When the work is finished, write the session log (see the pa-session-log skill when it is available), then record the outcome:",
+    `  ${cli} registry complete ${deploymentId} --status success|partial|failed --summary "<one line>" --log-file <session log path>`,
+  ].join("\n");
+}
+
+function contextBlock(input: Identity): string {
+  return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective: ${input.objective ?? "none"}\n</deployment-context>`;
+}
+
+/** Primer for a session without a team, or when the team primer could not be built. */
+function plainPrimer(runtime: TrackedRuntime, input: Identity): string {
+  return ["# PA Session Primer", "", `Runtime: ${runtime.runtime}`, `Team: ${input.team}`, `Mode: ${input.mode ?? "default"}`, "", `> **Ticket:** ${input.ticket ?? "none"}`, "",
+    ...(input.objective ? ["## Objective", input.objective, ""] : []), contextBlock(input), "", closingInstructions(runtime.cli, input.deploymentId), ""].join("\n");
+}
+
+/** Publish exactly one terminal event: the agent's own completion wins; otherwise the exit decides. */
+export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string }): RegistryEvent {
+  const base = { deployment_id: input.deploymentId, team: input.team, timestamp: new Date().toISOString() };
+  const staged = readPiForegroundCompletion(input.deployDir);
+  let event: RegistryEvent;
+  if (staged && staged.deploymentId === input.deploymentId) {
+    event = { ...base, event: "completed", status: staged.status, summary: staged.summary ?? `${input.cli} session ${staged.status}`, exit_code: staged.status === "failed" ? 1 : 0,
+      ...(staged.logFile ? { log_file: staged.logFile } : {}), ...(staged.rating ? { rating: staged.rating } : {}) };
+  } else if (input.exitCode === 0 && !input.signal && !input.errorMessage) {
+    event = { ...base, event: "completed", status: "partial", summary: `Session ended without a completion record. ${input.cli.toUpperCase()} recorded a partial outcome.`, exit_code: 0, fallback: true };
+  } else {
+    const cause = input.errorMessage ? short(input.errorMessage) : input.signal ? `${input.label} was stopped by ${input.signal}` : `${input.label} exited with code ${input.exitCode}`;
+    event = { ...base, event: "crashed", error: cause, exit_code: input.exitCode || 1 };
+  }
+  return reconcileTerminalRegistryEventIfAbsent(event).event;
+}
+
+export async function runTrackedSession(argv: readonly string[], runtime: TrackedRuntime, deps: TrackedRunDependencies = {}): Promise<number> {
+  const io = deps.io ?? { stdout: line => process.stdout.write(`${line}\n`), stderr: line => process.stderr.write(`${line}\n`) };
+  const env = deps.env ?? process.env;
+  const requestCwd = deps.cwd ?? process.cwd();
+  const { cli, label } = runtime;
+  const parsed = parseTrackedRunArgs(argv, runtime);
+  if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
+  if ("error" in parsed) { io.stderr(notStarted(runtime, parsed.error, parsed.correction ?? `run ${cli} run --help to see the options`)); return 1; }
+
+  let team: TeamConfig | undefined, mode: DeployMode | undefined;
+  if (parsed.team) {
+    try { team = loadTeamConfig(parsed.team); }
+    catch { io.stderr(notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`)); return 1; }
+    const modeId = parsed.mode ?? team.default_mode;
+    mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
+    if (parsed.mode && !mode) { io.stderr(notStarted(runtime, `the team ${team.name} has no mode ${parsed.mode}`, `run ${cli} deploy ${team.name} --list-modes to list its modes, or leave --mode out`)); return 1; }
+  }
+  const teamName = team?.name ?? UNASSIGNED_TEAM;
+  const ticket = parsed.ticket ?? (env["PA_TICKET_ID"] || undefined);
+  let worktree: TrackedWorktree | undefined;
+  if (parsed.ticketWorktree) {
+    try { worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env }, deps.worktree); }
+    catch (error) { io.stderr(trackedWorktreeNotStarted(error)); return 1; }
+    if (worktree.kind === "would-acquire") io.stdout("Worktree: would acquire a free worktree. The preview uses the primary repository because the path is not assigned yet.");
+    else {
+      io.stdout(`Worktree: ${worktree.cwd} (branch ${worktree.branch}, ${parsed.dryRun ? "would reuse; no branch switched" : worktree.kind})`);
+      if (worktree.warning) io.stderr(`${worktree.warning} The session still starts on ${worktree.branch}. Check the branch before editing.`);
+    }
+  }
+  const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
+  const cwd = selected?.cwd ?? worktree?.repoRoot ?? requestCwd;
+  const deploymentId = `d-${randomBytes(3).toString("hex")}`;
+  const deployDir = ensureDeployDir(deploymentId);
+  const paths = getDeployPaths(deploymentId);
+  const identity: Identity = { deploymentId, team: teamName, mode: mode?.id, ticket, cwd, objective: parsed.objective };
+
+  // Shared instructions and skills. A missing skill or an unreadable team file is reported, not fatal.
+  const skills: Array<{ name: string; path: string }> = [];
+  for (const skill of mode?.skills ?? []) {
+    const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
+    if (existsSync(path)) skills.push({ name: skill.name, path });
+    else io.stderr(`Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
+  }
+  let primer: string;
+  if (team) {
+    try {
+      primer = generatePrimer({
+        runtime: runtime.runtime, teamConfig: team, mode: mode?.id, objective: parsed.objective,
+        toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
+        templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
+        extraInstructions: contextBlock(identity),
+      });
+    } catch (error) {
+      io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
+      primer = plainPrimer(runtime, identity);
+    }
+  } else primer = plainPrimer(runtime, identity);
+  const primerPath = resolve(deployDir, "primer.md");
+  writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
+
+  const sessionId = randomUUID();
+  const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: parsed, skills,
+    ...(parsed.passthrough.length === 0 && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
+  const command = runtime.command(launch);
+
+  if (parsed.dryRun) {
+    io.stdout(`Dry run: nothing was started or recorded.\nWould run in ${cwd}:\n  ${command.binary} ${command.args.join(" ")}\nPrimer: ${primerPath}`);
+    return 0;
+  }
+
+  const modelLabel = parsed.model ?? runtime.defaultModel;
+  const provider = parsed.provider ?? runtime.provider;
+  let recorded = true;
+  try {
+    clearPiForegroundCompletion(deployDir);
+    const root = selected?.repoRoot ?? gitRoot(cwd);
+    emitStartedEvent({
+      deploymentId, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
+      agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },
+      ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: selected?.cwd ?? root } : {}),
+      runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
+    });
+  } catch (error) {
+    recorded = false;
+    io.stderr(`Session not recorded: the PA registry could not be written (${short(error)}). ${label} starts anyway; this session will not appear in ${cli} status.`);
+  }
+  if (recorded) {
+    try { writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 }); }
+    catch { io.stderr(`Runtime session ID could not be saved. ${label} still starts, and PA will continue tracking this deployment.`); }
+  }
+  io.stdout(recorded ? `Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}` : "Deployment: not recorded");
+
+  const childEnv: NodeJS.ProcessEnv = { ...env,
+    PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
+    PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
+    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env };
+  // A parent PA session's guards do not apply to a track-only session.
+  delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
+  delete childEnv["PA_ROGUE_ONE"];
+  const result = await (deps.run ?? runTrackedChild)(command.binary, command.args, { cwd, env: childEnv, onPid: (pid: number) => {
+    if (!recorded) return;
+    try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
+  } });
+
+  if (!recorded) return result.exitCode;
+  try {
+    const event = finalizeTrackedSession({ deploymentId, team: teamName, deployDir, exitCode: result.exitCode, errorMessage: result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: runtime.runtime,
+      body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), paths.activityLogPath);
+    if (event.event === "crashed") io.stderr(`Session ${deploymentId} did not finish cleanly: ${event.error}. The record is kept as crashed; no action is required.`);
+    else if (event.fallback) io.stdout(`Session ${deploymentId} recorded as partial: it ended without a completion record. To set the outcome, run: ${cli} registry update ${deploymentId} --help`);
+    else io.stdout(`Session ${deploymentId} recorded as ${event.status}.`);
+  } catch (error) {
+    io.stderr(`Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
+  }
+  let transcript: string | undefined;
+  try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
+  if (transcript) io.stdout(`Transcript: ${transcript}`);
+  return result.exitCode;
+}

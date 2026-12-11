@@ -41,7 +41,8 @@
 
       paPlatformFor = system: options@{ enableSelectedPiHost ? true, ... }:
         assert requireBooleanOption "enableSelectedPiHost" enableSelectedPiHost;
-        paPlatformForPayload system (selectedPiProductionPayloadFor system) (removeAttrs options [ "enableSelectedPiHost" ]);
+        paPlatformForPayload system (selectedPiProductionPayloadFor system)
+          ({ enablePiVimMode = true; } // removeAttrs options [ "enableSelectedPiHost" ]);
       # Null is private to the external test comparator. Neither config, public
       # package aliases, nor the public constructor can choose that route.
       paPlatformForPayload = system: selectedPi: {
@@ -257,7 +258,26 @@
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/cpa \
               --unset NODE_PATH \
               --add-flags "$share/packages/claudecode-pa/dist/cli.js" \
-              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
+              --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
+              --set PA_TREEHOUSE_BINARY "${treehouse}/bin/treehouse"
+
+            # Share the pinned checkout manager across both launchers and shells.
+            ln -s "${treehouse}/bin/treehouse" "$out/bin/treehouse"
+            for launcher in ppa cpa; do
+              grep -Fxq "export PA_TREEHOUSE_BINARY='${treehouse}/bin/treehouse'" "$out/bin/$launcher"
+            done
+            test "$(readlink "$out/bin/treehouse")" = "${treehouse}/bin/treehouse"
+            test "$("$out/bin/treehouse" --version)" = "v${treehouse.version}"
+
+            # Opt-in standalone observer, separate from CPA's managed bridge.
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-passive-claude \
+              --unset NODE_PATH \
+              --add-flags "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
+            test -f "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
+            test -f "$share/packages/pi-pa/dist/passive-extension.js"
+            test -f "$share/packages/pi-pa/dist/context-extension.js"
+            test -f "$share/packages/pi-pa/dist/session-utilities-extension.js"
+            test -f "$share/packages/pi-pa/dist/run-data-worker.js"
 
             # Generic launcher: picks the team's preferred runtime, then runs ppa or cpa.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa \
@@ -397,10 +417,7 @@
 
       packages = forAllSystems (system:
         let
-          defaultPaPlatform = paPlatformFor system {
-            enablePiVimMode = false;
-            enableProperBase = false;
-          };
+          defaultPaPlatform = paPlatformFor system {};
         in (axiToolsFor system) // {
           pa-platform = defaultPaPlatform;
           selected-pi-production-payload = selectedPiProductionPayloadFor system;
@@ -562,15 +579,17 @@
               touch $out
             '';
           plugin-selection-contract =
-            assert selectionOf (paPlatformFor system {}) == neither;
+            assert selectionOf (paPlatformFor system { enablePiVimMode = false; }) == neither;
+            assert selectionOf (paPlatformFor system {}) == vimOnly;
             assert selectionOf (paPlatformFor system { enablePiVimMode = true; }) == vimOnly;
-            assert selectionOf (paPlatformFor system { enableProperBase = true; }) == properOnly;
+            assert selectionOf (paPlatformFor system { enablePiVimMode = false; enableProperBase = true; }) == properOnly;
+            assert selectionOf (paPlatformFor system { enableProperBase = true; }) == both;
             assert selectionOf (paPlatformFor system { enablePiVimMode = true; enableProperBase = true; }) == both;
-            assert selectionOf packagesForSystem.pa-platform == neither;
-            assert selectionOf packagesForSystem.ppa == neither;
-            assert selectionOf packagesForSystem.default == neither;
-            assert selectionOf overlayPackages.pa-platform == neither;
-            assert selectionOf overlayPackages.ppa == neither;
+            assert selectionOf packagesForSystem.pa-platform == vimOnly;
+            assert selectionOf packagesForSystem.ppa == vimOnly;
+            assert selectionOf packagesForSystem.default == vimOnly;
+            assert selectionOf overlayPackages.pa-platform == vimOnly;
+            assert selectionOf overlayPackages.ppa == vimOnly;
             assert !invalidVim.success;
             assert !invalidProper.success;
             pkgs.runCommand "pa-platform-plugin-selection-contract" {} ''

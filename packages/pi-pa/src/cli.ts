@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 // Resolve the selected route only. Read-only commands must not pay for unrelated
 // foreground, deployment and SDK handlers; their native guards still own effects.
 
-if (process.argv[2] === "sessions") {
+if (process.argv[2] === "run") {
+  // Thin tracked launch (PAP-419): records the session and shares skills; no admission or tool gates.
+  const { runTrackedPi } = await import("./run.js");
+  process.exitCode = await runTrackedPi(process.argv.slice(3));
+} else if (process.argv[2] === "sessions") {
   const io = { stdout: (s: string) => process.stdout.write(`${s}\n`), stderr: (s: string) => process.stderr.write(`${s}\n`) };
   if (process.argv[3] === "dashboard") {
     // Explicit listener resource, separate from the read-only inventory route.

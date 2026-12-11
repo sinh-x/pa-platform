@@ -24,7 +24,7 @@ test("headless PPA dispatch keeps checkout, ticket, destination and raw errors o
   const a = f.linked("alpha", "ALP-1");
   const treehouse = join(f.dir, "treehouse-fixture");
   const row = { path: a.worktree, status: "leased", lease_id: a.lease.leaseId, lease_holder: a.lease.leaseHolder };
-  writeFileSync(treehouse, `#!/usr/bin/env node\nconst args = process.argv.slice(2).join(' ');\nif (args === '--version') console.log('v3.1.3');\nelse if (args === 'status --json') console.log(${JSON.stringify(JSON.stringify([row]))});\nelse process.exit(92);\n`, { mode: 0o700 });
+  writeFileSync(treehouse, `#!/usr/bin/env node\nconst args = process.argv.slice(2).join(' ');\nif (args === '--version') console.log('v3.1.8');\nelse if (args === 'status --json') console.log(${JSON.stringify(JSON.stringify([row]))});\nelse process.exit(92);\n`, { mode: 0o700 });
   function command(cwd: string, ...args: string[]) {
     const result = spawnSync(process.execPath, ["--import", tsx, entry, "evidence-workspace", ...args],
       { cwd, env: { ...f.env, NO_COLOR: "1", PA_TREEHOUSE_BINARY: treehouse }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
