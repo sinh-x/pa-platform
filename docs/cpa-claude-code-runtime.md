@@ -80,9 +80,11 @@ deploy_modes:
     model: openai/gpt-6.2-sol
 ```
 
-## Optional PA status line for Claude Code
+## PA status line for Claude Code
 
-`cpa run` does not replace your status line. If you want PA's view in Claude Code, set `statusLine` in your user settings. This example assumes a Nix profile install; use your actual absolute `cpa` path if different.
+`pa run claude` and `cpa run` show the read-only PA status line by default for that launch. Set `PA_RUN_CONTEXT=0` to keep your profile's status line instead. This does not edit your profile or change Claude's tool permissions.
+
+For plain `claude`, you can opt in by setting `statusLine` in your user settings. This example assumes a Nix profile install; use your actual absolute `cpa` path if different.
 
 ```json
 {
@@ -94,7 +96,7 @@ deploy_modes:
 }
 ```
 
-Without a deployment, it shows the local working directory, Git branch, model and context-window usage when available, without inventing a PA ticket or task count. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. Track-only launches do not show managed task counts. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
@@ -120,7 +122,7 @@ What it does:
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
 - No registered-repository requirement, managed admission, PA write leases, or configuration snapshot. Without `--ticket-worktree`, it works in any directory, including one that is not a Git repository.
-- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH and adds [standalone session utilities](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
+- No isolation from your own setup: your tools, MCP servers, skills, extensions and hooks stay in force. CPA adds the read-only status line for the launch unless you opt out. `ppa run` starts the `pi` on your PATH and adds [standalone session utilities](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
 - No worktree or branch restrictions and no task-rule denials.
 
 ### Start in a ticket's worktree

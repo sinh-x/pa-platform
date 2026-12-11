@@ -13,10 +13,11 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
   const env = deps.env ?? process.env;
   return {
     runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
+    helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
-      // Hooks only: no tool denials, sandbox, MCP replacement or status line override.
+      // Recording and read-only display only: no tool denials, sandbox or MCP replacement.
       const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
-        hookScriptPath: deps.hookScriptPath, trackOnly: true });
+        hookScriptPath: deps.hookScriptPath, trackOnly: true, trackStatusLine: env["PA_RUN_CONTEXT"] !== "0" });
       // Claude's variadic --add-dir must end at the next flag, before any positional prompt.
       const args = ["--add-dir", launch.deployDir, "--session-id", launch.sessionId, "--settings", envelope.settingsPath, "--plugin-dir", envelope.pluginDir,
         "--append-system-prompt-file", launch.primerPath,

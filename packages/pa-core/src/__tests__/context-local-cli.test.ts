@@ -9,10 +9,11 @@ import { runContextCommand } from "../cli/commands/context.js";
 
 function fixture(t: { after(fn: () => void): void }) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pa-local-context-")));
-  const oldDir = process.cwd(), deployment = process.env["PA_DEPLOYMENT_ID"];
+  const oldDir = process.cwd(), deployment = process.env["PA_DEPLOYMENT_ID"], tracked = process.env["PA_TRACK_ONLY"];
   t.after(() => {
     process.chdir(oldDir);
     if (deployment === undefined) delete process.env["PA_DEPLOYMENT_ID"]; else process.env["PA_DEPLOYMENT_ID"] = deployment;
+    if (tracked === undefined) delete process.env["PA_TRACK_ONLY"]; else process.env["PA_TRACK_ONLY"] = tracked;
     rmSync(cwd, { recursive: true, force: true });
   });
   const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
@@ -56,4 +57,17 @@ test("Claude's opt-in status line shows local Git without inventing PA metadata"
   assert.doesNotMatch(result.out, /ticket:|todo:/);
   const invalid = await f.invoke(["--statusline"], '{"cwd":"relative"}');
   assert.deepEqual(invalid, { code: 0, out: "PA:unavailable", err: "" });
+});
+
+test("tracked Claude has a local status line even without a verified deployment location", async t => {
+  const f = fixture(t);
+  process.env["PA_DEPLOYMENT_ID"] = "d-00a91e";
+  process.env["PA_TRACK_ONLY"] = "1";
+  const input = JSON.stringify({ cwd: f.cwd, model: { display_name: "Fixture" } });
+  const automatic = await f.invoke(["--statusline"], input);
+  assert.match(automatic.out, /local-main > Fixture/);
+  assert.match(automatic.out, /PA:unavailable/);
+  assert.doesNotMatch(automatic.out, /todo:|ticket:/);
+  const explicit = await f.invoke(["--statusline", "--deployment", "d-00a91e"], input);
+  assert.deepEqual(explicit, { code: 0, out: "PA:unavailable", err: "" });
 });

@@ -143,12 +143,16 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       try {
         const expired = new Promise<undefined>(resolve => { timer = setTimeout(() => { resolve(undefined); controller.abort(); }, STATUSLINE_MS); });
         const input = readStatusInput(stdin, controller.signal);
-        const work = id === undefined
-          ? input.then(async value => [value, await localStatus(value, deadline)] as const)
-          : Promise.all([input, loadContext(id, view, { deadline, signal: controller.signal }).then(loaded => loaded?.result)]);
-        const ready = await Promise.race([work, expired]);
+        const tracked = explicitId === undefined && process.env["PA_TRACK_ONLY"] === "1";
+        // A thin run need not have a registered checkout. Prepare the local
+        // footer in parallel, but prefer verified PA context when available.
+        const localRead = tracked || id === undefined ? input.then(value => localStatus(value, deadline)).catch(() => undefined) : undefined;
+        const snapshot = id === undefined ? localRead : loadContext(id, view, {
+          deadline: tracked ? deadline - Math.floor(STATUSLINE_MS * 0.25) : deadline, signal: controller.signal,
+        }).then(loaded => loaded?.result ?? localRead);
+        const ready = await Promise.race([Promise.all([input, snapshot]), expired]);
         if (!ready?.[1] || performance.now() >= deadline) return unavailable("");
-        io.stdout(statusLine(ready[1], ready[0], id === undefined));
+        io.stdout(statusLine(ready[1], ready[0], id === undefined || tracked));
         return 0;
       } finally { clearTimeout(timer); controller.abort(); }
     }

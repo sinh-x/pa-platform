@@ -62,7 +62,8 @@ test("cpa run records a session in an unregistered, non-Git directory without re
     // The operator's own Claude Code setup stays in force: no isolation flags, no fixed tool list.
     for (const flag of ["--restricted", "--strict-mcp-config", "--mcp-config", "--tools"]) assert.equal(launch.args.includes(flag), false, flag);
     const settings = JSON.parse(readFileSync(launch.args[launch.args.indexOf("--settings") + 1]!, "utf8"));
-    assert.deepEqual(Object.keys(settings), ["hooks"]);
+    assert.deepEqual(Object.keys(settings), ["hooks", "statusLine"]);
+    assert.match(settings.statusLine.command, /statusline\.js/);
     assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /PreToolUse --track-only$/);
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
     assert.match(primer, /Continue the thin launch/);
@@ -80,6 +81,11 @@ test("cpa run records a session in an unregistered, non-Git directory without re
     assert.equal(queryDeploymentStatuses().find(row => row.deploy_id === id)?.status, "partial");
     assert.match(h.stdout.join("\n"), new RegExp(`Deployment: ${id} \\(ticket PAP-419\\)`));
     assert.match(h.stdout.join("\n"), /recorded as partial/);
+
+    const own = harness(f);
+    assert.equal(await runTrackedClaude([], { ...own.deps, env: { ...process.env, PA_RUN_CONTEXT: "0" } }), 0);
+    const ownArgs = own.launches[0]!.args;
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(ownArgs[ownArgs.indexOf("--settings") + 1]!, "utf8"))), ["hooks"]);
   });
 });
 
