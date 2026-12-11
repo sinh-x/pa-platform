@@ -602,6 +602,29 @@ test("PAP-394 keeps report-bound drafting unsigned and workflow effects native-o
   assert.match(operation("decision.native.capture").reason, /does not publish or queue/);
 });
 
+test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-overwriting skill sync", () => {
+  for (const [id, effect, form] of [
+    ["context.local-git", "read", "context --view git --local"],
+    ["run.help", "read", "run --help"],
+    ["run.preview", "write", "run --dry-run"],
+    ["run.launch", "launch", "run"],
+    ["sync.preview", "read", "sync"],
+    ["sync.apply", "write", "sync --apply"],
+  ] as const) {
+    const row = operation(id);
+    assert.equal(row.effectClass, effect);
+    assert.ok(row.cliForms.includes(form));
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.deepEqual(row.nativeForms, []);
+    assert.equal(row.nativeBinding, null);
+    if (!id.startsWith("context.")) assert.equal(row.targetDisposition, "operator-only");
+    const wrongEffect = effect === "read" ? "write" : "read";
+    assert.ok(validateInteractionCatalogue([{ ...row, effectClass: wrongEffect }]).includes("effect-regression"));
+  }
+  assert.match(operation("run.preview").reason, /Writes a private primer/);
+  assert.match(operation("sync.apply").reason, /Never replaces or removes an existing entry/);
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";
