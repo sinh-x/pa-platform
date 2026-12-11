@@ -46,6 +46,8 @@ export const TodoParams: TSchema = Type.Object({
 });
 
 export interface TodoModuleOptions {
+  /** Keep tasks in Pi's session branch; do not publish a deployment snapshot. */
+  sessionLocalOnly?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   writeSnapshot?: (path: string, snapshot: DeploymentTaskSnapshot) => void;
@@ -112,15 +114,18 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionModule {
   return (pi) => {
     const store = new TodoStore();
-    const publish = createTodoSnapshotPublisher(store, options);
-    const restoreAndPublish = (rawContext: unknown): void => {
+    const publish = options.sessionLocalOnly ? undefined : createTodoSnapshotPublisher(store, options);
+    const restore = (rawContext: unknown): void => {
       const context = rawContext as { sessionManager: { getBranch(): unknown[] } };
       reconstructTodoState(store, context.sessionManager.getBranch());
-      publish();
+      publish?.();
     };
-    pi.on?.("session_start", (_event, rawContext) => restoreAndPublish(rawContext));
-    pi.on?.("session_tree", (_event, rawContext) => restoreAndPublish(rawContext));
-    pi.registerTool?.(createTodoTool(store, publish));
+    pi.on?.("session_start", (_event, rawContext) => restore(rawContext));
+    pi.on?.("session_tree", (_event, rawContext) => restore(rawContext));
+    const tool = createTodoTool(store, publish);
+    pi.registerTool?.(options.sessionLocalOnly
+      ? { ...tool, promptGuidelines: ["Use todo list before changing tasks if their IDs or current state are uncertain."] }
+      : tool);
   };
 }
 

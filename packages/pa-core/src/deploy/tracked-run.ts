@@ -55,6 +55,8 @@ export interface TrackedRuntime {
   readonly provider?: string;
   /** `--provider` is accepted only where the runtime can use it. */
   readonly acceptsProvider?: boolean;
+  /** Runtime-specific help for additive features; does not change argument parsing. */
+  readonly helpNotes?: readonly string[];
   /** File in the deployment folder that holds the runtime session id. */
   readonly sessionFileName: string;
   /** Build the command line. May write runtime files into the deployment folder. */
@@ -68,8 +70,9 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     `Usage: ${runtime.cli} run [options] [-- <${runtime.label} arguments>]`,
     "",
     `Start ${runtime.label} in the current directory and record the session in the PA registry.`,
-    `The session uses your own ${runtime.label} settings, tools and permissions. PA only tracks it`,
+    `The session uses your own ${runtime.label} settings and permissions. PA records it`,
     "and shares the selected team instructions and skills.",
+    ...(runtime.helpNotes ?? []),
     "",
     "Options:",
     "  --team <name>       Share this team's instructions and skills",

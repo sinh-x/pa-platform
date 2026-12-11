@@ -35,8 +35,10 @@ export interface ContextUiModuleOptions {
   limiter?: ContextRefreshLimiter;
   lifecycle?: PiSessionLifecycle;
   associateTicket?: typeof associateDeploymentTicket;
-  /** Standalone view: no ticket writes or managed task counters. */
+  /** Disable ticket reassociation. */
   readOnly?: boolean;
+  /** Hide task state in views that don't provide a todo tool. */
+  hideTasks?: boolean;
   readerNode?: string;
   /** A fixed ticket may be displayed and inspected but not reassociated here. */
   fixedTicket?: boolean;
@@ -46,6 +48,7 @@ export interface ContextUiModuleOptions {
 }
 
 export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionModule>[0], options: ContextUiModuleOptions = {}): void {
+  const hideTasks = options.hideTasks ?? options.readOnly;
   let currentContext: ExtensionContext | undefined;
   let refreshInput: ContextRefreshInput = { cwd: process.cwd() };
   let snapshot = initialContextSnapshot(refreshInput, options.collector);
@@ -71,7 +74,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     if (disposed) return;
     ticketReader.observe(snapshot);
     if (!currentContext?.hasUI) return;
-    currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot, { hideTasks: options.readOnly }));
+    currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot, { hideTasks }));
     sidebar?.requestRender();
   };
 
@@ -140,7 +143,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
         overlayDone = () => done();
         sidebar = new ContextSidebarComponent(tui, theme, () => snapshot, () => setOverlayVisible(false), {
           getTicketState: () => ticketReader.state,
-          hideTasks: options.readOnly,
+          hideTasks,
           onTab: tab => {
             ticketReader.setOpen(!overlayHidden && tab === "ticket");
             if (tab !== "ticket") detailNativeReader.abort();

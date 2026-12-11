@@ -23,9 +23,13 @@ After editing skills or package metadata in the config checkout, run `/reload` i
 
 `ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable.
 
-The thin launch adds an extension with the compact PA footer, **Alt+I** (`/pa-context`) and **Alt+G** (`/pa-git-context`). It does not load managed tools. The sidebar reads verified PA information when available; it does not change ticket associations or report managed task counts. A Git reference chosen here lasts only for the current session and does not write project settings. Set `PA_RUN_CONTEXT=0` if your profile already provides these views or you prefer the launch without them.
+The thin launch adds a session utilities extension. Its `todo` tool tracks tasks on Pi's active session branch: ask Pi to add, update, or list tasks. Tasks aren't published as deployment snapshots. Its `question` tool asks for input in the terminal UI and returns `ui_unavailable` when there is no terminal UI. The compact footer and **Alt+I** (`/pa-context`) show session task progress and read verified PA information when available; they cannot change ticket associations. **Alt+G** (`/pa-git-context`) remembers the chosen Git reference for the session without writing project settings.
 
-For plain `pi`, you can add the shipped `share/pa-platform/packages/pi-pa/dist/context-extension.js` (absolute path under your PA installation) to the `extensions` array in user settings. The local Git view does not require a deployment. [Passive recording](passive-session-recording.md) is a separate opt-in.
+The bundle does not add managed PA tools, gates, Agent Context, or editors. Pi still loads extensions from your own profile. If your profile already loads the full `pi-pa` package or equivalent tools and panels, set `PA_RUN_UTILITIES=0` to omit the bundle and avoid duplicate registrations; tracking stays on. Set `PA_RUN_CONTEXT=0` to omit just the bundled views while keeping `todo` and `question`.
+
+For plain `pi`, add the absolute path to `share/pa-platform/packages/pi-pa/dist/session-utilities-extension.js` under your PA installation to the `extensions` array in Pi user settings. Use `context-extension.js` instead if you want only the views without task counts. The local Git view does not require a deployment. [Passive recording](passive-session-recording.md) is a separate opt-in.
+
+To set the startup model without changing PA, set `defaultProvider` and `defaultModel` in Pi's user settings (`~/.pi/agent/settings.json` by default). Use `pi --list-models` for the provider and model IDs available in your profile. `pa run pi --model <id> --provider <name>` overrides that choice for one launch.
 
 ## Protected review v1 preflight
 

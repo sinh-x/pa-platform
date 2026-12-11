@@ -108,7 +108,7 @@ cpa run --dry-run                 # show the command; start and record nothing
 cpa run -- --permission-mode plan # arguments after -- go to the runtime unchanged
 ```
 
-`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set.
+`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. To default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
 
 What it does:
 
@@ -120,7 +120,7 @@ What it does:
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
 - No registered-repository requirement, admission checks, leases, ticket checkout selection or configuration snapshot. It works in any directory, including one that is not a Git repository.
-- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH and adds the [standalone context views](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
+- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH and adds [standalone session utilities](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
 - No worktree or branch restrictions and no task-rule denials.
 
 The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.

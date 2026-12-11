@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
+import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 import { runTrackedPi } from "../run.js";
+import registerSessionUtilities from "../session-utilities-extension.js";
 import registerPaTrackExtension, { PI_SESSION_POINTER } from "../track-extension.js";
 
 const builder = { name: "builder", description: "Builder", objective: "Build the approved change.", agents: [{ name: "lead", role: "Lead" }], default_mode: "implement",
@@ -42,7 +44,7 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
     opts.onPid?.(process.pid);
     return script(launch);
   };
-  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", contextExtensionPath: "/ext/context-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
 }
 
 test("ppa run records a Pi session without restricting Pi and shares the selected skills", async () => {
@@ -56,7 +58,7 @@ test("ppa run records a Pi session without restricting Pi and shares the selecte
     assert.equal(launch.env[PA_TRACK_ONLY_ENV], "1");
     // The operator's own Pi setup stays in force: discovery is not switched off and no tool list is imposed.
     for (const flag of ["--no-skills", "--no-extensions", "--no-tools", "--tools", "--no-mcp", "--no-context-files"]) assert.equal(launch.args.includes(flag), false, flag);
-    assert.deepEqual(launch.args.flatMap((arg, i) => arg === "--extension" ? [launch.args[i + 1]] : []), ["/ext/track-extension.js", "/ext/context-extension.js"]);
+    assert.deepEqual(launch.args.flatMap((arg, i) => arg === "--extension" ? [launch.args[i + 1]] : []), ["/ext/track-extension.js", "/ext/session-utilities-extension.js"]);
     assert.equal(launch.args[launch.args.indexOf("--skill") + 1], join(f.skills, "pa-session-log", "SKILL.md"));
     assert.equal(launch.args.filter(arg => arg === "--skill").length, 1);
     assert.match(h.stderr.join("\n"), /Skill not shared: absent-skill/);
@@ -93,12 +95,18 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
     assert.equal(getDeploymentEvents(id)[0]!.team, UNASSIGNED_TEAM);
     // Passthrough arguments reach Pi unchanged and no kickoff message is added.
     assert.deepEqual(done.launches[0]!.args.slice(-2), ["--thinking", "low"]);
+    assert.ok(!done.launches[0]!.args.includes("--model") && !done.launches[0]!.args.includes("--provider"));
     assert.match(done.stdout.join("\n"), /Transcript: \/sessions\/one\.jsonl/);
 
     const optOut = harness(f);
-    assert.equal(await runTrackedPi([], { ...optOut.deps, env: { PA_RUN_CONTEXT: "0" } }), 0);
-    assert.ok(!optOut.launches[0]!.args.includes("/ext/context-extension.js"));
+    assert.equal(await runTrackedPi([], { ...optOut.deps, env: { PA_RUN_UTILITIES: "0" } }), 0);
+    assert.ok(!optOut.launches[0]!.args.includes("/ext/session-utilities-extension.js"));
     assert.ok(optOut.launches[0]!.args.includes("/ext/track-extension.js"));
+
+    const toolsOnly = harness(f);
+    assert.equal(await runTrackedPi([], { ...toolsOnly.deps, env: { PA_RUN_CONTEXT: "0" } }), 0);
+    assert.ok(toolsOnly.launches[0]!.args.includes("/ext/session-utilities-extension.js"));
+    assert.equal(toolsOnly.launches[0]!.env["PA_RUN_CONTEXT"], "0");
 
     const crash = harness(f, () => ({ exitCode: 2 }));
     assert.equal(await runTrackedPi([], crash.deps), 2);
@@ -111,6 +119,8 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
     assert.match(bad.stderr.join("\n"), /--background is not a ppa run option/);
     const dry = harness(f);
     const before = queryDeploymentStatuses().length;
+    assert.equal(await runTrackedPi(["--help"], dry.deps), 0);
+    assert.match(dry.stdout.join("\n"), /PA_RUN_UTILITIES=0.*PA_RUN_CONTEXT=0/);
     assert.equal(await runTrackedPi(["--dry-run"], dry.deps), 0);
     assert.equal(dry.launches.length, 0);
     assert.equal(queryDeploymentStatuses().length, before);
@@ -143,6 +153,60 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
     await commands.get("pa-context")!.handler("ticket PAP-419", ctx);
     assert.match(notices[0]!, /^No ticket changed/);
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
+});
+
+test("session utilities add only todo, question and read-only panels; todo stays in Pi's session", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-utilities-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root };
+  const tools = new Map<string, PiToolDefinition>(), commands = new Set<string>();
+  const events = new Map<string, Array<(event: unknown, context: unknown) => unknown>>();
+  const host = {
+    on: (event: string, callback: (event: unknown, ctx: unknown) => unknown) => { events.set(event, [...events.get(event) ?? [], callback]); },
+    registerCommand: (name: string) => { commands.add(name); },
+    registerTool: (tool: PiToolDefinition) => { assert.ok(!tools.has(tool.name)); tools.set(tool.name, tool); },
+    setActiveTools: () => assert.fail("Must not change active tools"),
+  } as PiRuntime;
+  registerSessionUtilities(host, { ...env, PA_TRACK_ONLY: undefined });
+  registerSessionUtilities(host, { ...env, PA_RUN_UTILITIES: "0" });
+  assert.deepEqual([tools.size, commands.size, events.size], [0, 0, 0]);
+  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0" });
+  assert.deepEqual([...tools.keys()], ["todo", "question"]);
+  assert.equal(commands.size, 0);
+  assert.ok(!events.has("tool_call"));
+  assert.doesNotMatch(tools.get("todo")!.promptGuidelines!.join(" "), /before shutdown|repository mutation/i);
+
+  let branch: unknown[] = [];
+  const ctx = { cwd: root, hasUI: false, mode: "print", sessionManager: { getBranch: () => branch } };
+  const emit = async (name: string) => { for (const handler of events.get(name) ?? []) await handler({}, ctx); };
+  const execute = (name: string, input: Record<string, unknown>) => tools.get(name)!.execute("fixture", input, undefined, undefined, ctx);
+  await emit("session_start");
+  const result = await execute("todo", { action: "add", text: "Check session utilities" });
+  assert.match((await execute("todo", { action: "list" })).content[0]!.text, /Check session utilities/);
+  branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
+  await execute("todo", { action: "start", id: 1 });
+  await emit("session_tree");
+  assert.deepEqual((await execute("todo", { action: "list" })).details.tasks, result.details.tasks);
+  branch = [];
+  await emit("session_start");
+  assert.deepEqual((await execute("todo", { action: "list" })).details.tasks, []);
+  assert.equal((await execute("question", { question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] })).details.outcome, "ui_unavailable");
+  assert.deepEqual(readdirSync(root), [], "Neither tool writes deployment artifacts");
+
+  tools.clear();
+  events.clear();
+  registerSessionUtilities(host, {});
+  assert.deepEqual([...commands], ["pa-context", "pa-git-context"]);
+  assert.deepEqual([...tools.keys()], ["todo", "question"]);
+  const status: Array<string | undefined> = [];
+  const interactive = { ...ctx, hasUI: true, mode: "tui", ui: { setStatus: (_: string, value: string | undefined) => status.push(value) } };
+  branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
+  try {
+    for (const handler of events.get("session_start") ?? []) await handler({}, interactive);
+    assert.match(status[0]!, /todo:0\/1/);
+  } finally {
+    for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
+  }
 });
 
 test("the Pi track extension records activity and never blocks or rewrites", () => {
