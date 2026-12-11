@@ -19,6 +19,10 @@ Both ordinary sessions configured this way and managed deployments load the same
 
 After editing skills or package metadata in the config checkout, run `/reload` in an active Pi session. New ordinary sessions discover the current files without reinstalling the packages.
 
+## Tracked sessions: `ppa run` (PAP-419)
+
+`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for the options and behaviour shared with `cpa run`. Set `PA_PPA_PI_BIN` to use a different Pi executable.
+
 ## Protected review v1 preflight
 
 ```bash

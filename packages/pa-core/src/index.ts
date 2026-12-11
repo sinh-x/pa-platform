@@ -82,6 +82,7 @@ export * from "./documents/package-tools.js";
 export * from "./registry/documents.js";
 export * from "./tickets/package-publication.js";
 export * from "./primer/index.js";
+export * from "./deploy/tracked-run.js";
 export * from "./codectx/index.js";
 export * from "./trash/index.js";
 export * from "./health/index.js";

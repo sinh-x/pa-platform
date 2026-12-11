@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import type { ClaudeRunner } from "../adapter.js";
 import { handle } from "../bridge/hook.js";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, parseRunArgs, runTrackedClaude } from "../run.js";
+import { runTrackedClaude } from "../run.js";
 
 const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
 
@@ -137,7 +137,9 @@ test("cpa run refuses only unusable input, and a dry run records nothing", async
     assert.equal(dry.launches.length, 0);
     assert.equal(queryDeploymentStatuses().length, 0);
     assert.match(dry.stdout.join("\n"), /Dry run: nothing was started or recorded/);
-    assert.deepEqual(parseRunArgs(["--help"]), { help: true });
+    assert.deepEqual(parseTrackedRunArgs(["--help"], { cli: "cpa" }), { help: true });
+    // --provider belongs to runtimes that can use it; Claude Code is Anthropic only.
+    assert.deepEqual(parseTrackedRunArgs(["--provider", "openai"], { cli: "cpa" }), { error: "the option --provider is not a cpa run option" });
   });
 });
 

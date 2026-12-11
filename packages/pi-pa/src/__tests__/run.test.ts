@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
+import { runTrackedPi } from "../run.js";
+import registerPaTrackExtension, { PI_SESSION_POINTER } from "../track-extension.js";
+
+const builder = { name: "builder", description: "Builder", objective: "Build the approved change.", agents: [{ name: "lead", role: "Lead" }], default_mode: "implement",
+  deploy_modes: [{ id: "implement", label: "Implement", mode_type: "interactive", skills: [{ name: "pa-session-log", "inject-as": "reference" }, { name: "absent-skill", "inject-as": "reference" }] }] };
+
+interface Fixture { root: string; work: string; skills: string }
+interface Launch { binary: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-"));
+  // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
+  const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
+  for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(teams, "builder.yaml"), JSON.stringify(builder));
+  writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
+  writeFileSync(join(config, "config.yaml"), "repos: {}\n");
+  for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  try { await run({ root, work, skills }); }
+  finally {
+    closeDb();
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; signal?: NodeJS.Signals; errorMessage?: string } = () => ({ exitCode: 0 })) {
+  const launches: Launch[] = [], stdout: string[] = [], stderr: string[] = [];
+  const run: TrackedRunner = async (binary, args, opts) => {
+    const launch = { binary, args, cwd: opts.cwd, env: opts.env };
+    launches.push(launch);
+    opts.onPid?.(process.pid);
+    return script(launch);
+  };
+  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+}
+
+test("ppa run records a Pi session without restricting Pi and shares the selected skills", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedPi(["--team", "builder", "--ticket", "PAP-419", "--model", "gpt-test", "--provider", "openai"], h.deps), 0, h.stderr.join("\n"));
+    const launch = h.launches[0]!;
+    const id = launch.env["PA_DEPLOYMENT_ID"]!;
+    assert.equal(launch.binary, "pi-fake");
+    assert.equal(launch.cwd, f.work);
+    assert.equal(launch.env[PA_TRACK_ONLY_ENV], "1");
+    // The operator's own Pi setup stays in force: discovery is not switched off and no tool list is imposed.
+    for (const flag of ["--no-skills", "--no-extensions", "--no-tools", "--tools", "--no-mcp", "--no-context-files"]) assert.equal(launch.args.includes(flag), false, flag);
+    assert.equal(launch.args[launch.args.indexOf("--extension") + 1], "/ext/track-extension.js");
+    assert.equal(launch.args[launch.args.indexOf("--skill") + 1], join(f.skills, "pa-session-log", "SKILL.md"));
+    assert.equal(launch.args.filter(arg => arg === "--skill").length, 1);
+    assert.match(h.stderr.join("\n"), /Skill not shared: absent-skill/);
+    assert.equal(launch.args[launch.args.indexOf("--model") + 1], "gpt-test");
+    assert.equal(launch.args[launch.args.indexOf("--provider") + 1], "openai");
+    assert.equal(launch.args.at(-1), "Begin the work described in your system prompt.");
+    const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt") + 1]!, "utf8");
+    assert.match(primer, /Build the approved change/);
+    assert.match(primer, new RegExp(`ppa registry complete ${id}`));
+
+    const events = getDeploymentEvents(id);
+    assert.deepEqual(events.map(event => event.event), ["started", "pid", "completed"]);
+    assert.equal(events[0]!.runtime, "pi");
+    assert.equal(events[0]!.binary, "ppa");
+    assert.equal(events[0]!.team, "builder");
+    assert.equal(events[0]!.provider, "openai");
+    assert.equal(events[0]!.ticket_id, "PAP-419");
+    assert.equal(events[2]!.status, "partial");
+    assert.match(h.stdout.join("\n"), /recorded as partial: it ended without a completion record\. To set the outcome, run: ppa registry update/);
+  });
+});
+
+test("ppa run keeps the agent's completion, reports a crash and starts plain Pi without a team", async () => {
+  await withFixture(async f => {
+    const done = harness(f, launch => {
+      writePiForegroundCompletion(launch.env["PA_DEPLOYMENT_DIR"]!, { type: "registry_complete", deploymentId: launch.env["PA_DEPLOYMENT_ID"]!, status: "success", timestamp: new Date().toISOString(), summary: "All done" });
+      mkdirSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, "pi"), { recursive: true });
+      writeFileSync(join(launch.env["PA_DEPLOYMENT_DIR"]!, PI_SESSION_POINTER), "/sessions/one.jsonl\n");
+      return { exitCode: 0 };
+    });
+    assert.equal(await runTrackedPi(["--", "--thinking", "low"], done.deps), 0);
+    const id = done.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
+    assert.equal(getDeploymentEvents(id).at(-1)!.status, "success");
+    assert.equal(getDeploymentEvents(id)[0]!.team, UNASSIGNED_TEAM);
+    // Passthrough arguments reach Pi unchanged and no kickoff message is added.
+    assert.deepEqual(done.launches[0]!.args.slice(-2), ["--thinking", "low"]);
+    assert.match(done.stdout.join("\n"), /Transcript: \/sessions\/one\.jsonl/);
+
+    const crash = harness(f, () => ({ exitCode: 2 }));
+    assert.equal(await runTrackedPi([], crash.deps), 2);
+    assert.equal(getDeploymentEvents(crash.launches[0]!.env["PA_DEPLOYMENT_ID"]!).at(-1)!.event, "crashed");
+    assert.match(crash.stderr.join("\n"), /did not finish cleanly: Pi exited with code 2/);
+
+    const bad = harness(f);
+    assert.equal(await runTrackedPi(["--background"], bad.deps), 1);
+    assert.match(bad.stderr.join("\n"), /^Session not started: no Pi process was started and nothing was recorded\./);
+    assert.match(bad.stderr.join("\n"), /--background is not a ppa run option/);
+    const dry = harness(f);
+    const before = queryDeploymentStatuses().length;
+    assert.equal(await runTrackedPi(["--dry-run"], dry.deps), 0);
+    assert.equal(dry.launches.length, 0);
+    assert.equal(queryDeploymentStatuses().length, before);
+  });
+});
+
+test("the Pi track extension records activity and never blocks or rewrites", () => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-ext-"));
+  try {
+    const log = join(root, "activity.jsonl");
+    const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
+    const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
+    registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_DEPLOYMENT_DIR: root });
+    const ctx = { sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => "one" } };
+    const results = [
+      handlers.get("session_start")!({ reason: "startup" }, ctx),
+      handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
+      handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm -rf build" } }, ctx),
+      handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
+      // A broken context must not throw into Pi.
+      handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
+      handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
+    ];
+    assert.deepEqual(results, [undefined, undefined, undefined, undefined, undefined, undefined]);
+    assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
+    const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end"]);
+    assert.equal(lines[1].body, "use [REDACTED] please");
+    assert.equal(lines[2].body, "bash: rm -rf build");
+    assert.ok(lines.every(line => line.deployId === "d-abc123" && line.source === "pi"));
+
+    // Outside a PA deployment the extension registers nothing.
+    const idle = new Map<string, unknown>();
+    registerPaTrackExtension({ on: (event: string, handler: unknown) => { idle.set(event, handler); } } as never, {});
+    assert.equal(idle.size, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

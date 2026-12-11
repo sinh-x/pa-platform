@@ -1,0 +1,42 @@
+// `ppa run` (PAP-419): the Pi side of the thin tracked launch. The shared behaviour
+// lives in pa-core `deploy/tracked-run`; this file only builds the Pi command line
+// and names the session file. It starts the `pi` on PATH with the operator's own
+// settings, extensions and skills, and adds one record-only extension.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { PI_SESSION_POINTER } from "./track-extension.js";
+
+/** Overrides the Pi executable for a tracked session. */
+export const PI_RUN_BINARY_ENV = "PA_PPA_PI_BIN";
+export const PI_SESSION_FILE = "session-id-pi.txt";
+
+export interface PiRunDependencies extends TrackedRunDependencies { binary?: string; extensionPath?: string }
+
+export function defaultTrackExtensionPath(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), "track-extension.js");
+}
+
+export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
+  const env = deps.env ?? process.env;
+  return {
+    runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
+    command(launch) {
+      const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),
+        ...launch.skills.flatMap(skill => ["--skill", skill.path]),
+        ...(launch.request.model ? ["--model", launch.request.model] : []), ...(launch.request.provider ? ["--provider", launch.request.provider] : []),
+        ...launch.request.passthrough, ...(launch.prompt ? [launch.prompt] : [])];
+      return { binary: deps.binary ?? env[PI_RUN_BINARY_ENV] ?? "pi", args };
+    },
+    transcript(launch) {
+      // Written by the track extension at session start. The session file is not copied.
+      const pointer = resolve(launch.deployDir, PI_SESSION_POINTER);
+      return existsSync(pointer) ? readFileSync(pointer, "utf8").trim() || undefined : undefined;
+    },
+  };
+}
+
+export function runTrackedPi(argv: readonly string[], deps: PiRunDependencies = {}): Promise<number> {
+  return runTrackedSession(argv, piTrackedRuntime(deps), deps);
+}

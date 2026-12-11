@@ -82,29 +82,32 @@ deploy_modes:
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
-`cpa run` (or `pa run`) starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session.
+`cpa run` starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session. `ppa run` does the same for Pi, and `pa run [claude|pi]` routes to either. The shared behaviour lives in `packages/pa-core/src/deploy/tracked-run.ts`; a runtime supplies only its command line and transcript location.
 
 ```bash
 cpa run --ticket PAP-419 --objective "Continue the thin launch"
 cpa run --team builder --mode implement --ticket PAP-419
+pa run pi --ticket PAP-419        # the same launch on Pi
 cpa run --dry-run                 # show the command; start and record nothing
-cpa run -- --permission-mode plan # arguments after -- go to Claude Code unchanged
+cpa run -- --permission-mode plan # arguments after -- go to the runtime unchanged
 ```
+
+`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set.
 
 What it does:
 
 - Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.
-- With `--team`, adds the team's instructions to the primer and offers the mode's skills as `pa:<skill>`.
-- Captures activity in `activity.jsonl` through the bridge hook. The hook records tool calls and never denies one.
-- Records the transcript location in `claudecode/transcript-path.txt`. The transcript is not copied.
+- With `--team`, adds the team's instructions to the primer and shares the mode's skills: as `pa:<skill>` in Claude Code, and with `--skill` in Pi.
+- Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through a record-only extension in Pi. Neither denies a tool call or changes a result.
+- Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
 
-What it leaves out, compared with `cpa deploy`:
+What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
 - No registered-repository requirement, admission checks, leases, ticket checkout selection or configuration snapshot. It works in any directory, including one that is not a Git repository.
-- No isolation from your own Claude Code setup: your settings, tools, MCP servers, skills, hooks and status line stay in force.
+- No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH, not the bundled Pi, and does not load the PA Pi extension, so the `pa_*` tools are not available; use `ppa` in the shell.
 - No worktree or branch restrictions and no task-rule denials.
 
-The outcome is the agent's own `cpa registry complete` when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
+The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
 
 ## General sessions (PAP-412)
 

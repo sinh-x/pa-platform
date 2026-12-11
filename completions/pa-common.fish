@@ -313,8 +313,54 @@ function __pa_serve_can_start
 end
 
 
+# `run` (PAP-419): the thin tracked launch. Options stop after `--`, where the
+# runtime's own arguments begin.
+function __pa_run_active
+    set -l tokens (commandline -opc)
+    test (count $tokens) -ge 2; or return 1
+    test "$tokens[2]" = run; or return 1
+    contains -- -- $tokens[3..-1]; and return 1
+    return 0
+end
+
+function __pa_run_team
+    set -l tokens (commandline -opc)
+    set -l total (count $tokens)
+    for index in (seq $total)
+        if test "$tokens[$index]" = --team; and test $index -lt $total
+            printf '%s\n' $tokens[(math $index + 1)]
+            return
+        end
+        if string match -q -- '--team=*' "$tokens[$index]"
+            string replace -- '--team=' '' "$tokens[$index]"
+            return
+        end
+    end
+end
+
+function __pa_run_modes
+    set -l team_file (__pa_team_file (__pa_run_team))
+    test -n "$team_file"; or return
+    string match -r '^\s+-\s+id:\s*.+$' < "$team_file" | string replace -r '^\s+-\s+id:\s*' '' | string trim -c ' "'
+end
+
+# `pa run` takes an optional runtime word directly after `run`.
+function __pa_run_needs_runtime
+    set -l tokens (commandline -opc)
+    test (count $tokens) -eq 2; and test "$tokens[2]" = run
+end
+
 function __pa_complete_common --argument-names binary
     complete -c "$binary" -f
+
+    complete -c "$binary" -n __fish_use_subcommand -a run -d 'Start a tracked session (records it; no admission or tool gates)'
+    complete -c "$binary" -n __pa_run_active -l team -x -a '(__pa_teams)' -d 'Share this team\'s instructions and skills'
+    complete -c "$binary" -n __pa_run_active -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
+    complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
+    complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
+    complete -c "$binary" -n __pa_run_active -l model -x -d 'Model'
+    complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
+    complete -c "$binary" -n __pa_run_active -l help -d 'Show help'
 
     complete -c "$binary" -n __fish_use_subcommand -a artifact -d 'Render companions; owned review requires selected managed runtime'
     complete -c "$binary" -n '__fish_seen_subcommand_from artifact; and test (count (commandline -opc)) -eq 2' -a 'render' -d 'Artifact operation'

@@ -56,9 +56,12 @@ test("pa launcher selects ppa or cpa from team, mode, config and --runtime, and 
   } finally { process.env = saved; rmSync(root, { recursive: true, force: true }); }
 });
 
-test("pa run routes to cpa run and names the runtimes it does not support", () => {
+test("pa run routes to the runtime's launcher and names a runtime it does not know", () => {
   assert.deepEqual(selectRun(["run", "--ticket", "PAP-1"], {}), { binary: "cpa", args: ["run", "--ticket", "PAP-1"] });
   assert.deepEqual(selectRun(["run", "claude", "--team", "builder"], { PA_CPA_BIN: "/opt/cpa" }), { binary: "/opt/cpa", args: ["run", "--team", "builder"] });
-  assert.match((selectRun(["run", "pi"], {}) as { error: string }).error, /^Session not started: pa run does not support Pi yet/);
-  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /is not a runtime pa run knows/);
+  assert.deepEqual(selectRun(["run", "pi", "--ticket", "PAP-1"], { PA_PPA_BIN: "/opt/ppa" }), { binary: "/opt/ppa", args: ["run", "--ticket", "PAP-1"] });
+  // Without a runtime word the configured default decides; Claude Code when none is set.
+  assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
+  assert.deepEqual(selectRun(["run"], {}, "claudecode"), { binary: "cpa", args: ["run"] });
+  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /^Session not started: gemini is not a runtime pa run knows\. Use pa run claude or pa run pi\.$/);
 });
