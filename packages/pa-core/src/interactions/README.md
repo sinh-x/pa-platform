@@ -26,7 +26,9 @@ runtime types, team YAML parsing and repository isolation.
 The catalogue distinguishes `run` help (read), dry-run (writes a primer and may
 prepare runtime files without starting a process or writing registry events), and
 foreground launch (starts the operator's runtime and tracks it). This entry does
-not replace `deploy` or expose a native or delegated launch path. The Claude hook
+not replace `deploy` or expose a native or delegated launch path. An explicit
+`--ticket-worktree` may lease a Treehouse slot and switch a clean checkout, but
+acquires no managed PA custody. The Claude hook
 command selects track-only behavior for that launch; inherited environment alone
 does not change the managed hook's behavior. Pi utilities are additive.
 

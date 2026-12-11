@@ -119,9 +119,22 @@ What it does:
 
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
-- No registered-repository requirement, admission checks, leases, ticket checkout selection or configuration snapshot. It works in any directory, including one that is not a Git repository.
+- No registered-repository requirement, managed admission, PA write leases, or configuration snapshot. Without `--ticket-worktree`, it works in any directory, including one that is not a Git repository.
 - No isolation from your own setup: your settings, tools, MCP servers, skills, extensions, hooks and status line stay in force. `ppa run` starts the `pi` on your PATH and adds [standalone session utilities](pi-pa.md#tracked-sessions-ppa-run-pap-419), not the managed `pa_*` tools. Use `ppa` in the shell.
 - No worktree or branch restrictions and no task-rule denials.
+
+### Start in a ticket's worktree
+
+```bash
+pa run pi --ticket PAP-419 --ticket-worktree
+pa run claude --ticket PAP-419 --ticket-worktree
+```
+
+Pass the ticket ID explicitly and run from the primary checkout or one of its linked worktrees. PA uses the repository's Treehouse pool and the same `pa:<repo-key>:<ticket>` holder name as Builder. An unregistered repository uses a sanitized primary directory name. If there is no lease for the ticket, PA asks Treehouse to lease an available slot, without fetching; if no slot is available, no session starts. This is checkout selection, not an exclusive PA write claim.
+
+If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. It never forces a switch or changes ticket metadata. If the worktree is dirty or Git refuses, the session starts on the reported branch; check it before editing. Without a linked branch, the current branch or detached HEAD is kept. `--dry-run` only inspects the pool and never acquires a lease or switches branches; if there is no assigned checkout yet, the preview uses the primary directory as a placeholder.
+
+The lease stays with the ticket on exit. To release it later, first confirm with `treehouse status` that the exact path is still leased to this ticket and no session or unfinished work needs it. From the repository, run `treehouse return <path>` with that exact worktree path only when you intend to release it. Treehouse may terminate lingering processes; do not use return to resolve an uncertain or failed launch.
 
 The outcome is the agent's own `cpa registry complete` (or `ppa registry complete`) when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
 

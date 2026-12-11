@@ -36,6 +36,9 @@ export type TreehouseCommandRunner = (args: readonly string[], cwd: string) => T
 export interface TreehouseClientOptions {
   readonly run?: TreehouseCommandRunner;
   readonly binary?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  /** Explicit tracked-run route only; still validates the bounded JSON contract. */
+  readonly protocol?: "pinned" | "validated-json";
 }
 
 export function deriveTreehouseLeaseHolder(repoKey: string, ticketId: string): string {
@@ -48,13 +51,16 @@ export function deriveTreehouseLeaseHolder(repoKey: string, ticketId: string): s
 export class TreehouseClient {
   private readonly run: TreehouseCommandRunner;
   private binary: string;
+  private readonly protocol: NonNullable<TreehouseClientOptions["protocol"]>;
   constructor(options: TreehouseClientOptions = {}) {
-    this.binary = options.binary ?? process.env["PA_TREEHOUSE_BINARY"] ?? "treehouse";
+    const env = options.env ?? process.env;
+    this.protocol = options.protocol ?? "pinned";
+    this.binary = options.binary ?? env["PA_TREEHOUSE_BINARY"] ?? "treehouse";
     let resolvedRunner: TreehouseCommandRunner | undefined;
     this.run = options.run ?? ((args, cwd) => {
       if (!resolvedRunner) {
-        this.binary = resolveExecutable(this.binary);
-        resolvedRunner = defaultRunner(this.binary);
+        this.binary = resolveExecutable(this.binary, options.env ?? process.env);
+        resolvedRunner = defaultRunner(this.binary, options.env);
       }
       return resolvedRunner(args, cwd);
     });
@@ -86,6 +92,12 @@ export class TreehouseClient {
 
   status(canonicalRepoRoot: string): readonly TreehouseStatusEntry[] {
     return this.readStatus(canonicalRepoRoot).entries;
+  }
+
+  /** A slot with no lease is not necessarily free (it can still be busy). */
+  inspectAvailability(canonicalRepoRoot: string): { entries: readonly TreehouseStatusEntry[]; hasAvailable: boolean } {
+    const { entries, states } = this.readStatus(canonicalRepoRoot);
+    return { entries, hasAvailable: entries.some((entry, i) => !entry.leased && states[i] === "available") };
   }
 
   /** Internal effect port. Caller owns the operator approval and PA exclusion.
@@ -123,9 +135,9 @@ export class TreehouseClient {
     return { entries: Object.freeze(entries), states: value.map(item => item.status), processCounts: value.map(item => item.processes?.length) };
   }
 
-  getLease(canonicalRepoRoot: string, holder: string): TreehouseLeaseEvidence {
+  getLease(canonicalRepoRoot: string, holder: string, options: { noFetch?: boolean } = {}): TreehouseLeaseEvidence {
     requiredField(holder, "lease holder");
-    const value = parseJson(this.invoke(["get", "--lease", "--lease-holder", holder, "--json"], canonicalRepoRoot), "get --lease --json");
+    const value = parseJson(this.invoke(["get", "--lease", "--lease-holder", holder, "--json", ...(options.noFetch ? ["--no-fetch"] : [])], canonicalRepoRoot), "get --lease --json");
     const entry = parseLease(value, "lease allocation");
     if (entry.leaseHolder !== holder) throw treehouseError(`Treehouse returned holder ${entry.leaseHolder} instead of ${holder}`, "preserve the acquired lease and reconcile its identity before retrying");
     return Object.freeze(entry);
@@ -163,7 +175,7 @@ export class TreehouseClient {
 
   private invoke(args: readonly string[], cwd: string): Buffer {
     const root = absolutePath(canonicalRepoRoot(cwd), "canonical repository root");
-    this.preflight(root);
+    if (this.protocol === "pinned") this.preflight(root);
     const result = this.run(args, root);
     if (result.error || result.status !== 0) {
       const detail = result.error?.message ?? (result.stderr.toString("utf8").trim() || `exit ${result.status ?? "unknown"}`);
@@ -255,18 +267,19 @@ function parseJson(bytes: Buffer, command: string): unknown {
   catch { throw treehouseError(`${command} stdout is not one valid UTF-8 JSON value`, "ignore human stderr and require complete machine-readable stdout"); }
 }
 
-function resolveExecutable(binary: string): string {
-  const candidates = binary.includes("/") ? [binary] : (process.env["PATH"] ?? "").split(delimiter).filter(Boolean).map((dir) => resolve(dir, binary));
+function resolveExecutable(binary: string, env: NodeJS.ProcessEnv): string {
+  const candidates = binary.includes("/") ? [binary] : (env["PATH"] ?? "").split(delimiter).filter(Boolean).map((dir) => resolve(dir, binary));
   for (const candidate of candidates) {
     try { accessSync(candidate, constants.X_OK); return realpathSync(candidate); } catch { /* next PATH entry */ }
   }
   throw Object.assign(new Error("Treehouse executable unavailable"), { code: "ENOENT" });
 }
 
-function defaultRunner(binary: string): TreehouseCommandRunner {
+function defaultRunner(binary: string, envOverride?: NodeJS.ProcessEnv): TreehouseCommandRunner {
   return (args, cwd) => {
-    const env = args[0] === "return" ? { ...process.env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
-      GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false" } : process.env;
+    const inheritedEnv = envOverride ?? process.env;
+    const env = args[0] === "return" ? { ...inheritedEnv, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+      GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false" } : inheritedEnv;
     const result = spawnSync(binary, [...args], { cwd, env, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"], maxBuffer: MAX_TREEHOUSE_JSON_BYTES + 1, timeout: TREEHOUSE_TIMEOUT_MS, killSignal: "SIGKILL" });
     return { status: result.status, stdout: Buffer.from(result.stdout ?? Buffer.alloc(0)), stderr: Buffer.from(result.stderr ?? Buffer.alloc(0)), ...(result.error ? { error: result.error } : {}) };
   };

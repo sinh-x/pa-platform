@@ -21,7 +21,7 @@ After editing skills or package metadata in the config checkout, run `/reload` i
 
 ## Tracked sessions: `ppa run` (PAP-419)
 
-`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable.
+`ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. It applies no admission, leases, isolation or tool gates. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable. To start in a ticket checkout, pass `--ticket <id> --ticket-worktree`; see [Treehouse worktree selection](cpa-claude-code-runtime.md#start-in-a-tickets-worktree).
 
 The thin launch adds a session utilities extension. Its `todo` tool tracks tasks on Pi's active session branch: ask Pi to add, update, or list tasks. Tasks aren't published as deployment snapshots. Its `question` tool asks for input in the terminal UI and returns `ui_unavailable` when there is no terminal UI. The compact footer and **Alt+I** (`/pa-context`) show session task progress and read verified PA information when available; they cannot change ticket associations. **Alt+G** (`/pa-git-context`) remembers the chosen Git reference for the session without writing project settings.
 

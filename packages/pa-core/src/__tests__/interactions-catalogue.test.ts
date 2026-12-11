@@ -608,6 +608,7 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
     ["run.help", "read", "run --help"],
     ["run.preview", "write", "run --dry-run"],
     ["run.launch", "launch", "run"],
+    ["run.ticket-worktree", "launch", "run --ticket --ticket-worktree"],
     ["sync.preview", "read", "sync"],
     ["sync.apply", "write", "sync --apply"],
   ] as const) {

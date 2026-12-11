@@ -357,6 +357,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __pa_run_active -l team -x -a '(__pa_teams)' -d 'Share this team\'s instructions and skills'
     complete -c "$binary" -n __pa_run_active -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
     complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
+    complete -c "$binary" -n __pa_run_active -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
     complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
     complete -c "$binary" -n __pa_run_active -l model -x -d 'Model'
     complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
