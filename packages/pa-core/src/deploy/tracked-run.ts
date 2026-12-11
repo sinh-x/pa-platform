@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getSkillsDir } from "../paths.js";
 import { generatePrimer } from "../primer/index.js";
-import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, getDeploymentEvents, readPiForegroundCompletion, reconcileTerminalRegistryEvent } from "../registry/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
@@ -101,7 +101,10 @@ export function parseTrackedRunArgs(argv: readonly string[], runtime: Pick<Track
     if (!valueFlags.has(name)) return { error: `the option ${name.slice(0, 40)} is not a ${runtime.cli} run option` };
     const value = inline ?? argv[++index];
     if (value === undefined || value === "") return { error: `the option ${name} needs a value` };
-    if (name !== "--objective" && !/^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$/.test(value)) return { error: `the value of ${name} may hold only letters, digits and . _ / : -` };
+    const invalidValueChar = name === "--model" ? /[^A-Za-z0-9._/:\[\]-]/ : /[^A-Za-z0-9._/:-]/;
+    if (name !== "--objective" && (value.length > 128 || !/^[A-Za-z0-9]/.test(value) || invalidValueChar.test(value))) {
+      return { error: `the value of ${name} must start with a letter or digit, be at most 128 characters, and use only letters, digits and . _ / : -${name === "--model" ? " [ ]" : ""}` };
+    }
     request[name.slice(2) as "team" | "mode" | "ticket" | "objective" | "model" | "provider"] = value;
   }
   if (request.mode && !request.team) return { error: "--mode needs --team" };
@@ -116,12 +119,15 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   // The terminal delivers Ctrl-C to the whole foreground process group, so the
   // child already receives it; the wrapper must survive to record the outcome.
   const ignore = (): void => undefined;
-  const forward = (): void => { child.kill("SIGTERM"); };
+  const terminate = (): void => { child.kill("SIGTERM"); };
+  const hangUp = (): void => { child.kill("SIGHUP"); };
   process.on("SIGINT", ignore);
-  process.on("SIGTERM", forward);
+  process.on("SIGTERM", terminate);
+  process.on("SIGHUP", hangUp);
   const done = (result: TrackedChildResult): void => {
     process.off("SIGINT", ignore);
-    process.off("SIGTERM", forward);
+    process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangUp);
     resolveResult(result);
   };
   child.once("spawn", () => { if (child.pid !== undefined) opts.onPid?.(child.pid); });
@@ -183,9 +189,7 @@ export function finalizeTrackedSession(input: { deploymentId: string; team: stri
     const cause = input.errorMessage ? short(input.errorMessage) : input.signal ? `${input.label} was stopped by ${input.signal}` : `${input.label} exited with code ${input.exitCode}`;
     event = { ...base, event: "crashed", error: cause, exit_code: input.exitCode || 1 };
   }
-  const hasTerminal = getDeploymentEvents(input.deploymentId).some(row => row.event === "completed" || row.event === "crashed");
-  if (!hasTerminal) reconcileTerminalRegistryEvent(event);
-  return event;
+  return reconcileTerminalRegistryEventIfAbsent(event).event;
 }
 
 export async function runTrackedSession(argv: readonly string[], runtime: TrackedRuntime, deps: TrackedRunDependencies = {}): Promise<number> {
@@ -258,10 +262,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: root } : {}),
       runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
     });
-    writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 });
   } catch (error) {
     recorded = false;
     io.stderr(`Session not recorded: the PA registry could not be written (${short(error)}). ${label} starts anyway; this session will not appear in ${cli} status.`);
+  }
+  if (recorded) {
+    try { writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 }); }
+    catch { io.stderr(`Runtime session ID could not be saved. ${label} still starts, and PA will continue tracking this deployment.`); }
   }
   io.stdout(recorded ? `Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}` : "Deployment: not recorded");
 

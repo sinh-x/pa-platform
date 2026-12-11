@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import type { ClaudeRunner } from "../adapter.js";
 import { handle } from "../bridge/hook.js";
-import { runTrackedClaude } from "../run.js";
+import { claudeTrackedRuntime, runTrackedClaude } from "../run.js";
 
 const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
 
@@ -102,7 +102,56 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
     const last = getDeploymentEvents(crash.launches[0]!.env["PA_DEPLOYMENT_ID"]!).at(-1)!;
     assert.equal(last.event, "crashed");
     assert.match(crash.stderr.join("\n"), /did not finish cleanly: Claude Code exited with code 3/);
+
+    const retained = harness(f, launch => {
+      appendRegistryEvent({ deployment_id: launch.env["PA_DEPLOYMENT_ID"]!, team: UNASSIGNED_TEAM,
+        event: "completed", status: "success", timestamp: new Date().toISOString() });
+      return { exitCode: 3 };
+    });
+    assert.equal(await runTrackedClaude([], retained.deps), 3);
+    const rows = getDeploymentEvents(retained.launches[0]!.env["PA_DEPLOYMENT_ID"]!);
+    assert.deepEqual(rows.map(row => row.event), ["started", "pid", "completed"]);
+    assert.equal(rows.at(-1)!.status, "success");
+    assert.match(retained.stdout.join("\n"), /recorded as success/);
+    assert.equal(retained.stderr.length, 0);
   });
+});
+
+test("cpa run keeps a positional prompt out of --add-dir and accepts bracketed model aliases", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedClaude(["--model", "opus[1m]", "--", "Explain this repo"], h.deps), 0);
+    const { args, env } = h.launches[0]!;
+    assert.deepEqual(args.slice(0, 3), ["--add-dir", env["PA_DEPLOYMENT_DIR"], "--session-id"]);
+    assert.deepEqual(args.slice(-3), ["--model", "opus[1m]", "Explain this repo"]);
+    assert.match((parseTrackedRunArgs(["--team", "builder[1m]"], { cli: "cpa" }) as { error: string }).error, /the value of --team must start/);
+  });
+});
+
+test("a session ID file write failure does not strand a started registry row", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const runtime = claudeTrackedRuntime(h.deps);
+    assert.equal(await runTrackedSession([], { ...runtime, command(launch) {
+      mkdirSync(join(launch.deployDir, runtime.sessionFileName));
+      return runtime.command(launch);
+    } }, h.deps), 0);
+    const { env } = h.launches[0]!;
+    assert.deepEqual(getDeploymentEvents(env["PA_DEPLOYMENT_ID"]!).map(row => row.event), ["started", "pid", "completed"]);
+    assert.match(h.stderr.join("\n"), /session ID could not be saved.*continue tracking/);
+    assert.doesNotMatch(h.stderr.join("\n"), /Session not recorded|EISDIR/);
+  });
+});
+
+test("the tracked runner forwards SIGHUP and observes the child exit", { skip: process.platform === "win32" }, () => {
+  const code = `import { runTrackedChild } from ${JSON.stringify(import.meta.resolve("@pa-platform/pa-core"))};
+    const result = await runTrackedChild(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], {
+      cwd: process.cwd(), env: process.env, onPid: () => process.kill(process.pid, "SIGHUP")
+    });
+    console.log(JSON.stringify(result));`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 6000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { exitCode: 1, signal: "SIGHUP" });
 });
 
 test("cpa run shares team instructions and skills, and starts when a skill is missing", async () => {

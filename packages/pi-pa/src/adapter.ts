@@ -302,6 +302,7 @@ export class PiAdapter implements RuntimeAdapter {
     if (phaseDispatch) this.builderPhaseDispatches.set(opts.deployId, "consumed");
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
+    delete env["PA_TRACK_ONLY"];
     const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
     // A bare (plain interactive) builder/manager is an ordinary session, not the native Manager host route.
     const bareSession = plan?.repositoryAdmission?.plainInteractive === true;

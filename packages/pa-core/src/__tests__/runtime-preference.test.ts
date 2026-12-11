@@ -62,6 +62,7 @@ test("pa run routes to the runtime's launcher and names a runtime it does not kn
   assert.deepEqual(selectRun(["run", "pi", "--ticket", "PAP-1"], { PA_PPA_BIN: "/opt/ppa" }), { binary: "/opt/ppa", args: ["run", "--ticket", "PAP-1"] });
   // Without a runtime word the configured default decides; Claude Code when none is set.
   assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
+  assert.deepEqual(selectRun(["run", "help"], {}, "pi"), { binary: "ppa", args: ["run", "help"] });
   assert.deepEqual(selectRun(["run"], {}, "claudecode"), { binary: "cpa", args: ["run"] });
   assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /^Session not started: gemini is not a runtime pa run knows\. Use pa run claude or pa run pi\.$/);
 });

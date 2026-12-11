@@ -70,7 +70,7 @@ export const RUN_RUNTIMES: Readonly<Record<string, "cpa" | "ppa">> = { claude: "
  * word it uses the configured default runtime, or Claude Code when none is set.
  */
 export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { error: string } {
-  const named = argv[1] !== undefined && !argv[1].startsWith("-") ? argv[1] : undefined;
+  const named = argv[1] !== undefined && argv[1] !== "help" && !argv[1].startsWith("-") ? argv[1] : undefined;
   if (named !== undefined && !Object.hasOwn(RUN_RUNTIMES, named)) {
     return { error: `Session not started: ${named.slice(0, 40)} is not a runtime pa run knows. Use pa run claude or pa run pi.` };
   }

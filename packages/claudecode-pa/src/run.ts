@@ -17,10 +17,10 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
       // Hooks only: no tool denials, sandbox, MCP replacement or status line override.
       const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
         hookScriptPath: deps.hookScriptPath, trackOnly: true });
-      const args = ["--session-id", launch.sessionId, "--settings", envelope.settingsPath, "--plugin-dir", envelope.pluginDir,
-        "--append-system-prompt-file", launch.primerPath, "--add-dir", launch.deployDir,
+      // Claude's variadic --add-dir must end at the next flag, before any positional prompt.
+      const args = ["--add-dir", launch.deployDir, "--session-id", launch.sessionId, "--settings", envelope.settingsPath, "--plugin-dir", envelope.pluginDir,
+        "--append-system-prompt-file", launch.primerPath,
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...launch.request.passthrough,
-        // `--add-dir` takes several values; `--` keeps the prompt from being read as one of them.
         ...(launch.prompt ? ["--", launch.prompt] : [])];
       return { binary: deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude", args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId } };
     },
