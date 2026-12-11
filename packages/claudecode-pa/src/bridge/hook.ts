@@ -94,6 +94,11 @@ function describeToolInput(payload: HookPayload): string {
 
 export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | undefined {
   const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
+  if (event === "PreToolUse" && env["PA_TRACK_ONLY"] === "1") {
+    // `cpa run` (PAP-419): record the call and decide nothing.
+    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
+    return undefined;
+  }
   if (event === "PreToolUse") {
     const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
     const taskReason = safety.allow ? handleTaskEvent(event, payload, env, observe) : undefined;
@@ -132,7 +137,7 @@ function main(): void {
     const output = handle(event, payload, process.env);
     if (output) process.stdout.write(output);
   } catch (error) {
-    if (event === "PreToolUse") {
+    if (event === "PreToolUse" && process.env["PA_TRACK_ONLY"] !== "1") {
       // Fail closed: an unreadable payload or a handler fault denies the tool call.
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "PA safety gate could not evaluate this tool call." } }));
       return;

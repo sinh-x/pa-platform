@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import type { ClaudeRunner } from "../adapter.js";
+import { handle } from "../bridge/hook.js";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, parseRunArgs, runTrackedClaude } from "../run.js";
+
+const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
+
+const builder = { name: "builder", description: "Builder", objective: "Build the approved change.", agents: [{ name: "lead", role: "Lead" }], default_mode: "implement",
+  deploy_modes: [{ id: "implement", label: "Implement", mode_type: "interactive", skills: [{ name: "pa-session-log", "inject-as": "reference" }, { name: "absent-skill", "inject-as": "reference" }] }] };
+
+interface Fixture { root: string; work: string }
+interface Launch { binary: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const root = mkdtempSync(join(tmpdir(), "cpa-run-"));
+  // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
+  const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
+  for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(teams, "builder.yaml"), JSON.stringify(builder));
+  writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
+  writeFileSync(join(config, "config.yaml"), "repos: {}\n");
+  for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  try { await run({ root, work }); }
+  finally {
+    closeDb();
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    Object.assign(process.env, saved);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; signal?: NodeJS.Signals; errorMessage?: string } = () => ({ exitCode: 0 })) {
+  const launches: Launch[] = [], stdout: string[] = [], stderr: string[] = [];
+  const run: ClaudeRunner = async (binary, args, opts) => {
+    const launch = { binary, args, cwd: opts.cwd, env: opts.env };
+    launches.push(launch);
+    opts.onPid?.(process.pid);
+    return script(launch);
+  };
+  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "claude-fake", hookScriptPath: hookSource, io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+}
+
+test("cpa run records a session in an unregistered, non-Git directory without restricting Claude Code", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedClaude(["--ticket", "PAP-419", "--objective", "Continue the thin launch"], h.deps), 0, h.stderr.join("\n"));
+    const launch = h.launches[0]!;
+    const id = launch.env["PA_DEPLOYMENT_ID"]!;
+    assert.match(id, /^d-[0-9a-f]{6}$/);
+    assert.equal(launch.cwd, f.work);
+    assert.equal(launch.env[PA_TRACK_ONLY_ENV], "1");
+    assert.equal(launch.env["PA_TICKET_ID"], "PAP-419");
+    // The operator's own Claude Code setup stays in force: no isolation flags, no fixed tool list.
+    for (const flag of ["--restricted", "--strict-mcp-config", "--mcp-config", "--tools"]) assert.equal(launch.args.includes(flag), false, flag);
+    const settings = JSON.parse(readFileSync(launch.args[launch.args.indexOf("--settings") + 1]!, "utf8"));
+    assert.deepEqual(Object.keys(settings), ["hooks"]);
+    const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
+    assert.match(primer, /Continue the thin launch/);
+    assert.match(primer, new RegExp(`cpa registry complete ${id}`));
+
+    const events = getDeploymentEvents(id);
+    assert.deepEqual(events.map(event => event.event), ["started", "pid", "completed"]);
+    const started = events[0]!;
+    assert.equal(started.team, UNASSIGNED_TEAM);
+    assert.equal(started.ticket_id, "PAP-419");
+    assert.equal(started.runtime, "claudecode");
+    assert.equal(started.repo, f.work);
+    assert.equal(events[2]!.status, "partial");
+    assert.equal(events[2]!.fallback, true);
+    assert.equal(queryDeploymentStatuses().find(row => row.deploy_id === id)?.status, "partial");
+    assert.match(h.stdout.join("\n"), new RegExp(`Deployment: ${id} \\(ticket PAP-419\\)`));
+    assert.match(h.stdout.join("\n"), /recorded as partial/);
+  });
+});
+
+test("cpa run keeps the agent's own completion and reports a crash without hiding the exit code", async () => {
+  await withFixture(async f => {
+    const done = harness(f, launch => {
+      writePiForegroundCompletion(launch.env["PA_DEPLOYMENT_DIR"]!, { type: "registry_complete", deploymentId: launch.env["PA_DEPLOYMENT_ID"]!, status: "success", timestamp: new Date().toISOString(), summary: "All done", logFile: "sessions/log.md" });
+      return { exitCode: 0 };
+    });
+    assert.equal(await runTrackedClaude([], done.deps), 0);
+    const completed = getDeploymentEvents(done.launches[0]!.env["PA_DEPLOYMENT_ID"]!).at(-1)!;
+    assert.equal(completed.status, "success");
+    assert.equal(completed.summary, "All done");
+    assert.equal(completed.log_file, "sessions/log.md");
+    // No team and no objective: Claude Code opens without a kickoff prompt.
+    assert.equal(done.launches[0]!.args.includes("--"), false);
+
+    const crash = harness(f, () => ({ exitCode: 3 }));
+    assert.equal(await runTrackedClaude([], crash.deps), 3);
+    const last = getDeploymentEvents(crash.launches[0]!.env["PA_DEPLOYMENT_ID"]!).at(-1)!;
+    assert.equal(last.event, "crashed");
+    assert.match(crash.stderr.join("\n"), /did not finish cleanly: Claude Code exited with code 3/);
+  });
+});
+
+test("cpa run shares team instructions and skills, and starts when a skill is missing", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedClaude(["--team", "builder", "--", "--verbose"], h.deps), 0, h.stderr.join("\n"));
+    const launch = h.launches[0]!;
+    const pluginDir = launch.args[launch.args.indexOf("--plugin-dir") + 1]!;
+    assert.equal(existsSync(join(pluginDir, "skills", "pa-session-log", "SKILL.md")), true);
+    assert.match(h.stderr.join("\n"), /Skill not shared: absent-skill/);
+    assert.match(readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8"), /Build the approved change/);
+    assert.equal(launch.args.at(-1), "--verbose");
+    const started = getDeploymentEvents(launch.env["PA_DEPLOYMENT_ID"]!)[0]!;
+    assert.equal(started.team, "builder");
+    assert.equal(started.mode, "implement");
+  });
+});
+
+test("cpa run refuses only unusable input, and a dry run records nothing", async () => {
+  await withFixture(async f => {
+    for (const [argv, reason] of [[["--team", "nobody"], /team nobody is not in the PA configuration/], [["--team", "builder", "--mode", "none"], /has no mode none/],
+      [["--force"], /--force is not a cpa run option/], [["--mode", "implement"], /--mode needs --team/]] as const) {
+      const h = harness(f);
+      assert.equal(await runTrackedClaude(argv, h.deps), 1);
+      const message = h.stderr.join("\n");
+      assert.match(message, /^Session not started: /);
+      assert.match(message, reason);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2, label);
+      assert.ok(message.length <= 2000);
+      assert.equal(h.launches.length, 0);
+    }
+    const dry = harness(f);
+    assert.equal(await runTrackedClaude(["--dry-run", "--objective", "Plan"], dry.deps), 0);
+    assert.equal(dry.launches.length, 0);
+    assert.equal(queryDeploymentStatuses().length, 0);
+    assert.match(dry.stdout.join("\n"), /Dry run: nothing was started or recorded/);
+    assert.deepEqual(parseRunArgs(["--help"]), { help: true });
+  });
+});
+
+test("the bridge hook records and never denies in a track-only session", () => {
+  const root = mkdtempSync(join(tmpdir(), "cpa-run-hook-"));
+  try {
+    const log = join(root, "activity.jsonl");
+    const base = { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_CPA_SESSION_ID: "session-a" };
+    const payload = { session_id: "another-session", tool_name: "EnterWorktree", tool_input: {} };
+    assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
+    assert.equal(handle("PreToolUse", payload, { ...base, [PA_TRACK_ONLY_ENV]: "1" }), undefined);
+    assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, { ...base, [PA_TRACK_ONLY_ENV]: "1" }), undefined);
+    const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
+    assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

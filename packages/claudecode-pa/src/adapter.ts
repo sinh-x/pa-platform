@@ -57,7 +57,8 @@ export function buildClaudeArgs(input: { sessionId: string; primerPath: string; 
   return args;
 }
 
-const runInherited: ClaudeRunner = (binary, args, opts) => new Promise((resolveResult) => {
+/** Runs the child attached to this terminal and survives Ctrl-C to record the outcome. */
+export const runInherited: ClaudeRunner = (binary, args, opts) => new Promise((resolveResult) => {
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(binary, [...args], { cwd: opts.cwd, env: opts.env, stdio: "inherit" });

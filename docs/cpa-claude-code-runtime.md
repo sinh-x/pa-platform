@@ -80,6 +80,32 @@ deploy_modes:
     model: openai/gpt-6.2-sol
 ```
 
+## Tracked sessions: `cpa run` (PAP-419)
+
+`cpa run` (or `pa run`) starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session.
+
+```bash
+cpa run --ticket PAP-419 --objective "Continue the thin launch"
+cpa run --team builder --mode implement --ticket PAP-419
+cpa run --dry-run                 # show the command; start and record nothing
+cpa run -- --permission-mode plan # arguments after -- go to Claude Code unchanged
+```
+
+What it does:
+
+- Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.
+- With `--team`, adds the team's instructions to the primer and offers the mode's skills as `pa:<skill>`.
+- Captures activity in `activity.jsonl` through the bridge hook. The hook records tool calls and never denies one.
+- Records the transcript location in `claudecode/transcript-path.txt`. The transcript is not copied.
+
+What it leaves out, compared with `cpa deploy`:
+
+- No registered-repository requirement, admission checks, leases, ticket checkout selection or configuration snapshot. It works in any directory, including one that is not a Git repository.
+- No isolation from your own Claude Code setup: your settings, tools, MCP servers, skills, hooks and status line stay in force.
+- No worktree or branch restrictions and no task-rule denials.
+
+The outcome is the agent's own `cpa registry complete` when it ran one. Otherwise a clean exit is recorded as `partial` and any other exit as `crashed`. A missing skill, an unbuildable team primer or an unwritable registry is reported and the session still starts.
+
 ## General sessions (PAP-412)
 
 Run `cpa deploy rogue-one --dry-run` to review the selected PAPC mode and primer without starting Claude Code.

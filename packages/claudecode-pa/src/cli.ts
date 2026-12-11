@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
 import { runClaudeTrust } from "./trust.js";
+import { runTrackedClaude } from "./run.js";
 import { CLAUDE_CODE_PROFILE_VERSION, claudeCodeBuilderCapabilities, claudeCodeProfile } from "./profile.js";
 
 const argv = process.argv.slice(2);
@@ -12,6 +13,9 @@ if (argv[0] === "--version" || argv[0] === "-V") {
   // The release bump updates pa-core; CPA reports that platform version.
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../pa-core/package.json"), "utf8")) as { version: string };
   process.stdout.write(`cpa ${pkg.version}\n`);
+} else if (argv[0] === "run") {
+  // Thin tracked launch: records the session and shares skills; no admission or tool gates.
+  process.exitCode = await runTrackedClaude(argv.slice(1));
 } else if (argv[0] === "trust") {
   process.exitCode = await runClaudeTrust(argv.slice(1));
 } else if (argv[0] === "profile") {

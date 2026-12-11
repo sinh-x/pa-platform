@@ -38,7 +38,9 @@ function writePrivate(path: string, body: string): void {
   writeFileSync(path, body, { encoding: "utf8", mode: 0o600 });
 }
 
-export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string }): ClaudeEnvelope {
+export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string;
+  /** `cpa run`: record activity only. No tool denials, sandbox or status line override; the operator's own settings stay in force. */
+  trackOnly?: boolean }): ClaudeEnvelope {
   const root = resolve(input.deployDir, "claudecode");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
@@ -61,7 +63,7 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
         resolve(selection.gitCommonDir, "hooks")],
     },
   } : undefined;
-  writePrivate(settingsPath, `${JSON.stringify({ hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] }, sandbox }, null, 2)}\n`);
+  writePrivate(settingsPath, `${JSON.stringify(input.trackOnly ? { hooks } : { hooks, statusLine, permissions: { deny: ["EnterWorktree", "ExitWorktree"] }, sandbox }, null, 2)}\n`);
   files.push(settingsPath);
 
   const mcpConfigPath = resolve(root, "mcp.json");

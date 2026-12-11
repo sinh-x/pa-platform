@@ -61,7 +61,28 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   return { ...selection, binary, args: withoutRuntimeFlag(argv) };
 }
 
+/** `pa run [claude|pi] ...`: the thin tracked launch (PAP-419). Claude Code is the default and, for now, the only runtime. */
+export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): { binary: string; args: string[] } | { error: string } {
+  const named = argv[1] !== undefined && !argv[1].startsWith("-") ? argv[1] : undefined;
+  if (named !== undefined && !["claude", "claudecode"].includes(named)) {
+    return { error: named === "pi"
+      ? "Session not started: pa run does not support Pi yet. Use ppa deploy for a Pi session, or pa run claude."
+      : `Session not started: ${named.slice(0, 40)} is not a runtime pa run knows. Use pa run claude.` };
+  }
+  return { binary: env["PA_CPA_BIN"] || "cpa", args: ["run", ...argv.slice(named === undefined ? 1 : 2)] };
+}
+
 export function runLauncher(argv: readonly string[]): number {
+  if (argv[0] === "run") {
+    const run = selectRun(argv);
+    if ("error" in run) { process.stderr.write(`${run.error}\n`); return 1; }
+    const result = spawnSync(run.binary, run.args, { stdio: "inherit" });
+    if (result.error) {
+      process.stderr.write(`Session not started: ${run.binary} could not be run (${result.error.message}). Install it or put it on PATH, then retry.\n`);
+      return 127;
+    }
+    return result.status ?? 1;
+  }
   let selection: LauncherSelection;
   try { selection = selectLauncher(argv); }
   catch (error) {
