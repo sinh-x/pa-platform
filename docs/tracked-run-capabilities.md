@@ -20,7 +20,7 @@ Exactly one `## Launch facts` section describes the launch observation, not curr
 
 | Label | Meaning and possible values |
 |---|---|
-| `Launch` | Tracked run and adapter (`ppa run` or `cpa run`); no PA managed admission, writer lease, custody, isolation, tool restriction or native Manager, phase, document or checkout owner. |
+| `Launch` | Tracked run and adapter (`ppa run` or `cpa run`); no managed admission, writer lease, custody, isolation or native Manager, phase, document or checkout owner. PA checks tool commands and file paths before execution; the runtime's own permissions also apply. |
 | `Working directory` | Directory selected for the child (or preview). |
 | `Checkout kind` | `primary checkout`, `linked worktree`, `not a Git repository`, `unknown`. |
 | `Primary repository root` | Main checkout path, or `unknown`. |
@@ -53,6 +53,6 @@ Git observations are best effort and bounded. An unreadable checkout does not pr
 | Sub-agents | No PA sub-agent helper; profile-specific support not observed | Runtime-owned `Task` tool exposed; launching a sub-agent not observed (not needed for the probe) |
 | Status display | PA footer / context views; visual display not observed in print mode | PA status line; visual display not observed in print mode |
 
-`PA_RUN_TOOLS=0` omits Pi's four `pa_*` tools; `PA_RUN_UTILITIES=0` also omits Todo and Question. Neither disables the shell CLI. Claude Code in-session PA tools are unavailable by design (CPA adapter); use `cpa` in the shell.
+`PA_RUN_TOOLS=0` omits Pi's four `pa_*` tools; `PA_RUN_UTILITIES=0` also omits Todo and Question. Neither disables the shell CLI or turns off the shared tool-call safety checks. Claude Code in-session PA tools are unavailable by design (CPA adapter); use `cpa` in the shell.
 
 **Claude task comparison:** on Claude Code 2.1.337, the plain `claude -p /cost` initialization listed `Task` and `TaskStop`, but not `TaskCreate`, `TaskGet`, `TaskList` or `TaskUpdate`. The same print-mode probe under `cpa run` listed all four. PAP-423 already sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` unless the operator has supplied a value. No new task-tool override is necessary. This is a Claude Code switch; recheck it after upgrading.

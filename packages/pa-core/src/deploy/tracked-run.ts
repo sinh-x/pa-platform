@@ -21,7 +21,7 @@ import { ensureDeployDir, getDeployPaths } from "./paths.js";
 import { observeTrackedCheckout } from "./tracked-checkout.js";
 import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
 
-/** Set for a tracked session: runtime bridges record activity and never deny a tool call. */
+/** Set for a tracked session: adapters record activity and apply shared tool-call safety, not managed admission. */
 export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
 /** Registry team label for a session started without `--team`. */
 export const UNASSIGNED_TEAM = "general";
@@ -273,7 +273,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } else primer = plainPrimer(runtime, identity);
   const checkout = observeTrackedCheckout(cwd, env);
   primer += ["", "## Launch facts", "Observed at launch (information only).",
-    `Launch: tracked run (${cli} run). PA applies no managed admission, writer lease, custody, isolation or tool restriction. No native Manager, phase, document or checkout owners.`,
+    `Launch: tracked run (${cli} run). No managed admission, writer lease, custody or isolation. PA checks tool commands and file paths; runtime permissions still apply. No native Manager, phase, document or checkout owners.`,
     `Working directory: ${cwd}`, `Checkout kind: ${checkout.kind}`, `Primary repository root: ${worktree?.repoRoot ?? checkout.primaryRoot ?? "unknown"}`,
     `Branch: ${checkout.branch ?? selected?.branch ?? "unknown"}`, `Ticket: ${ticket ?? "none"}`,
     `Ticket worktree: ${!worktree ? "not requested" : worktree.kind === "would-acquire" ? "would acquire" : parsed.dryRun ? "would reuse" : worktree.kind}${selected?.warning ? `. ${selected.warning}` : ""}`,
