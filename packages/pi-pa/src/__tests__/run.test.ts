@@ -157,7 +157,7 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
 });
 
-test("session utilities add only todo, question and read-only panels; todo stays in Pi's session", async t => {
+test("session utilities add only todo, question and read-only panels; a tracked run publishes only its task list", async t => {
   const root = mkdtempSync(join(tmpdir(), "ppa-utilities-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root };
@@ -193,7 +193,7 @@ test("session utilities add only todo, question and read-only panels; todo stays
   await emit("session_start");
   assert.deepEqual((await execute("todo", { action: "list" })).details.tasks, []);
   assert.equal((await execute("question", { question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] })).details.outcome, "ui_unavailable");
-  assert.deepEqual(readdirSync(root), [], "Neither tool writes deployment artifacts");
+  assert.deepEqual(readdirSync(root), ["deployment-tasks.json"], "The task list is the only deployment artifact");
 
   tools.clear();
   events.clear();
@@ -209,6 +209,76 @@ test("session utilities add only todo, question and read-only panels; todo stays
   } finally {
     for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
   }
+});
+
+function utilitiesHost(env: NodeJS.ProcessEnv, root: string) {
+  const tools = new Map<string, PiToolDefinition>();
+  const events = new Map<string, Array<(event: unknown, context: unknown) => unknown>>();
+  const host = {
+    on: (event: string, callback: (event: unknown, ctx: unknown) => unknown) => { events.set(event, [...events.get(event) ?? [], callback]); },
+    registerCommand: () => undefined,
+    registerTool: (tool: PiToolDefinition) => { tools.set(tool.name, tool); },
+  } as PiRuntime;
+  registerSessionUtilities(host, { PA_RUN_CONTEXT: "0", PA_RUN_TOOLS: "0", PA_RUN_EDITORS: "0", ...env });
+  const state = { branch: [] as unknown[] };
+  const ctx = { cwd: root, hasUI: false, mode: "print", sessionManager: { getBranch: () => state.branch } };
+  return { tools, state,
+    emit: async (name: string) => { for (const handler of events.get(name) ?? []) await handler({}, ctx); },
+    todo: (input: Record<string, unknown>) => tools.get("todo")!.execute("fixture", input, undefined, undefined, ctx) };
+}
+
+test("a tracked pa run publishes every todo result and restored branch to its deployment (PAP-423)", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-tasks-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const snapshot = () => JSON.parse(readFileSync(join(root, "deployment-tasks.json"), "utf8"));
+  const h = utilitiesHost({ PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root }, root);
+  // The tracked run keeps the lighter guidance of PAP-419.
+  assert.doesNotMatch(h.tools.get("todo")!.promptGuidelines!.join(" "), /before shutdown|repository mutation/i);
+  await h.emit("session_start");
+  assert.deepEqual(snapshot().tasks, []);
+  let first: unknown;
+  for (const input of [{ action: "add", text: "A" }, { action: "add", text: "B" }, { action: "start", id: 1 }, { action: "complete", id: 1 }]) {
+    const result = await h.todo(input);
+    first ??= result.details;
+    assert.deepEqual(snapshot().tasks, result.details.tasks, JSON.stringify(input));
+    assert.equal(snapshot().nextId, result.details.nextId);
+  }
+  const final = snapshot();
+  assert.equal(final.deploymentId, "d-abc123");
+  assert.deepEqual(final.tasks.map((task: { id: number; status: string }) => [task.id, task.status]), [[1, "completed"], [2, "pending"]]);
+  assert.equal(final.nextId, 3);
+
+  // A restored branch wins over what was published before.
+  h.state.branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: first } }];
+  await h.emit("session_tree");
+  assert.deepEqual(snapshot().tasks.map((task: { id: number; text: string; status: string }) => [task.id, task.text, task.status]), [[1, "A", "pending"]]);
+});
+
+test("plain Pi and PA_RUN_UTILITIES=0 publish no task list (PAP-423)", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-tasks-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const env of [{ PA_DEPLOYMENT_DIR: root }, { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_DIR: root }, { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: " ", PA_DEPLOYMENT_DIR: root }]) {
+    const plain = utilitiesHost(env, root);
+    await plain.emit("session_start");
+    assert.match((await plain.todo({ action: "add", text: "Private" })).content[0]!.text, /Task added/);
+  }
+  assert.deepEqual(readdirSync(root), []);
+  const optOut = utilitiesHost({ PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: root, PA_RUN_UTILITIES: "0" }, root);
+  assert.equal(optOut.tools.size, 0);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test("a failed task list write never fails the todo call and is recorded once (PAP-423)", async t => {
+  const root = mkdtempSync(join(tmpdir(), "ppa-run-tasks-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const blocked = join(root, "not-a-directory"), log = join(root, "activity.jsonl");
+  writeFileSync(blocked, "fixture");
+  const h = utilitiesHost({ PA_TRACK_ONLY: "1", PA_DEPLOYMENT_ID: "d-abc123", PA_DEPLOYMENT_DIR: blocked, PA_ACTIVITY_LOG: log }, root);
+  const result = await h.todo({ action: "add", text: "Still works" });
+  assert.match(result.content[0]!.text, /^Task added\n.*Still works/);
+  assert.equal(result.details.tasks.length, 1);
+  const events = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(events.map(event => [event.kind, event.partType]), [["error", "task_snapshot_persistence"]]);
 });
 
 test("tracked data tools are additive and Agent Context does not install a gate", () => {

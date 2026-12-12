@@ -36,7 +36,7 @@ Unsupported runtime selections reject before allocation or spawn; they are never
 
 ### Thin PA sessions
 
-`pa run pi` and `pa run claude` track sessions without changing the runtime's tool permissions. Pi adds session-local Todo, Question, and read-only context views; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
+`pa run pi` and `pa run claude` track sessions without changing the runtime's tool permissions. Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on either runtime; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
 
 ### Runtime compatibility and paired rollout
 

@@ -121,7 +121,8 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
     activity(env, "text", "Claude Code session started", "session_start", { session_id: payload.session_id, start_source: payload.source });
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
-    if (!trackOnly) handleTaskEvent(event, payload, env, observe);
+    // Also in a track-only session (PAP-423): task results are recorded for `status`, and nothing is denied.
+    handleTaskEvent(event, payload, env, observe);
     activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");

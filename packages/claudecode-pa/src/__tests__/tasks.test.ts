@@ -18,7 +18,7 @@ function fixture(t: TestContext) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file(id), JSON.stringify({ id: String(id), subject: `Task ${id}`, status, blockedBy }));
   };
-  const hook = (event: string, tool_name: string, tool_input: Record<string, unknown>, tool_response?: unknown, session_id = session) => handle(event, { session_id, tool_name, tool_input, tool_response }, env);
+  const hook = (event: string, tool_name: string, tool_input: Record<string, unknown>, tool_response?: unknown, session_id = session, trackOnly = false) => handle(event, { session_id, tool_name, tool_input, tool_response }, env, trackOnly);
   const create = (id: number) => hook("PostToolUse", "TaskCreate", { subject: `Task ${id}` }, { task: { id: String(id), subject: `Task ${id}` } });
   const path = deploymentTaskSnapshotPath(root);
   return { file, seed, hook, create, path, snapshot: () => readDeploymentTaskSnapshot(path, id), log: () => readFileSync(log, "utf8") };
@@ -63,6 +63,29 @@ test("PreToolUse denies conflicting, blocked, cyclic and terminal updates withou
     assert.equal(decision.permissionDecision, "deny");
     assert.match(decision.permissionDecisionReason, reason);
   }
+  assert.deepEqual(readFileSync(f.path), before);
+});
+
+test("a track-only session persists task results and never denies or checks a task call (PAP-423)", t => {
+  const f = fixture(t);
+  const track = (event: string, tool: string, input: Record<string, unknown>, response?: unknown, session?: string) => f.hook(event, tool, input, response, session, true);
+  f.seed(1);
+  assert.equal(track("PostToolUse", "TaskCreate", { subject: "Task 1" }, { task: { id: "1", subject: "Task 1" } }), undefined);
+  assert.deepEqual(f.snapshot().tasks.map(task => [task.id, task.text, task.status]), [[1, "Task 1", "pending"]]);
+  f.seed(1, "completed");
+  assert.equal(track("PostToolUse", "TaskUpdate", { taskId: "1", status: "completed" }, { success: true, taskId: "1" }), undefined);
+  assert.deepEqual(f.snapshot().tasks.map(task => [task.id, task.status]), [[1, "completed"]]);
+
+  // A managed session denies reopening a completed task; a track-only session only records the call.
+  const before = readFileSync(f.path);
+  const reopen = { taskId: "1", status: "pending" };
+  assert.match(f.hook("PreToolUse", "TaskUpdate", reopen) ?? "", /"permissionDecision":"deny"/);
+  assert.equal(track("PreToolUse", "TaskUpdate", reopen), undefined);
+  assert.deepEqual(readFileSync(f.path), before);
+
+  f.seed(2);
+  assert.equal(track("PostToolUse", "TaskCreate", { subject: "Task 2" }, { task: { id: "2", subject: "Task 2" } }, "another-session"), undefined);
+  assert.match(f.log(), /task_snapshot_ignored/);
   assert.deepEqual(readFileSync(f.path), before);
 });
 

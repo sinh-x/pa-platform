@@ -7,6 +7,9 @@ import { runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } f
 import { CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
 
+/** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
+export const CLAUDE_TASK_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+
 export interface ClaudeRunDependencies extends TrackedRunDependencies { binary?: string; hookScriptPath?: string }
 
 export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedRuntime {
@@ -23,7 +26,9 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
         "--append-system-prompt-file", launch.primerPath,
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...launch.request.passthrough,
         ...(launch.prompt ? ["--", launch.prompt] : [])];
-      return { binary: deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude", args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId } };
+      // Claude Code hides its Task tools on newer models unless this is set (PAP-423). The operator's own value wins.
+      const taskTools: Record<string, string> = env[CLAUDE_TASK_TOOLS_ENV] === undefined ? { [CLAUDE_TASK_TOOLS_ENV]: "1" } : {};
+      return { binary: deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude", args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId, ...taskTools } };
     },
     transcript(launch) {
       // Written by the bridge hook at session start. The transcript is not copied.
