@@ -113,6 +113,11 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "timers") return runTimersCommand(rest, io);
     if (command === "signal") return runSignalCommand(rest, io);
     if (command === "semantic") return runSemanticCommand(rest, io);
+    if (command === "usage") {
+      // Loaded only for this command (PAP-404): the usage report stays out of every other route.
+      const { runUsageCommand } = await import("../usage/command.js");
+      return runUsageCommand(rest, io, { binaryName: opts.binaryName ?? defaultBinaryName(), ...(opts.now ? { now: opts.now } : {}) });
+    }
     io.stderr(`Unknown command: ${command}`);
     printHelp(io, opts.binaryName ?? defaultBinaryName());
     return 1;
@@ -161,6 +166,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  timers              List active systemd timers");
   io.stdout("  signal              Manage signals");
   io.stdout("  semantic            Semantic briefing");
+  io.stdout("  usage               Daily AI usage from saved Pi and Claude Code sessions (read-only)");
   io.stdout("  repos               List registered repositories");
   io.stdout("  repository          Inspect or safely quarantine repository ownership evidence");
   io.stdout("  repo-setup          Operator-only catalogue approval and credential lifecycle");

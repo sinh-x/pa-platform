@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Generic `pa` launcher (PAP-405). `pa deploy <team>` picks the team's preferred
 // runtime and hands the unchanged request to that runtime's launcher (ppa or cpa),
-// which owns admission and execution. Every other command goes to the default
-// runtime's launcher. Running ppa or cpa directly bypasses this file.
+// which owns admission and execution. Shared local commands such as `usage`
+// run here; runtime commands go to their selected launcher.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { resolvePreferredRuntime, runtimeBinaryName, type PreferredRuntimeSource
 import { loadTeamConfig } from "../teams/index.js";
 import type { RuntimeName } from "../types.js";
 import { runSkillsSync } from "./commands/skills-sync.js";
+import { normalizeIo } from "./utils.js";
 
 /** Deploy flags that take a value, so the next token is not the team name. */
 const VALUE_FLAGS = new Set(["--mode", "--objective", "--objective-file", "--repo", "--ticket", "--timeout", "--provider", "--model", "--team-model", "--agent-model", "--resume", "--runtime"]);
@@ -79,7 +80,12 @@ export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = proc
   return { binary: env[`PA_${name.toUpperCase()}_BIN`] || name, args: ["run", ...argv.slice(named === undefined ? 1 : 2)] };
 }
 
-export function runLauncher(argv: readonly string[]): number {
+export async function runLauncher(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "usage") {
+    // The runtime flag selects saved sessions, not a child launcher (PAP-404).
+    const { runUsageCommand } = await import("../usage/command.js");
+    return runUsageCommand(argv.slice(1), normalizeIo(), { binaryName: "pa" });
+  }
   if (argv[0] === "sync") return runSkillsSync(argv.slice(1));
   if (argv[0] === "run") {
     let configDefault: string | undefined;
@@ -109,4 +115,4 @@ export function runLauncher(argv: readonly string[]): number {
   return result.status ?? 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = runLauncher(process.argv.slice(2));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await runLauncher(process.argv.slice(2));

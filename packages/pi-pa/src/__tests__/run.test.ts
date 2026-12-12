@@ -172,7 +172,7 @@ test("session utilities add only todo, question and read-only panels; todo stays
   registerSessionUtilities(host, { ...env, PA_TRACK_ONLY: undefined });
   registerSessionUtilities(host, { ...env, PA_RUN_UTILITIES: "0" });
   assert.deepEqual([tools.size, commands.size, events.size], [0, 0, 0]);
-  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0", PA_RUN_TOOLS: "0" });
+  registerSessionUtilities(host, { ...env, PA_RUN_CONTEXT: "0", PA_RUN_TOOLS: "0", PA_RUN_EDITORS: "0" });
   assert.deepEqual([...tools.keys()], ["todo", "question"]);
   assert.equal(commands.size, 0);
   assert.ok(!events.has("tool_call"));

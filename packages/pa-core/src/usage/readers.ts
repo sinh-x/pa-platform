@@ -1,0 +1,196 @@
+import { basename } from "node:path";
+import { priceClaudeCall, UNPRICED, type PriceTable } from "./prices.js";
+import { scanSessionTree, type UsageFs } from "./scan.js";
+import { emptyScan, safeModelName, tokenCount, type ReadLimits, type ReportWindow, type RootSource, type RuntimeScan, type UsageEvent } from "./types.js";
+
+export interface ReaderContext {
+  fs: UsageFs;
+  root: string;
+  rootSource: RootSource;
+  limits: ReadLimits;
+  window: ReportWindow;
+  /** Files last written before this instant cannot hold events in the window. */
+  mtimeFloorMs: number;
+  /** Local calendar date in the report timezone. */
+  localDate: (timestampMs: number) => string;
+}
+
+const UNKNOWN_MODEL_LIST_LIMIT = 8;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/** Tracks the saved date range and tells whether an instant falls inside the report window. */
+function coverage(ctx: ReaderContext): { see: (timestampMs: number) => string | null; apply: (scan: RuntimeScan) => void } {
+  let earliest = Number.POSITIVE_INFINITY;
+  let latest = Number.NEGATIVE_INFINITY;
+  return {
+    see(timestampMs) {
+      if (timestampMs < earliest) earliest = timestampMs;
+      if (timestampMs > latest) latest = timestampMs;
+      const date = ctx.localDate(timestampMs);
+      return date >= ctx.window.since && date <= ctx.window.until ? date : null;
+    },
+    apply(scan) {
+      if (Number.isFinite(earliest)) scan.earliestDate = ctx.localDate(earliest);
+      if (Number.isFinite(latest)) scan.latestDate = ctx.localDate(latest);
+    },
+  };
+}
+
+function applyTree(scan: RuntimeScan, tree: ReturnType<typeof scanSessionTree>): void {
+  scan.rootState = tree.state;
+  scan.filesRead = tree.filesRead;
+  scan.skippedLines = tree.skippedLines;
+  scan.partialFiles = tree.partialFiles;
+  scan.unreadableFiles = tree.unreadableFiles;
+  scan.linksSkipped = tree.linksSkipped;
+  scan.limitHit = tree.limitHit;
+}
+
+function noteUnpriced(scan: RuntimeScan, reason: string): void {
+  scan.unpriced.set(reason, (scan.unpriced.get(reason) ?? 0) + 1);
+}
+
+/**
+ * Claude Code transcripts: one API call is written once per content block, so lines are
+ * grouped by message id + request id and counted once, across lines and files.
+ */
+export function readClaudeCodeSessions(ctx: ReaderContext, prices: PriceTable): RuntimeScan {
+  const scan = emptyScan("claudecode", ctx.rootSource);
+  const seen = coverage(ctx);
+  const calls = new Map<string, { event: UsageEvent; output: number }>();
+  const tree = scanSessionTree(ctx.fs, ctx.root, ctx.mtimeFloorMs, ctx.limits, false, {
+    onOldFile: (file, start) => { seen.see(start.timestampMs ?? file.mtimeMs); },
+    onRecord: (_file, record) => {
+      if (record["type"] !== "assistant") return;
+      const message = asRecord(record["message"]);
+      const usage = asRecord(message?.["usage"]);
+      if (!message || !usage) return;
+      const input = tokenCount(usage["input_tokens"]) ?? 0;
+      const output = tokenCount(usage["output_tokens"]) ?? 0;
+      const cacheCreate = tokenCount(usage["cache_creation_input_tokens"]) ?? 0;
+      const cacheRead = tokenCount(usage["cache_read_input_tokens"]) ?? 0;
+      const total = input + output + cacheCreate + cacheRead;
+      // Locally generated messages carry no API usage.
+      if (message["model"] === "<synthetic>" && total === 0) return;
+      const messageId = message["id"];
+      const requestId = record["requestId"];
+      const timestampMs = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : Number.NaN;
+      if (typeof messageId !== "string" || typeof requestId !== "string" || !Number.isFinite(timestampMs)) {
+        if (total > 0) scan.uncountedRecords += 1;
+        return;
+      }
+      const date = seen.see(timestampMs);
+      if (date === null) return;
+      const key = `${messageId}\u0000${requestId}`;
+      const existing = calls.get(key);
+      // Repeated lines of one call carry the same counts; keep the fullest if they ever differ.
+      if (existing && existing.output >= output) return;
+      const split = asRecord(usage["cache_creation"]);
+      const model = safeModelName(message["model"]);
+      const priced = priceClaudeCall({
+        model, input, output, cacheRead, cacheCreate,
+        cacheWrite5m: split ? tokenCount(split["ephemeral_5m_input_tokens"]) : null,
+        cacheWrite1h: split ? tokenCount(split["ephemeral_1h_input_tokens"]) : null,
+        speed: usage["speed"], serviceTier: usage["service_tier"], inferenceGeo: usage["inference_geo"],
+      }, prices);
+      const event: UsageEvent = { runtime: "claudecode", date, model, input, output, cacheCreate, cacheRead, total, totalIncomplete: false, usd: "usd" in priced ? priced.usd : null };
+      if ("reason" in priced) event.unpricedReason = priced.reason;
+      const tools = asRecord(usage["server_tool_use"]);
+      calls.set(key, { event, output });
+      if (!existing) {
+        scan.webSearchRequests += tokenCount(tools?.["web_search_requests"]) ?? 0;
+        scan.webFetchRequests += tokenCount(tools?.["web_fetch_requests"]) ?? 0;
+      }
+    },
+  });
+  applyTree(scan, tree);
+  for (const { event } of calls.values()) {
+    scan.events.push(event);
+    if (event.unpricedReason) {
+      noteUnpriced(scan, event.unpricedReason);
+      if (event.unpricedReason === UNPRICED.unknownModel && scan.unknownModels.size < UNKNOWN_MODEL_LIST_LIMIT) scan.unknownModels.add(event.model);
+    }
+  }
+  seen.apply(scan);
+  return scan;
+}
+
+/**
+ * Pi sessions: usage sits on assistant messages and on summary entries such as compaction.
+ * Entry ids are short and repeat by chance across files, so a copy is recognised only when
+ * id, timestamp and all counts match. It is a proven fork copy when the two files share
+ * fork lineage (the session header's parentSession); otherwise it is set aside as ambiguous.
+ */
+export function readPiSessions(ctx: ReaderContext): RuntimeScan {
+  const scan = emptyScan("pi", ctx.rootSource);
+  const seen = coverage(ctx);
+  const parents = new Map<string, string | null>();
+  const firstSeenIn = new Map<string, string>();
+  const repeats: Array<[string, string]> = [];
+  const tree = scanSessionTree(ctx.fs, ctx.root, ctx.mtimeFloorMs, ctx.limits, true, {
+    onFile: (file) => { parents.set(file.name, null); },
+    onOldFile: (file, start) => {
+      parents.set(file.name, start.parentSession === null ? null : basename(start.parentSession));
+      seen.see(start.timestampMs ?? file.mtimeMs);
+    },
+    onRecord: (file, record, lineNumber) => {
+      const type = record["type"];
+      if (type === "session") {
+        if (lineNumber === 1 && typeof record["parentSession"] === "string") parents.set(file.name, basename(record["parentSession"]));
+        return;
+      }
+      const message = type === "message" ? asRecord(record["message"]) : null;
+      if (type === "message" && message?.["role"] !== "assistant") return;
+      const usage = asRecord(message ? message["usage"] : record["usage"]);
+      if (!usage) return;
+      const input = tokenCount(usage["input"]);
+      const output = tokenCount(usage["output"]);
+      const cacheCreate = tokenCount(usage["cacheWrite"]);
+      const cacheRead = tokenCount(usage["cacheRead"]);
+      const stored = tokenCount(usage["totalTokens"]);
+      const known = (input ?? 0) + (output ?? 0) + (cacheCreate ?? 0) + (cacheRead ?? 0);
+      const complete = input !== null && output !== null && cacheCreate !== null && cacheRead !== null;
+      const total = stored ?? known;
+      const timestampMs = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : Number.NaN;
+      if (!Number.isFinite(timestampMs)) {
+        if (total > 0) scan.uncountedRecords += 1;
+        return;
+      }
+      const date = seen.see(timestampMs);
+      if (date === null) return;
+      if (typeof record["id"] === "string") {
+        const key = [record["id"], record["timestamp"], input, output, cacheCreate, cacheRead, stored].join("\u0000");
+        const first = firstSeenIn.get(key);
+        if (first !== undefined) { repeats.push([first, file.name]); return; }
+        firstSeenIn.set(key, file.name);
+      }
+      // Summary entries name no model; do not guess the last selected one.
+      const model = message ? safeModelName(typeof message["provider"] === "string" && typeof message["model"] === "string" ? `${message["provider"]}/${message["model"]}` : message["model"]) : "unattributed";
+      const cost = asRecord(usage["cost"])?.["total"];
+      const usd = typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : total === 0 ? 0 : null;
+      const event: UsageEvent = { runtime: "pi", date, model, input: input ?? 0, output: output ?? 0, cacheCreate: cacheCreate ?? 0, cacheRead: cacheRead ?? 0, total, totalIncomplete: stored === null && !complete, usd };
+      if (usd === null) { event.unpricedReason = UNPRICED.piNoCost; noteUnpriced(scan, UNPRICED.piNoCost); }
+      scan.events.push(event);
+    },
+  });
+  applyTree(scan, tree);
+  const lineageRoot = (name: string): string => {
+    const visited = new Set<string>();
+    let current = name;
+    for (;;) {
+      const parent = parents.get(current);
+      if (parent === null || parent === undefined || visited.has(parent)) return current;
+      visited.add(current);
+      current = parent;
+    }
+  };
+  for (const [first, second] of repeats) {
+    if (first !== second && lineageRoot(first) === lineageRoot(second)) scan.forkCopies += 1;
+    else scan.ambiguousCopies += 1;
+  }
+  seen.apply(scan);
+  return scan;
+}
