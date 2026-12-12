@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -155,6 +156,34 @@ test("usage daily lists plain and pa-run sessions of both runtimes, identically 
     const defaults = await run(daily(roots));
     assert.match(defaults.out, /^AI usage, 2026-12-06 to 2026-12-12 \(Asia\/Ho_Chi_Minh\)\./);
     row(defaults.out, "2026-12-10", "Pi", "openai-codex/gpt-test");
+  } finally { rmSync(roots.root, { recursive: true, force: true }); }
+});
+
+test("the pa launcher runs usage locally without starting another process (AC1, AC6)", async () => {
+  const roots = makeRoots();
+  try {
+    workedExample(roots);
+    const args = daily(roots, ["--since=2026-12-11", "--until=2026-12-11", "--runtime=pi"]);
+    const reference = await run(args);
+    const noExternalIo = `
+      import child from "node:child_process";
+      import net from "node:net";
+      import http from "node:http";
+      import https from "node:https";
+      import { syncBuiltinESMExports } from "node:module";
+      const deny = () => { throw new Error("Usage attempted external I/O"); };
+      for (const key of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) child[key] = deny;
+      net.connect = net.createConnection = http.get = http.request = https.get = https.request = globalThis.fetch = deny;
+      syncBuiltinESMExports();
+    `;
+    const result = spawnSync(process.execPath, ["--import=tsx", `--import=data:text/javascript,${encodeURIComponent(noExternalIo)}`,
+      join(HERE, "..", "cli", "launcher.ts"), "usage", ...args], {
+      cwd: join(HERE, "..", ".."), encoding: "utf8", timeout: 15_000,
+      env: { ...process.env, PA_PPA_BIN: join(roots.root, "missing-ppa"), PA_CPA_BIN: join(roots.root, "missing-cpa"), NO_COLOR: "1" },
+    });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout, `${reference.out}\n`);
   } finally { rmSync(roots.root, { recursive: true, force: true }); }
 });
 
@@ -412,6 +441,15 @@ test("usage daily is read-only, private and honest about failures (AC6)", async 
     const fewFiles = await run(daily(roots, ["--since", "2026-12-11", "--until", "2026-12-11", "--runtime", "claudecode"]), { limits: { maxFiles: 1 } });
     assert.match(fewFiles.out, /Claude Code usage incomplete: .*the file count limit was reached/);
 
+    // The line limit also applies to records ending in the same read chunk.
+    const lineRoot = join(roots.root, "line-limit");
+    const small = claudeLine({ id: "short", ts });
+    write(join(lineRoot, "records.jsonl"), [small, claudeLine({ id: "long", ts, model: "claude-too-long", usage: { extra: "x".repeat(400) } })]);
+    const lineLimited = await run(["daily", "--claude-projects-dir", lineRoot, "--runtime", "claudecode", "--since", "2026-12-11"],
+      { limits: { maxLineBytes: Buffer.byteLength(JSON.stringify(small)) } });
+    assert.match(lineLimited.out, /Claude Code usage incomplete: 1 call counted; 1 unreadable line skipped/);
+    assert.doesNotMatch(lineLimited.out, /claude-too-long/);
+
     // Only corrupt content: unavailable, not empty.
     const corruptRoot = mkdtempSync(join(tmpdir(), "pa-usage-corrupt-"));
     try {
@@ -430,11 +468,14 @@ test("usage daily bounds and cleans model names from transcripts (AC6)", async (
   const roots = makeRoots();
   try {
     const ts = "2026-12-11T03:00:00.000Z";
-    write(join(roots.claude, "p", "s.jsonl"), [claudeLine({ id: "m1", ts, model: `evil\u001b[31m\nname with spaces ${"x".repeat(200)}` })]);
+    const models = [`evil\u001b[31m\nname with spaces ${SECRET}`, `/tmp/${SECRET}`, `C:/private/${SECRET}`, `../${SECRET}`, "x".repeat(200)];
+    write(join(roots.claude, "p", "s.jsonl"), models.map((model, i) => claudeLine({ id: `msg_${i}`, ts, model })));
     const result = await run(daily(roots, ["--since", "2026-12-11", "--until", "2026-12-11", "--runtime", "claudecode"]));
+    assert.equal(result.code, 0, result.err);
+    assertPrivate(result.out + result.err, roots);
     assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(result.out), "no control characters");
-    const longest = Math.max(...result.out.split("\n").filter((line) => line.startsWith("2026-12-11")).map((line) => line.trim().split(/\s{2,}/)[2]!.length));
-    assert.equal(longest, 48);
+    row(result.out, "2026-12-11", "Claude Code", "unattributed");
+    row(result.out, "2026-12-11", "Claude Code", "x".repeat(48));
   } finally { rmSync(roots.root, { recursive: true, force: true }); }
 });
 

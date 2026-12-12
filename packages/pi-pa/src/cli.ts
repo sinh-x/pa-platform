@@ -61,6 +61,10 @@ if (process.argv[2] === "run") {
     process.stdout.write(`Runtime profile ${PI_PROFILE_VERSION}\n`);
     for (const [id, entry] of Object.entries(piProfile)) process.stdout.write(`  ${id.padEnd(21)} ${entry.tier.padEnd(12)} ${entry.via}${entry.note ? ` (${entry.note})` : ""}\n`);
   }
+} else if (process.argv[2] === "usage") {
+  // Usage owns its arguments; global version flags must not mask invalid options.
+  const { runCoreCommand } = await import("@pa-platform/pa-core");
+  process.exitCode = await runCoreCommand(process.argv.slice(2), { binaryName: "ppa" });
 } else if (process.argv.includes("--version") || process.argv.includes("-V")) {
   const pkg = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string };
   process.stdout.write(`ppa ${pkg.version}\n`);

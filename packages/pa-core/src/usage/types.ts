@@ -89,12 +89,11 @@ export function isIncomplete(scan: RuntimeScan): boolean {
 }
 
 const MODEL_NAME_LIMIT = 48;
+const MODEL_ID = /^(?![a-z]:\/)[a-z0-9][a-z0-9._:+@-]*(?:\/[a-z0-9][a-z0-9._:+@-]*)*(?:\[[a-z0-9-]+\])?$/i;
 
-/** Model names come from transcripts: keep printable ASCII only and bound the length. */
+/** Keep bounded model identifiers, not free text, absolute paths or relative path components. */
 export function safeModelName(value: unknown): string {
-  if (typeof value !== "string") return "unattributed";
-  const cleaned = value.replace(/[^\x21-\x7e]/g, "").slice(0, MODEL_NAME_LIMIT);
-  return cleaned.length > 0 ? cleaned : "unattributed";
+  return typeof value === "string" && MODEL_ID.test(value) ? value.slice(0, MODEL_NAME_LIMIT) : "unattributed";
 }
 
 /** A token count: a non-negative safe integer, else null. */

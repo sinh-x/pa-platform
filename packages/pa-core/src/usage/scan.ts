@@ -119,7 +119,7 @@ export function scanJsonl(fs: UsageFs, path: string, opts: { maxBytes: number; m
     onRecord(parsed as Record<string, unknown>, lineNumber);
   };
   const endLine = (tail: Buffer, terminated: boolean): void => {
-    if (oversize) {
+    if (oversize || partsLength + tail.length > opts.maxLineBytes) {
       lineNumber += 1;
       result.skippedLines += 1;
     } else if (parts.length === 0) handle(tail, terminated);

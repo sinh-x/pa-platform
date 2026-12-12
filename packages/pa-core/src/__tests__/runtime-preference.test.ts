@@ -48,9 +48,6 @@ test("pa launcher selects ppa or cpa from team, mode, config and --runtime, and 
     assert.deepEqual(pick(["deploy", "plain", "--runtime=claudecode"], { PA_CPA_BIN: "/opt/cpa" }), ["claudecode", "cli", "/opt/cpa", "deploy plain"]);
     assert.deepEqual(pick(["deploy", "plain"]), ["pi", "default", "ppa", "deploy plain"]);
     assert.deepEqual(pick(["ticket", "list"]), ["pi", "default", "ppa", "ticket list"]);
-    // usage owns its --runtime flag: it filters saved sessions and must reach the command unchanged.
-    assert.deepEqual(pick(["usage", "daily", "--runtime", "all"]), ["pi", "default", "ppa", "usage daily --runtime all"]);
-    assert.deepEqual(pick(["usage", "daily", "--runtime=claudecode"]), ["pi", "default", "ppa", "usage daily --runtime=claudecode"]);
     writeFileSync(join(config, "config.yaml"), "repos: {}\ndefaults:\n  runtime: claudecode\n");
     assert.deepEqual(pick(["deploy", "plain"]), ["claudecode", "config", "cpa", "deploy plain"]);
     assert.deepEqual(pick(["status"]), ["claudecode", "config", "cpa", "status"]);

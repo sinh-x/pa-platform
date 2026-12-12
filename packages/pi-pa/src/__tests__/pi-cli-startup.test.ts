@@ -58,6 +58,17 @@ test("template resource --version retains precedence over global version dispatc
   assert.equal(result.stderr, "");
 });
 
+test("usage passes all flags to the shared parser without loading Pi deployment hooks", t => {
+  const run = layout(t);
+  for (const argv of [["usage", "daily", "--runtime=pi"], ["usage", "daily", "--version"]]) {
+    const result = run(argv);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { argv, binary: "ppa", hooks: [], guarded: false });
+    assert.equal(result.stderr, "");
+  }
+});
+
 test("read-only helper routes retain their capability while leaving unrelated handlers unloaded", t => {
   const run = layout(t);
   for (const argv of [["board"], ["branch", "validate"], ["repository", "inspect"]]) {
