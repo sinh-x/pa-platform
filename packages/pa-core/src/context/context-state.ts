@@ -10,6 +10,7 @@ import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 import { ContextNativeReader, type ContextReadResult } from "./context-reader.js";
+import { CONTEXT_STARTED_AT_ENV, openDisplayCache } from "./display-cache.js";
 import type { TodoDetails, TodoTask } from "../deploy/task-store.js";
 
 const defaultNativeReader = new ContextNativeReader();
@@ -38,6 +39,8 @@ export interface DeploymentContext {
   objective?: string;
   project?: string;
   lastVerifiedTicket?: string;
+  /** A previous verified read explicitly found no current ticket. */
+  lastVerifiedNone?: true;
   /** Most recent failed observation, even after recovery; never current-ticket evidence. */
   lastVerificationFailure?: Extract<ContextReadResult<never>, { ok: false }> & { observedAt: number };
   status?: string;
@@ -46,6 +49,7 @@ export interface DeploymentContext {
 }
 
 export interface DeploymentProjection {
+  startedAt?: string;
   status?: string;
   ticket?: string;
   project?: string;
@@ -56,6 +60,7 @@ export interface DeploymentProjection {
 export interface ModelContext {
   provider?: string;
   model?: string;
+  thinking?: string;
 }
 
 export interface RepositoryContext {
@@ -79,6 +84,8 @@ export interface TodoContext {
 export interface PaContextSnapshot {
   deployment: DeploymentContext;
   model: ModelContext;
+  /** Session-static fallback for a Pi footer; live runtime model still wins. */
+  displayModel?: Pick<ModelContext, "provider" | "model">;
   repository: RepositoryContext;
   git: GitContext;
   todo: TodoContext;
@@ -89,6 +96,7 @@ export interface PaContextSnapshot {
 export interface ContextRefreshInput {
   cwd: string;
   model?: { provider?: string; id?: string };
+  thinking?: string;
   todo?: TodoDetails;
 }
 
@@ -98,7 +106,12 @@ export interface ContextCollectorDependencies {
   gitLookup?: (cwd: string) => Promise<Omit<GitContext, "stale">>;
   deploymentLookup?: (id: string) => Promise<DeploymentProjection | undefined>;
   nativeReader?: ContextNativeReader;
+  /** Display refresh only. Detail and preflight callers must read live. */
+  skipRegistry?: boolean;
+  /** Mirror a live, location-verified footer observation to the display cache. Never read it here. */
+  persistDisplay?: boolean;
   deadlineMs?: number;
+  signal?: AbortSignal;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
 }
@@ -108,7 +121,7 @@ export function initialContextSnapshot(input: ContextRefreshInput, dependencies:
   const now = dependencies.now ?? Date.now;
   return {
     deployment: deploymentFromEnvironment(env),
-    model: modelContext(input.model, env),
+    model: modelContext(input, env),
     repository: repositoryContext(input.cwd, env),
     git: { available: false, stale: false },
     todo: todoContext(input.todo),
@@ -126,15 +139,17 @@ export async function collectContext(
   const now = dependencies.now ?? Date.now;
   const deadlineMs = dependencies.deadlineMs ?? CONTEXT_LOOKUP_DEADLINE_MS;
   const timers = { setTimer: dependencies.setTimer ?? setTimeout, clearTimer: dependencies.clearTimer ?? clearTimeout };
-  const deployment = deploymentFromEnvironment(env);
+  const launch = deploymentFromEnvironment(env);
+  const sameDeployment = previous.deployment.id === launch.id && previous.repository.cwd === input.cwd;
+  const deployment = dependencies.skipRegistry && sameDeployment ? { ...previous.deployment } : launch;
 
   const [gitResult, deploymentResult] = await Promise.all([
     withDeadline(
-      () => dependencies.gitLookup ? dependencies.gitLookup(input.cwd) : lookupGit(input.cwd, deadlineMs),
+      () => dependencies.gitLookup ? dependencies.gitLookup(input.cwd) : lookupGit(input.cwd, deadlineMs, dependencies.signal),
       deadlineMs,
       timers,
     ),
-    deployment.id ? readDeployment(deployment.id) : undefined,
+    deployment.id && !dependencies.skipRegistry ? readDeployment(deployment.id) : undefined,
   ]);
   const git: GitContext = gitResult.ok
     ? { ...gitResult.value, stale: false }
@@ -142,8 +157,8 @@ export async function collectContext(
       ? { ...previous.git, stale: true }
       : { available: false, stale: gitResult.timedOut };
 
-  const sameDeployment = previous.deployment.id === deployment.id && previous.repository.cwd === input.cwd;
   const updatedAt = now();
+  const location = deploymentResult?.ok ? deploymentResult.value.location : undefined;
   if (deploymentResult?.ok) {
     if (sameDeployment && previous.deployment.lastVerificationFailure) {
       deployment.lastVerificationFailure = previous.deployment.lastVerificationFailure;
@@ -152,22 +167,36 @@ export async function collectContext(
     deployment.ticket = deploymentResult.value.ticket;
     deployment.project = deploymentResult.value.project;
     deployment.objective = deploymentResult.value.objective;
+    if (location) {
+      deployment.team = location.team;
+      deployment.mode = location.mode;
+      deployment.launchTicket = location.launchTicket;
+    }
     deployment.projectionAvailable = true;
   } else if (deploymentResult) {
     deployment.lastVerificationFailure = { ...deploymentResult, observedAt: updatedAt };
     if (sameDeployment) {
       deployment.status = previous.deployment.status;
       deployment.lastVerifiedTicket = previous.deployment.ticket ?? previous.deployment.lastVerifiedTicket;
+      if (!deployment.lastVerifiedTicket && (previous.deployment.projectionAvailable || previous.deployment.lastVerifiedNone)) deployment.lastVerifiedNone = true;
+      deployment.team = previous.deployment.team;
+      deployment.mode = previous.deployment.mode;
       deployment.launchTicket = previous.deployment.launchTicket;
       deployment.objective = previous.deployment.objective;
     }
     deployment.stale = true;
   }
 
+  const repo = location ? repositoryContext(input.cwd, { ...env, PA_REPO_ROOT: location.root, PA_REPO_KEY: deployment.project })
+    : sameDeployment ? previous.repository : repositoryContext(input.cwd, env);
+  const displayModel = dependencies.persistDisplay && location ? { provider: location.provider, model: location.model }
+    : sameDeployment ? previous.displayModel : undefined;
+  const modelEnv = displayModel ? { ...env, PA_PROVIDER: env.PA_PROVIDER || displayModel.provider, PA_MODEL: env.PA_MODEL || displayModel.model } : env;
   return {
     deployment,
-    model: modelContext(input.model, env),
-    repository: repositoryContext(input.cwd, env),
+    model: modelContext(input, modelEnv),
+    ...(displayModel ? { displayModel } : {}),
+    repository: repo,
     git,
     todo: input.todo ? todoContext(input.todo) : previous.todo,
     updatedAt,
@@ -179,7 +208,26 @@ export async function collectContext(
     if (!lookup) {
       // The native owner supplies the deadline and the stage it actually observed.
       // A second equal-duration timer here could mask that observation.
-      return (dependencies.nativeReader ?? defaultNativeReader).readResult({ kind: "deployment", deploymentId, cwd: input.cwd });
+      const reader = dependencies.nativeReader ?? defaultNativeReader;
+      if (!dependencies.persistDisplay) return reader.readResult({ kind: "deployment", deploymentId, cwd: input.cwd });
+      const attemptedAt = Date.now();
+      const result = await reader.readResult({ kind: "deployment", deploymentId, cwd: input.cwd, location: true });
+      const cache = openDisplayCache(deploymentId, env);
+      if (result.ok) {
+        const { location, project, status, startedAt, ticket, objective } = result.value;
+        if (location && project && status && startedAt) {
+          const projection = { location: { ...location, mode: location.mode, provider: location.provider, model: location.model, launchTicket: location.launchTicket },
+            project, status, startedAt, ticket, objective };
+          if ((env[CONTEXT_STARTED_AT_ENV] && startedAt !== env[CONTEXT_STARTED_AT_ENV]) || (cache && !cache.matchesLaunch(projection))) {
+            return { ok: false, reason: "identity", elapsedMs: result.elapsedMs };
+          }
+          cache?.write({ readAt: attemptedAt, attemptedAt, projection });
+        }
+      } else {
+        const prior = cache?.read(attemptedAt);
+        if (prior) cache?.write({ ...prior, attemptedAt, refreshRequested: undefined });
+      }
+      return result;
     }
     const start = performance.now();
     const result = await withDeadline(() => lookup(deploymentId), deadlineMs, timers);
@@ -285,14 +333,14 @@ export class ContextRefreshLimiter {
   }
 }
 
-async function lookupGit(cwd: string, timeout: number): Promise<Omit<GitContext, "stale">> {
+async function lookupGit(cwd: string, timeout: number, signal?: AbortSignal): Promise<Omit<GitContext, "stale">> {
   try {
     const { stdout } = await execFileAsync("git", ["--no-optional-locks", "-C", cwd, "status", "--porcelain=v1", "--branch"], {
-      timeout,
+      timeout, signal, killSignal: "SIGKILL",
       maxBuffer: 256 * 1024,
     });
     const [heading = "", ...changes] = stdout.split("\n");
-    const branch = heading.replace(/^##\s*/, "").split("...")[0]?.trim() || undefined;
+    const branch = heading.replace(/^##\s*/, "").replace(/^No commits yet on /, "").split("...")[0]?.trim() || undefined;
     return { available: true, branch, dirty: changes.some(Boolean) };
   } catch {
     return { available: false };
@@ -314,10 +362,12 @@ function deploymentFromEnvironment(env: NodeJS.ProcessEnv): DeploymentContext {
   };
 }
 
-function modelContext(model: ContextRefreshInput["model"], env: NodeJS.ProcessEnv): ModelContext {
+function modelContext(input: ContextRefreshInput, env: NodeJS.ProcessEnv): ModelContext {
+  const thinking = nonEmpty(input.thinking) ?? nonEmpty(env["PA_THINKING"]);
   return {
-    provider: nonEmpty(model?.provider) ?? nonEmpty(env["PA_PROVIDER"]),
-    model: nonEmpty(model?.id) ?? nonEmpty(env["PA_MODEL"]),
+    provider: nonEmpty(input.model?.provider) ?? nonEmpty(env["PA_PROVIDER"]),
+    model: nonEmpty(input.model?.id) ?? nonEmpty(env["PA_MODEL"]),
+    ...(thinking ? { thinking } : {}),
   };
 }
 

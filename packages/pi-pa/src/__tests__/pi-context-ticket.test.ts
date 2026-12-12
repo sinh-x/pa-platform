@@ -104,7 +104,7 @@ test("native diagnostics distinguish startup, registry deadline, worker exit and
   const stall = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);";
   for (const [stage, source] of [
     ["startup", stall],
-    ["registry", `export function queryReadonlyDeploymentStatus() { ${stall} }`],
+    ["registry", `export function observeContextDeployment(_request, enter) { enter("registry"); ${stall} }`],
   ] as const) {
     const reader = new ContextNativeReader({ moduleUrl: fixtureModule(source), deadlineMs: 500 });
     const pending = reader.readResult(request);

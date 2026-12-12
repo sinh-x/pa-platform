@@ -11,6 +11,7 @@ import { formatBoundedFiveFieldDiagnostic, loadReposYaml } from "../repos.js";
 import { TicketStore } from "../tickets/store.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
 import { parseReviewObjective } from "../validation/review-contract.js";
+import { readDeploymentEventRows, readDeploymentRow } from "./readonly-context.js";
 
 // Ported from PA registry.ts/registry-db.ts at frozen PA source on 2026-04-26; runtime/binary columns are additive for pa-platform.
 
@@ -796,7 +797,7 @@ export function getDeploymentEvents(deployId: string): RegistryEvent[] {
  * migrate the registry, unlike the ordinary administrative event reader. */
 export function queryReadonlyDeploymentEvents(deployId: string, existingFilesOnly = false): RegistryEvent[] {
   const db = openReadonlyRegistryDatabase(existingFilesOnly);
-  try { return (db.prepare("SELECT * FROM registry_events WHERE deployment_id = ? ORDER BY id").all(deployId) as Record<string, unknown>[]).map(fromRow); }
+  try { return readDeploymentEventRows(db, deployId).map(fromRow); }
   finally { db.close(); }
 }
 
@@ -1003,7 +1004,7 @@ export function queryReadonlyDeploymentStatus(deployId: string, existingFilesOnl
   if (!existingFilesOnly && !existsSync(getRegistryDbPath())) return null;
   const db = openReadonlyRegistryDatabase(existingFilesOnly);
   try {
-    const row = db.prepare("SELECT * FROM deployments WHERE deployment_id = ?").get(deployId) as Record<string, unknown> | undefined;
+    const row = readDeploymentRow(db, deployId);
     return row ? deploymentFromRow(row) : null;
   } finally { db.close(); }
 }

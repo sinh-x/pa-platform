@@ -101,13 +101,14 @@ test("shared context CLI uses verified registry coordinates, shows Git, and rend
     assert.equal(await runCoreCommand(["context", "--deployment", "d-no-such-deployment"], { io: invalid.io }), 1);
     assert.match(invalid.stderr.join("\n"), /^Context unavailable:/);
     const entry = [`--import=${import.meta.resolve("tsx")}`, resolve(dirname(hookSource), "statusline.ts")];
-    const line = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id },
-      input: JSON.stringify({ cwd: f.repo, model: { display_name: "Claude Test" }, context_window: { used_percentage: 20 } }), encoding: "utf8" });
+    const launchEnv = { ...process.env, ...fake.launches[0]!.env };
+    const line = spawnSync(process.execPath, entry, { env: launchEnv,
+      input: JSON.stringify({ cwd: f.repo, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }), encoding: "utf8" });
     assert.equal(line.status, 0, line.stderr);
-    assert.match(line.stdout, /develop > Claude Test > ctx 20%\nPA:d-.*\/coordinator\/analyze\/ticket:none.*repo:registered.*git:develop\*.*todo:0\/0/);
-    const failure = spawnSync(process.execPath, entry, { env: { ...process.env, PA_DEPLOYMENT_ID: id }, input: "not JSON", encoding: "utf8" });
+    assert.equal(line.stdout.trimEnd(), `${f.repo} > develop* > Claude Test > think:high > ctx 20%\nPA:${id}/coordinator/analyze/ticket:none • repo:registered • todo:0/0`);
+    const failure = spawnSync(process.execPath, entry, { env: launchEnv, input: "not JSON", encoding: "utf8" });
     assert.equal(failure.status, 0);
-    assert.equal(failure.stdout.trim(), "PA:unavailable");
+    assert.equal(failure.stdout.trimEnd().split("\n")[1], line.stdout.trimEnd().split("\n")[1]);
   });
 });
 

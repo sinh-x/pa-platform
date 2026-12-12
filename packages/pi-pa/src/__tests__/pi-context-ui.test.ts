@@ -192,7 +192,7 @@ test("managed compact key and CWD collapse each maximal C0/C1 run to one questio
     },
   );
   const compact = formatCompactContext(snapshot);
-  assert.equal(compact, "PA:d-control/ticket:unavailable • repo:pa?-platform? • cwd:/tree?house/path?end • git:unavailable • todo:0/0");
+  assert.equal(compact, "PA:d-control? • repo:pa?-platform? • cwd:/tree?house/path?end • git:unavailable • todo:0/0");
   assert.doesNotMatch(compact, /[\u0000-\u001f\u007f-\u009f]/u);
   assert.equal(compact.split("\n").length, 1);
 });
@@ -242,7 +242,7 @@ test("both tabs explain verification failures without treating launch or stale i
       assert.doesNotMatch(text, /Current ticket: (PAP-145|none)|PRIOR BODY/);
     }
     assert.match(formatContextLines(lost).join("\n"), /last verified: PAP-145; stale/);
-    assert.equal(formatCompactContext(lost).split(" • ")[0], "PA:d-test/builder/worker/ticket:unavailable");
+    assert.equal(formatCompactContext(lost).split(" • ")[0], "PA:d-test/builder/worker/PAP-145~");
   }
 });
 
@@ -345,7 +345,7 @@ test("refresh limiter never overlaps and runs the latest coalesced request after
   await limiter.dispose();
 });
 
-test("idle periodic refresh publishes an external ticket within 2,500 ms and lifecycle cleanup owns one timer", async () => {
+test("Pi polls Git every 2 s, rechecks the registry on TTL/detail, and cleans up its timer", async () => {
   const events = new Map<string, (event: unknown, context: unknown) => unknown>();
   let command: ((args: string, context: unknown) => unknown) | undefined;
   let shutdownStep: ((event: unknown, context: unknown) => unknown) | undefined;
@@ -354,7 +354,8 @@ test("idle periodic refresh publishes an external ticket within 2,500 ms and lif
   let intervalCreates = 0;
   let intervalClears = 0;
   let intervalUnrefs = 0;
-  let lookupCalls = 0;
+  let lookupCalls = 0, gitCalls = 0, now = 0;
+  let thinking = "high" as "high" | "low";
   let projectedTicket = "PAP-OLD";
   let sidebar: ContextSidebarComponent | undefined;
   let sidebarRenders = 0;
@@ -379,14 +380,16 @@ test("idle periodic refresh publishes an external ticket within 2,500 ms and lif
   registerContextUiModuleWithOptions({
     on: ((name: string, handler: (event: unknown, context: unknown) => unknown) => events.set(name, handler)) as never,
     registerCommand: (_name, options) => { command = options.handler; },
+    getThinkingLevel: () => thinking,
   }, {
     lifecycle,
     limiter: new ContextRefreshLimiter(0),
     setInterval: fakeSetInterval,
     clearInterval: fakeClearInterval,
     collector: {
-      env: { PA_DEPLOYMENT_ID: "d-idle", PA_TEAM: "requirements", PA_MODE: "analyze", PA_TICKET_ID: "PAP-LAUNCH" },
-      gitLookup: async () => ({ available: false }),
+      env: { PA_DEPLOYMENT_ID: "d-idle", PA_TEAM: "requirements", PA_MODE: "analyze", PA_TICKET_ID: "PAP-LAUNCH", PA_PROVIDER: "deepseek", PA_MODEL: "deepseek-flash", PA_THINKING: "max" },
+      now: () => now,
+      gitLookup: async () => { gitCalls++; return { available: true, branch: `branch-${now}` }; },
       deploymentLookup: async () => {
         lookupCalls++;
         return { status: "running", ticket: projectedTicket };
@@ -418,22 +421,36 @@ test("idle periodic refresh publishes an external ticket within 2,500 ms and lif
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(statuses.at(-1) ?? "", /PAP-OLD/);
   assert.equal(intervalDelay, CONTEXT_REFRESH_INTERVAL_MS);
-  assert.equal(intervalDelay! + CONTEXT_LOOKUP_DEADLINE_MS, 2_500);
   assert.equal(intervalCreates, 1);
   assert.equal(intervalUnrefs, 1);
+  assert.match(statuses.at(-1)!, /deepseek\/deepseek-flash • think:high/);
+  projectedTicket = "PAP-EXTERNAL";
+  for (let i = 1; i < 30; i++) {
+    now = i * CONTEXT_REFRESH_INTERVAL_MS;
+    periodicCallback?.();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(statuses.at(-1)!, new RegExp(`git:branch-${now}\\b`));
+    assert.match(statuses.at(-1)!, i < 15 ? /PAP-OLD/ : /PAP-EXTERNAL/);
+  }
+  assert.equal(gitCalls, 30);
+  assert.equal(lookupCalls, 2);
+  thinking = "low";
+  events.get("thinking_level_select")?.({ level: "low" }, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(statuses.at(-1)!, /think:low/);
+  assert.equal(lookupCalls, 2);
 
   events.get("session_start")?.({ reason: "reload" }, context);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(intervalCreates, 2);
   assert.equal(intervalClears, 1, "session reload replaces rather than duplicates the owned timer");
+  assert.equal(lookupCalls, 3, "session start forces a read within the TTL");
+  projectedTicket = "PAP-DETAIL";
   command?.("", context);
   await new Promise((resolve) => setImmediate(resolve));
-
-  projectedTicket = "PAP-EXTERNAL";
-  periodicCallback?.();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.match(statuses.at(-1) ?? "", /PAP-EXTERNAL/);
-  assert.match(sidebar?.render(120).join("\n") ?? "", /Current ticket: PAP-EXTERNAL \(registry\)/);
+  assert.equal(lookupCalls, 4, "detail open forces one fresh registry read");
+  assert.match(statuses.at(-1) ?? "", /PAP-DETAIL/);
+  assert.match(sidebar?.render(120).join("\n") ?? "", /Current ticket: PAP-DETAIL \(registry\)/);
   assert.ok(sidebarRenders > 0);
 
   const callsBeforeCleanup = lookupCalls;

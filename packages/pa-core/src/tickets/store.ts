@@ -21,6 +21,7 @@ import { nowUtc, parseTimestamp } from "../time.js";
 import { resolveLinkedBranch, resolveLinkedCommit } from "./git-validation.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "./types.js";
 import { isCanonicalTicketId, matchAssignee } from "./validate.js";
+import { readContextTicketSummary } from "./summary.js";
 import { parseModeCapabilityBinding } from "../mode-capabilities.js";
 import { queryDeploymentStatus } from "../registry/index.js";
 import type { EffectIntent } from "../workflows/service.js";
@@ -73,16 +74,7 @@ export class TicketStore {
 
   /** Bounded, exact, existing-file projection for an operator reader. No alias
    * following, initialization, attachments, mutation admission or audit writes. */
-  static readSummary(project: string, id: string, dir = getTicketsDir()): Pick<Ticket, "id" | "project" | "title" | "status" | "priority" | "assignee" | "summary" | "description"> | undefined {
-    if (!isCanonicalTicketId(id)) return undefined;
-    const bytes = new AdvisoryFiles(dir, 1024 * 1024).file(`${id}.json`) as Buffer;
-    const raw = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
-    if (!raw || raw["_alias"] || raw["id"] !== id || raw["project"] !== project) return undefined;
-    const fields = ["id", "project", "title", "status", "priority", "assignee", "summary", "description"] as const;
-    if (fields.some(field => raw[field] !== undefined && typeof raw[field] !== "string")) return undefined;
-    if (!VALID_STATUSES.has(raw["status"] as TicketStatus)) return undefined;
-    return Object.fromEntries(fields.map(field => [field, raw[field] ?? ""])) as ReturnType<typeof TicketStore.readSummary>;
-  }
+  static readSummary = readContextTicketSummary;
 
   /** Pure existing-file observation, without constructor initialization or mutex
    * creation. Double-read rejects visible concurrent changes; this snapshot is

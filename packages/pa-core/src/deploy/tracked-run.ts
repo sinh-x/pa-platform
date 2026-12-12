@@ -270,12 +270,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
   const modelLabel = parsed.model ?? runtime.defaultModel;
   const provider = parsed.provider ?? runtime.provider;
+  const startedAt = new Date().toISOString();
   let recorded = true;
+  let root: string | undefined;
   try {
     clearPiForegroundCompletion(deployDir);
-    const root = selected?.repoRoot ?? gitRoot(cwd);
+    root = selected?.repoRoot ?? gitRoot(cwd);
     emitStartedEvent({
-      deploymentId, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
+      deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
       agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },
       ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: selected?.cwd ?? root } : {}),
       runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
@@ -293,7 +295,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const childEnv: NodeJS.ProcessEnv = { ...env,
     PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
     PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
-    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env };
+    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
+    PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
   // A parent PA session's guards do not apply to a track-only session.
   delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
   delete childEnv["PA_ROGUE_ONE"];
