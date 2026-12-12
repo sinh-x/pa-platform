@@ -51,6 +51,15 @@ test("selected child environment is finite, preserves provider values privately 
   assert.throws(() => selectedPiEnvironment(selected, { PA_SQLITE_NATIVE_BINDING: "/tmp/foreign.node" }));
 });
 
+test("bundled Pi carries display-only context fields into the selected child", () => {
+  const environmentNames = JSON.parse(readFileSync(new URL("../../runtime/selected-pi-environment.json", import.meta.url), "utf8"));
+  const selected = parseSelectedPiLaunch({ ...record(), environmentNames }, share);
+  const metadata = { PA_CONTEXT_STARTED_AT: "2026-12-12T08:00:00.000Z", PA_THINKING: "max" };
+  const child = selectedPiEnvironment(selected, metadata);
+  assert.equal(child.PA_CONTEXT_STARTED_AT, metadata.PA_CONTEXT_STARTED_AT);
+  assert.equal(child.PA_THINKING, metadata.PA_THINKING);
+});
+
 test("bundled child excludes inherited LD_LIBRARY_PATH without changing its parent environment", () => {
   const selected = parseSelectedPiLaunch(record(), share);
   for (const value of [undefined, "", "/tmp/inert-shell-libraries"]) {

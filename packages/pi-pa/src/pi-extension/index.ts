@@ -138,6 +138,7 @@ export interface PiRuntime {
   setActiveTools?: (names: string[]) => void;
   getAllTools?: () => readonly { name: string; description?: string }[];
   getActiveTools?: () => string[];
+  getThinkingLevel?: () => string;
   registerTool?: <TInput extends Record<string, unknown>, TDetails extends Record<string, unknown>>(tool: PiToolDefinition<TInput, TDetails>) => void;
   on?: {
     (event: "tool_call", handler: (call: PiToolCall) => unknown): void;

@@ -17,9 +17,12 @@ import { ContextNativeReader, type ContextTicketSummary } from "./context-reader
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
 import {
   CONTEXT_REFRESH_INTERVAL_MS,
+  CONTEXT_REGISTRY_TTL_MS,
   ContextRefreshLimiter,
   collectContext,
   initialContextSnapshot,
+  initialFooterContextSnapshot,
+  requestDisplayCacheRefresh,
   todoDetailsFromBranch,
   type ContextCollectorDependencies,
   type ContextRefreshInput,
@@ -58,13 +61,22 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   let overlayDone: (() => void) | undefined;
   let periodicRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
+  let detailRefreshing = false;
+  const detailSnapshot = (): PaContextSnapshot => detailRefreshing && snapshot.deployment.projectionAvailable
+    ? { ...snapshot, deployment: { ...snapshot.deployment, projectionAvailable: false, stale: true, ticket: undefined,
+      lastVerifiedTicket: snapshot.deployment.ticket }, stale: true }
+    : snapshot;
   const limiter = options.limiter ?? new ContextRefreshLimiter();
   const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader({ nodeExecutable: options.readerNode });
   const detailNativeReader = new ContextNativeReader({ nodeExecutable: options.readerNode });
-  const collector = { ...options.collector, nativeReader };
+  const collector = { ...options.collector, nativeReader, persistDisplay: true };
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
   let refreshPending = false;
+  let forceRegistry = false;
+  let registryInFlight = false;
+  let lastRegistryAttempt: number | undefined;
+  const now = options.collector?.now ?? Date.now;
   const ticketReader = new ContextTicketReader(options.ticketLookup ?? (async binding => {
     const result = await detailNativeReader.readResult({ kind: "ticket", ...binding });
     return result.ok ? result.value : undefined;
@@ -72,22 +84,31 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
   const publish = () => {
     if (disposed) return;
-    ticketReader.observe(snapshot);
+    ticketReader.observe(detailSnapshot());
     if (!currentContext?.hasUI) return;
     currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot, { hideTasks }));
     sidebar?.requestRender();
   };
 
   // All observations, including command preflight, share one coalescing lane.
-  const refreshNow = (): Promise<void> => {
+  const refreshNow = (force = false): Promise<void> => {
     if (disposed) return Promise.resolve();
     refreshPending = true;
+    forceRegistry ||= force;
     if (refreshFlight) return refreshFlight;
     refreshFlight = (async () => {
       while (refreshPending && !disposed) {
         refreshPending = false;
         const generation = observationGeneration;
-        const next = await collectContext(snapshot, refreshInput, collector);
+        const started = now();
+        const due = forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
+          || snapshot.repository.cwd !== refreshInput.cwd;
+        forceRegistry = false;
+        if (due) lastRegistryAttempt = started;
+        registryInFlight = due;
+        const input = { ...refreshInput, thinking: pi.getThinkingLevel?.() ?? refreshInput.thinking };
+        const next = await collectContext(snapshot, input, { ...collector, skipRegistry: !due })
+          .finally(() => { registryInFlight = false; });
         if (!disposed && generation === observationGeneration) {
           snapshot = next;
           publish();
@@ -141,7 +162,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
           return { render: () => [], invalidate() {} };
         }
         overlayDone = () => done();
-        sidebar = new ContextSidebarComponent(tui, theme, () => snapshot, () => setOverlayVisible(false), {
+        sidebar = new ContextSidebarComponent(tui, theme, detailSnapshot, () => setOverlayVisible(false), {
           getTicketState: () => ticketReader.state,
           hideTasks,
           onTab: tab => {
@@ -180,6 +201,20 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       return;
     }
     currentContext = context;
+    if ((!overlayHandle || overlayHidden) && snapshot.deployment.id) {
+      // Withhold current-ticket claims while opening against a live observation.
+      // An already-running registry observation can serve the detail open too.
+      const generation = observationGeneration;
+      detailRefreshing = true;
+      ticketReader.observe(detailSnapshot());
+      const live = registryInFlight ? refreshFlight : refreshNow(true);
+      void live?.finally(() => {
+        if (disposed || generation !== observationGeneration) return;
+        detailRefreshing = false;
+        ticketReader.observe(detailSnapshot());
+        sidebar?.requestRender();
+      });
+    }
     if (!overlayHandle) {
       ensureOverlay(context);
       return;
@@ -203,7 +238,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       return;
     }
 
-    await refreshNow();
+    await refreshNow(true);
     if (disposed) return;
     if (!snapshot.deployment.projectionAvailable || snapshot.deployment.stale) {
       const message = describeVerificationFailure(snapshot.deployment.lastVerificationFailure);
@@ -260,6 +295,8 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
         : operation();
       if (disposed || associationGeneration !== observationGeneration) return;
       observationGeneration++;
+      detailRefreshing = false;
+      if (result.writeOccurred) requestDisplayCacheRefresh(result.deploymentId, collector.env ?? process.env);
       snapshot = {
         ...snapshot,
         deployment: {
@@ -313,6 +350,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   pi.on?.("session_start", (_event, rawContext) => {
     disposed = false;
     observationGeneration++;
+    detailRefreshing = false;
     currentContext = rawContext as ExtensionContext;
     const context = currentContext;
     refreshInput = {
@@ -320,7 +358,10 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       model: context.model ? { provider: context.model.provider, id: context.model.id } : undefined,
       todo: todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
     };
-    snapshot = initialContextSnapshot(refreshInput, options.collector);
+    refreshInput.thinking = pi.getThinkingLevel?.();
+    snapshot = initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
+    forceRegistry = true;
+    lastRegistryAttempt = undefined;
     publish();
     requestRefresh();
     startPeriodicRefresh();
@@ -330,6 +371,11 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     currentContext = rawContext as ExtensionContext;
     const event = rawEvent as { model?: { provider?: string; id?: string } };
     requestRefresh({ model: event.model });
+  });
+
+  pi.on?.("thinking_level_select", (event, rawContext) => {
+    currentContext = rawContext as ExtensionContext;
+    requestRefresh({ thinking: (event as { level?: string }).level });
   });
 
   pi.on?.("tool_result", (rawEvent, rawContext) => {

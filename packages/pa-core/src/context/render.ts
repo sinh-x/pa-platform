@@ -4,30 +4,31 @@ import type { PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
 import { contextText } from "./context-text.js";
 
-interface ContextViewOptions { hideTasks?: boolean }
+interface ContextViewOptions { hideTasks?: boolean; paOnly?: boolean }
 interface ContextTextHints extends ContextViewOptions { autoRetry?: string; loading?: string; retry?: string }
 
 export function formatCompactContext(snapshot: PaContextSnapshot, options: ContextViewOptions = {}): string {
   const parts: string[] = [];
   if (snapshot.deployment.available) {
-    const identity = [snapshot.deployment.id, snapshot.deployment.team, snapshot.deployment.mode,
-      snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? snapshot.deployment.ticket : undefined]
-      .filter(Boolean)
-      .join("/");
-    parts.push(`PA:${identity || "available"}${!snapshot.deployment.projectionAvailable || snapshot.deployment.stale ? "/ticket:unavailable" : !snapshot.deployment.ticket ? "/ticket:none" : ""}`);
+    const d = snapshot.deployment;
+    const identity = [d.id, d.team, d.mode].filter(Boolean).join("/") || "available";
+    const ticket = d.projectionAvailable ? `${d.ticket ?? "ticket:none"}${d.stale ? "~" : ""}`
+      : d.lastVerifiedTicket ? `${d.lastVerifiedTicket}~` : d.lastVerifiedNone ? "ticket:none~" : undefined;
+    parts.push(`PA:${identity}${ticket ? `/${ticket}` : d.stale ? "?/ticket:unavailable" : "?"}`);
   } else {
     parts.push("PA:unavailable");
   }
   const model = [snapshot.model.provider, snapshot.model.model].filter(Boolean).join("/");
-  if (model) parts.push(model);
-  if (snapshot.deployment.available) {
-    parts.push(`repo:${normalizeCompactRepositoryValue(snapshot.repository.key ?? "unavailable")}`);
-    parts.push(`cwd:${normalizeCompactRepositoryValue(snapshot.repository.cwd)}`);
-  } else {
-    parts.push(snapshot.repository.identity);
+  if (!options.paOnly) {
+    if (model) parts.push(model);
+    if (snapshot.model.thinking) parts.push(`think:${snapshot.model.thinking}`);
   }
-  if (snapshot.git.available) parts.push(`git:${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? "*" : ""}${snapshot.git.stale ? "~" : ""}`);
-  else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
+  if (snapshot.deployment.available) parts.push(`repo:${normalizeCompactRepositoryValue(snapshot.repository.key ?? "unavailable")}`);
+  if (!options.paOnly) {
+    parts.push(snapshot.deployment.available ? `cwd:${normalizeCompactRepositoryValue(snapshot.repository.cwd)}` : snapshot.repository.identity);
+    if (snapshot.git.available) parts.push(`git:${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? "*" : ""}${snapshot.git.stale ? "~" : ""}`);
+    else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
+  }
   if (!options.hideTasks) {
     const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
     parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
@@ -38,9 +39,9 @@ export function formatCompactContext(snapshot: PaContextSnapshot, options: Conte
 export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTextHints = {}): string[] {
   const deployment = snapshot.deployment.available
     ? [
-        `Deployment: ${snapshot.deployment.id ?? "unavailable"}${snapshot.deployment.stale ? " (stale)" : ""}`,
+        `Deployment: ${snapshot.deployment.id ?? "unavailable"}${snapshot.deployment.stale ? " (stale)" : !snapshot.deployment.projectionAvailable ? " (launch environment; not verified)" : ""}`,
         `Team / mode: ${snapshot.deployment.team ?? "unavailable"} / ${snapshot.deployment.mode ?? "unavailable"}`,
-        `Current ticket: ${snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? `${snapshot.deployment.ticket ?? "none"} (registry)` : `unavailable${snapshot.deployment.lastVerifiedTicket ? ` (last verified: ${snapshot.deployment.lastVerifiedTicket}; stale)` : ""}`}`,
+        `Current ticket: ${snapshot.deployment.projectionAvailable && !snapshot.deployment.stale ? `${snapshot.deployment.ticket ?? "none"} (registry)` : `unavailable${snapshot.deployment.lastVerifiedTicket || snapshot.deployment.lastVerifiedNone ? ` (last verified: ${snapshot.deployment.lastVerifiedTicket ?? "none"}; stale)` : ""}`}`,
         ...verificationLines(snapshot.deployment, hints),
         `Launch ticket (environment): ${snapshot.deployment.launchTicket ?? "none"}`,
         `Deployment status: ${snapshot.deployment.status ?? "unavailable"}`,

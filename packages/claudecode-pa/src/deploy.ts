@@ -226,8 +226,9 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
     }
     if (audit) note(audit);
     clearPiForegroundCompletion(deployDir);
+    const startedAt = new Date().toISOString();
     emitStartedEvent({
-      deploymentId, team: team.name, mode: plan.mode, primer: `deployments/${deploymentId}/primer.md`,
+      deploymentId, startedAt, team: team.name, mode: plan.mode, primer: `deployments/${deploymentId}/primer.md`,
       agents: (mode?.agents ?? team.agents.map(agent => agent.name)), models: { team: modelLabel },
       ticketId: plan.ticket, objective: plan.objective, provider: ANTHROPIC, repo: plan.repositoryCwd, repoRoot: plan.repoRoot,
       worktreeRoot: plan.worktreeRoot, runtime: "claudecode", binary: "cpa", effectiveTimeoutSeconds: plan.timeoutSeconds,
@@ -236,6 +237,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       invocationChannel: plan.invocation_channel, rogueOne: plan.rogue_one,
       note: retained?.note ?? `cpa-session/v1 runtime-profile:${CLAUDE_CODE_PROFILE_VERSION}${session ? ` bare-builder/${session.kind}` : ""}`,
     });
+    env.PA_CONTEXT_STARTED_AT = startedAt;
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
   if (selected || session?.kind === "implement") process.stdout.write(`Ticket checkout: ${plan.worktreeRoot}\n`);
   process.stdout.write(`Deployment: ${deploymentId}\nModel: ${modelLabel} (from ${selection.source})\n`);

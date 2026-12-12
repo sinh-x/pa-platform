@@ -53,10 +53,12 @@ test("Claude's opt-in status line shows local Git without inventing PA metadata"
   assert.equal(result.code, 0);
   assert.equal(result.err, "");
   assert.match(result.out, /local-main > Fixture > ctx 21%/);
-  assert.match(result.out, /PA:unavailable.*git:local-main/);
+  assert.equal(result.out.split("\n")[1], "PA:unavailable");
   assert.doesNotMatch(result.out, /ticket:|todo:/);
   const invalid = await f.invoke(["--statusline"], '{"cwd":"relative"}');
-  assert.deepEqual(invalid, { code: 0, out: "PA:unavailable", err: "" });
+  assert.equal(invalid.code, 0);
+  assert.equal(invalid.err, "");
+  assert.equal(invalid.out.split("\n")[1], "PA:unavailable");
 });
 
 test("tracked Claude has a local status line even without a verified deployment location", async t => {
@@ -66,8 +68,10 @@ test("tracked Claude has a local status line even without a verified deployment 
   const input = JSON.stringify({ cwd: f.cwd, model: { display_name: "Fixture" } });
   const automatic = await f.invoke(["--statusline"], input);
   assert.match(automatic.out, /local-main > Fixture/);
-  assert.match(automatic.out, /PA:unavailable/);
+  assert.equal(automatic.out.split("\n")[1]?.split(" • ")[0], "PA:d-00a91e?");
   assert.doesNotMatch(automatic.out, /todo:|ticket:/);
   const explicit = await f.invoke(["--statusline", "--deployment", "d-00a91e"], input);
-  assert.deepEqual(explicit, { code: 0, out: "PA:unavailable", err: "" });
+  assert.equal(explicit.code, 0);
+  assert.equal(explicit.err, "");
+  assert.equal(explicit.out.split("\n")[1], "PA:unavailable");
 });

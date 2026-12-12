@@ -55,13 +55,13 @@ export function readonlyRegistryFailure(error: unknown): RegistryReadError {
 }
 
 /** Existing registry only: no directory creation, migrations, or writable PRAGMAs. */
-export function openReadonlyRegistryDatabase(existingFilesOnly = false): Database.Database {
-  try { return openReadonlyRegistryImage(existingFilesOnly); }
+export function openReadonlyRegistryDatabase(existingFilesOnly = false, timeout?: number): Database.Database {
+  try { return openReadonlyRegistryImage(existingFilesOnly, timeout); }
   catch (error) { if (existingFilesOnly) throw readonlyRegistryFailure(error); throw error; }
 }
-function openReadonlyRegistryImage(existingFilesOnly: boolean): Database.Database {
+function openReadonlyRegistryImage(existingFilesOnly: boolean, timeout?: number): Database.Database {
   const nativeBinding = process.env[REGISTRY_NATIVE_BINDING_ENV]?.trim();
-  const options = { readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}) };
+  const options = { readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}), ...(timeout !== undefined ? { timeout } : {}) };
   const path = getRegistryDbPath();
   if (existingFilesOnly) {
     const present = (file: string): boolean => {

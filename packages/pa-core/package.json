@@ -25,6 +25,10 @@
       "types": "./dist/cli/commands/context.d.ts",
       "import": "./dist/cli/commands/context.js"
     },
+    "./context-statusline": {
+      "types": "./dist/context/statusline.d.ts",
+      "import": "./dist/context/statusline.js"
+    },
     "./context-reader": {
       "types": "./dist/context-reader.d.ts",
       "import": "./dist/context-reader.js"

@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { CONTEXT_READ_SCRIPT, CONTEXT_READ_STAGES, CONTEXT_STAGE_PREFIX, CONTEXT_WORKER_FAILURES } from "./context-read-worker.js";
-import type { TicketStore } from "../tickets/store.js";
+import type { ContextTicketSummary } from "../tickets/summary.js";
 import type { DeploymentProjection } from "./context-state.js";
 
-export type ContextTicketSummary = NonNullable<ReturnType<typeof TicketStore.readSummary>>;
+export type { ContextTicketSummary } from "../tickets/summary.js";
 export type ContextReadRequest = { deploymentId: string } & (
   { kind: "deployment"; cwd: string; location?: false }
   | { kind: "deployment"; cwd?: string; location: true }
@@ -91,7 +91,7 @@ function decodeResult(request: ContextReadRequest, stdout: string): Omit<{ ok: t
       if (value.id !== request.ticket || value.project !== request.project || fields.some(field => typeof value[field] !== "string")) return invalid;
       return { ok: true, value: Object.fromEntries(fields.map(field => [field, value[field]])) as ContextTicketSummary };
     }
-    const { status, project, ticket, objective } = value;
+    const { status, project, ticket, objective, startedAt } = value;
     if (typeof status !== "string" || !project || typeof project !== "string"
       || (ticket !== undefined && (typeof ticket !== "string" || !ticket))
       || (objective !== undefined && typeof objective !== "string")) return invalid;
@@ -99,7 +99,8 @@ function decodeResult(request: ContextReadRequest, stdout: string): Omit<{ ok: t
       const { location } = value;
       if (!location || typeof location !== "object" || ["cwd", "root", "team"].some(key => typeof location[key] !== "string" || !location[key])
         || ["mode", "provider", "model", "launchTicket"].some(key => location[key] !== undefined && typeof location[key] !== "string")) return invalid;
-      return { ok: true, value: { status, project, ticket, objective, location } };
+      if (typeof startedAt !== "string" || !Number.isFinite(Date.parse(startedAt))) return invalid;
+      return { ok: true, value: { status, project, ticket, objective, location, startedAt } };
     }
     return { ok: true, value: { status, project, ticket, objective } };
   } catch { return invalid; }

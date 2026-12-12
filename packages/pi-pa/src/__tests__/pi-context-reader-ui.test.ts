@@ -126,7 +126,8 @@ test("real Pi compositor delivers Tab, Escape and editor input while a native re
   let sidebar: ContextSidebarComponent | undefined;
   let published = 0;
   const stalledModule = `data:text/javascript,${encodeURIComponent(`
-    export function queryReadonlyDeploymentStatus() {
+    export function observeContextDeployment(_request, enter) {
+      enter("registry");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     }
   `)}`;
