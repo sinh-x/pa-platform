@@ -8,7 +8,7 @@ import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import type { ClaudeRunner } from "../adapter.js";
 import { handle } from "../bridge/hook.js";
-import { claudeTrackedRuntime, runTrackedClaude } from "../run.js";
+import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime, runTrackedClaude } from "../run.js";
 
 const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
 
@@ -197,6 +197,31 @@ test("cpa run refuses only unusable input, and a dry run records nothing", async
     assert.deepEqual(parseTrackedRunArgs(["--help"], { cli: "cpa" }), { help: true });
     // --provider belongs to runtimes that can use it; Claude Code is Anthropic only.
     assert.deepEqual(parseTrackedRunArgs(["--provider", "openai"], { cli: "cpa" }), { error: "the option --provider is not a cpa run option" });
+  });
+});
+
+test("cpa run turns on Claude Code's Task tools unless the operator already chose (PAP-423)", async () => {
+  await withFixture(async f => {
+    // Pins the internal Claude Code switch: recheck live after a Claude Code upgrade.
+    assert.equal(CLAUDE_TASK_TOOLS_ENV, "CLAUDE_CODE_ENABLE_TODO_TOOLS");
+    const unset = { ...process.env };
+    delete unset[CLAUDE_TASK_TOOLS_ENV];
+    const on = harness(f);
+    assert.equal(await runTrackedClaude([], { ...on.deps, env: unset }), 0, on.stderr.join("\n"));
+    assert.equal(on.launches[0]!.env[CLAUDE_TASK_TOOLS_ENV], "1");
+    assert.equal(on.launches[0]!.args.includes("--tools"), false);
+
+    for (const chosen of ["0", ""]) {
+      const env = { ...unset, [CLAUDE_TASK_TOOLS_ENV]: chosen };
+      const launch = { deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
+      mkdirSync(launch.deployDir, { recursive: true });
+      const command = claudeTrackedRuntime({ env, hookScriptPath: hookSource }).command(launch as never);
+      assert.equal(Object.hasOwn(command.env ?? {}, CLAUDE_TASK_TOOLS_ENV), false, `operator value ${JSON.stringify(chosen)}`);
+      assert.equal(command.args.includes("--tools"), false);
+      const off = harness(f);
+      assert.equal(await runTrackedClaude([], { ...off.deps, env }), 0);
+      assert.equal(off.launches[0]!.env[CLAUDE_TASK_TOOLS_ENV], chosen);
+    }
   });
 });
 

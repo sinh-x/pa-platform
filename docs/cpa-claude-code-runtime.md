@@ -118,6 +118,9 @@ What it does:
 - With `--team`, adds the team's instructions to the primer and shares the mode's skills: as `pa:<skill>` in Claude Code, and with `--skill` in Pi.
 - Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through a record-only extension in Pi. Neither denies a tool call or changes a result.
 - Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
+- Saves the session's task list so that `cpa status <id>` shows it during and after the session (PAP-423). Pi saves each `todo` result. Claude Code saves each `TaskCreate` and `TaskUpdate` result. A failed save is recorded in the activity log and never fails the tool call.
+
+Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, for example to `0`, `cpa run` keeps your value.
 
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 

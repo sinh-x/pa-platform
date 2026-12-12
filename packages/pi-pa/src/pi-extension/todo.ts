@@ -46,8 +46,10 @@ export const TodoParams: TSchema = Type.Object({
 });
 
 export interface TodoModuleOptions {
-  /** Keep tasks in Pi's session branch; do not publish a deployment snapshot. */
+  /** Use the lighter guidance for an unmanaged session. Without publishSnapshot, tasks also stay in Pi's session branch. */
   sessionLocalOnly?: boolean;
+  /** With sessionLocalOnly, still publish the deployment task snapshot (tracked `pa run`, PAP-423). */
+  publishSnapshot?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   writeSnapshot?: (path: string, snapshot: DeploymentTaskSnapshot) => void;
@@ -114,7 +116,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionModule {
   return (pi) => {
     const store = new TodoStore();
-    const publish = options.sessionLocalOnly ? undefined : createTodoSnapshotPublisher(store, options);
+    const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined : createTodoSnapshotPublisher(store, options);
     const restore = (rawContext: unknown): void => {
       const context = rawContext as { sessionManager: { getBranch(): unknown[] } };
       reconstructTodoState(store, context.sessionManager.getBranch());
