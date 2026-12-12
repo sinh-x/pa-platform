@@ -1,0 +1,4 @@
+# Approved workspace layout; legacy selections/ is intentionally not a standing location.
+allowed: [aws, data-intake, db-versions, design-handoffs, development, knowledge, local-stack, mockups]
+relatedRoots: ['state:andafit-movement']
+opaque: ['aws/releases/**', '**/node_modules/**']

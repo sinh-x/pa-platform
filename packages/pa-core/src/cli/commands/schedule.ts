@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { loadTeamConfig } from "../../teams/index.js";
+import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import type { CliIo } from "../utils.js";
 import { printError } from "../utils.js";
 
@@ -27,6 +28,7 @@ export function printScheduleHelp(io: Required<CliIo>): void {
   io.stdout("  schedule daily:plan daily --time 08:00");
   io.stdout("  schedule builder:implement daily --time 06:00 --time 18:00");
   io.stdout("  schedule builder --dry-run");
+  io.stdout("  schedule facts:scan --dry-run    Preview the 00:15 daily facts timer");
 }
 
 export function printRemoveTimerHelp(io: Required<CliIo>): void {
@@ -102,6 +104,13 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
   let unitName: string;
   let description: string;
   let execCommand: string;
+  if (spec === "facts:scan") {
+    // The generic scheduler defaults to pa-core. For this preset the installed CPA
+    // wrapper supplies the registry's native binding. Keep explicit paths supported.
+    const binary = command === "pa-core" ? "cpa" : command;
+    if (!/^(?:\/[\w./+@-]+|[\w.+-]+)$/.test(binary)) return { error: "Daily facts timer needs an executable name or absolute path without spaces or control characters." };
+    return { unitName: "pa-facts-scan", description: "Daily ai-usage facts", execCommand: `${binary} facts scan`, onCalendarLines: ["*-*-* 00:15:00"], timeDisplay: " 00:15" };
+  }
   if (spec === "signal:collect") {
     unitName = "pa-signal-collect";
     description = "personal-assistant signal collect";
@@ -182,10 +191,17 @@ export function runScheduleCommand(argv: string[], io: Required<CliIo>): number 
     printScheduleHelp(io);
     return 0;
   }
+  const factsOptions = () => printError("Daily facts timer not scheduled.\n" + formatBoundedFiveFieldDiagnostic({
+    condition:"Timer setup did not start", source:"Daily facts schedule option check",
+    reason:"The timer runs at 00:15; only --dry-run and --command with a simple executable name or absolute path are supported",
+    correction:"Inspect schedule --help (read-only; operator; no approval or prerequisites)",
+    resumeAction:"Correct the options before requesting setup again; the options will be checked again"
+  }),io);
   const parsed = parseScheduleArgs(argv);
-  if ("error" in parsed) return printError(parsed.error, io);
+  if ("error" in parsed) return argv[0] === "facts:scan" ? factsOptions() : printError(parsed.error, io);
+  if (parsed.spec === "facts:scan" && argv.some((arg,i) => i > 0 && arg !== "--dry-run" && arg !== "--command" && argv[i-1] !== "--command")) return factsOptions();
   const resolved = resolveSchedule(parsed.spec, parsed.repeat, parsed.times, parsed.command);
-  if ("error" in resolved) return printError(resolved.error, io);
+  if ("error" in resolved) return parsed.spec === "facts:scan" ? factsOptions() : printError(resolved.error, io);
   const systemdDir = resolve(process.env["XDG_CONFIG_HOME"] ?? resolve(homedir(), ".config"), "systemd/user");
   const servicePath = resolve(systemdDir, `${resolved.unitName}.service`);
   const timerPath = resolve(systemdDir, `${resolved.unitName}.timer`);

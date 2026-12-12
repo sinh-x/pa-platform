@@ -163,23 +163,32 @@ export async function runUsageCommand(argv: string[], io: UsageIo, deps: UsageCo
   const parsed = parseOptions(rest, binary, now, deps.hostTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   if ("error" in parsed) { io.stderr(parsed.error); return 1; }
 
+  const { scans, prices } = collectDailyUsage(parsed.window, deps, parsed.runtimes, parsed.flags);
+  return printDailyUsage(scans, prices, parsed.window, now, io);
+}
+
+export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps = {}, runtimes: UsageRuntime[] = ["claudecode", "pi"], flags: ParsedOptions["flags"] = {}) {
   const env = deps.env ?? process.env;
   const home = deps.homeDir ?? homedir();
   const prices = deps.priceTable ?? BUNDLED_CLAUDE_PRICES;
   const base = {
     fs: deps.fs ?? realUsageFs,
     limits: { ...DEFAULT_READ_LIMITS, ...deps.limits },
-    window: parsed.window,
+    window,
     // A day starts at most 14 hours before the same UTC date; allow a wide margin.
-    mtimeFloorMs: Date.parse(`${parsed.window.since}T00:00:00Z`) - 36 * 3_600_000,
-    localDate: localDateFormatter(parsed.window.timezone),
+    mtimeFloorMs: Date.parse(`${window.since}T00:00:00Z`) - 36 * 3_600_000,
+    localDate: localDateFormatter(window.timezone),
   };
-  const scans: RuntimeScan[] = parsed.runtimes.map((runtime) => {
-    const { root, source } = resolveSessionRoot(runtime, parsed.flags[runtime === "pi" ? "--pi-session-dir" : "--claude-projects-dir"], env, home);
+  const scans: RuntimeScan[] = runtimes.map((runtime) => {
+    const { root, source } = resolveSessionRoot(runtime, flags[runtime === "pi" ? "--pi-session-dir" : "--claude-projects-dir"], env, home);
     const ctx: ReaderContext = { ...base, root, rootSource: source };
     return runtime === "pi" ? readPiSessions(ctx) : readClaudeCodeSessions(ctx, prices);
   });
 
+  return { scans, prices };
+}
+
+function printDailyUsage(scans: RuntimeScan[], prices: PriceTable, window: ReportWindow, now: Date, io: UsageIo): number {
   if (scans.every((scan) => scan.rootState !== "ok")) {
     const names = scans.map((scan) => RUNTIME_LABEL[scan.runtime]).join(" and ");
     io.stderr(diagnostic(`Usage report unavailable: no ${names} sessions folder could be read.`, {
@@ -192,6 +201,6 @@ export async function runUsageCommand(argv: string[], io: UsageIo, deps: UsageCo
     }));
     return 1;
   }
-  for (const line of renderUsageReport({ window: parsed.window, scans, priceTableDate: prices.effectiveDate, priceTableAgeDays: priceTableAgeDays(prices, now) })) io.stdout(line);
+  for (const line of renderUsageReport({ window, scans, priceTableDate: prices.effectiveDate, priceTableAgeDays: priceTableAgeDays(prices, now) })) io.stdout(line);
   return 0;
 }

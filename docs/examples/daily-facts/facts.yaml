@@ -1,0 +1,7 @@
+staleDays: 7
+duplicateMaxBytes: 65536
+extraRoots:
+  state:andafit-movement: ~/.local/state/andafit-movement
+topicRules:
+  selector: dev-stack selector
+checkpointPatterns: [approv, 'final.*review', 'confirm.*approach', 'exact.*review']
