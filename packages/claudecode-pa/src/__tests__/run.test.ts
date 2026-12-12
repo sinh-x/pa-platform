@@ -70,7 +70,7 @@ function runCallback(launch: Launch, command: string, input: string): string {
   return execFileSync("/bin/sh", ["-c", command], { cwd: launch.cwd, env, input, encoding: "utf8", timeout: 5_000 });
 }
 
-test("cpa run records a session in an unregistered, non-Git directory without restricting Claude Code", async () => {
+test("cpa run records a session in an unregistered, non-Git directory with the operator's Claude profile", async () => {
   await withFixture(async f => {
     const h = harness(f);
     assert.equal(await runTrackedClaude(["--ticket", "PAP-419", "--objective", "Continue the thin launch"], h.deps), 0, h.stderr.join("\n"));
@@ -338,7 +338,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
   });
 });
 
-test("the bridge hook records and never denies in a track-only session", () => {
+test("the tracked hook applies per-call safety, not session or checkout gates", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-run-hook-"));
   try {
     const log = join(root, "activity.jsonl");
@@ -347,11 +347,23 @@ test("the bridge hook records and never denies in a track-only session", () => {
     assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
     assert.equal(handle("PreToolUse", payload, base, true), undefined);
     assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, true), undefined);
+    const failedLog = { ...base, PA_ACTIVITY_LOG: root };
+    assert.match(handle("PreToolUse", { tool_name: "Read", tool_input: { file_path: ".env" } }, failedLog, true) ?? "", /"permissionDecision":"deny"/);
     const script = ["--import=tsx", hookSource, "PreToolUse"];
     const request = { encoding: "utf8" as const, input: "not JSON", env: { ...process.env, ...base } };
     assert.match(spawnSync(process.execPath, script, request).stdout, /"permissionDecision":"deny"/);
-    assert.equal(spawnSync(process.execPath, [...script, "--track-only"], request).stdout, "");
+    for (const input of [request.input, "{}", JSON.stringify({ tool_name: "Bash", tool_input: { command: "rm private-marker" } }),
+      JSON.stringify({ tool_name: "Read", tool_input: { file_path: ".env.private-marker" } })]) {
+      const result = spawnSync(process.execPath, [...script, "--track-only"], { ...request, input });
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+      const output = JSON.parse(result.stdout).hookSpecificOutput;
+      assert.equal(output.permissionDecision, "deny");
+      assert.match(output.permissionDecisionReason, /Tool call blocked before execution/);
+      assert.doesNotMatch(output.permissionDecisionReason, /private-marker/);
+    }
+    assert.doesNotMatch(readFileSync(log, "utf8"), /private-marker/);
     const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
-    assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call"]);
+    assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call", "tool_denied", "tool_denied", "tool_denied", "tool_denied"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

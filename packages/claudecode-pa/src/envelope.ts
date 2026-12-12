@@ -39,7 +39,7 @@ function writePrivate(path: string, body: string): void {
 }
 
 export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string;
-  /** `cpa run`: recording hooks and an optional read-only status line, without tool denials or sandbox settings. */
+  /** `cpa run`: recording and per-call safety hooks, without managed restrictions or sandbox settings. */
   trackOnly?: boolean; trackStatusLine?: boolean }): ClaudeEnvelope {
   const root = resolve(input.deployDir, "claudecode");
   mkdirSync(root, { recursive: true, mode: 0o700 });

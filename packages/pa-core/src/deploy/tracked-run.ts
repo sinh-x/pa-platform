@@ -72,7 +72,8 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     "",
     `Start ${runtime.label} and record the session in the PA registry. The default is the current directory.`,
     `The session uses your own ${runtime.label} settings and permissions. PA records it`,
-    "and shares the selected team instructions and skills.",
+    "and shares the selected team instructions and skills. Before each tool call,",
+    "PA checks commands and file paths against its safety rules.",
     ...(runtime.helpNotes ?? []),
     "",
     "Options:",
@@ -164,7 +165,7 @@ interface Identity { deploymentId: string; team: string; mode?: string; ticket?:
 function closingInstructions(cli: string, deploymentId: string): string {
   return [
     "## Recording this session",
-    `PA tracks this session as deployment ${deploymentId}. PA does not restrict it: use your normal tools and judgment.`,
+    `PA tracks this session as deployment ${deploymentId}. PA checks commands and file paths before tool execution. Your runtime's own permissions still apply.`,
     `Use \`${cli}\` in the shell for PA commands, for example \`${cli} ticket show <id>\`, \`${cli} ticket comment\`, \`${cli} status\`.`,
     "When the work is finished, write the session log (see the pa-session-log skill when it is available), then record the outcome:",
     `  ${cli} registry complete ${deploymentId} --status success|partial|failed --summary "<one line>" --log-file <session log path>`,
