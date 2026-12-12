@@ -50,7 +50,7 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
   return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
 }
 
-test("ppa run records a Pi session without restricting Pi and shares the selected skills", async () => {
+test("ppa run keeps the operator's Pi profile, records the session and shares the selected skills", async () => {
   await withFixture(async f => {
     const h = harness(f);
     assert.equal(await runTrackedPi(["--team", "builder", "--ticket", "PAP-419", "--model", "gpt-test", "--provider", "openai"], h.deps), 0, h.stderr.join("\n"));
@@ -384,7 +384,7 @@ test("tracked data worker uses the ordinary local ticket owner without managed a
   });
 });
 
-test("the Pi track extension records activity and never blocks or rewrites", () => {
+test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", () => {
   const root = mkdtempSync(join(tmpdir(), "ppa-run-ext-"));
   try {
     const log = join(root, "activity.jsonl");
@@ -395,7 +395,7 @@ test("the Pi track extension records activity and never blocks or rewrites", () 
     const results = [
       handlers.get("session_start")!({ reason: "startup" }, ctx),
       handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
-      handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm -rf build" } }, ctx),
+      handlers.get("tool_call")!({ toolName: "bash", input: { command: "pwd" } }, ctx),
       handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
       // A broken context must not throw into Pi.
       handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
@@ -403,11 +403,28 @@ test("the Pi track extension records activity and never blocks or rewrites", () 
     ];
     assert.deepEqual(results, [undefined, undefined, undefined, undefined, undefined, undefined]);
     assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
+    for (const call of [
+      { toolName: "functions.bash", input: { command: "rm private-marker" } },
+      { toolName: "read", input: { path: "@.env.private-marker" } },
+      { toolName: "edit", input: { path: 5 } },
+    ]) {
+      const decision = handlers.get("tool_call")!(call, ctx) as { block: boolean; reason: string };
+      assert.equal(decision.block, true);
+      assert.match(decision.reason, /Tool call blocked before execution/);
+      assert.doesNotMatch(decision.reason, /private-marker/);
+    }
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
-    assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end"]);
+    assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
+    assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
     assert.equal(lines[1].body, "use [REDACTED] please");
-    assert.equal(lines[2].body, "bash: rm -rf build");
+    assert.equal(lines[2].body, "bash: pwd");
     assert.ok(lines.every(line => line.deployId === "d-abc123" && line.source === "pi"));
+
+    // Logging is independent: both missing and unwritable logs retain the gate.
+    for (const logPath of [undefined, root]) {
+      registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: logPath });
+      assert.equal((handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm fixture" } }, ctx) as { block: boolean }).block, true);
+    }
 
     // Outside a PA deployment the extension registers nothing.
     const idle = new Map<string, unknown>();

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // CPA bridge hook handler (PAP-405). Claude Code runs this once per hook event:
 //   node hook.js <EventName>     with the event payload as JSON on stdin.
-// It writes PA activity events and gates tool calls. It uses Node built-ins only,
-// because it starts on every tool call and must stay fast.
+// It writes PA activity events and gates tool calls. Keep per-event imports narrow:
+// the hook starts a fresh process for every call.
 //
 // Safety: PreToolUse is fail-closed (any error denies the call). All other events
 // are fail-open (a broken logger must never block work).
@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
 import { evaluateRepositoryWriteGuardFromEnvironment, selectionChangesGitWorkspace } from "@pa-platform/pa-core/repository-write-guard";
+import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
 import { handleTaskEvent } from "./tasks.js";
 
@@ -94,18 +95,20 @@ function describeToolInput(payload: HookPayload): string {
 
 export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false): string | undefined {
   const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
-  if (event === "PreToolUse" && trackOnly) {
-    // `cpa run` (PAP-419): record the call and decide nothing.
-    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
-    return undefined;
-  }
   if (event === "PreToolUse") {
-    const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
-    const taskReason = safety.allow ? handleTaskEvent(event, payload, env, observe) : undefined;
-    const decision: GateDecision = taskReason ? { allow: false, reason: taskReason } : safety;
-    if (!decision.allow) {
-      try { activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${decision.reason}`), "tool_denied", { tool: payload.tool_name }); } catch { /* the denial stands */ }
-      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } });
+    let reason: string | undefined;
+    if (trackOnly) {
+      reason = checkTrackedToolCall(payload.tool_name, payload.tool_input, payload.cwd);
+    } else {
+      const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
+      reason = safety.allow ? handleTaskEvent(event, payload, env, observe) : safety.reason ?? "PA denied this tool call.";
+    }
+    if (reason) {
+      try {
+        if (trackOnly) activity(env, "error", reason, "tool_denied");
+        else activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${reason}`), "tool_denied", { tool: payload.tool_name });
+      } catch { /* the denial stands */ }
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
     }
     try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
     return undefined;
@@ -141,9 +144,11 @@ function main(): void {
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {
-    if (event === "PreToolUse" && !trackOnly) {
-      // Fail closed: an unreadable payload or a handler fault denies the tool call.
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "PA safety gate could not evaluate this tool call." } }));
+    if (event === "PreToolUse") {
+      // Never log the raw payload or exception. A logging fault cannot undo a denial.
+      const reason = trackOnly ? trackedToolDenial("invalid-call") : "PA safety gate could not evaluate this tool call.";
+      if (trackOnly) try { activity(process.env, "error", reason, "tool_denied"); } catch { /* the denial stands */ }
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }));
       return;
     }
     process.stderr.write(`cpa hook ${event}: ${error instanceof Error ? error.message : String(error)}\n`);

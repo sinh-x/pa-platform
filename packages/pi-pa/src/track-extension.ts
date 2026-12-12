@@ -1,15 +1,16 @@
-// Pi extension for a tracked session (`ppa run`, PAP-419). It records activity
-// into the deployment's activity log and decides nothing: no handler returns a
-// block or changes a tool result. Node built-ins only, so it loads fast and
-// cannot fail on a missing PA module. Every handler is fail-open.
+// Pi extension for `ppa run`. Only tool_call can block execution; activity
+// recording is best effort and never changes tool results.
+import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "pi";
 export const PI_SESSION_POINTER = "pi/session-file.txt";
 
-interface TrackContext { sessionManager?: { getSessionFile?: () => unknown; getSessionId?: () => unknown } }
+interface TrackContext { cwd?: string; sessionManager?: { getSessionFile?: () => unknown; getSessionId?: () => unknown } }
 interface TrackPi { on(event: string, handler: (event: Record<string, unknown>, ctx: TrackContext) => unknown): void }
 
 /** Same secret shapes as the Claude Code bridge hook. */
@@ -34,17 +35,33 @@ function describeInput(event: Record<string, unknown>): string {
   return bounded(`${tool}${main !== undefined ? `: ${typeof main === "string" ? main : JSON.stringify(main)}` : ""}`);
 }
 
+// Native Pi file tools expand these spellings before opening the file. Pass
+// both the declared operand and the expanded path; don't mutate the event.
+const nativePathTools = new Set(["read", "edit", "write", "find", "grep", "ls"]);
+function policyInput(event: Record<string, unknown>): unknown {
+  const input = event.input;
+  if (typeof event.toolName !== "string" || !nativePathTools.has(event.toolName.replace(/^functions\./, ""))
+    || !input || typeof input !== "object" || !("path" in input) || typeof input.path !== "string") return input;
+  const raw = input.path;
+  let path = raw.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ").replace(/^@/, "");
+  if (path === "~") path = homedir();
+  else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
+  else if (path.startsWith("file://")) path = fileURLToPath(path);
+  return path === raw ? input : { ...input, path: [raw, path] };
+}
+
 export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.ProcessEnv = process.env): void {
   const deployId = env["PA_DEPLOYMENT_ID"], logPath = env["PA_ACTIVITY_LOG"], deployDir = env["PA_DEPLOYMENT_DIR"];
-  if (!deployId || !logPath) return;
+  if (!deployId) return;
   const record = (kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>): void => {
+    if (!logPath) return;
     try {
       mkdirSync(dirname(logPath), { recursive: true });
       appendFileSync(logPath, `${JSON.stringify({ deployId, timestamp: new Date().toISOString(), kind, source: SOURCE, body, partType, ...(metadata ? { metadata } : {}) })}\n`);
     } catch { /* observation only */ }
   };
   const observe = (event: string, handler: (event: Record<string, unknown>, ctx: TrackContext) => void): void => {
-    // Never return a value: a tracked session is not blocked or rewritten.
+    // Observational handlers cannot block or rewrite an event.
     pi.on(event, (payload, ctx) => { try { handler(payload ?? {}, ctx ?? {}); } catch { /* observation only */ } });
   };
 
@@ -58,7 +75,17 @@ export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.Proces
     record("text", "Pi session started", "session_start", { session_id: ctx.sessionManager?.getSessionId?.(), start_reason: event["reason"] });
   });
   observe("input", event => { if (typeof event["text"] === "string") record("text", bounded(event["text"]), "user_prompt"); });
-  observe("tool_call", event => record("tool_use", describeInput(event), "tool_call", { tool: event["toolName"] }));
+  pi.on("tool_call", (event, ctx) => {
+    let reason: string | undefined;
+    try { reason = checkTrackedToolCall(event.toolName, policyInput(event), ctx?.cwd); }
+    catch { reason = trackedToolDenial("invalid-call"); }
+    if (reason) {
+      record("error", reason, "tool_denied");
+      return { block: true, reason };
+    }
+    try { record("tool_use", describeInput(event), "tool_call", { tool: event.toolName }); } catch { /* observation only */ }
+    return undefined;
+  });
   observe("tool_result", event => record(event["isError"] === true ? "error" : "tool_result", bounded(event["content"] ?? ""), "tool_result", { tool: event["toolName"] }));
   observe("agent_settled", () => record("text", "turn finished", "turn_end"));
   observe("session_shutdown", event => record("text", "Pi session ended", "session_end", { reason: event["reason"] }));

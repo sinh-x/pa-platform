@@ -18,7 +18,7 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
     runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
     helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
-      // Recording and read-only display only: no tool denials, sandbox or MCP replacement.
+      // Use per-call safety, not the managed sandbox, task gate or MCP replacement.
       const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
         hookScriptPath: deps.hookScriptPath, trackOnly: true, trackStatusLine: env["PA_RUN_CONTEXT"] !== "0" });
       // Claude's variadic --add-dir must end at the next flag, before any positional prompt.
