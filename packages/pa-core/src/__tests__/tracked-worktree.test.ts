@@ -164,7 +164,12 @@ test("both runtime launches use the selected checkout and record canonical and e
     assert.equal(invoked, true);
     const [start] = getDeploymentEvents(launch!.deploymentId);
     assert.deepEqual([start?.repo, start?.repo_root, start?.worktree_root], [f.worktree, f.repo, f.worktree]);
-    assert.ok(readFileSync(launch!.primerPath, "utf8").includes(`cwd: ${f.worktree}\nrepo: ${f.worktree}`));
+    const primer = readFileSync(launch!.primerPath, "utf8");
+    assert.match(primer, /Checkout kind: linked worktree/);
+    assert.ok(primer.includes(`Primary repository root: ${f.repo}`));
+    assert.ok(primer.includes(`Branch: ${branch}`));
+    assert.match(primer, /Ticket worktree: reused/);
+    assert.ok(primer.includes(`cwd: ${f.worktree}\nrepo: ${f.worktree}`));
     assert.ok(stdout[0]?.startsWith(`Worktree: ${f.worktree}`));
   }
 });

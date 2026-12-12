@@ -70,6 +70,8 @@ test("ppa run keeps the operator's Pi profile, records the session and shares th
     assert.equal(launch.args.at(-1), "Begin the work described in your system prompt.");
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt") + 1]!, "utf8");
     assert.match(primer, /Build the approved change/);
+    assert.equal(primer.split("## Launch facts").length, 2);
+    assert.match(primer, /PA helpers: Todo, Question, pa_bulletin, pa_registry, pa_status, pa_ticket/);
     assert.match(primer, new RegExp(`ppa registry complete ${id}`));
 
     const events = getDeploymentEvents(id);
@@ -105,6 +107,11 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
     assert.equal(await runTrackedPi([], { ...optOut.deps, env: { PA_RUN_UTILITIES: "0" } }), 0);
     assert.ok(!optOut.launches[0]!.args.includes("/ext/session-utilities-extension.js"));
     assert.ok(optOut.launches[0]!.args.includes("/ext/track-extension.js"));
+    const primerOf = (launch: Launch) => readFileSync(join(launch.env.PA_DEPLOYMENT_DIR!, "primer.md"), "utf8");
+    assert.match(primerOf(optOut.launches[0]!), /PA helpers: omitted: Todo, Question, pa_bulletin/);
+    const noTools = harness(f);
+    assert.equal(await runTrackedPi([], { ...noTools.deps, env: { PA_RUN_TOOLS: "0" } }), 0);
+    assert.match(primerOf(noTools.launches[0]!), /PA helpers: Todo, Question; omitted: pa_bulletin/);
 
     const toolsOnly = harness(f);
     assert.equal(await runTrackedPi([], { ...toolsOnly.deps, env: { PA_RUN_CONTEXT: "0" } }), 0);
@@ -337,7 +344,10 @@ test("a failed task list write never fails the todo call and is recorded once (P
 test("tracked data tools are additive and Agent Context does not install a gate", () => {
   const env = { PA_DEPLOYMENT_ID: "d-abc123", PA_TRACK_ONLY: "1", PA_PI_EXECUTION_MODE: "foreground", PA_RUN_EDITORS: "0" };
   const tools: string[] = [], commands: string[] = [];
-  const host = { registerTool: (tool: PiToolDefinition) => tools.push(tool.name), registerCommand: (name: string) => commands.push(name),
+  const host = { registerTool: (tool: PiToolDefinition) => {
+    tools.push(tool.name);
+    if (tool.name === "pa_ticket") assert.match(tool.description, /ppa ticket attach <ID> --file <path>/);
+  }, registerCommand: (name: string) => commands.push(name),
     on: (name: string) => assert.notEqual(name, "tool_call"), setActiveTools: () => assert.fail("No tool selection changes") } as PiRuntime;
   registerSessionUtilities(host, env);
   assert.deepEqual(tools, ["todo", "question", "pa_bulletin", "pa_registry", "pa_status", "pa_ticket"]);

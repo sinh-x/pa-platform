@@ -4,7 +4,8 @@ import { realpathSync } from "node:fs";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { BuilderSessionError } from "../deploy/builder-session.js";
 import { getDeployPaths } from "../deploy/paths.js";
-import { queryDeploymentStatus } from "../registry/index.js";
+import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
+import { getDeploymentEvents, queryDeploymentStatus } from "../registry/index.js";
 import { listRepos } from "../repos.js";
 import type { DeploymentStatus, RuntimeName } from "../types.js";
 
@@ -16,12 +17,14 @@ export interface BuilderManagerCaller {
   readonly repoKey: string;
   readonly repoRoot: string;
   readonly runtime: RuntimeName;
+  readonly tracked?: true;
   /** Runtime process of the Manager session, from its registry record. */
   readonly pid?: number;
 }
 
 export interface BuilderManagerCallerDependencies {
   readonly environment?: NodeJS.ProcessEnv;
+  readonly events?: typeof getDeploymentEvents;
   readonly status?: (deploymentId: string) => DeploymentStatus | null;
 }
 
@@ -32,7 +35,7 @@ export function resolveBuilderManagerCaller(operation: string, dependencies: Bui
   const refuse = (reason: string): BuilderSessionError => new BuilderSessionError(`${operation} not run: it works only inside a running Builder Manager session with a ticket.`, {
     condition: "Nothing was started, claimed or changed", source: "Builder Manager caller check (PA_DEPLOYMENT_ID and the deployment registry)",
     reason,
-    correction: "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>",
+    correction: "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>" + (operation === "Delegate" ? " or pa run <pi|claude> --team builder --mode manager --ticket <ID>" : ""),
     resumeAction: "Call the operation again from that session; the caller is checked again",
   });
   const deploymentId = environment["PA_DEPLOYMENT_ID"];
@@ -45,12 +48,20 @@ export function resolveBuilderManagerCaller(operation: string, dependencies: Bui
   if (status.status !== "running") throw refuse(`deployment ${deploymentId} is ${status.status}, not running`);
   if (!status.ticket_id) throw refuse(`deployment ${deploymentId} has no ticket`);
   if (status.runtime !== "pi" && status.runtime !== "claudecode") throw refuse(`deployment ${deploymentId} runs on an unsupported runtime`);
-  const repoRoot = status.repo_root ?? status.repo;
+  let repoRoot = status.repo_root ?? status.repo;
+  let tracked = false;
+  if (operation === "Delegate") {
+    try {
+      const start = (dependencies.events ?? getDeploymentEvents)(deploymentId).find(event => event.event === "started");
+      tracked = start?.note === `${status.runtime === "pi" ? "ppa" : "cpa"}-run/v1 track-only`;
+    } catch { throw refuse(`the start record of deployment ${deploymentId} could not be read`); }
+    if (tracked && repoRoot) repoRoot = observeTrackedCheckout(repoRoot, process.env).primaryRoot;
+  }
   const repo = repoRoot ? listRepos().find(entry => physical(entry.path) === physical(repoRoot)) : undefined;
   if (!repoRoot || !repo) throw refuse(`deployment ${deploymentId} is not bound to a registered repository`);
   const paths = getDeployPaths(deploymentId);
   return Object.freeze({ deploymentId, deploymentDirectory: paths.deployDir, activityLogPath: paths.activityLogPath, ticket: status.ticket_id,
-    repoKey: repo.name, repoRoot: physical(repoRoot), runtime: status.runtime, ...(status.pid ? { pid: status.pid } : {}) });
+    ...(tracked ? { tracked: true as const } : {}), repoKey: repo.name, repoRoot: physical(repoRoot), runtime: status.runtime, ...(status.pid ? { pid: status.pid } : {}) });
 }
 
 export function noteBuilderManagerActivity(caller: BuilderManagerCaller, body: string, partType: string, metadata?: Record<string, unknown>): void {

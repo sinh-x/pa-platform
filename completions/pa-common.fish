@@ -398,6 +398,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l claude-projects-dir -r -a '(__fish_complete_directories)' -d 'Claude Code projects folder'
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
+    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode' -d 'Runtime for the child'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l headless -d 'Start the child without a terminal, where supported'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate builder-writer' -l json -d 'Output as JSON'
