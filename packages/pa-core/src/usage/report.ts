@@ -171,8 +171,9 @@ export function renderUsageReport(input: ReportInput): string[] {
     const label = RUNTIME_LABEL[scan.runtime];
     if (scan.rootState === "ok" && scan.earliestDate && window.since < scan.earliestDate) {
       notes.push(`${label} has no saved sessions before ${scan.earliestDate}. Earlier days are missing, not zero.`);
-      if (scan.runtime === "claudecode") notes.push("Claude Code removes old transcripts after its cleanupPeriodDays setting (settings.json); raise it to keep a longer history.");
     }
+    // Shown on every run that reads Claude Code (Sinh, PAP-404 trial 2026-12-12).
+    if (scan.runtime === "claudecode" && scan.rootState === "ok") notes.push("Claude Code removes old transcripts after its cleanupPeriodDays setting (settings.json); raise it to keep a longer history.");
     const unpriced = [...scan.unpriced.entries()];
     if (unpriced.length > 0) {
       const callsUnpriced = unpriced.reduce((sum, [, n]) => sum + n, 0);

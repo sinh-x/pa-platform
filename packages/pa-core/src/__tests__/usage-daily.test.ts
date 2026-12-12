@@ -332,7 +332,9 @@ test("usage daily says what history exists (AC5)", async () => {
 
     const inside = await run(daily(roots, ["--since", "2026-12-11", "--until", "2026-12-11"]));
     assert.ok(!inside.out.includes("Earlier days are missing"));
-    assert.ok(!inside.out.includes("cleanupPeriodDays"));
+    // The retention hint is printed on every run that reads Claude Code, and only then.
+    assert.ok(inside.out.includes("cleanupPeriodDays"));
+    assert.ok(!(await run(daily(roots, ["--runtime", "pi"]))).out.includes("cleanupPeriodDays"));
     // A day without events inside the range has no row and adds nothing to the totals.
     assert.ok(!early.out.includes("2026-12-01 "));
   } finally { rmSync(roots.root, { recursive: true, force: true }); }
