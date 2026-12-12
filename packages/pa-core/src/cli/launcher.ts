@@ -47,7 +47,9 @@ function deployTeam(args: readonly string[]): string | undefined {
 
 /** Pure selection: which launcher runs this command line, and why. Throws on an invalid runtime or team. */
 export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): LauncherSelection {
-  const requested = flagValue(argv, "--runtime");
+  // `usage --runtime` selects which saved sessions to report, not a launcher (PAP-404).
+  const ownsRuntimeFlag = argv[0] === "usage";
+  const requested = ownsRuntimeFlag ? undefined : flagValue(argv, "--runtime");
   const configDefault = loadConfig().defaults?.runtime;
   const teamName = argv[0] === "deploy" ? deployTeam(argv) : undefined;
   let selection: { runtime: RuntimeName; source: PreferredRuntimeSource };
@@ -59,7 +61,7 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   const name = runtimeBinaryName(selection.runtime);
   // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
   const binary = env[`PA_${name.toUpperCase()}_BIN`] || name;
-  return { ...selection, binary, args: withoutRuntimeFlag(argv) };
+  return { ...selection, binary, args: ownsRuntimeFlag ? [...argv] : withoutRuntimeFlag(argv) };
 }
 
 /** Runtime words `pa run` accepts, and the launcher each one uses. */

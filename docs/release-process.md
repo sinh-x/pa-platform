@@ -192,16 +192,17 @@ Manual releases are the boundary for publishing from `main` and creating tags.
 3. Run `corepack pnpm verify:paired-config -- --require-origin-develop` and `corepack pnpm test:paired`. The gate requires the exact SHA, a clean checkout, 9/9 active teams, 58/58 valid modes, no legacy or invalid pairs, the 6/6 builder-exclusive + 11/11 requirements-read-only + 41/41 other non-locking admission matrix, the direct registered-checkout/no-worktree contract, and config-first ancestry.
 4. Merge approved feature branches into `develop` and complete any expected auto patch bump commits there.
 5. Run `corepack pnpm typecheck`, `corepack pnpm build`, and `corepack pnpm test`.
-6. Pick version bump level from committed changes.
-7. Run one of:
+6. Check Claude Code prices: compare `packages/pa-core/src/usage/claude-prices.json` with Anthropic's published list prices (the `source` URL in that file). If a rate changed or a model was added, edit the rates, set `effectiveDate` to the day you checked and update the `source` note, in a normal PR. If nothing changed, still set `effectiveDate` to the day you checked. `usage daily` prints this date and warns once it is more than 90 days old; nothing fetches prices automatically.
+7. Pick version bump level from committed changes.
+8. Run one of:
    ```bash
    corepack pnpm bump:patch
    corepack pnpm bump:minor
    corepack pnpm bump:major
    ```
-8. Review generated changelog if `git-cliff` is available. The manual script also refreshes `flake.nix` `pnpmDeps.hash` when `pnpm-lock.yaml` changed.
-9. Confirm the release commit and annotated tag were pushed by `scripts/dev/version_bump.sh`.
-10. Merge `develop` into `main`.
+9. Review generated changelog if `git-cliff` is available. The manual script also refreshes `flake.nix` `pnpmDeps.hash` when `pnpm-lock.yaml` changed.
+10. Confirm the release commit and annotated tag were pushed by `scripts/dev/version_bump.sh`.
+11. Merge `develop` into `main`.
 
 Use `corepack pnpm bump:refresh-hash` when only the Nix dependency hash needs to be refreshed outside a version release.
 
