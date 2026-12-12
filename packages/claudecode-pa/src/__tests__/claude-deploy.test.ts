@@ -76,42 +76,6 @@ function fakeClaude(script: (launch: Launch) => { exitCode: number; signal?: Nod
   return { launches, adapter: new ClaudeCodeAdapter({ run, binary: "claude-fake", hookScriptPath: hookSource }) };
 }
 
-test("shared context CLI uses verified registry coordinates, shows Git, and renders a Claude status line", async () => {
-  await withFixture(async f => {
-    const fake = fakeClaude(() => ({ exitCode: 0 }));
-    assert.equal((await deploy(fake.adapter, ["coordinator"])).code, 0);
-    const id = fake.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
-    writeFileSync(join(f.repo, "untracked.txt"), "dirty fixture");
-    for (const binaryName of ["cpa", "ppa"]) {
-      const out = capture();
-      assert.equal(await runCoreCommand(["context", "--deployment", id, "--json"], { binaryName, io: out.io }), 0, out.stderr.join("\n"));
-      const result = JSON.parse(out.stdout.join("\n"));
-      assert.equal(result.repository.cwd, f.repo);
-      assert.equal(result.repository.key, "registered");
-      assert.equal(result.git.dirty, true);
-      assert.equal(result.deployment.ticket, undefined);
-    }
-    const out = capture();
-    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "git"], { binaryName: "cpa", io: out.io }), 0);
-    assert.match(out.stdout.join("\n"), /Active: develop/);
-    const ticket = capture();
-    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "ticket"], { io: ticket.io }), 0);
-    assert.match(ticket.stdout.join("\n"), /No associated ticket/);
-    const invalid = capture();
-    assert.equal(await runCoreCommand(["context", "--deployment", "d-no-such-deployment"], { io: invalid.io }), 1);
-    assert.match(invalid.stderr.join("\n"), /^Context unavailable:/);
-    const entry = [`--import=${import.meta.resolve("tsx")}`, resolve(dirname(hookSource), "statusline.ts")];
-    const launchEnv = { ...process.env, ...fake.launches[0]!.env };
-    const line = spawnSync(process.execPath, entry, { env: launchEnv,
-      input: JSON.stringify({ cwd: f.repo, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }), encoding: "utf8" });
-    assert.equal(line.status, 0, line.stderr);
-    assert.equal(line.stdout.trimEnd(), `${f.repo} > develop* > Claude Test > think:high > ctx 20%\nPA:${id}/coordinator/analyze/ticket:none • repo:registered • todo:0/0`);
-    const failure = spawnSync(process.execPath, entry, { env: launchEnv, input: "not JSON", encoding: "utf8" });
-    assert.equal(failure.status, 0);
-    assert.equal(failure.stdout.trimEnd().split("\n")[1], line.stdout.trimEnd().split("\n")[1]);
-  });
-});
-
 function writeGeneralTeam(root: string, name: string, declaration: Record<string, unknown> = { session_kind: "general" }): void {
   mkdirSync(join(root, "docs"), { recursive: true });
   writeFileSync(join(root, "docs/general.md"), "Selected PAPC guide fixture\n");

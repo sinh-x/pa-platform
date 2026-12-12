@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { MAX_DEPLOYMENT_EVENT_BODY_BYTES, appendRegistryEvent, closeDb, createAgentApiApp, getDeploymentEvents, queryDeploymentStatus, sanitizeTextInput } from "../index.js";
+import { MAX_DEPLOYMENT_EVENT_BODY_BYTES, appendRegistryEvent, closeDb, createAgentApiApp, getDeploymentEvents, queryDeploymentStatus, runCoreCommand, sanitizeTextInput } from "../index.js";
 
 import type { ReviewCheckoutCorrelationEvidence } from "../deploy/correlation.js";
 
@@ -86,6 +86,55 @@ test("deploy status API accepts authenticated lifecycle events and bounded corre
     body = await response.json() as { status?: Record<string, unknown> };
     assert.equal(body.status?.["status"], "success");
     assert.equal(body.status?.["branch_head_sha"], "c".repeat(40));
+  });
+});
+
+test("shared readers keep historical launch status, ticket, activity and report evidence without a launch hook", async () => {
+  await withApiEnv(async root => {
+    const id = "d-a1b2c3", team = "analyst", ticket = "TST-1", log = "sessions/old-session.md";
+    const startedAt = "2026-09-01T12:00:00.000Z", completedAt = "2026-09-01T13:00:00.000Z";
+    const report = `agent-teams/${team}/artifacts/${id}-report.md`;
+    const activity = `deployments/${id}/activity.jsonl`;
+    const docRefs = [{ type: "attachment", path: report, addedAt: completedAt, addedBy: team }];
+    const files = {
+      [`tickets/${ticket}.json`]: `${JSON.stringify({ id: ticket, project: "example", title: "Legacy fixture", status: "done", doc_refs: docRefs })}\n`,
+      [report]: `# Archived report for ${id}\n`,
+      [log]: "# Archived session log\n",
+      [activity]: `${JSON.stringify({ deployId: id, timestamp: startedAt, kind: "text", source: "claudecode", body: "Original activity" })}\n`,
+    };
+    for (const [relativePath, contents] of Object.entries(files)) {
+      const path = join(root, relativePath);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, contents);
+    }
+    appendRegistryEvent({ deployment_id: id, team, mode: "analyze", event: "started", timestamp: startedAt,
+      runtime: "claudecode", binary: "cpa", ticket_id: ticket, note: "runtime-profile:claudecode/v2" });
+    appendRegistryEvent({ deployment_id: id, team, event: "completed", timestamp: completedAt, status: "success", summary: "Original outcome", log_file: log, exit_code: 0 });
+    const originalEvents = getDeploymentEvents(id);
+
+    const read = async (binaryName: string, ...args: string[]) => {
+      const stdout: string[] = [], stderr: string[] = [];
+      const io = { stdout: (line: string) => stdout.push(line), stderr: (line: string) => stderr.push(line) };
+      assert.equal(await runCoreCommand(args, { binaryName, io }), 0, stderr.join("\n"));
+      assert.deepEqual(stderr, []);
+      return stdout.join("\n");
+    };
+    for (const binary of ["ppa", "cpa"]) {
+      const registry = JSON.parse(await read(binary, "registry", "show", id, "--json"));
+      assert.deepEqual([registry.runtime, registry.binary, registry.status, registry.launch_ticket_id, registry.current_ticket_id, registry.log_file],
+        ["claudecode", "cpa", "success", ticket, ticket, log]);
+      assert.match(await read(binary, "status", id), /analyst\/analyze[\s\S]*Status:\s+success[\s\S]*Original outcome/);
+      assert.match(await read(binary, "status", id, "--activity"), /Original activity/);
+      assert.equal(await read(binary, "status", id, "--report"), files[report]);
+      assert.deepEqual(JSON.parse(await read(binary, "ticket", "show", ticket, "--json")).doc_refs, docRefs);
+    }
+    const response = await securedApi().request(`/api/deploy/status/${id}`);
+    assert.equal(response.status, 200);
+    const body = await response.json() as { status: { status: string; ticket_id: string; summary: string; log_file: string } };
+    assert.deepEqual([body.status.status, body.status.ticket_id, body.status.summary, body.status.log_file], ["success", ticket, "Original outcome", log]);
+    assert.deepEqual(getDeploymentEvents(id), originalEvents);
+    assert.deepEqual(readdirSync(join(root, "deployments")), [id]);
+    for (const [path, contents] of Object.entries(files)) assert.equal(readFileSync(join(root, path), "utf8"), contents);
   });
 });
 

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 import { runLocalDataTool } from "../run-data-worker.js";
@@ -20,7 +21,7 @@ interface Launch { binary: string; args: readonly string[]; cwd: string; env: No
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
   const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
-  const root = mkdtempSync(join(tmpdir(), "ppa-run-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "ppa-run-"));
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
   for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
@@ -126,6 +127,58 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
     assert.equal(await runTrackedPi(["--dry-run"], dry.deps), 0);
     assert.equal(dry.launches.length, 0);
     assert.equal(queryDeploymentStatuses().length, before);
+  });
+});
+
+test("ppa run records one truthful terminal event without implicitly changing the checkout", async () => {
+  await withFixture(async f => {
+    const git = (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], { cwd: f.work, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git("init", "-b", "topic");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture");
+    const localFile = join(f.work, "untracked.txt");
+    writeFileSync(localFile, "local changes\n");
+    const snapshot = () => ({ head: git("symbolic-ref", "HEAD"), refs: git("show-ref"),
+      worktrees: git("worktree", "list", "--porcelain"), status: git("status", "--porcelain=v1"), contents: readFileSync(localFile, "utf8") });
+    const before = snapshot();
+    const worktree = { loadRepos: () => assert.fail("--ticket alone must not select a worktree") };
+    const logFile = "sessions/fixture.md";
+
+    for (const scenario of [
+      { name: "clean", exitCode: 0, event: "completed", status: "partial" },
+      { name: "own completion", exitCode: 7, event: "completed", status: "success" },
+      { name: "foreign completion", exitCode: 1, signal: "SIGTERM", event: "crashed", status: "crashed" },
+    ] as const) {
+      const h = harness(f, launch => {
+        assert.equal(launch.cwd, f.work);
+        const id = launch.env.PA_DEPLOYMENT_ID!;
+        assert.deepEqual(getDeploymentEvents(id).map(row => row.event), ["started", "pid"]);
+        assert.equal(queryDeploymentStatus(id)?.status, "running");
+        if (scenario.name !== "clean") {
+          writePiForegroundCompletion(launch.env.PA_DEPLOYMENT_DIR!, {
+            type: "registry_complete", deploymentId: scenario.name === "own completion" ? id : "d-foreign-fixture",
+            status: "success", summary: "Recorded outcome", logFile, timestamp: new Date().toISOString(),
+          });
+        }
+        return { exitCode: scenario.exitCode, ...("signal" in scenario ? { signal: scenario.signal } : {}) };
+      });
+      assert.equal(await runTrackedPi(["--ticket", "TST-1"], { ...h.deps, worktree }), scenario.exitCode, scenario.name);
+      assert.equal(h.launches.length, 1);
+      const id = h.launches[0]!.env.PA_DEPLOYMENT_ID!;
+      const events = getDeploymentEvents(id);
+      assert.deepEqual(events.map(row => row.event), ["started", "pid", scenario.event], scenario.name);
+      assert.equal(queryDeploymentStatus(id)?.status, scenario.status);
+      const terminal = events.at(-1)!;
+      if (scenario.name === "clean") assert.equal(terminal.fallback, true);
+      else if (scenario.name === "own completion") {
+        assert.equal(terminal.summary, "Recorded outcome");
+        assert.equal(terminal.log_file, logFile);
+      } else {
+        assert.equal(terminal.log_file, undefined);
+        assert.equal(terminal.exit_code, scenario.exitCode);
+        assert.match(terminal.error ?? "", /Pi was stopped by SIGTERM/);
+      }
+      assert.deepEqual(snapshot(), before, scenario.name);
+    }
   });
 });
 
