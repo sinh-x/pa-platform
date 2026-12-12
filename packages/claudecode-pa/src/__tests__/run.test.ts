@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
-import type { ClaudeRunner } from "../adapter.js";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runCoreCommand, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { CLAUDE_SESSION_FILE, type ClaudeRunner } from "../adapter.js";
 import { handle } from "../bridge/hook.js";
 import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime, runTrackedClaude } from "../run.js";
 
@@ -17,10 +17,14 @@ const builder = { name: "builder", description: "Builder", objective: "Build the
 
 interface Fixture { root: string; work: string }
 interface Launch { binary: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }
+interface Settings {
+  hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+  statusLine?: { command: string };
+}
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
   const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
-  const root = mkdtempSync(join(tmpdir(), "cpa-run-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "cpa-run-"));
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
   for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
@@ -38,15 +42,32 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   }
 }
 
+function capture() {
+  const stdout: string[] = [], stderr: string[] = [];
+  return { stdout, stderr, io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } };
+}
+
 function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; signal?: NodeJS.Signals; errorMessage?: string } = () => ({ exitCode: 0 })) {
-  const launches: Launch[] = [], stdout: string[] = [], stderr: string[] = [];
+  const launches: Launch[] = [];
+  const out = capture();
   const run: ClaudeRunner = async (binary, args, opts) => {
     const launch = { binary, args, cwd: opts.cwd, env: opts.env };
     launches.push(launch);
     opts.onPid?.(process.pid);
     return script(launch);
   };
-  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "claude-fake", hookScriptPath: hookSource, io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+  return { launches, ...out, deps: { run, cwd: f.work, binary: "claude-fake", hookScriptPath: hookSource, io: out.io } };
+}
+
+function readSettings(launch: Launch): Settings {
+  return JSON.parse(readFileSync(launch.args[launch.args.indexOf("--settings") + 1]!, "utf8"));
+}
+
+function runCallback(launch: Launch, command: string, input: string): string {
+  // Use the generated command as Claude Code would. The source suite needs tsx
+  // to resolve its .js entry points to .ts; packaged callbacks don't need it.
+  const env = { ...launch.env, NODE_OPTIONS: [launch.env.NODE_OPTIONS, `--import=${import.meta.resolve("tsx")}`].filter(Boolean).join(" ") };
+  return execFileSync("/bin/sh", ["-c", command], { cwd: launch.cwd, env, input, encoding: "utf8", timeout: 5_000 });
 }
 
 test("cpa run records a session in an unregistered, non-Git directory without restricting Claude Code", async () => {
@@ -61,10 +82,10 @@ test("cpa run records a session in an unregistered, non-Git directory without re
     assert.equal(launch.env["PA_TICKET_ID"], "PAP-419");
     // The operator's own Claude Code setup stays in force: no isolation flags, no fixed tool list.
     for (const flag of ["--restricted", "--strict-mcp-config", "--mcp-config", "--tools"]) assert.equal(launch.args.includes(flag), false, flag);
-    const settings = JSON.parse(readFileSync(launch.args[launch.args.indexOf("--settings") + 1]!, "utf8"));
+    const settings = readSettings(launch);
     assert.deepEqual(Object.keys(settings), ["hooks", "statusLine"]);
-    assert.match(settings.statusLine.command, /statusline\.js/);
-    assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /PreToolUse --track-only$/);
+    assert.match(settings.statusLine!.command, /statusline\.js/);
+    assert.match(settings.hooks.PreToolUse![0]!.hooks[0]!.command, /PreToolUse --track-only$/);
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
     assert.match(primer, /Continue the thin launch/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
@@ -84,8 +105,100 @@ test("cpa run records a session in an unregistered, non-Git directory without re
 
     const own = harness(f);
     assert.equal(await runTrackedClaude([], { ...own.deps, env: { ...process.env, PA_RUN_CONTEXT: "0" } }), 0);
-    const ownArgs = own.launches[0]!.args;
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(ownArgs[ownArgs.indexOf("--settings") + 1]!, "utf8"))), ["hooks"]);
+    assert.deepEqual(Object.keys(readSettings(own.launches[0]!)), ["hooks"]);
+  });
+});
+
+test("cpa run supplies verified context and the configured Claude status callback", async () => {
+  await withFixture(async f => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: f.work, stdio: "pipe" });
+    git("init", "-b", "develop");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Fixture");
+    writeFileSync(join(f.work, "untracked.txt"), "dirty fixture");
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  registered:\n    path: ${f.work}\n`);
+
+    const ticket = "TST-1";
+    const h = harness(f);
+    assert.equal(await runTrackedClaude(["--team", "builder", "--ticket", ticket], h.deps), 0, h.stderr.join("\n"));
+    const launch = h.launches[0]!;
+    const id = launch.env["PA_DEPLOYMENT_ID"]!;
+    assert.equal(getDeploymentEvents(id)[0]?.runtime, "claudecode");
+    for (const binaryName of ["cpa", "ppa"]) {
+      const out = capture();
+      assert.equal(await runCoreCommand(["context", "--deployment", id, "--json"], { binaryName, io: out.io }), 0, out.stderr.join("\n"));
+      const { repository, git, deployment } = JSON.parse(out.stdout.join("\n"));
+      assert.equal(repository.cwd, f.work);
+      assert.equal(repository.key, "registered");
+      assert.equal(git.branch, "develop");
+      assert.equal(git.dirty, true);
+      assert.equal(deployment.id, id);
+      assert.equal(deployment.ticket, ticket);
+      assert.equal(deployment.projectionAvailable, true);
+    }
+    const gitView = capture();
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--view", "git"], { binaryName: "cpa", io: gitView.io }), 0);
+    assert.match(gitView.stdout.join("\n"), /Active: develop/);
+
+    const { statusLine } = readSettings(launch);
+    assert.ok(statusLine);
+    const line = runCallback(launch, statusLine.command, JSON.stringify({ cwd: f.work, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }));
+    const identity = `PA:${id}/builder/implement/${ticket} • repo:registered`;
+    assert.equal(line.trimEnd(), `${f.work} > develop* > Claude Test > think:high > ctx 20%\n${identity}`);
+    assert.equal(runCallback(launch, statusLine.command, "not JSON").trimEnd().split("\n")[1], identity);
+
+    // The wrong origin exists but its root is not registered. An explicit read
+    // must not fall back to the current session's valid context.
+    const wrong = "d-unregistered";
+    appendRegistryEvent({ deployment_id: wrong, team: "builder", runtime: "claudecode", event: "started",
+      timestamp: new Date().toISOString(), repo: f.root, repo_root: f.root, worktree_root: f.root });
+    process.env.PA_DEPLOYMENT_ID = id;
+    for (const requested of [wrong, "d-no-such-deployment"]) {
+      const rejected = capture();
+      assert.equal(await runCoreCommand(["context", "--deployment", requested, "--json"], { binaryName: "cpa", io: rejected.io }), 1);
+      assert.deepEqual(rejected.stdout, []);
+      assert.match(rejected.stderr.join("\n"), /^Context unavailable:/);
+    }
+  });
+});
+
+test("cpa run records activity and keeps a private pointer to the original Claude transcript", async () => {
+  await withFixture(async f => {
+    const transcript = join(f.root, "session.jsonl");
+    const contents = '{"type":"user"}\n';
+    writeFileSync(transcript, contents);
+    const h = harness(f, launch => {
+      const session = launch.args[launch.args.indexOf("--session-id") + 1]!;
+      const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!;
+      assert.equal(launch.env.PA_CPA_SESSION_ID, session);
+      assert.equal(readFileSync(join(deployDir, CLAUDE_SESSION_FILE), "utf8").trim(), session);
+      const envelope = join(deployDir, "claudecode");
+      const settingsPath = launch.args[launch.args.indexOf("--settings") + 1]!;
+      assert.equal(settingsPath, join(envelope, "settings.json"));
+      assert.equal(statSync(settingsPath).mode & 0o777, 0o600);
+      assert.equal(statSync(envelope).mode & 0o777, 0o700);
+      const { hooks } = readSettings(launch);
+      assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
+      for (const [event, entries] of Object.entries(hooks)) {
+        assert.ok(entries[0]!.hooks[0]!.command.endsWith(` ${event} --track-only`));
+      }
+      assert.equal(runCallback(launch, hooks.SessionStart![0]!.hooks[0]!.command,
+        JSON.stringify({ session_id: session, transcript_path: transcript, source: "startup" })), "");
+      handle("PostToolUse", { tool_name: "Read", tool_response: "ok" }, launch.env, true);
+      handle("SessionEnd", { reason: "exit" }, launch.env, true);
+      const pointer = join(envelope, "transcript-path.txt");
+      assert.equal(readFileSync(pointer, "utf8"), `${transcript}\n`);
+      assert.equal(statSync(pointer).mode & 0o777, 0o600);
+      return { exitCode: 0 };
+    });
+    assert.equal(await runTrackedClaude([], h.deps), 0, h.stderr.join("\n"));
+    const { env } = h.launches[0]!;
+    assert.ok(h.stdout.includes(`Transcript: ${transcript}`));
+    assert.equal(readFileSync(transcript, "utf8"), contents);
+    assert.equal(existsSync(join(env.PA_DEPLOYMENT_DIR!, "transcript.claudecode.jsonl")), false);
+    assert.equal(existsSync(join(f.root, "home", ".claude")), false);
+    const activity = readFileSync(env.PA_ACTIVITY_LOG!, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(activity.slice(0, 3).map(row => row.partType), ["session_start", "tool_result", "session_end"]);
+    assert.ok(activity.every(row => row.deployId === env.PA_DEPLOYMENT_ID && row.source === "claudecode"));
   });
 });
 

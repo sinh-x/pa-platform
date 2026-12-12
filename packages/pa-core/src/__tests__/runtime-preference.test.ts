@@ -60,6 +60,11 @@ test("pa run routes to the runtime's launcher and names a runtime it does not kn
   assert.deepEqual(selectRun(["run", "--ticket", "PAP-1"], {}), { binary: "cpa", args: ["run", "--ticket", "PAP-1"] });
   assert.deepEqual(selectRun(["run", "claude", "--team", "builder"], { PA_CPA_BIN: "/opt/cpa" }), { binary: "/opt/cpa", args: ["run", "--team", "builder"] });
   assert.deepEqual(selectRun(["run", "pi", "--ticket", "PAP-1"], { PA_PPA_BIN: "/opt/ppa" }), { binary: "/opt/ppa", args: ["run", "--ticket", "PAP-1"] });
+  const passthrough = ["--", "--runtime", "fixture", "prompt with spaces and $literal"];
+  for (const [selector, binary, otherDefault] of [["pi", "ppa", "claudecode"], ["claude", "cpa", "pi"]] as const) {
+    assert.deepEqual(selectRun(["run", selector, "--objective", "Read this repo", ...passthrough], {}, otherDefault),
+      { binary, args: ["run", "--objective", "Read this repo", ...passthrough] });
+  }
   // Without a runtime word the configured default decides; Claude Code when none is set.
   assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
   assert.deepEqual(selectRun(["run", "help"], {}, "pi"), { binary: "ppa", args: ["run", "help"] });
