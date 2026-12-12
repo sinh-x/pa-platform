@@ -88,6 +88,9 @@ test("cpa run records a session in an unregistered, non-Git directory with the o
     assert.match(settings.hooks.PreToolUse![0]!.hooks[0]!.command, /PreToolUse --track-only$/);
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
     assert.match(primer, /Continue the thin launch/);
+    assert.equal(primer.split("## Launch facts").length, 2);
+    assert.match(primer, /Checkout kind: not a Git repository/);
+    assert.match(primer, /PA helpers: no in-session PA tools\nCLI: cpa/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
 
     const events = getDeploymentEvents(id);

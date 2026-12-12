@@ -20,7 +20,10 @@ export function defaultTrackExtensionPath(): string {
 
 export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
   const env = deps.env ?? process.env;
+  const utilities = env["PA_RUN_UTILITIES"] !== "0";
+  const localTools = "pa_bulletin, pa_registry, pa_status, pa_ticket";
   return {
+    sessionHelpers: !utilities ? `omitted: Todo, Question, ${localTools}` : env["PA_RUN_TOOLS"] === "0" ? `Todo, Question; omitted: ${localTools}` : `Todo, Question, ${localTools}`,
     runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
     helpNotes: [
       "Adds Todo, Question, local PA tools and read-only context views.",
@@ -31,7 +34,7 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
     ],
     command(launch) {
       const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),
-        ...(env["PA_RUN_UTILITIES"] === "0" ? [] : ["--extension", deps.utilitiesExtensionPath ?? fileURLToPath(new URL("./session-utilities-extension.js", import.meta.url))]),
+        ...(!utilities ? [] : ["--extension", deps.utilitiesExtensionPath ?? fileURLToPath(new URL("./session-utilities-extension.js", import.meta.url))]),
         ...launch.skills.flatMap(skill => ["--skill", skill.path]),
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...(launch.request.provider ? ["--provider", launch.request.provider] : []),
         ...launch.request.passthrough, ...(launch.prompt ? [launch.prompt] : [])];

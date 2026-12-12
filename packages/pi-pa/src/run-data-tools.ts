@@ -63,6 +63,6 @@ export function registerRunDataTools(pi: PiRuntime, env: NodeJS.ProcessEnv, invo
     define("pa_registry", "PA Registry", "List deployments or show one deployment and its recorded events.", Type.Union([action("list"),
       Type.Object({ action: Type.Literal("show"), id: deployment }, { additionalProperties: false })])),
     define("pa_status", "PA Status", "Read one deployment's recorded status without reconciling it.", Type.Object({ id: deployment }, { additionalProperties: false })),
-    define("pa_ticket", "PA Ticket", "Read or list tickets, or use ordinary local ticket administration. Inspect an exact project/ticket to get its version and status options. Create makes an idea; set-status needs that inspected version and a stable requestId; comment appends a local comment. Inspect after an uncertain write; do not replay a comment blindly. This tool cannot associate a deployment, attach a managed report, materialize a branch or approve work.", ticketParams),
+    define("pa_ticket", "PA Ticket", "Read or list tickets, or use ordinary local ticket administration. Inspect an exact project/ticket to get its version and status options. Create makes an idea; set-status needs that inspected version and a stable requestId; comment appends a local comment. Inspect after an uncertain write; do not replay a comment blindly. To attach a saved report, use ppa ticket attach <ID> --file <path> --actor builder. This tool cannot associate a deployment, materialize a branch or approve work.", ticketParams),
   ]) pi.registerTool?.(tool);
 }

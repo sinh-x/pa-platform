@@ -21,6 +21,8 @@ Config pin: PAPC `0bc95dc4c0e19c064802cce0cec512d210d5760a` (PAPC-123). Runtime 
 | `rogue-one/rogue-one` (default) | Explicit general-purpose foreground deployment, optional ticket | Ordinary profile, selected PAPC capture/retention. PA admission exception is not a bypass of sensitive content, host safety or other operation owners. | No workflow guides or agents declared by this mode |
 
 
+For `pa run`, use the [tracked session capability reference](tracked-run-capabilities.md). The managed Builder owners below are not part of a tracked launch.
+
 ## Bare Builder operations (PAP-406)
 
 A bare Builder session is `builder/implement` or `builder/manager` when the mode has no document profile and no
