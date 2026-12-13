@@ -22,7 +22,7 @@ function printDelegateHelp(io: Required<CliIo>, binary: string): void {
   io.stdout("Options:");
   io.stdout("  --runtime <pi|claudecode>  Child runtime (tracked: Manager's runtime; managed: team's default)");
   io.stdout("  --objective <text>         Tracked child objective (1–1024 characters, no control characters)");
-  io.stdout("  --headless                 Start the child without a terminal, where the runtime supports it");
+  io.stdout("  --headless                 Tracked: print the background form, which you run yourself; it returns at once");
   io.stdout("  --json                     Output as JSON");
 }
 

@@ -7,15 +7,16 @@
 // where its transcript is.
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getSkillsDir } from "../paths.js";
 import { generatePrimer } from "../primer/index.js";
-import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
+import { RegistryReadError } from "../registry/db.js";
 import { loadTeamConfig } from "../teams/index.js";
-import type { DeployMode, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
+import type { DeployMode, DeploymentStatus, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
 import { emitPidEvent, emitStartedEvent } from "./events.js";
 import { ensureDeployDir, getDeployPaths } from "./paths.js";
 import { ModelChoiceError, resolveTrackedModel } from "./tracked-model.js";
@@ -27,12 +28,22 @@ export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
 /** Registry team label for a session started without `--team`. */
 export const UNASSIGNED_TEAM = "general";
 export const TRACKED_KICKOFF_PROMPT = "Begin the work described in your system prompt.";
+/** Internal: names the deployment a detached `run --headless` supervisor must run. Not an operator option. */
+export const PA_HEADLESS_SUPERVISOR_ENV = "PA_RUN_HEADLESS_SUPERVISOR";
+/** In the deployment folder: the headless session's output, and the launch the supervisor runs. */
+export const HEADLESS_LOG_FILE = "headless.log";
+const HEADLESS_LAUNCH_FILE = "headless-launch.json";
 
-export interface TrackedRunRequest { team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; objective?: string; model?: string; provider?: string; dryRun: boolean; passthrough: string[] }
+export interface TrackedRunRequest { team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; headless?: boolean; objective?: string; model?: string; provider?: string; dryRun: boolean; passthrough: string[] }
 export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
 export interface TrackedChildResult { exitCode: number; signal?: NodeJS.Signals | null; errorMessage?: string }
 export type TrackedRunner = (binary: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; onPid?: (pid: number) => void }) => Promise<TrackedChildResult>;
-export interface TrackedRunDependencies { run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies }
+/** Starts the detached supervisor for a headless session; resolves false when it could not be started. */
+export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
+export interface TrackedRunDependencies {
+  run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies;
+  detach?: HeadlessDetacher; runningSessions?: () => DeploymentStatus[];
+}
 
 export interface TrackedLaunch {
   readonly deploymentId: string;
@@ -64,7 +75,8 @@ export interface TrackedRuntime {
   readonly sessionHelpers?: string;
   /** File in the deployment folder that holds the runtime session id. */
   readonly sessionFileName: string;
-  /** Build the command line. May write runtime files into the deployment folder. */
+  /** Build the command line. May write runtime files into the deployment folder.
+   * For `--headless`, PA puts `--print` in front of these arguments; the runtime must accept it. */
   command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
   /** Where the runtime left the conversation record, when known after exit. */
   transcript?(launch: TrackedLaunch): string | undefined;
@@ -85,6 +97,8 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     "  --mode <id>         Team mode (default: the team's default mode)",
     "  --ticket <id>       Link the session to a ticket (required by some modes)",
     "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
+    "  --headless          Start without a terminal and return at once (needs --team or --objective).",
+    "                      Output goes to headless.log in the deployment folder",
     "  --objective <text>  What this session is for",
     "  --model <name>      Override this run's model (native ID or configured alias)",
     "                      Use provider/alias when more than one provider has the alias",
@@ -94,6 +108,7 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     "Examples:",
     `  ${runtime.cli} run --ticket PAP-419 --objective "Continue the thin launch"`,
     `  ${runtime.cli} run --team builder --mode implement --ticket PAP-419`,
+    `  ${runtime.cli} run --team builder --mode implement --ticket PAP-419 --ticket-worktree --headless`,
   ].join("\n");
 }
 
@@ -106,6 +121,7 @@ function parseOptions(argv: readonly string[], runtime: Pick<TrackedRuntime, "cl
     if (arg === "--help" || arg === "-h" || arg === "help") return { help: true };
     if (arg === "--dry-run") { request.dryRun = true; continue; }
     if (arg === "--ticket-worktree") { request.ticketWorktree = true; continue; }
+    if (arg === "--headless") { request.headless = true; continue; }
     const [name, inline] = arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, undefined];
     if (!valueFlags.has(name)) return { error: `the option ${name.slice(0, 40)} is not a ${runtime.cli} run option` };
     const value = inline ?? argv[++index];
@@ -117,6 +133,8 @@ function parseOptions(argv: readonly string[], runtime: Pick<TrackedRuntime, "cl
     request[name.slice(2) as "team" | "mode" | "ticket" | "objective" | "model" | "provider"] = value;
   }
   if (request.mode && !request.team) return { error: "--mode needs --team" };
+  if (request.headless && request.passthrough.length) return { error: "--headless cannot be combined with runtime arguments after --", correction: "Remove the arguments after --, or leave out --headless" };
+  if (request.headless && !request.team && !request.objective) return { error: "--headless needs --team or --objective, so the session has work to start", correction: "Add --team or --objective" };
   return request;
 }
 
@@ -212,6 +230,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const env = deps.env ?? process.env;
   const requestCwd = deps.cwd ?? process.cwd();
   const { cli, label } = runtime;
+  const supervised = env[PA_HEADLESS_SUPERVISOR_ENV];
+  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   if ("error" in parsed) { io.stderr(notStarted(runtime, parsed.error, parsed.correction ?? `run ${cli} run --help to see the options`)); return 1; }
@@ -254,6 +274,15 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
   const cwd = selected?.cwd ?? worktree?.repoRoot ?? requestCwd;
+  if (parsed.headless && !parsed.dryRun) {
+    const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"] });
+    if (busy) {
+      io.stderr(notStarted(runtime, busy === "unreadable" ? "the PA registry could not be read to check for another session in this folder"
+        : `deployment ${busy} (${teamName}${mode ? `/${mode.id}` : ""}) is still running in ${cwd}`,
+        busy === "unreadable" ? `check the registry with ${cli} status` : `wait for ${busy} to finish (check with ${cli} status ${busy}), or start this session without --headless`, `${cli} run --headless check for a running session`));
+      return 1;
+    }
+  }
   const deploymentId = `d-${randomBytes(3).toString("hex")}`;
   const deployDir = ensureDeployDir(deploymentId);
   const paths = getDeployPaths(deploymentId);
@@ -294,7 +323,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const sessionId = randomUUID();
   const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
     ...(parsed.passthrough.length === 0 && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
-  const command = runtime.command(launch);
+  const built = runtime.command(launch);
+  const command = parsed.headless ? { ...built, args: ["--print", ...built.args] } : built;
 
   if (parsed.dryRun) {
     io.stdout(`Dry run: nothing was started or recorded.\nWould run in ${cwd}:\n  ${command.binary} ${command.args.join(" ")}\nPrimer: ${primerPath}`);
@@ -333,7 +363,92 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   // A parent PA session's guards do not apply to a track-only session.
   delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
   delete childEnv["PA_ROGUE_ONE"];
-  const result = await (deps.run ?? runTrackedChild)(command.binary, command.args, { cwd, env: childEnv, onPid: (pid: number) => {
+  const session: SupervisedSession = { deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded };
+  if (parsed.headless) return startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor);
+  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild);
+  let transcript: string | undefined;
+  try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
+  if (transcript) io.stdout(`Transcript: ${transcript}`);
+  return exitCode;
+}
+
+interface SupervisedSession { deploymentId: string; team: string; deployDir: string; cwd: string; binary: string; args: string[]; recorded: boolean }
+
+/** Another running session of the same team and mode in the same folder, other than the caller. Dead pids do not count. */
+function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string }): string | undefined {
+  let sessions: DeploymentStatus[];
+  try { sessions = read(); }
+  catch (error) {
+    // No registry yet means no session is recorded anywhere; any other read failure leaves the folder unverified.
+    if (error instanceof RegistryReadError && error.reason === "registry-missing") return undefined;
+    return "unreadable";
+  }
+  return sessions.find(s => s.deploy_id !== want.caller && s.status === "running" && s.team === want.team && (s.mode ?? undefined) === want.mode
+    && (s.worktree_root === want.cwd || s.repo === want.cwd) && (s.pid === undefined || pidAlive(s.pid)))?.deploy_id;
+}
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** Re-runs this CLI detached, as `run`, with only the supervisor marker added. The terminal is not used. */
+export const detachHeadlessSupervisor: HeadlessDetacher = ({ deploymentId, cwd, env, logPath }) => new Promise(resolveStarted => {
+  const entry = process.argv[1];
+  if (!entry) { resolveStarted(false); return; }
+  let fd: number | undefined;
+  try {
+    fd = openSync(logPath, "a", 0o600);
+    const child = spawn(process.execPath, [...process.execArgv, entry, "run"], { cwd, env: { ...env, [PA_HEADLESS_SUPERVISOR_ENV]: deploymentId }, detached: true, stdio: ["ignore", fd, fd] });
+    child.once("spawn", () => { child.unref(); resolveStarted(true); });
+    child.once("error", () => resolveStarted(false));
+  } catch { resolveStarted(false); }
+  finally { if (fd !== undefined) closeSync(fd); }
+});
+
+async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, detach: HeadlessDetacher): Promise<number> {
+  const { deploymentId, deployDir, team, cwd } = session;
+  const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
+  let started = false;
+  try {
+    writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), JSON.stringify(session), { encoding: "utf8", mode: 0o600 });
+    started = await detach({ deploymentId, cwd, env, logPath });
+  } catch { started = false; }
+  if (!started) {
+    if (session.recorded) {
+      try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label }); } catch { /* reported below */ }
+    }
+    io.stderr(`Session not started: the background ${runtime.label} session ${deploymentId} could not be started.${session.recorded ? " It is recorded as crashed." : ""} Run the command again, or run it without --headless.`);
+    return 1;
+  }
+  io.stdout(`Started in the background: ${deploymentId}. This command returns now; the session keeps running.`);
+  io.stdout(`Output: ${logPath}`);
+  if (session.recorded) io.stdout(`Follow it with: ${runtime.cli} status ${deploymentId}`);
+  return 0;
+}
+
+/** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
+async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner): Promise<number> {
+  let session: SupervisedSession;
+  try {
+    if (!/^d-[0-9a-f]{6}$/.test(deploymentId)) throw new Error("invalid deployment id");
+    const deployDir = getDeployPaths(deploymentId).deployDir;
+    session = JSON.parse(readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8")) as SupervisedSession;
+    if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args) || session.args[0] !== "--print") throw new Error("launch file does not match");
+  } catch (error) {
+    io.stderr(`Headless session not started: ${short(error)}.`);
+    return 1;
+  }
+  const childEnv = { ...env };
+  delete childEnv[PA_HEADLESS_SUPERVISOR_ENV];
+  return superviseChild(session, runtime, io, childEnv, run);
+}
+
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner): Promise<number> {
+  const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
+  const { cli, label } = runtime;
+  const paths = getDeployPaths(deploymentId);
+  const result = await run(session.binary, session.args, { cwd, env, onPid: (pid: number) => {
     if (!recorded) return;
     try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
   } });
@@ -349,8 +464,5 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } catch (error) {
     io.stderr(`Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
   }
-  let transcript: string | undefined;
-  try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
-  if (transcript) io.stdout(`Transcript: ${transcript}`);
   return result.exitCode;
 }

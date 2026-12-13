@@ -1,6 +1,7 @@
 // Delegate operation (PAP-406, DC-3): a running Builder Manager asks for a
 // child Implement session. Print mode returns the launch command and starts
-// nothing; headless is opt-in and only where the child runtime declares it.
+// nothing. On a tracked run, --headless prints the background form of the same
+// `pa run` command, which the Manager runs itself; it returns at once.
 import { BuilderSessionError } from "../deploy/builder-session.js";
 import { trackedWorktreeTicket } from "../deploy/tracked-worktree.js";
 import { runtimeBinaryName } from "../deploy/runtime-config.js";
@@ -59,9 +60,10 @@ export function delegateImplement(options: DelegateOptions = {}): DelegateResult
     correction: "Inspect the Manager's recorded ticket and repository. Impact: read-only. Actor: operator. New approval: not required. Prerequisite: Manager record",
     resumeAction: "Request the command only from a Manager with a suitable ticket and path",
   });
-  const launch = caller.tracked ? `cd ${shellArgument(caller.repoRoot)} && pa run ${runtime === "pi" ? "pi" : "claude"} --team builder --mode implement --ticket ${caller.ticket} --ticket-worktree` : delegateCommand(caller.ticket, caller.repoKey, runtime);
+  const background = caller.tracked && options.headless === true;
+  const launch = caller.tracked ? `cd ${shellArgument(caller.repoRoot)} && pa run ${runtime === "pi" ? "pi" : "claude"} --team builder --mode implement --ticket ${caller.ticket} --ticket-worktree${background ? " --headless" : ""}` : delegateCommand(caller.ticket, caller.repoKey, runtime);
   const command = objective === undefined ? launch : `${launch} --objective ${shellArgument(objective)}`;
-  if (options.headless && (caller.tracked || !(options.headlessSupported?.(runtime) ?? false))) throw new BuilderSessionError("Delegate not run: a headless child session is not supported on this runtime.", {
+  if (options.headless && !caller.tracked && !(options.headlessSupported?.(runtime) ?? false)) throw new BuilderSessionError("Delegate not run: a headless child session is not supported on this runtime.", {
     condition: "No child session was started", source: "Delegate operation, headless option and the runtime capability profile",
     reason: `${runtime ? runtimeBinaryName(runtime) : "the child runtime"} declares delegate headless as unsupported, so a child Implement can only be started by the operator in a terminal`,
     correction: caller.tracked ? `Use delegate without --headless to print the tracked command (${launch}). Impact: none. Actor: agent. New approval: not required. Prerequisite: running Manager session` : `Ask the operator to run this in another terminal: ${command}. Impact: state-changing (starts one Implement session). Actor: operator. New approval: not required. Prerequisite: no other session is writing in the ${caller.ticket} checkout`,

@@ -14,6 +14,30 @@ cd '/work/project' && pa run claude --team builder --mode implement --ticket TST
 
 Only the operator running that command starts the child. The shell command targets the primary checkout even if the Manager started in a linked worktree. The child runtime defaults to the Manager's; override with `--runtime pi` or `--runtime claudecode`. Use `--objective` for a single line of 1–1024 UTF-16 code units, without control characters. Do not put secrets in command lines. `--json` returns the command instead of a shell line. Headless delegation is unavailable. Managed Managers still print `pa deploy` commands.
 
+## Background Implement from a Manager
+
+`ppa delegate --headless` or `cpa delegate --headless` prints the same command with `--headless`. The Manager runs it itself; nobody has to paste it into another terminal:
+
+```sh
+cd '/work/project' && pa run claude --team builder --mode implement --ticket TST-1 --ticket-worktree --headless --objective 'Implement phase one'
+```
+
+`run --headless` does the normal launch: it checks the options, selects the worktree, writes the primer and records the session. Then it hands the session to a detached supervisor and returns at once:
+
+```text
+Deployment: d-1a2b3c (ticket TST-1)
+Started in the background: d-1a2b3c. This command returns now; the session keeps running.
+Output: ~/Documents/ai-usage/deployments/d-1a2b3c/headless.log
+Follow it with: cpa status d-1a2b3c
+```
+
+- The runtime runs non-interactively (`--print`). It has no terminal, so it cannot ask for tool permissions. Your own runtime permission settings decide what it may do.
+- The supervisor records the outcome when the runtime exits, just as a foreground `run` does. The session's own `registry complete` wins, as usual.
+- It refuses a second session of the same team and mode that is still running in the same folder, unless that session is the caller. Records whose process is gone do not count. A registry that exists but cannot be read also refuses.
+- `--headless` needs `--team` or `--objective`, and cannot be combined with runtime arguments after `--`.
+
+**For the Manager:** run one Implement at a time per worktree. Do not edit the worktree while it runs. To follow it, use `cpa status <id>` or `cpa registry list`, plus the `headless.log`. When it ends, read its ticket comment and session log and review `git diff <start>..HEAD` before you decide on the next phase. If a reply is lost, check the registry for a running `builder/implement` on the ticket before you start again. A parallel phase needs its own worktree.
+
 ## Launch facts interface
 
 Exactly one `## Launch facts` section describes the launch observation, not current state. Team instructions may read it. The runtime never reads it back to make decisions.
