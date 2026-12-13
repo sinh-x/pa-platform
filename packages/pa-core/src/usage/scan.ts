@@ -88,11 +88,11 @@ function isSpace(byte: number | undefined): boolean {
 }
 
 /**
- * Stream a JSONL file. Only lines that mention "usage" (and, on request, the first line)
+ * Stream a JSONL file. Only lines containing the marker (default: '"usage"') and, on request, the first line
  * are parsed and handed to `onRecord`; every other line gets a cheap shape check so cut-off
  * records are still noticed. Nothing from a line is kept except what `onRecord` takes.
  */
-export function scanJsonl(fs: UsageFs, path: string, opts: { maxBytes: number; maxLineBytes: number; parseFirstLine: boolean }, onRecord: (record: Record<string, unknown>, lineNumber: number) => void): JsonlResult {
+export function scanJsonl(fs: UsageFs, path: string, opts: { maxBytes: number; maxLineBytes: number; parseFirstLine: boolean; marker?: Buffer }, onRecord: (record: Record<string, unknown>, lineNumber: number) => void): JsonlResult {
   const result: JsonlResult = { bytes: 0, skippedLines: 0, partialLast: false, truncated: false, failed: false };
   let fd: number;
   try { fd = fs.openSync(path, "r"); } catch { return { ...result, failed: true }; }
@@ -108,7 +108,7 @@ export function scanJsonl(fs: UsageFs, path: string, opts: { maxBytes: number; m
     while (end > start && isSpace(line[end - 1])) end -= 1;
     if (start === end) return;
     const bad = (): void => { if (terminated) result.skippedLines += 1; else result.partialLast = true; };
-    const wanted = (lineNumber === 1 && opts.parseFirstLine) || line.indexOf(USAGE_MARK) !== -1;
+    const wanted = (lineNumber === 1 && opts.parseFirstLine) || line.indexOf(opts.marker ?? USAGE_MARK) !== -1;
     if (!wanted) {
       if (line[start] !== 0x7b || line[end - 1] !== 0x7d) bad();
       return;

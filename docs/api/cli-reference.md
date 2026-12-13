@@ -1235,6 +1235,10 @@ ppa repos list --json
 
 Read-only daily rollup of model usage from sessions saved on this machine by Pi and Claude Code, whether they were started plainly or through `pa run`. Available on `pa`, `cpa` and `ppa` with identical output. Subcommand: `daily`.
 
+### facts scan and facts dashboard
+
+`cpa facts scan [--date YYYY-MM-DD] [--json]` saves daily activity, usage, disk and layout facts and rebuilds an offline dashboard. `cpa facts dashboard` regenerates the page from existing files. `cpa schedule facts:scan --dry-run` previews the daily timer. See [Daily ai-usage facts](../daily-facts.md) for date boundaries, coverage, output locations and seed configuration.
+
 ### usage daily
 
 **Usage:** `usage daily [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--timezone <IANA name>] [--runtime <pi|claudecode|all>] [--pi-session-dir <dir>] [--claude-projects-dir <dir>]`

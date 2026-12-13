@@ -419,6 +419,10 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __fish_use_subcommand -a registry -d 'Manage deployment registry'
     complete -c "$binary" -n __fish_use_subcommand -a ticket -d 'Manage tickets'
     complete -c "$binary" -n __fish_use_subcommand -a bulletin -d 'Manage bulletins'
+    complete -c "$binary" -n __fish_use_subcommand -a facts -d 'Save daily facts or rebuild the offline dashboard'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts' -a 'scan dashboard'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l date -x -d 'ICT calendar date (YYYY-MM-DD)'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l json -d 'Print saved facts as JSON'
     complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved Pi and Claude Code sessions'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage; and not __fish_seen_subcommand_from daily' -a daily -d 'Usage per day, runtime and model'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l since -x -d 'First day (YYYY-MM-DD)'
@@ -476,7 +480,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l artifacts -d 'List deployment artifact files'
     complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l activity -d 'Show deployment activity timeline'
 
-    complete -c "$binary" -n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -a '(__pa_teams) daily:plan daily:progress daily:end signal:collect' -d 'Schedule spec'
+    complete -c "$binary" -n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -a '(__pa_teams) daily:plan daily:progress daily:end signal:collect facts:scan' -d 'Schedule spec'
     complete -c "$binary" -f -n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 3' -a 'hourly daily weekly monthly' -d 'Repeat interval'
     complete -c "$binary" -f -n '__fish_seen_subcommand_from schedule' -l repeat -d 'Repeat interval' -r -a 'hourly daily weekly monthly'
     complete -c "$binary" -n '__fish_seen_subcommand_from schedule' -l time -d 'Time HH:MM' -r

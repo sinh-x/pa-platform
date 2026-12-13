@@ -1,0 +1,3 @@
+# Top-level folders in STRUCTURE.md, not a baseline of what happens to exist today.
+allowed: [daily, agent-teams, deployments, sessions, knowledge-base, insights, learning, references, statistics, queue, sinh-inputs, needs-review, archive]
+opaque: ['deployments/**']
