@@ -69,6 +69,7 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   entry("run.preview", ["run --dry-run"], "write", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "tracked launch preview", { reason: "Writes a private primer and may prepare runtime launch files. Does not start a child or write a registry event; this is not a read-only command." }),
   entry("run.launch", ["run", "run pi", "run claude", "run --team", "run --mode", "run --ticket", "run --objective", "run --model", "run --provider", "run -- <runtime arguments>"], "launch", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "foreground tracked launch", { reason: "pa run selects PPA or CPA; only the generic launcher takes the optional pi/claude selector and only PPA takes --provider. Starts the operator's runtime and records activity and lifecycle without managed deployment admission or isolation. Both adapters check tool commands and declared paths against the shared safety policy. Added Pi utilities do not change tool permissions. Runtime-owned settings remain in force; source discovery is not process or registry authority." }),
   entry("run.ticket-worktree", ["run --ticket --ticket-worktree"], "launch", "operator", "packages/pa-core/src/deploy/tracked-worktree.ts", "tracked checkout selection", { reason: "An explicit ticket selects its existing Treehouse lease or requests an available slot before foreground launch. May switch a clean checkout to the linked branch. Dry-run leaves leases and branches unchanged. The lease is retained on exit; this grants no PA write custody or managed deployment admission." }),
+  entry("run.headless", ["run --headless"], "launch", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "background tracked launch", { reason: "Same tracked launch and recording as run, then a detached supervisor runs the runtime non-interactively (--print) with output to the deployment's headless.log and records its outcome; the command returns at once. Refuses while another running session of the same team and mode is in the same folder, other than the caller. No managed admission, isolation or writer custody." }),
   entry("facts.help", ["facts", "facts --help", "facts help"], "read", "operator", "packages/pa-core/src/facts/command.ts", "daily facts help"),
   entry("facts.scan", ["facts scan"], "write", "operator", "packages/pa-core/src/facts/command.ts", "save daily facts and offline dashboard"),
   entry("facts.dashboard", ["facts dashboard"], "write", "operator", "packages/pa-core/src/facts/command.ts", "regenerate offline dashboard"),
@@ -213,7 +214,7 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   ]),
   // PAP-406 bare Builder Manager operations: caller-checked inside pa-core, same owner for the CLI and the Pi tools.
   ...family("builder", "Builder Manager session operations", [
-    ["delegate", ["delegate", "delegate --runtime <pi|claudecode>", "delegate --objective <text>"], "write", "owner", { reason: "Prints the child Implement launch command (pa run for tracked Managers, pa deploy for managed Managers) and records one activity entry in the calling Manager deployment. Starts nothing; --headless is refused where the runtime profile declares it unsupported." }],
+    ["delegate", ["delegate", "delegate --runtime <pi|claudecode>", "delegate --objective <text>", "delegate --headless"], "write", "owner", { reason: "Prints the child Implement launch command (pa run for tracked Managers, pa deploy for managed Managers) and records one activity entry in the calling Manager deployment. Starts nothing. On a tracked Manager, --headless prints the run --headless form for the Manager to run; for managed Managers it is refused where the runtime profile declares it unsupported." }],
     ["writer-claim", ["builder-writer claim"], "write", "owner", { reason: "Takes the ticket checkout's single-writer lease for the calling running Builder Manager only; contends with Implement admission." }],
     ["writer-release", ["builder-writer release"], "write", "owner", { reason: "Releases only the calling Manager's own writer lease and claim record." }],
     ["writer-status", ["builder-writer status"], "read", "owner", { reason: "Reports the ticket checkout's writer for the calling Builder Manager. Changes nothing." }],
@@ -357,7 +358,7 @@ const mustNotRead = new Set(["deploy.manager", "manager.native.write", "manager.
 const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze({
   "sensitive-policy.help": "read", "sensitive-policy.status": "read", "sensitive-policy.replace": "sensitive",
   "sessions.dashboard": "resource", "sessions.dashboard-help": "read",
-  "context.local-git": "read", "run.help": "read", "run.preview": "write", "run.launch": "launch", "run.ticket-worktree": "launch",
+  "context.local-git": "read", "run.help": "read", "run.preview": "write", "run.launch": "launch", "run.ticket-worktree": "launch", "run.headless": "launch",
   "sync.preview": "read", "sync.apply": "write",
   "facts.help": "read", "facts.scan": "write", "facts.dashboard": "write",
   "usage.help": "read", "usage.daily": "read",

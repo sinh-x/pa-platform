@@ -135,10 +135,12 @@ test("tracked Managers print a portable command from either checkout, using only
       assert.deepEqual(printed.split("\0"), [f.repo, "run", runtime === "pi" ? "pi" : "claude", "--team", "builder", "--mode", "implement", "--ticket", TICKET, "--ticket-worktree", "--objective", objective, ""]);
     }
     assert.match(delegateImplement({ ...options, runtime: "claudecode" }).command, /pa run claude /);
-    assert.match(refusal(() => delegateImplement({ ...options, headless: true })).message, /pa run/);
+    const background = delegateImplement({ ...options, headless: true });
+    assert.equal(background.message, background.command);
+    assert.match(background.command, / --ticket-worktree --headless$/);
     for (const invalid of ["x".repeat(1025), "a\nb"]) refusal(() => delegateImplement({ ...options, objective: invalid }));
   }
-  assert.equal(f.activity(ID).length, 8);
+  assert.equal(f.activity(ID).length, 12);
   assertNothingStarted(f);
 }));
 
