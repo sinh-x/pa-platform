@@ -239,6 +239,25 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
   });
 });
 
+test("cpa run reloads PAPC Claude defaults and leaves native-only selectors untouched", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    for (const model of ["first", "second"]) {
+      writeFileSync(join(f.root, "config.yaml"), `defaults: {pi_model: null, claudecode_model: ${model}}`);
+      assert.equal(await runTrackedClaude([], h.deps), 0);
+      const launch = h.launches.at(-1)!;
+      assert.equal(launch.args[launch.args.indexOf("--model") + 1], model);
+      assert.equal(launch.env.PA_MODEL, model);
+      assert.ok(!launch.args.includes("--provider"));
+    }
+    assert.equal(await runTrackedClaude(["--", "--model", "opus"], h.deps), 0);
+    const native = h.launches.at(-1)!;
+    assert.equal(native.args.filter(arg => arg === "--model").length, 1);
+    assert.deepEqual(native.args.slice(-2), ["--model", "opus"]);
+    assert.equal(native.env.PA_MODEL, "native-selected");
+  });
+});
+
 test("cpa run keeps a positional prompt out of --add-dir and accepts bracketed model aliases", async () => {
   await withFixture(async f => {
     const h = harness(f);

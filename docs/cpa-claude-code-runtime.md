@@ -110,7 +110,7 @@ cpa run --dry-run                 # show the command; start and record nothing
 cpa run -- --permission-mode plan # arguments after -- go to the runtime unchanged
 ```
 
-`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. To default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
+`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. For tracked runs, set [`claudecode_model`](api/configuration.md#tracked-run-model-preferences) in PAPC at global, team or mode scope. When PA has no model preference, to default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
 
 What it does:
 

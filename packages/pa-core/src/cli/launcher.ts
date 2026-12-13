@@ -6,6 +6,8 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runRuntime } from "../deploy/run-runtime.js";
+export { RUN_RUNTIMES } from "../deploy/run-runtime.js";
 import { loadConfig } from "../config.js";
 import { resolveDeployMode } from "../deploy/control.js";
 import { resolvePreferredRuntime, runtimeBinaryName, type PreferredRuntimeSource } from "../deploy/runtime-config.js";
@@ -63,19 +65,17 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   return { ...selection, binary, args: withoutRuntimeFlag(argv) };
 }
 
-/** Runtime words `pa run` accepts, and the launcher each one uses. */
-export const RUN_RUNTIMES: Readonly<Record<string, "cpa" | "ppa">> = { claude: "cpa", claudecode: "cpa", pi: "ppa" };
-
 /**
  * `pa run [claude|pi] ...`: the thin tracked launch (PAP-419). Without a runtime
  * word it uses the configured default runtime, or Claude Code when none is set.
  */
 export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { error: string } {
   const named = argv[1] !== undefined && argv[1] !== "help" && !argv[1].startsWith("-") ? argv[1] : undefined;
-  if (named !== undefined && !Object.hasOwn(RUN_RUNTIMES, named)) {
-    return { error: `Session not started: ${named.slice(0, 40)} is not a runtime pa run knows. Use pa run claude or pa run pi.` };
+  const runtime = runRuntime(named, configDefault);
+  if (!runtime) {
+    return { error: `Session not started: ${named!.slice(0, 40)} is not a runtime pa run knows. Use pa run claude or pa run pi.` };
   }
-  const name = named !== undefined ? RUN_RUNTIMES[named]! : configDefault === "pi" ? "ppa" : "cpa";
+  const name = runtimeBinaryName(runtime);
   // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
   return { binary: env[`PA_${name.toUpperCase()}_BIN`] || name, args: ["run", ...argv.slice(named === undefined ? 1 : 2)] };
 }

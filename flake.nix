@@ -279,6 +279,10 @@
             test -f "$share/packages/pi-pa/dist/session-utilities-extension.js"
             test -f "$share/packages/pi-pa/dist/run-data-worker.js"
 
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa-run-model-candidates \
+              --unset NODE_PATH \
+              --add-flags "$share/packages/pa-core/dist/cli/run-model-candidates.js"
+
             # Generic launcher: picks the team's preferred runtime, then runs ppa or cpa.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa \
               --unset NODE_PATH \

@@ -176,6 +176,32 @@ __completion_expect_contains cpa-profile 'cpa ' profile; or set failed 1
 __completion_expect_contains cpa-trust 'cpa trust --' --check; or set failed 1
 __completion_expect_contains pa-runtime 'pa deploy builder --runtime ' claudecode; or set failed 1
 
+# Exercise the candidate helper from this build, never the active PAPC or an agent.
+set -gx PA_PLATFORM_HOME "$custom_platform_dir"
+set -gx PA_TEST_MODEL_HELPER "$repo_root/packages/pa-core/dist/cli/run-model-candidates.js"
+printf '%s\n' '#!/bin/sh' 'exec node "$PA_TEST_MODEL_HELPER" "$@"' > "$custom_config_dir/pa-run-model-candidates"
+chmod +x "$custom_config_dir/pa-run-model-candidates"
+set -gx PATH "$custom_config_dir" $PATH
+printf '%s\n' 'model_aliases:' '  pi: {openai: {fast: gpt}, deepseek: {fast: ds}}' '  claudecode: {anthropic: {quick: opus}}' > "$custom_platform_dir/config.yaml"
+for prefix in 'pa run pi' 'ppa run'
+    __completion_expect_contains pi-qualified "$prefix --model " deepseek/fast; or set failed 1
+    __completion_expect_contains pi-equals "$prefix --model=deep" --model=deepseek/fast; or set failed 1
+    __completion_expect_contains pi-filter "$prefix --provider=deepseek --model " fast; or set failed 1
+    __completion_expect_not_contains pi-no-guess "$prefix --model " fast; or set failed 1
+    __completion_expect_not_contains pi-passthrough "$prefix -- --model " deepseek/fast; or set failed 1
+end
+for prefix in 'pa run' 'pa run claude' 'pa run claudecode' 'cpa run'
+    __completion_expect_contains claude-alias "$prefix --model " quick; or set failed 1
+    __completion_expect_not_contains claude-provider "$prefix --pro" --provider; or set failed 1
+end
+printf '%s\n' 'defaults: {runtime: pi}' >> "$custom_config_dir/config.yaml"
+__completion_expect_contains implicit-pi 'pa run --model ' openai/fast; or set failed 1
+__pa_completion_check tracked-model 'pa run --model ' 1000; or set failed 1
+printf '%s\n' 'model_aliases: {pi: {deepseek: {new: ds}}}' > "$custom_platform_dir/config.yaml"
+__completion_expect_contains fresh-catalog 'ppa run --model ' new; or set failed 1
+printf '%s\n' 'model_aliases: {pi: invalid}' > "$custom_platform_dir/config.yaml"
+__completion_expect_not_contains invalid-catalog 'ppa run --model ' new; or set failed 1
+
 fish --no-config "$script_dir/check_fish_ticket_completion.fish"; or set failed 1
 
 exit $failed

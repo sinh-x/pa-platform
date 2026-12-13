@@ -11,4 +11,4 @@ complete -c pa -n __pa_deploy_completing -l model -r -d 'Model (runtime-dependen
 complete -c pa -n __pa_deploy_completing -l ticket-worktree -d 'Select existing ticket worktree (non-Builder; --ticket required)'
 complete -c pa -n __pa_run_needs_runtime -a claude -d 'Claude Code (default)'
 complete -c pa -n __pa_run_needs_runtime -a pi -d 'Pi'
-complete -c pa -n __pa_run_active -l provider -x -a 'openai openai-codex anthropic' -d 'Model provider (Pi only)'
+complete -c pa -n '__pa_run_active; and __pa_run_model_query is-pi' -l provider -x -a 'openai openai-codex anthropic deepseek' -d 'Model provider (Pi only)'

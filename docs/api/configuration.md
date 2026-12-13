@@ -107,8 +107,41 @@ provider_defaults: # optional
 | `data_dir` | `~/.local/share/pa-platform` | Overridable by `PA_PLATFORM_DATA` |
 | `teams_dir` | `<platformHome>/teams` (or `<config_dir>/teams` when `config_dir` set) | Overridable by `PA_PLATFORM_TEAMS` |
 | `skills_dir` | `<platformHome>/skills/global` (or `<config_dir>/skills/global`) | Overridable by `PA_PLATFORM_SKILLS` |
-| `defaults.runtime` | (unset) | If provided, must be `pi`; unsupported selections reject |
-| `defaults.pi` | (unset) | Optional provider/model information for deploy routing preview, not launch selection |
+| `defaults.runtime` | (unset) | Generic `pa run` uses this local runtime preference (`pi` or `claudecode`), or Claude Code when unset |
+| `defaults.pi_model` | (unset) | Native `provider/model` for tracked Pi runs |
+| `defaults.claudecode_model` | (unset) | Anthropic model for tracked Claude Code runs |
+| `defaults.pi` | (unset) | Legacy Pi group for routing preview; tracked runs need both fields when using it |
+
+### Tracked run model preferences
+
+Use the same two optional fields under PAPC `defaults:`, at team level, or on an individual `deploy_modes:` entry. For example, this mode needs no separate `provider:` or `model:` for tracked runs:
+
+```yaml
+deploy_modes:
+  - id: analyze
+    label: Analyze manually
+    pi_model: openai-codex/gpt-6.2-astra
+    claudecode_model: claude-fable-5-2
+```
+
+`pa run`, `ppa run` and `cpa run` use the explicit PA flag first, then the selected mode (including the team's default mode), the team, and finally the selected runtime's global preference. If absent throughout, the agent uses its native settings. Each new invocation reads the selected PAPC `config.yaml` (`config_dir` or `PA_PLATFORM_HOME`) and the local user config. A local global choice replaces that runtime's entire PAPC choice; fields never mix across files. Model preferences don't select the runtime.
+
+For compatibility, a tracked Pi mode can still use a complete `provider`/`model` pair; legacy `openai` selects `openai-codex`. New `pi_model` provider IDs are literal (`openai` and `openai-codex` are different). Legacy `defaults.pi.{provider,model}` and `defaults.claudecode.model` also work. At each level the dedicated field wins. Keep any legacy fields still needed by **managed deploy**; this contract changes tracked runs only.
+
+Optional PAPC catalog (illustrative IDs, not production defaults):
+
+```yaml
+model_aliases:
+  pi:
+    openai-codex: { fast: gpt-example }
+    deepseek: { fast: deepseek-example }
+  claudecode:
+    anthropic: { quick: sonnet }
+```
+
+Fish completes `--model` from this offline catalog. `pa run pi --model deepseek/fast` and `ppa run --provider deepseek --model=fast` select the same pair. An unqualified collision stops before checkout or session creation. `cpa run --model quick` selects `sonnet`; CPA has no `--provider` option. Native IDs remain usable. To bypass PA aliases and defaults, put native selectors after `--` (e.g. `ppa run -- --model fast`); do not also supply a PA model/provider. Neither completion nor preview verifies account access or changes future runs.
+
+To try the contract, point an isolated local config at a PAPC fixture, add `defaults.pi_model` and/or `defaults.claudecode_model` there, and inspect `ppa run --dry-run` and `cpa run --dry-run`. A dry run writes its normal preview files but starts no agent. Remove the fixture selections to restore native fallback; no install, catalog discovery, or profile edit is part of lookup.
 
 ### config.yaml Example
 

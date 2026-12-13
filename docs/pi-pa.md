@@ -31,7 +31,7 @@ Pi still loads extensions from your own profile. If your profile already loads f
 
 For plain `pi`, add the absolute path to `share/pa-platform/packages/pi-pa/dist/session-utilities-extension.js` under your PA installation to the `extensions` array in Pi user settings. Use `context-extension.js` instead if you want only the views without task counts. The local Git view does not require a deployment. [Passive recording](passive-session-recording.md) is a separate opt-in.
 
-To set the startup model without changing PA, set `defaultProvider` and `defaultModel` in Pi's user settings (`~/.pi/agent/settings.json` by default). Use `pi --list-models` for the provider and model IDs available in your profile. `pa run pi --model <id> --provider <name>` overrides that choice for one launch.
+For tracked runs, configure [`pi_model` and optional Fish aliases](api/configuration.md#tracked-run-model-preferences) in PAPC at global, team or mode scope. When PA has no preference, set `defaultProvider` and `defaultModel` in Pi's user settings (`~/.pi/agent/settings.json` by default). Use `pi --list-models` for the provider and model IDs available in your profile. `pa run pi --model <id> --provider <name>` overrides that choice for one launch.
 
 ## Protected review v1 preflight
 
