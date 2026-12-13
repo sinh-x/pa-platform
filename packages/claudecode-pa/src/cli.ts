@@ -16,6 +16,10 @@ if (argv[0] === "--version" || argv[0] === "-V") {
 } else if (argv[0] === "run") {
   // Thin tracked launch: records the session and shares skills; no admission or tool gates.
   process.exitCode = await runTrackedClaude(argv.slice(1));
+} else if (argv[0] === "worker") {
+  const { runTrackedWorkerCommand } = await import("@pa-platform/pa-core");
+  const { claudeWorkerHost } = await import("./tracked-worker.js");
+  process.exitCode = await runTrackedWorkerCommand(argv.slice(1), claudeWorkerHost);
 } else if (argv[0] === "trust") {
   process.exitCode = await runClaudeTrust(argv.slice(1));
 } else if (argv[0] === "profile") {

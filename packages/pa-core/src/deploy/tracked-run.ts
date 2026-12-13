@@ -7,9 +7,10 @@
 // where its transcript is.
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
+import { observeImplementIntent, type ImplementIntent } from "../registry/tracked-implement.js";
 import { getSkillsDir } from "../paths.js";
 import { generatePrimer } from "../primer/index.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
@@ -32,7 +33,10 @@ export interface TrackedRunRequest { team?: string; mode?: string; ticket?: stri
 export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
 export interface TrackedChildResult { exitCode: number; signal?: NodeJS.Signals | null; errorMessage?: string }
 export type TrackedRunner = (binary: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; onPid?: (pid: number) => void }) => Promise<TrackedChildResult>;
-export interface TrackedRunDependencies { run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies }
+// Internal reserved-worker route only (no argv/environment switch). Uses a
+// separate runner and must fail closed on tracking or composition failures.
+export interface ReservedWorkerLaunch { child: string; intent: ImplementIntent; run: TrackedRunner }
+export interface TrackedRunDependencies { reservedWorker?: ReservedWorkerLaunch; run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies }
 
 export interface TrackedLaunch {
   readonly deploymentId: string;
@@ -237,6 +241,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, issue.message, issue.correction, `${cli} run model selection`));
     return 1;
   }
+  const worker = deps.reservedWorker;
+  if (worker && (teamName !== "builder" || mode?.id !== "implement" || !ticket || ticket !== worker.intent.ticket
+    || parsed.dryRun || parsed.ticketWorktree || parsed.passthrough.length || worker.intent.runtime !== runtime.runtime
+    || requestCwd !== worker.intent.checkout || observeImplementIntent(worker.intent)?.child !== worker.child)) throw new Error("invalid-reserved-worker");
   let worktree: TrackedWorktree | undefined;
   if (parsed.ticketWorktree) {
     const issue = worktreeTicketError(parsed);
@@ -254,9 +262,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
   const cwd = selected?.cwd ?? worktree?.repoRoot ?? requestCwd;
-  const deploymentId = `d-${randomBytes(3).toString("hex")}`;
-  const deployDir = ensureDeployDir(deploymentId);
+  const deploymentId = worker?.child ?? `d-${randomBytes(3).toString("hex")}`;
   const paths = getDeployPaths(deploymentId);
+  const deployDir = worker ? paths.deployDir : ensureDeployDir(deploymentId);
+  if (worker) mkdirSync(deployDir, { mode: 0o700 }); // absent only, never reuse another session directory
   const identity: Identity = { deploymentId, team: teamName, mode: mode?.id, ticket, cwd, objective: parsed.objective };
 
   // Shared instructions and skills. A missing skill or an unreadable team file is reported, not fatal.
@@ -264,6 +273,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   for (const skill of mode?.skills ?? []) {
     const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
     if (existsSync(path)) skills.push({ name: skill.name, path });
+    else if (worker) throw new Error("worker-skill-unavailable");
     else io.stderr(`Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
   }
   let primer: string;
@@ -276,6 +286,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         extraInstructions: contextBlock(identity),
       });
     } catch (error) {
+      if (worker) throw new Error("worker-primer-unavailable");
       io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
       primer = plainPrimer(runtime, identity);
     }
@@ -308,34 +319,35 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   let root: string | undefined;
   try {
     clearPiForegroundCompletion(deployDir);
-    root = selected?.repoRoot ?? checkout.checkoutRoot;
+    root = worker ? checkout.primaryRoot : selected?.repoRoot ?? checkout.checkoutRoot;
     emitStartedEvent({
       deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
       agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },
-      ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: selected?.cwd ?? root } : {}),
-      runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
+      ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: worker ? cwd : selected?.cwd ?? root } : {}),
+      runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: worker ? `${cli}-run/v1 tracked-implement:${worker.intent.parent}:${worker.intent.assignmentDigest}` : `${cli}-run/v1 track-only`,
     });
   } catch (error) {
+    if (worker) throw new Error("worker-registry-unavailable");
     recorded = false;
     io.stderr(`Session not recorded: the PA registry could not be written (${short(error)}). ${label} starts anyway; this session will not appear in ${cli} status.`);
   }
   if (recorded) {
     try { writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 }); }
-    catch { io.stderr(`Runtime session ID could not be saved. ${label} still starts, and PA will continue tracking this deployment.`); }
+    catch { if (worker) throw new Error("worker-session-id-unavailable"); io.stderr(`Runtime session ID could not be saved. ${label} still starts, and PA will continue tracking this deployment.`); }
   }
   io.stdout(recorded ? `Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}` : "Deployment: not recorded");
 
   const childEnv: NodeJS.ProcessEnv = { ...env,
     PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
     PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
-    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
-    PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
+    [PA_PI_EXECUTION_MODE_ENV]: worker ? "background" : "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
+    PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: worker ? cwd : selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
   // A parent PA session's guards do not apply to a track-only session.
   delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
   delete childEnv["PA_ROGUE_ONE"];
-  const result = await (deps.run ?? runTrackedChild)(command.binary, command.args, { cwd, env: childEnv, onPid: (pid: number) => {
+  const result = await (worker?.run ?? deps.run ?? runTrackedChild)(command.binary, command.args, { cwd, env: childEnv, onPid: (pid: number) => {
     if (!recorded) return;
-    try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
+    try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { if (worker) throw new Error("worker-pid-unavailable"); /* optional for foreground runs */ }
   } });
 
   if (!recorded) return result.exitCode;

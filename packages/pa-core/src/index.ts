@@ -83,6 +83,8 @@ export * from "./registry/documents.js";
 export * from "./tickets/package-publication.js";
 export * from "./primer/index.js";
 export * from "./deploy/tracked-run.js";
+export { serveTrackedWorker } from "./operations/tracked-worker-host.js";
+export { runTrackedWorkerCommand, type WorkerCliHost } from "./cli/commands/tracked-worker.js";
 export * from "./codectx/index.js";
 export * from "./trash/index.js";
 export * from "./health/index.js";

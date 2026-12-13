@@ -159,6 +159,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  ticket              Manage tickets");
   io.stdout("  bulletin            Manage bulletins");
   io.stdout("  delegate            Builder Manager: print the command that starts the child Implement session");
+  if (binaryName === "ppa" || binaryName === "cpa") io.stdout("  worker              Inspect a tracked Implement assignment; start requires adapter qualification");
   io.stdout("  builder-writer      Builder Manager: claim, release or inspect the ticket checkout writer lease");
   io.stdout("  health              Show system health report");
   io.stdout("  trash               Manage trash");

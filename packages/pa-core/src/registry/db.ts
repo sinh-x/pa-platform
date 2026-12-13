@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { getRegistryDbPath } from "../paths.js";
 
 let singleton: Database.Database | null = null;
-const SCHEMA_VERSION = 23;
+const SCHEMA_VERSION = 24;
 export const REGISTRY_NATIVE_BINDING_ENV = "PA_SQLITE_NATIVE_BINDING";
 
 export interface RegistryNativeAddonEvidence {
@@ -208,6 +208,33 @@ function migrate(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_deployments_status ON deployments(status);
     CREATE INDEX IF NOT EXISTS idx_deployments_started_at ON deployments(started_at);
     CREATE INDEX IF NOT EXISTS idx_deployments_ticket_id ON deployments(ticket_id);
+    CREATE TABLE IF NOT EXISTS tracked_implement_intents (
+      child TEXT PRIMARY KEY,
+      parent TEXT NOT NULL REFERENCES deployments(deployment_id),
+      request TEXT NOT NULL,
+      project TEXT NOT NULL,
+      ticket TEXT NOT NULL,
+      phase TEXT NOT NULL,
+      checkout TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      UNIQUE(parent, request),
+      UNIQUE(project, ticket, phase)
+    );
+    CREATE TABLE IF NOT EXISTS tracked_implement_returns (
+      child TEXT NOT NULL REFERENCES tracked_implement_intents(child),
+      kind TEXT NOT NULL CHECK(kind IN ('dispatching', 'started', 'finished')),
+      body TEXT NOT NULL,
+      PRIMARY KEY(child,kind)
+    );
+    CREATE TRIGGER IF NOT EXISTS tracked_implement_returns_no_update BEFORE UPDATE ON tracked_implement_returns
+      BEGIN SELECT RAISE(ABORT, 'tracked implement return is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS tracked_implement_returns_no_delete BEFORE DELETE ON tracked_implement_returns
+      BEGIN SELECT RAISE(ABORT, 'tracked implement return is retained'); END;
+    CREATE TRIGGER IF NOT EXISTS tracked_implement_intents_no_update BEFORE UPDATE ON tracked_implement_intents
+      BEGIN SELECT RAISE(ABORT, 'tracked implement intent is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS tracked_implement_intents_no_delete BEFORE DELETE ON tracked_implement_intents
+      BEGIN SELECT RAISE(ABORT, 'tracked implement intent is retained'); END;
     CREATE TABLE IF NOT EXISTS deployment_launch_lifecycle (
       deployment_id TEXT NOT NULL,
       sequence INTEGER NOT NULL,

@@ -10,6 +10,10 @@ if (process.argv[2] === "run") {
   // Thin tracked launch (PAP-419): records the session and shares skills; no admission or tool gates.
   const { runTrackedPi } = await import("./run.js");
   process.exitCode = await runTrackedPi(process.argv.slice(3));
+} else if (process.argv[2] === "worker") {
+  const { runTrackedWorkerCommand } = await import("@pa-platform/pa-core");
+  const { piWorkerHost } = await import("./tracked-worker.js");
+  process.exitCode = await runTrackedWorkerCommand(process.argv.slice(3), piWorkerHost);
 } else if (process.argv[2] === "sessions") {
   const io = { stdout: (s: string) => process.stdout.write(`${s}\n`), stderr: (s: string) => process.stderr.write(`${s}\n`) };
   if (process.argv[3] === "dashboard") {

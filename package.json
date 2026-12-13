@@ -17,6 +17,7 @@
     "test:paired": "bash scripts/dev/test_paired_repository.sh",
     "test:paired-gate": "node scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:paired-gate:run",
     "test:paired-gate:run": "tsx --test scripts/dev/validate_paired_repository.test.mts scripts/dev/verify_workflow_source_pair.test.mts",
+    "test:tracked-worker": "corepack pnpm build && node scripts/dev/isolated-test-env.mjs -- tsx --test test/tracked-worker-process.test.ts",
     "test:implement-boundary": "tsx --test scripts/dev/probe-implement-boundary.test.mts",
     "verify:implement-boundary": "tsx scripts/dev/probe-implement-boundary.mts --expect-protected",
     "verify:selected-pi-reader": "nix run -L .#verify-selected-pi-reader",

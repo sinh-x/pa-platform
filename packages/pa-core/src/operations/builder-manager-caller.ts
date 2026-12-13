@@ -5,7 +5,7 @@ import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { BuilderSessionError } from "../deploy/builder-session.js";
 import { getDeployPaths } from "../deploy/paths.js";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
-import { getDeploymentEvents, queryDeploymentStatus } from "../registry/index.js";
+import { getDeploymentEvents, queryDeploymentStatus, queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus } from "../registry/index.js";
 import { listRepos } from "../repos.js";
 import type { DeploymentStatus, RuntimeName } from "../types.js";
 
@@ -35,13 +35,13 @@ export function resolveBuilderManagerCaller(operation: string, dependencies: Bui
   const refuse = (reason: string): BuilderSessionError => new BuilderSessionError(`${operation} not run: it works only inside a running Builder Manager session with a ticket.`, {
     condition: "Nothing was started, claimed or changed", source: "Builder Manager caller check (PA_DEPLOYMENT_ID and the deployment registry)",
     reason,
-    correction: "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>" + (operation === "Delegate" ? " or pa run <pi|claude> --team builder --mode manager --ticket <ID>" : ""),
+    correction: operation === "Tracked Implement" ? "Inspect the running tracked Builder Manager for the assigned ticket. Impact: read-only. Actor: operator or agent. New approval: not required. Prerequisite: the original Manager record" : "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>" + (operation === "Delegate" ? " or pa run <pi|claude> --team builder --mode manager --ticket <ID>" : ""),
     resumeAction: "Call the operation again from that session; the caller is checked again",
   });
   const deploymentId = environment["PA_DEPLOYMENT_ID"];
   if (!deploymentId || !/^d-[a-f0-9]{6}$/.test(deploymentId)) throw refuse("this shell is not inside a PA deployment");
   let status: DeploymentStatus | null;
-  try { status = (dependencies.status ?? queryDeploymentStatus)(deploymentId); }
+  try { status = dependencies.status ? dependencies.status(deploymentId) : operation === "Tracked Implement" ? queryReadonlyDeploymentStatus(deploymentId, true) : queryDeploymentStatus(deploymentId); }
   catch { throw refuse(`the registry record of deployment ${deploymentId} could not be read`); }
   if (!status) throw refuse(`deployment ${deploymentId} is not in the registry`);
   if (status.team !== "builder" || status.mode !== "manager") throw refuse(`deployment ${deploymentId} is ${status.team}/${status.mode ?? "default"}, not builder/manager`);
@@ -50,9 +50,10 @@ export function resolveBuilderManagerCaller(operation: string, dependencies: Bui
   if (status.runtime !== "pi" && status.runtime !== "claudecode") throw refuse(`deployment ${deploymentId} runs on an unsupported runtime`);
   let repoRoot = status.repo_root ?? status.repo;
   let tracked = false;
-  if (operation === "Delegate") {
+  if (operation === "Delegate" || operation === "Tracked Implement") {
     try {
-      const start = (dependencies.events ?? getDeploymentEvents)(deploymentId).find(event => event.event === "started");
+      const events = dependencies.events ? dependencies.events(deploymentId) : operation === "Tracked Implement" ? queryReadonlyDeploymentEvents(deploymentId, true) : getDeploymentEvents(deploymentId);
+      const start = events.find(event => event.event === "started");
       tracked = start?.note === `${status.runtime === "pi" ? "ppa" : "cpa"}-run/v1 track-only`;
     } catch { throw refuse(`the start record of deployment ${deploymentId} could not be read`); }
     if (tracked && repoRoot) repoRoot = observeTrackedCheckout(repoRoot, process.env).primaryRoot;

@@ -1,5 +1,9 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-432 tracked Implement candidate
+
+`worker.help` and `worker.observe` are CLI reads. `worker.start` is a separate launch request, intentionally unavailable on the shipping Pi and Claude Code adapters pending qualification; no native, generic-delegation or API binding is added. On the candidate fixture route, a conditional assignment reservation precedes a detached supervisor and independently tracked Implement. Observing its report neither accepts the phase nor starts a replacement. `delegate` continues to print a command and record activity, without starting the child. Existing foreground `run` model selection and optional-recording behavior are unchanged; the reserved worker requires its original identity and successful tracking. See [the interface and verification notes](../../../../docs/tracked-implement-workers.md).
+
 ## PAP-405 Claude Code runtime re-admission
 
 `cpa` (runtime `claudecode`) is admitted again for fresh foreground plain-interactive

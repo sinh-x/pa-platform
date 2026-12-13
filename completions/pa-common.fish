@@ -427,6 +427,11 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l runtime -x -a 'pi claudecode all' -d 'Which sessions to read'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l pi-session-dir -r -a '(__fish_complete_directories)' -d 'Pi sessions folder'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l claude-projects-dir -r -a '(__fish_complete_directories)' -d 'Claude Code projects folder'
+    if contains -- "$binary" ppa cpa
+        complete -c "$binary" -n __fish_use_subcommand -a worker -d 'Inspect a tracked Implement assignment; start requires qualification'
+        complete -c "$binary" -n '__fish_seen_subcommand_from worker; and not __fish_seen_subcommand_from start observe' -a 'start observe'
+        complete -c "$binary" -n '__fish_seen_subcommand_from worker' -l stdin -d 'Read the exact assignment as JSON'
+    end
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'
