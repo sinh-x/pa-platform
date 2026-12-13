@@ -1,10 +1,11 @@
 {
   "name": "@pa-platform/pa-core",
-  "version": "0.1.241",
+  "version": "0.1.244",
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
   "bin": {
-    "pa": "dist/cli/launcher.js"
+    "pa": "dist/cli/launcher.js",
+    "pa-run-model-candidates": "dist/cli/run-model-candidates.js"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -44,6 +45,10 @@
     "./task-snapshot": {
       "types": "./dist/deploy/task-snapshot.d.ts",
       "import": "./dist/deploy/task-snapshot.js"
+    },
+    "./tracked-tool-safety": {
+      "types": "./dist/tracked-tool-safety.d.ts",
+      "default": "./dist/tracked-tool-safety.js"
     },
     "./repository-write-guard": {
       "types": "./dist/policies/repository-write-guard.d.ts",

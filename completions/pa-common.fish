@@ -323,6 +323,37 @@ function __pa_run_active
     return 0
 end
 
+function __pa_run_model_query --argument-names query
+    set -l tokens (commandline -opc)
+    set -l selector ''
+    switch (path basename -- "$tokens[1]")
+        case ppa
+            set selector pi
+        case cpa
+            set selector claude
+        case pa
+            if set -q tokens[3]; and not string match -q -- '-*' "$tokens[3]"
+                set selector "$tokens[3]"
+            end
+    end
+    set -l provider ''
+    set -l expecting ''
+    for arg in $tokens[3..-1]
+        if test -n "$expecting"
+            test "$expecting" = --provider; and set provider "$arg"
+            set expecting ''
+        else
+            switch "$arg"
+                case '--provider=*'
+                    set provider (string replace -- '--provider=' '' "$arg")
+                case --provider --team --mode --ticket --objective --model
+                    set expecting "$arg"
+            end
+        end
+    end
+    command pa-run-model-candidates "$query" "$selector" "$provider" 2>/dev/null
+end
+
 function __pa_run_team
     set -l tokens (commandline -opc)
     set -l total (count $tokens)
@@ -359,7 +390,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
     complete -c "$binary" -n __pa_run_active -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
     complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
-    complete -c "$binary" -n __pa_run_active -l model -x -d 'Model'
+    complete -c "$binary" -n __pa_run_active -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
     complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
     complete -c "$binary" -n __pa_run_active -l help -d 'Show help'
 
@@ -402,6 +433,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l claude-projects-dir -r -a '(__fish_complete_directories)' -d 'Claude Code projects folder'
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
+    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode' -d 'Runtime for the child'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l headless -d 'Start the child without a terminal, where supported'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate builder-writer' -l json -d 'Output as JSON'

@@ -1,6 +1,8 @@
 // PAP-406 V-10: the delegate operation of a running Builder Manager.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { runDelegateCommand } from "../cli/commands/builder.js";
 import { BuilderSessionError } from "../deploy/builder-session.js";
@@ -118,6 +120,27 @@ for (const runtime of RUNTIMES) {
     assertNothingStarted(f);
   }));
 }
+
+test("tracked Managers print a portable command from either checkout, using only the start event", () => withFixture(f => {
+  writeFileSync(join(f.dir, "pa"), '#!/bin/sh\nprintf "%s\\0" "$PWD" "$@"\n', { mode: 0o755 });
+  const objective = "Phase: it's here; $(x) \\ \\\\ '# !";
+  for (const runtime of RUNTIMES) for (const root of [f.checkout, f.repo]) {
+    const options = { ...callerSeams(ID, managerStatus(f, ID, runtime, { repo_root: root })),
+      events: () => [{ event: "started" as const, team: "builder", deployment_id: ID, timestamp: "now", note: `${runtime === "pi" ? "ppa" : "cpa"}-run/v1 track-only` }] };
+    const result = delegateImplement({ ...options, objective });
+    assert.equal(result.message, result.command);
+    assert.equal(result.objective, objective);
+    for (const shell of ["bash", "fish"]) {
+      const printed = execFileSync(shell, [shell === "bash" ? "--noprofile" : "--no-config", "-c", result.command], { cwd: f.checkout, env: { ...process.env, PATH: `${f.dir}:${process.env.PATH}` }, encoding: "utf8" });
+      assert.deepEqual(printed.split("\0"), [f.repo, "run", runtime === "pi" ? "pi" : "claude", "--team", "builder", "--mode", "implement", "--ticket", TICKET, "--ticket-worktree", "--objective", objective, ""]);
+    }
+    assert.match(delegateImplement({ ...options, runtime: "claudecode" }).command, /pa run claude /);
+    assert.match(refusal(() => delegateImplement({ ...options, headless: true })).message, /pa run/);
+    for (const invalid of ["x".repeat(1025), "a\nb"]) refusal(() => delegateImplement({ ...options, objective: invalid }));
+  }
+  assert.equal(f.activity(ID).length, 8);
+  assertNothingStarted(f);
+}));
 
 test("a child runtime PA cannot launch is refused and records nothing", () => withFixture((f) => {
   const seams = callerSeams(ID, managerStatus(f, ID, "pi"));

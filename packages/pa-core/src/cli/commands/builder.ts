@@ -20,16 +20,17 @@ function printDelegateHelp(io: Required<CliIo>, binary: string): void {
   io.stdout("the child Implement session for the Manager's ticket. Nothing is started.");
   io.stdout("");
   io.stdout("Options:");
-  io.stdout("  --runtime <pi|claudecode>  Runtime for the child (default: the team's configured runtime)");
+  io.stdout("  --runtime <pi|claudecode>  Child runtime (tracked: Manager's runtime; managed: team's default)");
+  io.stdout("  --objective <text>         Tracked child objective (1–1024 characters, no control characters)");
   io.stdout("  --headless                 Start the child without a terminal, where the runtime supports it");
   io.stdout("  --json                     Output as JSON");
 }
 
 export function runDelegateCommand(argv: string[], io: Required<CliIo>, binary: string, capabilities: BuilderCliCapabilities = {}): number {
   if (argv.includes("--help") || argv.includes("-h")) { printDelegateHelp(io, binary); return 0; }
-  const parsed = parseFlagPairs(argv, new Set(["--runtime", "--headless", "--json"]), new Set(["--headless", "--json"]));
+  const parsed = parseFlagPairs(argv, new Set(["--runtime", "--objective", "--headless", "--json"]), new Set(["--headless", "--json"]));
   if ("error" in parsed) return printError(parsed.error, io);
-  const result = delegateImplement({ runtime: parsed.values["--runtime"], headless: parsed.booleans.has("--headless"), headlessSupported: capabilities.headlessSupported });
+  const result = delegateImplement({ objective: parsed.values["--objective"], runtime: parsed.values["--runtime"], headless: parsed.booleans.has("--headless"), headlessSupported: capabilities.headlessSupported });
   io.stdout(parsed.booleans.has("--json") ? JSON.stringify(result, null, 2) : result.message);
   return 0;
 }

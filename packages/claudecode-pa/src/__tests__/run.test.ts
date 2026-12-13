@@ -70,7 +70,7 @@ function runCallback(launch: Launch, command: string, input: string): string {
   return execFileSync("/bin/sh", ["-c", command], { cwd: launch.cwd, env, input, encoding: "utf8", timeout: 5_000 });
 }
 
-test("cpa run records a session in an unregistered, non-Git directory without restricting Claude Code", async () => {
+test("cpa run records a session in an unregistered, non-Git directory with the operator's Claude profile", async () => {
   await withFixture(async f => {
     const h = harness(f);
     assert.equal(await runTrackedClaude(["--ticket", "PAP-419", "--objective", "Continue the thin launch"], h.deps), 0, h.stderr.join("\n"));
@@ -88,6 +88,9 @@ test("cpa run records a session in an unregistered, non-Git directory without re
     assert.match(settings.hooks.PreToolUse![0]!.hooks[0]!.command, /PreToolUse --track-only$/);
     const primer = readFileSync(launch.args[launch.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
     assert.match(primer, /Continue the thin launch/);
+    assert.equal(primer.split("## Launch facts").length, 2);
+    assert.match(primer, /Checkout kind: not a Git repository/);
+    assert.match(primer, /PA helpers: no in-session PA tools\nCLI: cpa/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
 
     const events = getDeploymentEvents(id);
@@ -236,6 +239,25 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
   });
 });
 
+test("cpa run reloads PAPC Claude defaults and leaves native-only selectors untouched", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    for (const model of ["first", "second"]) {
+      writeFileSync(join(f.root, "config.yaml"), `defaults: {pi_model: null, claudecode_model: ${model}}`);
+      assert.equal(await runTrackedClaude([], h.deps), 0);
+      const launch = h.launches.at(-1)!;
+      assert.equal(launch.args[launch.args.indexOf("--model") + 1], model);
+      assert.equal(launch.env.PA_MODEL, model);
+      assert.ok(!launch.args.includes("--provider"));
+    }
+    assert.equal(await runTrackedClaude(["--", "--model", "opus"], h.deps), 0);
+    const native = h.launches.at(-1)!;
+    assert.equal(native.args.filter(arg => arg === "--model").length, 1);
+    assert.deepEqual(native.args.slice(-2), ["--model", "opus"]);
+    assert.equal(native.env.PA_MODEL, "native-selected");
+  });
+});
+
 test("cpa run keeps a positional prompt out of --add-dir and accepts bracketed model aliases", async () => {
   await withFixture(async f => {
     const h = harness(f);
@@ -338,7 +360,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
   });
 });
 
-test("the bridge hook records and never denies in a track-only session", () => {
+test("the tracked hook applies per-call safety, not session or checkout gates", () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-run-hook-"));
   try {
     const log = join(root, "activity.jsonl");
@@ -347,11 +369,23 @@ test("the bridge hook records and never denies in a track-only session", () => {
     assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
     assert.equal(handle("PreToolUse", payload, base, true), undefined);
     assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, true), undefined);
+    const failedLog = { ...base, PA_ACTIVITY_LOG: root };
+    assert.match(handle("PreToolUse", { tool_name: "Read", tool_input: { file_path: ".env" } }, failedLog, true) ?? "", /"permissionDecision":"deny"/);
     const script = ["--import=tsx", hookSource, "PreToolUse"];
     const request = { encoding: "utf8" as const, input: "not JSON", env: { ...process.env, ...base } };
     assert.match(spawnSync(process.execPath, script, request).stdout, /"permissionDecision":"deny"/);
-    assert.equal(spawnSync(process.execPath, [...script, "--track-only"], request).stdout, "");
+    for (const input of [request.input, "{}", JSON.stringify({ tool_name: "Bash", tool_input: { command: "rm private-marker" } }),
+      JSON.stringify({ tool_name: "Read", tool_input: { file_path: ".env.private-marker" } })]) {
+      const result = spawnSync(process.execPath, [...script, "--track-only"], { ...request, input });
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, "");
+      const output = JSON.parse(result.stdout).hookSpecificOutput;
+      assert.equal(output.permissionDecision, "deny");
+      assert.match(output.permissionDecisionReason, /Tool call blocked before execution/);
+      assert.doesNotMatch(output.permissionDecisionReason, /private-marker/);
+    }
+    assert.doesNotMatch(readFileSync(log, "utf8"), /private-marker/);
     const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
-    assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call"]);
+    assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call", "tool_denied", "tool_denied", "tool_denied", "tool_denied"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

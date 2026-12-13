@@ -5,7 +5,7 @@
 //
 // A runtime supplies only `TrackedRuntime`: how to build its command line and
 // where its transcript is.
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -18,9 +18,11 @@ import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
 import { emitPidEvent, emitStartedEvent } from "./events.js";
 import { ensureDeployDir, getDeployPaths } from "./paths.js";
+import { ModelChoiceError, resolveTrackedModel } from "./tracked-model.js";
+import { observeTrackedCheckout } from "./tracked-checkout.js";
 import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
 
-/** Set for a tracked session: runtime bridges record activity and never deny a tool call. */
+/** Set for a tracked session: adapters record activity and apply shared tool-call safety, not managed admission. */
 export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
 /** Registry team label for a session started without `--team`. */
 export const UNASSIGNED_TEAM = "general";
@@ -58,6 +60,8 @@ export interface TrackedRuntime {
   readonly acceptsProvider?: boolean;
   /** Runtime-specific help for additive features; does not change argument parsing. */
   readonly helpNotes?: readonly string[];
+  /** PA tools added by this adapter, not the runtime's own tools. */
+  readonly sessionHelpers?: string;
   /** File in the deployment folder that holds the runtime session id. */
   readonly sessionFileName: string;
   /** Build the command line. May write runtime files into the deployment folder. */
@@ -72,16 +76,18 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     "",
     `Start ${runtime.label} and record the session in the PA registry. The default is the current directory.`,
     `The session uses your own ${runtime.label} settings and permissions. PA records it`,
-    "and shares the selected team instructions and skills.",
+    "and shares the selected team instructions and skills. Before each tool call,",
+    "PA checks commands and file paths against its safety rules.",
     ...(runtime.helpNotes ?? []),
     "",
     "Options:",
     "  --team <name>       Share this team's instructions and skills",
     "  --mode <id>         Team mode (default: the team's default mode)",
-    "  --ticket <id>       Link the session to a ticket",
+    "  --ticket <id>       Link the session to a ticket (required by some modes)",
     "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
     "  --objective <text>  What this session is for",
-    "  --model <name>      Model",
+    "  --model <name>      Override this run's model (native ID or configured alias)",
+    "                      Use provider/alias when more than one provider has the alias",
     ...(runtime.acceptsProvider ? ["  --provider <name>   Model provider"] : []),
     "  --dry-run           Show the command and write the primer; do not start, record, lease or switch",
     "",
@@ -91,7 +97,7 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
   ].join("\n");
 }
 
-export function parseTrackedRunArgs(argv: readonly string[], runtime: Pick<TrackedRuntime, "cli" | "acceptsProvider">): TrackedRunRequest | { help: true } | { error: string; correction?: string } {
+function parseOptions(argv: readonly string[], runtime: Pick<TrackedRuntime, "cli" | "acceptsProvider">): TrackedRunRequest | { help: true } | { error: string; correction?: string } {
   const valueFlags = new Set(["--team", "--mode", "--ticket", "--objective", "--model", ...(runtime.acceptsProvider ? ["--provider"] : [])]);
   const request: TrackedRunRequest = { dryRun: false, passthrough: [] };
   for (let index = 0; index < argv.length; index++) {
@@ -111,10 +117,18 @@ export function parseTrackedRunArgs(argv: readonly string[], runtime: Pick<Track
     request[name.slice(2) as "team" | "mode" | "ticket" | "objective" | "model" | "provider"] = value;
   }
   if (request.mode && !request.team) return { error: "--mode needs --team" };
+  return request;
+}
+
+function worktreeTicketError(request: TrackedRunRequest) {
   if (request.ticketWorktree && (!request.ticket || request.ticket.length > 64 || !trackedWorktreeTicket.test(request.ticket))) {
     return { error: "--ticket-worktree needs an explicit ticket ID such as PAP-419", correction: "Add --ticket with the intended ticket ID" };
   }
-  return request;
+}
+
+export function parseTrackedRunArgs(...args: Parameters<typeof parseOptions>): ReturnType<typeof parseOptions> {
+  const parsed = parseOptions(...args);
+  return "dryRun" in parsed ? worktreeTicketError(parsed) ?? parsed : parsed;
 }
 
 /** Runs the child attached to this terminal and survives Ctrl-C to record the outcome. */
@@ -141,9 +155,9 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   child.once("exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
 
-function notStarted(runtime: TrackedRuntime, reason: string, correction: string): string {
+function notStarted(runtime: TrackedRuntime, reason: string, correction: string, source = `${runtime.cli} run argument and team selection`): string {
   return `Session not started: no ${runtime.label} process was started and nothing was recorded.\n` + formatBoundedFiveFieldDiagnostic({
-    condition: "Session not started", source: `${runtime.cli} run argument and team selection`, reason,
+    condition: "Session not started", source, reason,
     correction: `${correction} (impact: none; actor: requesting user; no approval to ask; prerequisite: none)`,
     resumeAction: `run ${runtime.cli} run again with the corrected options`,
   });
@@ -154,17 +168,12 @@ function short(error: unknown): string {
   return text.length > 300 ? `${text.slice(0, 297)}...` : text;
 }
 
-function gitRoot(cwd: string): string | undefined {
-  try { return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; }
-  catch { return undefined; }
-}
-
 interface Identity { deploymentId: string; team: string; mode?: string; ticket?: string; cwd: string; objective?: string }
 
 function closingInstructions(cli: string, deploymentId: string): string {
   return [
     "## Recording this session",
-    `PA tracks this session as deployment ${deploymentId}. PA does not restrict it: use your normal tools and judgment.`,
+    `PA tracks this session as deployment ${deploymentId}. PA checks commands and file paths before tool execution. Your runtime's own permissions still apply.`,
     `Use \`${cli}\` in the shell for PA commands, for example \`${cli} ticket show <id>\`, \`${cli} ticket comment\`, \`${cli} status\`.`,
     "When the work is finished, write the session log (see the pa-session-log skill when it is available), then record the outcome:",
     `  ${cli} registry complete ${deploymentId} --status success|partial|failed --summary "<one line>" --log-file <session log path>`,
@@ -203,13 +212,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const env = deps.env ?? process.env;
   const requestCwd = deps.cwd ?? process.cwd();
   const { cli, label } = runtime;
-  const parsed = parseTrackedRunArgs(argv, runtime);
+  const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   if ("error" in parsed) { io.stderr(notStarted(runtime, parsed.error, parsed.correction ?? `run ${cli} run --help to see the options`)); return 1; }
 
   let team: TeamConfig | undefined, mode: DeployMode | undefined;
   if (parsed.team) {
-    try { team = loadTeamConfig(parsed.team); }
+    try { team = loadTeamConfig(parsed.team, undefined, "tracked"); }
     catch { io.stderr(notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`)); return 1; }
     const modeId = parsed.mode ?? team.default_mode;
     mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
@@ -217,8 +226,24 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   const teamName = team?.name ?? UNASSIGNED_TEAM;
   const ticket = parsed.ticket ?? (env["PA_TICKET_ID"] || undefined);
+  if (mode?.require_ticket === true && !ticket?.trim()) {
+    io.stderr(notStarted(runtime, `mode ${mode.id} needs a ticket`, "Add --ticket <ID> for the intended ticket"));
+    return 1;
+  }
+  let intent: ReturnType<typeof resolveTrackedModel>;
+  try { intent = resolveTrackedModel(runtime.runtime, parsed, team, mode); }
+  catch (error) {
+    const issue = error instanceof ModelChoiceError ? error : new ModelChoiceError("the model preference could not be read", "Check the selected PA configuration");
+    io.stderr(notStarted(runtime, issue.message, issue.correction, `${cli} run model selection`));
+    return 1;
+  }
   let worktree: TrackedWorktree | undefined;
   if (parsed.ticketWorktree) {
+    const issue = worktreeTicketError(parsed);
+    if (issue) {
+      io.stderr(notStarted(runtime, issue.error, issue.correction));
+      return 1;
+    }
     try { worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env }, deps.worktree); }
     catch (error) { io.stderr(trackedWorktreeNotStarted(error)); return 1; }
     if (worktree.kind === "would-acquire") io.stdout("Worktree: would acquire a free worktree. The preview uses the primary repository because the path is not assigned yet.");
@@ -255,11 +280,19 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       primer = plainPrimer(runtime, identity);
     }
   } else primer = plainPrimer(runtime, identity);
+  const checkout = observeTrackedCheckout(cwd, env);
+  primer += ["", "## Launch facts", "Observed at launch (information only).",
+    `Launch: tracked run (${cli} run). No managed admission, writer lease, custody or isolation. PA checks tool commands and file paths; runtime permissions still apply. No native Manager, phase, document or checkout owners.`,
+    `Working directory: ${cwd}`, `Checkout kind: ${checkout.kind}`, `Primary repository root: ${worktree?.repoRoot ?? checkout.primaryRoot ?? "unknown"}`,
+    `Branch: ${checkout.branch ?? selected?.branch ?? "unknown"}`, `Ticket: ${ticket ?? "none"}`,
+    `Ticket worktree: ${!worktree ? "not requested" : worktree.kind === "would-acquire" ? "would acquire" : parsed.dryRun ? "would reuse" : worktree.kind}${selected?.warning ? `. ${selected.warning}` : ""}`,
+    `PA helpers: ${runtime.sessionHelpers ?? "no in-session PA tools"}`,
+    `CLI: ${cli} (ticket show, ticket update, ticket comment, ticket attach; bulletin list; registry list, registry complete; delegate).`, ""].join("\n");
   const primerPath = resolve(deployDir, "primer.md");
   writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
 
   const sessionId = randomUUID();
-  const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: parsed, skills,
+  const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
     ...(parsed.passthrough.length === 0 && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
   const command = runtime.command(launch);
 
@@ -268,14 +301,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 0;
   }
 
-  const modelLabel = parsed.model ?? runtime.defaultModel;
-  const provider = parsed.provider ?? runtime.provider;
+  const modelLabel = intent.model ?? (intent.nativeSelector ? "native-selected" : runtime.defaultModel);
+  const provider = intent.provider ?? runtime.provider;
   const startedAt = new Date().toISOString();
   let recorded = true;
   let root: string | undefined;
   try {
     clearPiForegroundCompletion(deployDir);
-    root = selected?.repoRoot ?? gitRoot(cwd);
+    root = selected?.repoRoot ?? checkout.checkoutRoot;
     emitStartedEvent({
       deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
       agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },

@@ -31,7 +31,7 @@ signalled exit is recorded as `crashed`.
 | Activity log | hooks append to `<deploy dir>/activity.jsonl` |
 | Session tasks | Claude Code's `TaskCreate`, `TaskGet`, `TaskList`, and `TaskUpdate`; `cpa status <id>` shows the last saved task snapshot during and after a session |
 | Conversation record | copied to `<deploy dir>/transcript.claudecode.jsonl` after exit |
-| Tool gate | `PreToolUse` rejects foreign session calls, Claude Code worktree tools and covered `git worktree` mutations. It does not enforce PA's general command or file-path policy (PAP-414). |
+| Tool gate | `PreToolUse` rejects foreign session calls, Claude Code worktree tools and covered `git worktree` mutations. This managed gate is separate from the tracked `cpa run` safety check below. |
 
 ## Directory trust and task evidence
 
@@ -100,7 +100,7 @@ The status line shows the working directory, Git branch, model, and context-wind
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
-`cpa run` starts Claude Code in the current directory and records the session. It only tracks and shares; it does not govern the session. `ppa run` does the same for Pi, and `pa run [claude|pi]` routes to either. The shared behaviour lives in `packages/pa-core/src/deploy/tracked-run.ts`; a runtime supplies only its command line and transcript location.
+`cpa run` starts Claude Code in the current directory and records the session. It applies PA's shared command and file-path safety check per tool call, not managed session rules. `ppa run` does the same for Pi, and `pa run [claude|pi]` routes to either. The shared behaviour lives in `packages/pa-core/src/deploy/tracked-run.ts`; a runtime supplies only its command line and transcript location.
 
 ```bash
 cpa run --ticket PAP-419 --objective "Continue the thin launch"
@@ -110,15 +110,17 @@ cpa run --dry-run                 # show the command; start and record nothing
 cpa run -- --permission-mode plan # arguments after -- go to the runtime unchanged
 ```
 
-`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. To default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
+`pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. For tracked runs, set [`claudecode_model`](api/configuration.md#tracked-run-model-preferences) in PAPC at global, team or mode scope. When PA has no model preference, to default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
 
 What it does:
 
 - Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.
 - With `--team`, adds the team's instructions to the primer and shares the mode's skills: as `pa:<skill>` in Claude Code, and with `--skill` in Pi.
-- Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through a record-only extension in Pi. Neither denies a tool call or changes a result.
+- Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through the tracking extension in Pi. Before execution, both check shell commands and declared path fields, not arbitrary prompt text. A denial records `tool_denied` without the command or path. If the call cannot be evaluated it is blocked; a logging failure does not reverse that decision. Neither adapter rewrites results.
 - Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
 - Saves the session's task list so that `cpa status <id>` shows it during and after the session (PAP-423). Pi saves each `todo` result. Claude Code saves each `TaskCreate` and `TaskUpdate` result. A failed save is recorded in the activity log and never fails the tool call.
+
+To measure the `PreToolUse` cost after a build, run `node packages/claudecode-pa/scripts/time-tracked-hook.mjs`. It times 30 fresh Node processes for each of an allowed and a denied call, including JSON transport and activity logging. For local regression review, investigate a p95 over 150 ms on an idle development host. This is a timing target, not a hook timeout or a reason to skip the check.
 
 Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, for example to `0`, `cpa run` keeps your value.
 
