@@ -18,6 +18,7 @@ import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, RegistryEvent, RuntimeName, TeamConfig } from "../types.js";
 import { emitPidEvent, emitStartedEvent } from "./events.js";
 import { ensureDeployDir, getDeployPaths } from "./paths.js";
+import { ModelChoiceError, resolveTrackedModel } from "./tracked-model.js";
 import { observeTrackedCheckout } from "./tracked-checkout.js";
 import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
 
@@ -85,7 +86,8 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     "  --ticket <id>       Link the session to a ticket (required by some modes)",
     "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
     "  --objective <text>  What this session is for",
-    "  --model <name>      Model",
+    "  --model <name>      Override this run's model (native ID or configured alias)",
+    "                      Use provider/alias when more than one provider has the alias",
     ...(runtime.acceptsProvider ? ["  --provider <name>   Model provider"] : []),
     "  --dry-run           Show the command and write the primer; do not start, record, lease or switch",
     "",
@@ -153,9 +155,9 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   child.once("exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
 
-function notStarted(runtime: TrackedRuntime, reason: string, correction: string): string {
+function notStarted(runtime: TrackedRuntime, reason: string, correction: string, source = `${runtime.cli} run argument and team selection`): string {
   return `Session not started: no ${runtime.label} process was started and nothing was recorded.\n` + formatBoundedFiveFieldDiagnostic({
-    condition: "Session not started", source: `${runtime.cli} run argument and team selection`, reason,
+    condition: "Session not started", source, reason,
     correction: `${correction} (impact: none; actor: requesting user; no approval to ask; prerequisite: none)`,
     resumeAction: `run ${runtime.cli} run again with the corrected options`,
   });
@@ -216,7 +218,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
   let team: TeamConfig | undefined, mode: DeployMode | undefined;
   if (parsed.team) {
-    try { team = loadTeamConfig(parsed.team); }
+    try { team = loadTeamConfig(parsed.team, undefined, "tracked"); }
     catch { io.stderr(notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`)); return 1; }
     const modeId = parsed.mode ?? team.default_mode;
     mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
@@ -226,6 +228,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const ticket = parsed.ticket ?? (env["PA_TICKET_ID"] || undefined);
   if (mode?.require_ticket === true && !ticket?.trim()) {
     io.stderr(notStarted(runtime, `mode ${mode.id} needs a ticket`, "Add --ticket <ID> for the intended ticket"));
+    return 1;
+  }
+  let intent: ReturnType<typeof resolveTrackedModel>;
+  try { intent = resolveTrackedModel(runtime.runtime, parsed, team, mode); }
+  catch (error) {
+    const issue = error instanceof ModelChoiceError ? error : new ModelChoiceError("the model preference could not be read", "Check the selected PA configuration");
+    io.stderr(notStarted(runtime, issue.message, issue.correction, `${cli} run model selection`));
     return 1;
   }
   let worktree: TrackedWorktree | undefined;
@@ -283,7 +292,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
 
   const sessionId = randomUUID();
-  const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: parsed, skills,
+  const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
     ...(parsed.passthrough.length === 0 && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
   const command = runtime.command(launch);
 
@@ -292,8 +301,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 0;
   }
 
-  const modelLabel = parsed.model ?? runtime.defaultModel;
-  const provider = parsed.provider ?? runtime.provider;
+  const modelLabel = intent.model ?? (intent.nativeSelector ? "native-selected" : runtime.defaultModel);
+  const provider = intent.provider ?? runtime.provider;
   const startedAt = new Date().toISOString();
   let recorded = true;
   let root: string | undefined;

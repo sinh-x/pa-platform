@@ -323,6 +323,37 @@ function __pa_run_active
     return 0
 end
 
+function __pa_run_model_query --argument-names query
+    set -l tokens (commandline -opc)
+    set -l selector ''
+    switch (path basename -- "$tokens[1]")
+        case ppa
+            set selector pi
+        case cpa
+            set selector claude
+        case pa
+            if set -q tokens[3]; and not string match -q -- '-*' "$tokens[3]"
+                set selector "$tokens[3]"
+            end
+    end
+    set -l provider ''
+    set -l expecting ''
+    for arg in $tokens[3..-1]
+        if test -n "$expecting"
+            test "$expecting" = --provider; and set provider "$arg"
+            set expecting ''
+        else
+            switch "$arg"
+                case '--provider=*'
+                    set provider (string replace -- '--provider=' '' "$arg")
+                case --provider --team --mode --ticket --objective --model
+                    set expecting "$arg"
+            end
+        end
+    end
+    command pa-run-model-candidates "$query" "$selector" "$provider" 2>/dev/null
+end
+
 function __pa_run_team
     set -l tokens (commandline -opc)
     set -l total (count $tokens)
@@ -359,7 +390,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
     complete -c "$binary" -n __pa_run_active -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
     complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
-    complete -c "$binary" -n __pa_run_active -l model -x -d 'Model'
+    complete -c "$binary" -n __pa_run_active -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
     complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
     complete -c "$binary" -n __pa_run_active -l help -d 'Show help'
 

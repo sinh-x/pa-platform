@@ -4,7 +4,8 @@
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
   "bin": {
-    "pa": "dist/cli/launcher.js"
+    "pa": "dist/cli/launcher.js",
+    "pa-run-model-candidates": "dist/cli/run-model-candidates.js"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

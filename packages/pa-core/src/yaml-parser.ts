@@ -9,11 +9,11 @@ import type { Agent, DeployMode, Hierarchy, HierarchyMember, RuntimeName, SkillE
 
 // Ported from PA yaml-parser.ts at frozen PA source on 2026-04-26; pa-platform owns future changes.
 
-export function parseTeamYaml(filePath: string): TeamConfig {
-  return parseTeamYamlContent(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(filePath)));
+export function parseTeamYaml(filePath: string, modelPolicy?: "tracked"): TeamConfig {
+  return parseTeamYamlContent(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(filePath)), modelPolicy);
 }
 
-export function parseTeamYamlContent(content: string): TeamConfig {
+export function parseTeamYamlContent(content: string, modelPolicy?: "tracked"): TeamConfig {
   let loaded = yaml.load(content);
   // Keep retained YAML semantics unchanged. New policies use JSON-schema YAML:
   // no merge-key inheritance, tags constructing executable values or implicit dates.
@@ -45,7 +45,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
   const deployModes = rawModes?.map<DeployMode>((mode, index) => {
     const modeRecord = asRecord(mode, `deploy_modes[${index}]`);
     rejectRemovedRuntimeConfig(modeRecord, `deploy_modes[${index}].runtimes`);
-    validateFlatModePair(modeRecord, index);
+    if (!modelPolicy) validateFlatModePair(modeRecord, index);
     const session = parseSessionDeclaration(modeRecord, index);
     const publicPolicy = modeRecord["document_profile"] === READONLY_DOCUMENT_PROFILE || raw["name"] === "analyst" && modeRecord["id"] === "analyze" && modeRecord["document_profile"] === MODE_CAPABILITY_PROFILE;
     if (modeRecord["document_profile"] !== undefined && !publicPolicy && (!["pa-document-package/v1", "pa-document-workspace/v2", "pa-document-confirmation/v3", "pa-document-interactions/v4", MODE_CAPABILITY_PROFILE].includes(String(modeRecord["document_profile"])) || raw["name"] !== "requirements" || modeRecord["id"] !== "analyze")) {
@@ -56,8 +56,9 @@ export function parseTeamYamlContent(content: string): TeamConfig {
     if (hasPolicy && !publicPolicy && (raw["name"] !== "requirements" || modeRecord["id"] !== "analyze" || modeRecord["document_profile"] !== MODE_CAPABILITY_PROFILE)) throw new ModeCapabilityError("CAPABILITY_PROFILE");
     if ((modeRecord["document_profile"] === MODE_CAPABILITY_PROFILE || modeRecord["document_profile"] === READONLY_DOCUMENT_PROFILE) && !hasPolicy) throw new ModeCapabilityError("CAPABILITY_POLICY_INVALID");
     const policy = hasPolicy ? parseModeCapabilityPolicy(modeRecord["capability_policy"]) : undefined;
-    const provider = optionalString(modeRecord["provider"]);
-    const model = optionalString(modeRecord["model"]);
+    const modelField = modelPolicy ? trackedString : optionalString;
+    const provider = modelField(modeRecord["provider"]);
+    const model = modelField(modeRecord["model"]);
     const skills = (modeRecord["skills"] as Array<Record<string, string>> | undefined)?.map<SkillEntry>((skill) => ({
       name: skill["name"],
       "inject-as": skill["inject-as"] as SkillEntry["inject-as"],
@@ -74,7 +75,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
       solo: modeRecord["solo"] as boolean | undefined,
       model,
       provider,
-      ...runtimePreference(modeRecord, `deploy_modes[${index}]`),
+      ...runtimePreference(modeRecord, `deploy_modes[${index}]`, modelPolicy),
       timeout: planningTimeout(modeRecord["timeout"], exact?.deploy_modes?.[index]?.timeout),
       global_docs: modeRecord["global_docs"] as string[] | undefined,
       project_guides: parseProjectGuides(modeRecord["project_guides"], index),
@@ -94,7 +95,7 @@ export function parseTeamYamlContent(content: string): TeamConfig {
     agents,
     objective: String(raw["objective"] ?? ""),
     model: raw["model"] as TeamConfig["model"],
-    ...runtimePreference(raw, "team"),
+    ...runtimePreference(raw, "team", modelPolicy),
     default_mode: raw["default_mode"] as string | undefined,
     deploy_modes: deployModes,
     hierarchy,
@@ -150,11 +151,18 @@ function rejectRemovedRuntimeConfig(raw: Record<string, unknown>, path: string):
 }
 
 /** Flat per-runtime preference keys: `runtime` and `claudecode_model`. Absent keys stay absent. */
-function runtimePreference(raw: Record<string, unknown>, path: string): { runtime?: RuntimeName; claudecode_model?: string } {
-  const result: { runtime?: RuntimeName; claudecode_model?: string } = {};
+function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> {
+  const result: Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> = {};
   if (Object.hasOwn(raw, "runtime")) {
     if (raw["runtime"] !== "pi" && raw["runtime"] !== "claudecode") throw new Error(`${path}.runtime must be pi or claudecode`);
     result.runtime = raw["runtime"];
+  }
+  if (modelPolicy) {
+    // Selection happens after team/mode lookup. Keep invalid present values
+    // distinct from absent; only the winning runtime and scope are validated.
+    result.pi_model = trackedString(raw.pi_model);
+    result.claudecode_model = trackedString(raw.claudecode_model);
+    return result;
   }
   if (Object.hasOwn(raw, "claudecode_model")) {
     const model = raw["claudecode_model"];
@@ -206,6 +214,10 @@ function validateFlatModePair(mode: Record<string, unknown>, index: number): voi
     const missingPath = hasProvider ? `${basePath}.model` : `${basePath}.provider`;
     throw new Error(`${missingPath} is required when configuring a deploy mode pair; deploy_modes[].provider and deploy_modes[].model must both be present or both be absent.`);
   }
+}
+
+function trackedString(value: unknown): string | undefined {
+  return value === undefined || typeof value === "string" ? value : "";
 }
 
 function optionalString(value: unknown): string | undefined {

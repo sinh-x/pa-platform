@@ -1,0 +1,151 @@
+// Tracked run only. These preferences must not feed managed deploy or runtime dispatch.
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import yaml from "js-yaml";
+import { expandHome, getUserConfigPath } from "../paths.js";
+import type { DeployMode, RuntimeName, TeamConfig } from "../types.js";
+
+type Mapping = Record<string, unknown>;
+type Intent = { provider?: string; model?: string };
+export class ModelChoiceError extends Error {
+  constructor(reason: string, readonly correction: string) { super(reason); }
+}
+function invalid(): never {
+  throw new ModelChoiceError("the selected model configuration is incomplete or invalid", "Check the selected runtime's model group and alias mappings");
+}
+function mapping(value: unknown): Mapping {
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) invalid();
+  return value as Mapping;
+}
+function field(obj: unknown, key: string): unknown {
+  if (obj === undefined) return undefined;
+  const map = mapping(obj);
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+function token(value: unknown, kind: "name" | "model"): string {
+  const pattern = kind === "name" ? /[^A-Za-z0-9._-]/ : /[^A-Za-z0-9._/:\[\]-]/;
+  if (typeof value !== "string" || value.length > 128 || !/^[A-Za-z0-9]/.test(value) || pattern.test(value)) invalid();
+  return value;
+}
+function read(path: string): Mapping {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > 1024 * 1024) invalid();
+    return mapping(yaml.load(readFileSync(path, "utf8")) ?? {});
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new ModelChoiceError("the selected PA configuration could not be read as YAML", "Check the selected config.yaml file");
+  }
+}
+export function trackedModelConfig() {
+  const local = read(getUserConfigPath());
+  const root = process.env.PA_PLATFORM_HOME || local.config_dir;
+  if (root !== undefined && typeof root !== "string") invalid();
+  return { local, external: root ? read(resolve(expandHome(root), "config.yaml")) : {} };
+}
+type Config = ReturnType<typeof trackedModelConfig>;
+function group(config: Config, section: string, runtime: RuntimeName) {
+  const local = field(config.local[section], runtime);
+  return local !== undefined ? local : field(config.external[section], runtime);
+}
+interface Alias { provider: string; name: string; model: string }
+function catalog(config: Config, runtime: RuntimeName): Alias[] {
+  const value = group(config, "model_aliases", runtime);
+  const entries: Alias[] = [];
+  if (value === undefined) return entries;
+  for (const [provider, aliases] of Object.entries(mapping(value))) {
+    token(provider, "name");
+    if (runtime === "claudecode" && provider !== "anthropic") invalid();
+    for (const [name, model] of Object.entries(mapping(aliases))) {
+      token(name, "name");
+      if (`${provider}/${name}`.length > 128 || entries.length >= 256) invalid();
+      entries.push({ provider, name, model: token(model, "model") });
+    }
+  }
+  return entries;
+}
+export function modelCandidates(config: Config, runtime: RuntimeName, provider?: string) {
+  const all = catalog(config, runtime);
+  return all.filter(a => !provider || a.provider === provider).map(a => {
+    const qualify = !provider && all.some(b => b.name === a.name && b.provider !== a.provider);
+    return `${qualify ? a.provider + "/" : ""}${a.name}\t${a.provider}: ${a.model}`;
+  });
+}
+function qualified(model: string): { provider?: string; model: string } {
+  const slash = model.indexOf("/");
+  return slash < 0 ? { model } : { provider: token(model.slice(0, slash), "name"), model: token(model.slice(slash + 1), "model") };
+}
+function explicit(config: Config, runtime: RuntimeName, model: string, provider?: string): Intent {
+  const choice = qualified(token(model, "model"));
+  if ((provider && choice.provider && choice.provider !== provider) || (runtime === "claudecode" && choice.provider && choice.provider !== "anthropic")) {
+    throw new ModelChoiceError("the model names a different provider", "Select a model from the intended provider");
+  }
+  const selected = provider ?? choice.provider;
+  const named = catalog(config, runtime).filter(a => a.name === choice.model);
+  const matches = named.filter(a => !selected || a.provider === selected);
+  if (matches.length > 1) throw new ModelChoiceError("more than one provider has that model alias", "Use --model provider/alias to name the intended provider");
+  if (named.length && !matches.length) throw new ModelChoiceError("the selected provider has no such alias", "Use an alias configured for that provider or pass a native selector after --");
+  const match = matches[0];
+  return { model: match?.model ?? choice.model, ...(runtime === "pi" ? { provider: match?.provider ?? selected } : {}) };
+}
+const piValueOptions = new Set("--mode --api-key --system-prompt --append-system-prompt --name -n --session --session-id --fork --session-dir --tools -t --exclude-tools -xt --thinking --export --extension -e --skill --prompt-template --theme --use-theme --tui-mode".split(" "));
+const claudeValueOptions = new Set("--system-prompt --append-system-prompt --system-prompt-file --append-system-prompt-file --settings --session-id --name -n --output-format --input-format --permission-mode --agent --agents --json-schema --effort --fallback-model".split(" "));
+function nativeSelector(runtime: RuntimeName, args: readonly string[]) {
+  const values = runtime === "pi" ? piValueOptions : claudeValueOptions;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    const name = runtime === "pi" ? arg : arg.split("=", 1)[0];
+    if (name === "--model" || runtime === "pi" && (name === "--provider" || name === "--models")) return true;
+    if (values.has(arg)) i++;
+  }
+  return false;
+}
+function scoped(runtime: RuntimeName, scope?: TeamConfig | DeployMode): Intent | undefined {
+  if (!scope) return;
+  if (runtime === "claudecode") {
+    if (scope.claudecode_model !== undefined) return claudeModel(scope.claudecode_model);
+  } else if (scope.pi_model !== undefined) {
+    return piModel(scope.pi_model);
+  } else if ("id" in scope && (scope.provider !== undefined || scope.model !== undefined)) {
+    const provider = token(scope.provider, "name");
+    const native = provider === "openai" ? "openai-codex" : provider;
+    const pair = qualified(token(scope.model, "model"));
+    if (pair.provider && pair.provider !== provider && pair.provider !== native) invalid();
+    return { provider: native, model: pair.model };
+  }
+}
+function piModel(value: unknown): Intent {
+  const pair = qualified(token(value, "model"));
+  if (!pair.provider) invalid();
+  return pair;
+}
+function claudeModel(value: unknown): Intent {
+  const pair = qualified(token(value, "model"));
+  if (pair.provider && pair.provider !== "anthropic") invalid();
+  return { model: pair.model };
+}
+export function resolveTrackedModel(runtime: RuntimeName, request: Intent & { passthrough: readonly string[] }, team?: TeamConfig, mode?: DeployMode, config = trackedModelConfig()): Intent & { nativeSelector?: true } {
+  if (nativeSelector(runtime, request.passthrough)) {
+    if (request.model || request.provider) throw new ModelChoiceError("both PA and native options select the model", "Keep the model selection on one side of --");
+    return { nativeSelector: true };
+  }
+  if (request.provider !== undefined) token(request.provider, "name");
+  if (request.model !== undefined) return explicit(config, runtime, request.model, request.provider);
+  if (request.provider !== undefined) return { provider: request.provider };
+  const preference = scoped(runtime, mode) ?? scoped(runtime, team);
+  if (preference) return preference;
+  for (const layer of [config.local, config.external]) {
+    const value = field(layer.defaults, `${runtime}_model`);
+    if (value !== undefined) return runtime === "pi" ? piModel(value) : claudeModel(value);
+    const legacy = field(layer.defaults, runtime);
+    if (legacy === undefined) continue;
+    const model = field(legacy, "model");
+    if (runtime === "claudecode") return claudeModel(model);
+    const provider = token(field(legacy, "provider"), "name");
+    const pair = qualified(token(model, "model"));
+    if (pair.provider && pair.provider !== provider) invalid();
+    return { provider, model: pair.model };
+  }
+  return {};
+}

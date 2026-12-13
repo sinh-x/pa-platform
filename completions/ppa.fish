@@ -125,4 +125,4 @@ complete -c ppa -n '__fish_seen_subcommand_from operation; and not __fish_seen_s
 complete -c ppa -n '__fish_seen_subcommand_from operation' -l format -r -a pa-operation-result/v1
 complete -c ppa -n '__fish_seen_subcommand_from operation; and __fish_seen_subcommand_from run' -l command -r -d 'Safe bounded shell command'
 complete -c ppa -n '__fish_seen_subcommand_from operation; and __fish_seen_subcommand_from run' -l timeout -r -d 'Per-operation seconds (max 14400)'
-complete -c ppa -n __pa_run_active -l provider -x -a 'openai openai-codex anthropic' -d 'Model provider'
+complete -c ppa -n __pa_run_active -l provider -x -a 'openai openai-codex anthropic deepseek' -d 'Model provider'

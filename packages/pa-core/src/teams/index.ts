@@ -49,11 +49,11 @@ export function listTeamConfigFiles(teamsDir = getTeamsDir()): string[] {
     .sort();
 }
 
-export function loadTeamConfig(team: string, teamsDir = getTeamsDir()): TeamConfig {
+export function loadTeamConfig(team: string, teamsDir = getTeamsDir(), modelPolicy?: "tracked"): TeamConfig {
   const candidates = [resolve(teamsDir, `${team}.yaml`), ...listTeamConfigFiles(teamsDir)];
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
-    const config = parseTeamYaml(filePath);
+    const config = parseTeamYaml(filePath, modelPolicy);
     if (config.name === team || filePath.endsWith(`/${team}.yaml`)) return config;
   }
   throw new Error(`Team not found: ${team}`);

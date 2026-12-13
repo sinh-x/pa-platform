@@ -1359,7 +1359,8 @@ interface PlatformConfig {
 | `skillsDir` | `string` | yes | Skills directory path. |
 | `provider_defaults` | [`ProviderDefaults`](#providerdefaults) | no | Provider/model defaults. |
 | `defaults.runtime` | [`RuntimeName`](#runtimename) | no | Default runtime. |
-| `defaults.pi` | `{ provider?: string; model?: string }` | no | Pi routing preview defaults. |
+| `defaults.pi_model`, `defaults.claudecode_model` | `string` | no | Independent [tracked run preferences](configuration.md#tracked-run-model-preferences); also supported on teams and modes. |
+| `defaults.pi` | `{ provider?: string; model?: string }` | no | Pi routing preview defaults; a complete pair is also a legacy tracked-run preference. |
 
 ### `ProviderDefaults`
 

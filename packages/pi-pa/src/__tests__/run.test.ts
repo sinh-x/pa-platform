@@ -50,6 +50,29 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
   return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
 }
 
+test("ambiguous alias stops before checkout or recording; qualified retry uses the same intent throughout", async () => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config.yaml"), 'model_aliases: {pi: {openai: {fast: first}, deepseek: {fast: second}}}');
+    const h = harness(f);
+    const before = readdirSync(f.root);
+    assert.equal(await runTrackedPi(["--ticket-worktree", "--ticket", "PAP-427", "--model=fast"], h.deps), 1);
+    assert.equal(h.launches.length, 0);
+    assert.deepEqual(readdirSync(f.root), before);
+    assert.deepEqual(readdirSync(join(f.root, "ai-usage")), ["tickets"]);
+    assert.match(h.stderr[0]!, /more than one provider/);
+    assert.ok(h.stderr[0]!.length <= 2000);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(h.stderr[0]!.split(`${label}:`).length, 2);
+    assert.equal(await runTrackedPi(["--dry-run", "--model=deepseek/fast"], h.deps), 0);
+    assert.match(h.stdout.join("\n"), /--model second --provider deepseek/);
+    assert.equal(await runTrackedPi(["--provider", "deepseek", "--model", "fast"], h.deps), 0);
+    const { args, env } = h.launches[0]!;
+    assert.deepEqual(args.slice(-4), ["--model", "second", "--provider", "deepseek"]);
+    assert.equal(env.PA_MODEL, "second");
+    assert.equal(env.PA_PROVIDER, "deepseek");
+    assert.equal(getDeploymentEvents(env.PA_DEPLOYMENT_ID!)[0]!.models?.team, "second");
+  });
+});
+
 test("ppa run keeps the operator's Pi profile, records the session and shares the selected skills", async () => {
   await withFixture(async f => {
     const h = harness(f);
