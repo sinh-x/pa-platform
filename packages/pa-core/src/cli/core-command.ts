@@ -21,6 +21,7 @@ import { runBulletinCommand } from "./commands/bulletin.js";
 import { runBuilderWriterCommand, runDelegateCommand, type BuilderCliCapabilities } from "./commands/builder.js";
 import { runHealthCommand } from "./commands/health.js";
 import { runTrashCommand } from "./commands/trash.js";
+import { runWorktreeReturnCommand } from "./commands/worktree-return.js";
 import { runTimersCommand } from "./commands/timers.js";
 import { runSignalCommand } from "./commands/signal.js";
 import { runScheduleCommand, runRemoveTimerCommand } from "./commands/schedule.js";
@@ -109,6 +110,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "builder-writer") return runBuilderWriterCommand(rest, io, opts.binaryName ?? defaultBinaryName(), opts.builderCapabilities);
     if (command === "health") return runHealthCommand(rest, io);
     if (command === "trash") return runTrashCommand(rest, io);
+    if (command === "worktree-return") return runWorktreeReturnCommand(rest, io, opts.binaryName ?? defaultBinaryName());
     if (command === "codectx") return runCodeCtxCommand(rest, io);
     if (command === "timers") return runTimersCommand(rest, io);
     if (command === "signal") return runSignalCommand(rest, io);
@@ -166,6 +168,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  builder-writer      Builder Manager: claim, release or inspect the ticket checkout writer lease");
   io.stdout("  health              Show system health report");
   io.stdout("  trash               Manage trash");
+  io.stdout("  worktree-return     Preview which leased ticket checkouts could be returned (read-only)");
   io.stdout("  codectx             Manage code context");
   io.stdout("  timers              List active systemd timers");
   io.stdout("  signal              Manage signals");
