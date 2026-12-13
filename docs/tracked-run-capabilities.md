@@ -44,7 +44,7 @@ Git observations are best effort and bounded. An unreadable checkout does not pr
 | Create idea | `pa_ticket` or `ppa ticket create`; CLI observed | `cpa ticket create`; observed |
 | Comment | `pa_ticket` or `ppa ticket comment --author … --content …`; CLI observed | `cpa ticket comment`; observed with explicit author |
 | Change ticket status | `pa_ticket` inspect then set-status, or `ppa ticket update --status …`; CLI observed | `cpa ticket update --status …`; observed |
-| Attach saved report | `ppa ticket attach <ID> --file <path> --actor builder`; observed, one non-primary link | Same command with `cpa`; observed, one non-primary link |
+| Attach saved report | `pa_ticket` `document` preflight/add/resolve for this session's own `reports/*.html` or approved `plans/<slug>/analysis-package.json`, to its worked ticket only (PAP-435; fixture tested, installed session not observed). Operator CLI: `ppa ticket attach <ID> --file <path>`; observed, one non-primary link | Same CLI with `cpa`; observed, one non-primary link |
 | Bulletins | `pa_bulletin` or `ppa bulletin list`; CLI observed | `cpa bulletin list`; observed |
 | Registry and status | `pa_registry`, `pa_status` or `ppa registry list` / `ppa status`; CLI observed | `cpa registry list` / `cpa status`; observed |
 | Record outcome | `ppa registry complete`; observed staged success published after exit | `cpa registry complete`; observed staged success published after exit |

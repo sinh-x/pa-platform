@@ -2,12 +2,13 @@ import { existsSync, readSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import {
-  BulletinStore, TicketAdminError, TicketStore, assertTicketAdminPreflight, getTicketsDir, isCanonicalTicketId, maskSecrets, parseTicketAdminRequest,
+  BulletinStore, OrdinaryReferenceError, TicketAdminError, TicketStore, ordinaryReferenceService, parseOrdinaryReferenceRequest, assertTicketAdminPreflight, getTicketsDir, isCanonicalTicketId, maskSecrets, parseTicketAdminRequest,
   queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus, queryReadonlyDeploymentStatuses, ticketAdminService,
 } from "@pa-platform/pa-core";
 import { boundJson } from "./pi-extension/tool-result.js";
 import type { PiToolResult } from "./pi-extension/index.js";
 import { captureSessionView } from "./session-capture.js";
+import { authorizeTrackedOrdinaryReference } from "./tracked-reference.js";
 
 const MAX_REQUEST = 128 * 1024;
 const deployment = /^d-[0-9a-f]{6}$/;
@@ -46,6 +47,7 @@ export function runLocalDataTool(tool: string, request: unknown): PiToolResult {
       if (input.action === "list" && (exact(input, ["action"]) || exact(input, ["action", "search"]) && typeof input.search === "string" && input.search.length <= 256)) {
         return result(existsSync(getTicketsDir()) ? store.list({ search: typeof input.search === "string" ? input.search : undefined }) : []);
       }
+      if (input.action === "document" && exact(input, ["action", "request"]) && typeof input.request === "string") return documentTool(input.request, store);
       if (typeof input.action === "string" && localActions.has(input.action)) {
         const raw = JSON.stringify(input);
         const parsed = parseTicketAdminRequest(raw);
@@ -60,6 +62,21 @@ export function runLocalDataTool(tool: string, request: unknown): PiToolResult {
   } catch (error) {
     return result({ error: "The local PA operation did not return a result. Inspect the current record before retrying a write.",
       ...(error instanceof TicketAdminError ? { code: error.code } : {}) }, true);
+  }
+}
+
+/** Ordinary ticket references through their native owner. Producer proof comes
+ * from the registry and process lineage, never from the request. */
+function documentTool(request: string, store: TicketStore): PiToolResult {
+  try {
+    const parsed = parseOrdinaryReferenceRequest(request);
+    if (parsed.action === "remove" || parsed.action === "replace") {
+      return result({ error: "Remove and replace are not available in a tracked session. Existing links were not changed.", code: "REFERENCE_DENIED" }, true);
+    }
+    return result(ordinaryReferenceService(request, store, { authorizeAdd: scope => authorizeTrackedOrdinaryReference(scope) }));
+  } catch (error) {
+    const failure = error instanceof OrdinaryReferenceError ? error : new OrdinaryReferenceError("REFERENCE_UNCERTAIN");
+    return result({ error: failure.message, code: failure.code, ...(failure.causeKind ? { cause: failure.causeKind } : {}) }, true);
   }
 }
 
