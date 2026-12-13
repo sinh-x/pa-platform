@@ -69,5 +69,12 @@ test("pa run routes to the runtime's launcher and names a runtime it does not kn
   assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
   assert.deepEqual(selectRun(["run", "help"], {}, "pi"), { binary: "ppa", args: ["run", "help"] });
   assert.deepEqual(selectRun(["run"], {}, "claudecode"), { binary: "cpa", args: ["run"] });
-  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /^Session not started: gemini is not a runtime pa run knows\. Use pa run claude or pa run pi\.$/);
+  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /pa run pi, pa run claude or pa run codex/);
+});
+
+test("Codex is explicit and tracked only", () => {
+  assert.deepEqual(selectRun(["run", "codex", "--auto"], { PA_CXPA_BIN: "/opt/cxpa" }, "pi"),
+    { binary: "/opt/cxpa", args: ["run", "--auto"] });
+  assert.deepEqual(selectRun(["run"], {}, "codex"), { binary: "cpa", args: ["run"] });
+  assert.throws(() => resolvePreferredRuntime({ requested: "codex" }));
 });

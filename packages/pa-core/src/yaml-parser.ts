@@ -151,8 +151,8 @@ function rejectRemovedRuntimeConfig(raw: Record<string, unknown>, path: string):
 }
 
 /** Flat per-runtime preference keys: `runtime` and `claudecode_model`. Absent keys stay absent. */
-function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> {
-  const result: Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> = {};
+function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "codex_model" | "claudecode_model"> {
+  const result: Pick<TeamConfig, "runtime" | "pi_model" | "codex_model" | "claudecode_model"> = {};
   if (Object.hasOwn(raw, "runtime")) {
     if (raw["runtime"] !== "pi" && raw["runtime"] !== "claudecode") throw new Error(`${path}.runtime must be pi or claudecode`);
     result.runtime = raw["runtime"];
@@ -160,6 +160,7 @@ function runtimePreference(raw: Record<string, unknown>, path: string, modelPoli
   if (modelPolicy) {
     // Selection happens after team/mode lookup. Keep invalid present values
     // distinct from absent; only the winning runtime and scope are validated.
+    result.codex_model = trackedString(raw.codex_model);
     result.pi_model = trackedString(raw.pi_model);
     result.claudecode_model = trackedString(raw.claudecode_model);
     return result;

@@ -18,6 +18,8 @@ try {
   await Promise.all([config, teams, pathTrap].map(path => mkdir(path)));
   await writeFile(join(config, 'config.yaml'), '{}\n');
   await writeFile(join(teams, 'probe.yaml'), 'name: probe\ndescription: Fixture\nobjective: Fixture\nagents: []\n');
+  // General-session authorization depends on the resolved team and mode.
+  await writeFile(join(teams, 'rogue-one.yaml'), 'name: rogue-one\ndescription: Fixture\nobjective: Fixture\nagents: []\ndefault_mode: direct\ndeploy_modes:\n  - id: direct\n    mode_type: interactive\n');
   // A PATH Pi must never be called by the public API. No credentials or live PA
   // settings are inherited by the server or its potential children.
   const marker = join(root, 'path-pi-started');
@@ -57,7 +59,7 @@ try {
   const result = await deploy({ team: 'probe', runtime: 'pi', background: true });
   assert.equal(result.status, 501);
   assert.equal((await result.json()).code, 'NOT_IMPLEMENTED');
-  for (const runtime of [undefined, 'opencode', null, 'untrusted-\u001bselector']) {
+  for (const runtime of [undefined, 'opencode', 'codex', null, 'untrusted-\u001bselector']) {
     const rejected = await deploy({ team: 'probe', runtime, force: true });
     assert.equal(rejected.status, 400);
     assert.match((await rejected.json()).error, /^Deployment not started:/);

@@ -182,7 +182,13 @@ set -gx PA_TEST_MODEL_HELPER "$repo_root/packages/pa-core/dist/cli/run-model-can
 printf '%s\n' '#!/bin/sh' 'exec node "$PA_TEST_MODEL_HELPER" "$@"' > "$custom_config_dir/pa-run-model-candidates"
 chmod +x "$custom_config_dir/pa-run-model-candidates"
 set -gx PATH "$custom_config_dir" $PATH
-printf '%s\n' 'model_aliases:' '  pi: {openai: {fast: gpt}, deepseek: {fast: ds}}' '  claudecode: {anthropic: {quick: opus}}' > "$custom_platform_dir/config.yaml"
+printf '%s\n' 'model_aliases:' '  pi: {openai: {fast: gpt}, deepseek: {fast: ds}}' '  claudecode: {anthropic: {quick: opus}}' '  codex: {openai: {native: gpt}}' > "$custom_platform_dir/config.yaml"
+__completion_expect_contains codex-runtime 'pa run cod' codex; or set failed 1
+__completion_expect_contains codex-auto 'pa run codex --au' --auto; or set failed 1
+__completion_expect_contains codex-alias 'pa run codex --model ' native; or set failed 1
+__completion_expect_not_contains codex-headless 'pa run codex --head' --headless; or set failed 1
+__completion_expect_not_contains codex-worktree 'pa run codex --ticket-' --ticket-worktree; or set failed 1
+__completion_expect_not_contains codex-stop 'pa run codex -- --au' --auto; or set failed 1
 for prefix in 'pa run pi' 'ppa run'
     __completion_expect_contains pi-qualified "$prefix --model " deepseek/fast; or set failed 1
     __completion_expect_contains pi-equals "$prefix --model=deep" --model=deepseek/fast; or set failed 1

@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "pa-codex-hook" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "pa-codex-hook" }] }]
+  }
+}

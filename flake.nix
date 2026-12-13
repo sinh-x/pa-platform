@@ -225,6 +225,24 @@
             mkdir -p $share/packages/pi-pa/node_modules/@pa-platform
             ln -s ../../../pa-core $share/packages/pi-pa/node_modules/@pa-platform/pa-core
 
+            # Native Codex stays on the operator’s PATH. Hook installation is opt-in.
+            mkdir -p $share/packages/codex-pa/node_modules/@pa-platform
+            cp packages/codex-pa/package.json $share/packages/codex-pa/
+            cp -r packages/codex-pa/dist $share/packages/codex-pa/
+            ln -s ../../../pa-core $share/packages/codex-pa/node_modules/@pa-platform/pa-core
+            for entry in cxpa:cli pa-codex-hook:bridge/hook; do
+              name="''${entry%%:*}"
+              module="''${entry#*:}"
+              test -f "$share/packages/codex-pa/dist/$module.js"
+              makeWrapper ${pkgs.nodejs_22}/bin/node "$out/bin/$name" \
+                --unset NODE_PATH \
+                --add-flags "$share/packages/codex-pa/dist/$module.js" \
+                --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
+            done
+            mkdir -p $out/share/pa-codex
+            substitute packages/codex-pa/hooks.json "$out/share/pa-codex/hooks.json" \
+              --replace-fail pa-codex-hook "$out/bin/pa-codex-hook"
+
             # CPA (PAP-405): Claude Code runtime adapter. `claude` itself comes from the operator's PATH.
             mkdir -p $share/packages/claudecode-pa/node_modules/@pa-platform
             cp packages/claudecode-pa/package.json $share/packages/claudecode-pa/package.json
@@ -288,7 +306,8 @@
               --unset NODE_PATH \
               --add-flags "$share/packages/pa-core/dist/cli/launcher.js" \
               --set PA_PPA_BIN "$out/bin/ppa" \
-              --set PA_CPA_BIN "$out/bin/cpa"
+              --set PA_CPA_BIN "$out/bin/cpa" \
+              --set PA_CXPA_BIN "$out/bin/cxpa"
 
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-platform-node \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \

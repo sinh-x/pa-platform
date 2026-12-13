@@ -404,7 +404,32 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
   return count;
 }
 
-function resolveConfiguredObjective(options: GeneratePrimerOptions, mode: DeployMode | undefined): string {
+/** Tracked Codex uses the same team selection and resources, without managed
+ * deployment instructions or claims about another adapter's tools. */
+export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>): string {
+  const agents = selectAgents(teamConfig, mode);
+  if (mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new Error("Missing selected agent");
+  const objective = resolveConfiguredObjective({ teamConfig, templateVars }, mode);
+  if (!objective.trim() || (mode?.objective?.endsWith(".md") && objective === mode.objective)) throw new Error("Missing objective");
+  const lines = [objective];
+  for (const agent of agents) {
+    lines.push(`### Agent: ${agent.name}`, agent.role);
+    if (agent.instruction) {
+      const instruction = readFileSync(resolve(getPlatformHomeDir(), agent.instruction), "utf8");
+      if (!instruction.trim()) throw new Error("Empty role instructions");
+      lines.push(applyTemplateVars(instruction, templateVars));
+    }
+  }
+  for (const skill of collectSkills(teamConfig, mode)) {
+    const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
+    if (!existsSync(path)) continue;
+    lines.push(`Skill ${skill.name}: ${path}`);
+    if (skill["inject-as"] !== "reference") lines.push(readFileSync(path, "utf8"));
+  }
+  return lines.join("\n\n").replaceAll("<runtime-adapter>", "pa");
+}
+
+function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});
