@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, creationDigest, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 import { runLocalDataTool } from "../run-data-worker.js";
 import { registerRunDataTools } from "../run-data-tools.js";
 import { runTrackedPi } from "../run.js";
+import { authorizeTrackedOrdinaryReference, TRACKED_PI_RUN_NOTE } from "../tracked-reference.js";
 import registerSessionUtilities from "../session-utilities-extension.js";
 import registerPaTrackExtension, { PI_SESSION_POINTER } from "../track-extension.js";
 
@@ -369,7 +371,10 @@ test("tracked data tools are additive and Agent Context does not install a gate"
   const tools: string[] = [], commands: string[] = [];
   const host = { registerTool: (tool: PiToolDefinition) => {
     tools.push(tool.name);
-    if (tool.name === "pa_ticket") assert.match(tool.description, /ppa ticket attach <ID> --file <path>/);
+    if (tool.name === "pa_ticket") {
+      assert.match(tool.description, /document\(request\) attaches this session's own saved report or analysis package/);
+      assert.doesNotMatch(tool.description, /--actor|ppa ticket attach/);
+    }
   }, registerCommand: (name: string) => commands.push(name),
     on: (name: string) => assert.notEqual(name, "tool_call"), setActiveTools: () => assert.fail("No tool selection changes") } as PiRuntime;
   registerSessionUtilities(host, env);
@@ -464,4 +469,90 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     registerPaTrackExtension({ on: (event: string, handler: unknown) => { idle.set(event, handler); } } as never, {});
     assert.equal(idle.size, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("tracked Pi session attaches only its own saved report and package to its worked ticket (PAP-435)", async () => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  example:\n    path: ${f.work}\n    prefix: EXP\n`);
+    const tool = (input: object) => runLocalDataTool("pa_ticket", input);
+    const value = (r: ReturnType<typeof tool>) => JSON.parse(r.content[0]!.text);
+    const worked = value(tool({ action: "create", project: "example", requestId: "pap435-a", fields: { title: "Worked" } })).id as string;
+    const other = value(tool({ action: "create", project: "example", requestId: "pap435-b", fields: { title: "Other" } })).id as string;
+    let exercised = false;
+    const h = harness(f, launch => {
+      const saved = { ...process.env };
+      Object.assign(process.env, launch.env);
+      try {
+        const id = launch.env.PA_DEPLOYMENT_ID!, artifacts = join(launch.env.PA_DEPLOYMENT_DIR!, "artifacts");
+        mkdirSync(join(artifacts, "reports"), { recursive: true });
+        for (const slug of ["slug", "wrong"]) mkdirSync(join(artifacts, "plans", slug), { recursive: true });
+        writeFileSync(join(artifacts, "reports", "analysis.html"), "<!doctype html><title>Report</title><p>ok</p>\n");
+        const pkg = (ticket: string) => {
+          const content = { ticket, repository: "example" };
+          return `${JSON.stringify({ schemaVersion: "pa-analysis-package/v2", artifactType: "analysis-package", id: "slug", revision: 1, content, contentSha256: creationDigest(content) })}\n`;
+        };
+        writeFileSync(join(artifacts, "plans", "slug", "analysis-package.json"), pkg(worked));
+        writeFileSync(join(artifacts, "plans", "wrong", "analysis-package.json"), pkg(other));
+        const sha = (path: string) => createHash("sha256").update(readFileSync(join(artifacts, path))).digest("hex");
+        const reportArtifact = { kind: "report-html" as const, producer: id, path: "reports/analysis.html" };
+        const packageArtifact = { kind: "analysis-package" as const, producer: id, path: "plans/slug/analysis-package.json", sha256: sha("plans/slug/analysis-package.json") };
+        const doc = (body: object, ticket = worked) => tool({ action: "document", request: JSON.stringify({ schemaVersion: "pa-ticket-reference/v1", project: "example", ticket, ...body }) });
+        const bytesBefore = [sha("reports/analysis.html"), packageArtifact.sha256];
+
+        // Preflight the whole batch at one version, then Add in order.
+        const pre = [reportArtifact, packageArtifact].map(artifact => value(doc({ action: "preflight", proposedAction: "add", artifact })));
+        assert.deepEqual(pre.map(row => row.state), ["not-linked", "not-linked"]);
+        assert.equal(pre[0].version, pre[1].version);
+        let version = pre[0].version as string;
+        for (const [index, artifact] of [reportArtifact, packageArtifact].entries()) {
+          const added = doc({ action: "add", expectedVersion: version, requestId: `pap435-add-${index}`, artifact });
+          assert.equal(added.isError, undefined, added.content[0]!.text);
+          version = value(doc({ action: "list" })).version;
+        }
+        const ticket = value(tool({ action: "read", id: worked }));
+        assert.equal(ticket.doc_refs.length, 2);
+        assert.ok(ticket.doc_refs.every((ref: { primary: boolean; addedBy: string }) => ref.primary === false && ref.addedBy === "builder/implement"));
+        assert.equal(ticket.status, "idea");
+        // Repeated delivery reuses the exact link without restamping.
+        const again = doc({ action: "add", expectedVersion: version, requestId: "pap435-again", artifact: reportArtifact });
+        assert.equal(again.isError, undefined, again.content[0]!.text);
+        assert.deepEqual(value(tool({ action: "read", id: worked })).doc_refs, ticket.doc_refs);
+        for (const artifact of [reportArtifact, packageArtifact]) assert.equal(value(doc({ action: "resolve", artifact })).effect, "read-only");
+        assert.deepEqual([sha("reports/analysis.html"), sha("plans/slug/analysis-package.json")], bytesBefore);
+
+        // Refusals: another ticket, another producer, package for another ticket, remove.
+        const otherVersion = value(doc({ action: "list" }, other)).version;
+        assert.equal(doc({ action: "add", expectedVersion: otherVersion, requestId: "pap435-x1", artifact: reportArtifact }, other).isError, true);
+        assert.equal(doc({ action: "preflight", proposedAction: "add", artifact: { ...reportArtifact, producer: "d-000000" } }).isError, true);
+        const wrong = { kind: "analysis-package", producer: id, path: "plans/wrong/analysis-package.json", sha256: sha("plans/wrong/analysis-package.json") };
+        assert.equal(doc({ action: "add", expectedVersion: version, requestId: "pap435-x2", artifact: wrong }).isError, true);
+        const listed = value(doc({ action: "list" })).entries[0];
+        const removed = doc({ action: "remove", expectedVersion: version, requestId: "pap435-x3", target: { ...listed.artifact, referenceSha256: listed.referenceSha256 } });
+        assert.equal(removed.isError, true);
+        assert.match(removed.content[0]!.text, /not available in a tracked session/);
+        assert.equal(value(tool({ action: "read", id: other })).doc_refs?.length ?? 0, 0);
+        assert.deepEqual(value(tool({ action: "read", id: worked })).doc_refs, ticket.doc_refs);
+
+        // Environment labels alone are not proof.
+        const scope = { project: "example", ticket: worked, artifact: reportArtifact };
+        const first = authorizeTrackedOrdinaryReference(scope);
+        assert.ok(first);
+        assert.equal(authorizeTrackedOrdinaryReference(scope, launch.env, { inLineage: () => false }), undefined);
+        assert.equal(authorizeTrackedOrdinaryReference(scope, { ...launch.env, PA_TRACK_ONLY: "" }), undefined);
+        assert.equal(authorizeTrackedOrdinaryReference(scope, launch.env, { events: () => [] }), undefined);
+        // A later association generation (even back to the same ticket) is a different admission.
+        const later = authorizeTrackedOrdinaryReference(scope, launch.env, { events: deployment => [
+          ...getDeploymentEvents(deployment), { event: "ticket-associated", deployment_id: deployment, timestamp: "2026-12-13T00:00:00Z" } as never] });
+        assert.ok(later && later.identitySha256 !== first.identitySha256);
+        assert.equal(getDeploymentEvents(id).find(event => event.event === "started")?.note, TRACKED_PI_RUN_NOTE);
+        exercised = true;
+      } finally {
+        for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+        Object.assign(process.env, saved);
+      }
+      return { exitCode: 0 };
+    });
+    assert.equal(await runTrackedPi(["--team", "builder", "--ticket", worked], h.deps), 0, h.stderr.join("\n"));
+    assert.ok(exercised);
+  });
 });
