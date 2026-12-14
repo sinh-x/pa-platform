@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
-import { checkPatch, handle } from "../bridge/hook.js";
+import { handle } from "../bridge/hook.js";
 
 test("reject conflicting controls, hidden switches, prompts and later modes", async () => {
   for (const args of [["--headless"], ["--ticket-worktree", "--ticket", "PAP-1"], ["--provider", "openai"],
@@ -26,13 +26,6 @@ test("reject conflicting controls, hidden switches, prompts and later modes", as
     assert.doesNotMatch(message, /secret|\x1b/);
     for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(key + ":").length, 2);
   }
-});
-
-test("basic patch normalization checks every native header and ignores prose", () => {
-  const patch = (s: string) => checkPatch("*** Begin Patch\n" + s + "\n*** End Patch", process.cwd());
-  assert.equal(patch("*** Add File: notes.md\n+.env"), undefined);
-  for (const s of ["*** Update File: .env", "*** Delete File: .env", "*** Add File: notes.md\n+ok\n*** Add File: .env",
-    "*** Update File: notes.md\n*** Move to: .env", "*** Move to: notes.md", "*** Unknown: path", ""]) assert.ok(patch(s), s);
 });
 
 test("private preview, live kickoff, native hook identity, registry and interruption", async () => {
@@ -102,5 +95,83 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     closeDb();
     process.env = saved;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the native bridge checks the selected workdir, patch batches and malformed calls without activity logging", t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-hook-"));
+  const saved = process.env;
+  t.after(() => { process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  const dir = join(root, "deployments", "d-111111");
+  mkdirSync(dir, { recursive: true });
+  process.env = { HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root, PA_DEPLOYMENT_DIR: dir,
+    PA_DEPLOYMENT_ID: "d-111111", PA_CODEX_LAUNCH: "test", PA_TRACK_ONLY: "1", PA_ACTIVITY_LOG: dir };
+  writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "test", cwd: root }));
+  const base = { cwd: root, session_id: "session" };
+  assert.ok(handle(JSON.stringify({ ...base, hook_event_name: "SessionStart" })));
+  const call = (tool_name: string, tool_input: unknown, overrides = {}) =>
+    handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name, tool_input, ...overrides }));
+  const denied = (reply: ReturnType<typeof handle>) => {
+    assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
+    assert.doesNotMatch(JSON.stringify(reply), /private-marker|\.env/);
+  };
+  mkdirSync(join(root, "other"));
+  writeFileSync(join(root, "other", ".env"), "private-marker");
+  symlinkSync(".env", join(root, "other", "alias"));
+  const patch = "*** Begin Patch\n*** Add File: a\n+hello\n*** Update File: b\n*** Move to: alias\n@@\n-old\n+new\n*** End Patch";
+  assert.equal(call("apply_patch", { command: patch }), undefined);
+  denied(call("functions.apply_patch", { command: patch, workdir: "other" }));
+  denied(call("Bash", { command: "cat alias", cwd: "other" }));
+  denied(call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));
+  denied(call("Bash", { command: "printf private-marker > .env" }));
+  denied(call("Bash", { command: "pwd", cmd: "pwd" }));
+  denied(call("Bash", { command: "pwd", workdir: 12 }));
+  denied(call("Bash", { command: "pwd", workdir: "missing" }));
+  mkdirSync(join(root, "other", "nested"));
+  symlinkSync("other/nested", join(root, "linked"));
+  denied(call("Bash", { command: "cat alias", workdir: "linked/.." }));
+  denied(call("apply_patch", { command: patch, cmd: patch }));
+  denied(call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
+  denied(call("Bash", { command: "pwd" }, { session_id: "wrong" }));
+  denied(call("Bash", { command: "pwd" }, { cwd: "relative" }));
+  denied(call("mcp__fixture__write", { path: ".env" }));
+  assert.equal(call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
+  writeFileSync(join(root, "sensitive-patterns.yaml"), "filenames: ['[']");
+  denied(call("apply_patch", { command: patch }));
+  const unavailable = call("Bash", { command: "pwd" });
+  denied(unavailable);
+  assert.match(JSON.stringify(unavailable), /could not evaluate its security rules/);
+});
+
+test("protected modes stop before probing a runtime, even without a trusted hook or reviewer", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-refusal-"));
+  const saved = process.env;
+  t.after(() => { process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  const binary = join(root, "fixture");
+  const witness = join(root, "started");
+  process.env = { HOME: root, PATH: saved.PATH, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root,
+    PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, NO_COLOR: "1" };
+  mkdirSync(join(root, "teams"));
+  writeFileSync(binary, '#!/bin/sh\necho started > "$HOME/started"\n', { mode: 0o700 });
+  writeFileSync(join(root, "teams", "fixture.yaml"), JSON.stringify({ name: "fixture", agents: [],
+    default_mode: "guarded", deploy_modes: [
+      { id: "guarded", requires: ["RC-GATE"] }, { id: "isolated", requires: ["RC-ISOLATE"] },
+      { id: "managed", session_kind: "managed" }, { id: "restricted", requires: ["RC-TOOLSET"] },
+    ] }));
+  for (const mode of ["", "managed", "isolated", "restricted"]) {
+    for (const preview of [false, true]) {
+      const errors: string[] = [];
+      const args = ["--team", "fixture", ...(mode ? ["--mode", mode] : []), ...(preview ? ["--dry-run"] : [])];
+      assert.equal(await runTrackedCodex(args, { cwd: root, io: { stdout: assert.fail, stderr: s => errors.push(s) },
+        run: assert.fail }), 1);
+      assert.equal(errors.length, 1);
+      const message = errors[0]!;
+      assert.match(message, /Codex session did not start/);
+      assert.match(message, mode === "managed" ? /managed capabilities/ : /cannot verify the runtime capabilities/);
+      assert.ok(message.length <= 2000);
+      assert.doesNotMatch(message, /\x1b/);
+      for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(key + ":").length, 2);
+      assert.ok(!existsSync(witness) && !existsSync(process.env.PA_REGISTRY_DB!) && !existsSync(join(root, "deployments")));
+    }
   }
 });

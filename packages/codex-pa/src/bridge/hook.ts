@@ -1,43 +1,45 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDeploymentDir } from "@pa-platform/pa-core";
+import { getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 
 function deny(reason = trackedToolDenial("invalid-call")) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
 }
 
-// Patch bodies are prose. Only native file headers carry path operands.
-// Reject ambiguous directives before allowing any member of the batch.
-export function checkPatch(command: unknown, cwd: string): string | undefined {
-  const invalid = trackedToolDenial("invalid-call");
-  if (typeof command !== "string" || command.includes("\0")) return invalid;
-  const lines = command.trim().split(/\r?\n/);
-  if (lines.shift() !== "*** Begin Patch" || lines.pop() !== "*** End Patch") return invalid;
-  let files = 0, moveAllowed = false;
-  for (const line of lines) {
-    const match = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
-    if (match) {
-      if (match[1] === "Move to" && !moveAllowed) return invalid;
-      moveAllowed = match[1] === "Update File";
-      const path = match[2];
-      if (!path.trim() || path !== path.trim()) return invalid;
-      const reason = checkTrackedToolCall("edit", { path }, cwd);
-      if (reason) return reason;
-      files++;
-    } else {
-      if (!files || (!/^(?:[ +\-]|@@|\*\*\* End of File$|$)/.test(line))) return invalid;
-      moveAllowed = false;
-    }
+// The session cwd can differ from the directory selected by a shell tool.
+function checkNativeCall(tool: unknown, input: unknown, cwd: string) {
+  if (typeof tool !== "string" || !input || typeof input !== "object" || Array.isArray(input)) return trackedToolDenial("invalid-call");
+  const fields = input as Record<string, unknown>;
+  const name = tool.toLowerCase().replace(/^functions\./, "");
+  const shell = ["bash", "shell", "execute", "exec_command", "shell_command"].includes(name);
+  if (!shell && name !== "apply_patch") return checkTrackedToolCall(tool, input, cwd);
+  // The shell grammar only loads local patterns when it encounters a path.
+  // Even an operand-free command needs a working policy on this route.
+  if (shell) {
+    try { loadSensitivePatterns(); }
+    catch { return trackedToolDenial("sensitive-policy-unavailable"); }
   }
-  return files ? undefined : invalid;
+  const dirs = ["cwd", "workdir"].filter(key => Object.hasOwn(fields, key));
+  if (dirs.length > 1) return trackedToolDenial("invalid-call");
+  const dir = dirs.length ? fields[dirs[0]!] : cwd;
+  if (typeof dir !== "string" || !dir.trim() || dir.includes("\0")) return trackedToolDenial("invalid-call");
+  // Resolve against the physical directory before processing ".." segments.
+  const effective = realpathSync.native(isAbsolute(dir) ? dir : `${cwd}/${dir}`);
+  if (!statSync(effective).isDirectory()) return trackedToolDenial("invalid-call");
+  if (Object.hasOwn(fields, "cmd")) {
+    if (!shell || Object.hasOwn(fields, "command")) return trackedToolDenial("invalid-call");
+    return checkTrackedToolCall("bash", { ...fields, command: fields.cmd }, effective);
+  }
+  return checkTrackedToolCall(shell ? "bash" : "apply_patch", fields, effective);
 }
 
 export function handle(raw: string, env = process.env) {
   const id = env.PA_DEPLOYMENT_ID;
-  if (!env.PA_CODEX_LAUNCH || env.PA_TRACK_ONLY !== "1" || !id || !/^d-[0-9a-f]{6}$/.test(id)) return;
+  if (env.PA_CODEX_LAUNCH === undefined) return;
+  if (!env.PA_CODEX_LAUNCH || env.PA_TRACK_ONLY !== "1" || !id || !/^d-[0-9a-f]{6}$/.test(id)) return deny();
   try {
     const dir = getDeploymentDir(id);
     if (dir !== env.PA_DEPLOYMENT_DIR) return deny();
@@ -48,7 +50,7 @@ export function handle(raw: string, env = process.env) {
     if (typeof session !== "string" || !/^[\w-]{1,128}$/.test(session)) return deny();
     const pointer = join(dir, "session-id-codex.txt");
     if (event.hook_event_name === "SessionStart") {
-      if (event.cwd !== launch.cwd) return;
+      if (event.cwd !== launch.cwd || !isAbsolute(event.cwd)) return;
       try { writeFileSync(pointer, session + "\n", { flag: "wx", mode: 0o600 }); }
       catch { if (readFileSync(pointer, "utf8").trim() !== session) return; }
       return { hookSpecificOutput: { hookEventName: "SessionStart",
@@ -56,15 +58,15 @@ export function handle(raw: string, env = process.env) {
     }
     if (event.hook_event_name !== "PreToolUse") return;
     if (readFileSync(pointer, "utf8").trim() !== session || !isAbsolute(event.cwd)) return deny();
-    const reason = event.tool_name === "apply_patch"
-      ? checkPatch(event.tool_input?.command, event.cwd)
-      : checkTrackedToolCall(event.tool_name, event.tool_input, event.cwd);
+    const reason = checkNativeCall(event.tool_name, event.tool_input, event.cwd);
     if (reason) return deny(reason);
     // Silence preserves all other hooks and native permission decisions.
   } catch { return deny(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const reply = handle(readFileSync(0, "utf8"));
+  let reply;
+  try { reply = handle(readFileSync(0, "utf8")); }
+  catch { if (process.env.PA_CODEX_LAUNCH !== undefined) reply = deny(); }
   if (reply) process.stdout.write(JSON.stringify(reply));
 }

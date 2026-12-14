@@ -6,7 +6,11 @@ The explicit Codex selector adds forms to the existing operator CLI help
 (read), primer preview (write) and interactive run (launch) entries. The
 packaged cxpa adapter uses Auto-review once, including with `--auto`.
 The optional trusted hook can record a native session pointer and return
-tool denials. No managed, API, delegated, headless or worktree route is added.
+tool denials. Patch headers now go through shared tracked policy before
+any member of the batch is admitted. Launch and preview reject modes with
+explicit capability requirements before runtime probing. These checks do
+not give the optional hook authority over unobserved effects.
+No managed, API, delegated, headless or worktree route is added.
 See [Codex behavior and limits](../../../../docs/codex-tracked-run.md).
 
 The inventory also reconciles PAP-427's already-shipped tracked model

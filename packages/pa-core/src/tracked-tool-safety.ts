@@ -34,21 +34,63 @@ export function trackedToolDenial(code: Denial): string {
   ].join("\n");
 }
 
+// Parse native patch framing, never search added text for filenames. Check
+// the entire batch before the caller is allowed to apply even the first edit.
+function checkPatchOperands(command: unknown, check: (path: string) => string | undefined): string | undefined {
+  const invalid = () => trackedToolDenial("invalid-call");
+  if (typeof command !== "string" || command.includes("\0")) return invalid();
+  const lines = command.trim().split(/\r?\n/);
+  if (lines.shift() !== "*** Begin Patch" || lines.pop() !== "*** End Patch" || !lines.length) return invalid();
+  let state: "header" | "add" | "update" | "moved" | "hunk" | "body" = "header";
+  for (const line of lines) {
+    const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
+    if (header) {
+      const [, operation, path] = header;
+      if (!path || path !== path.trim() || /[\x00-\x1f\x7f]/.test(path)) return invalid();
+      if (operation === "Move to") {
+        if (state !== "update") return invalid();
+        state = "moved";
+      } else {
+        if (state === "update" || state === "hunk") return invalid();
+        state = operation === "Add File" ? "add" : operation === "Update File" ? "update" : "header";
+      }
+      const reason = check(path);
+      if (reason) return reason;
+    } else if (state === "add") {
+      if (!line.startsWith("+")) return invalid();
+    } else if (state === "header") {
+      return invalid();
+    } else if (line === "*** End of File" && state === "body") {
+      state = "header";
+    } else if (line === "@@" || line.startsWith("@@ ")) {
+      if (state === "hunk") return invalid();
+      state = "hunk";
+    } else if (/^[ +\-]/.test(line)) {
+      state = "body";
+    } else return invalid();
+  }
+  return state === "update" || state === "hunk" ? invalid() : undefined;
+}
+
 /** Inspect declared operands only, never tool prose or managed session state. */
 export function checkTrackedToolCall(tool: unknown, input: unknown, cwd: string = process.cwd()): string | undefined {
-  if (typeof tool !== "string" || !tool.trim() || !input || typeof input !== "object" || Array.isArray(input) || !isAbsolute(cwd)) return trackedToolDenial("invalid-call");
+  if (typeof tool !== "string" || !tool.trim() || !input || typeof input !== "object" || Array.isArray(input) || typeof cwd !== "string" || !isAbsolute(cwd) || cwd.includes("\0")) return trackedToolDenial("invalid-call");
   const name = tool.toLowerCase().replace(/^functions\./, "");
   const fields = input as Record<string, unknown>;
-  const check = (kind: "shell" | "path", value: unknown) => {
+  const check = (kind: "shell" | "path", value: unknown, patchTarget = false) => {
     if (typeof value !== "string" || !value.trim() || value.includes("\0")) return trackedToolDenial("invalid-call");
     try {
       const { evaluateSafetyPolicy } = requirePolicy("./safety-policy.js") as typeof import("./safety-policy.js");
-      const decision = evaluateSafetyPolicy({ kind, value }, { cwd });
+      const decision = evaluateSafetyPolicy({ kind, value }, { cwd, patchTarget });
       return decision.code === "allowed" ? undefined : trackedToolDenial(decision.code);
     } catch {
       return trackedToolDenial("sensitive-policy-unavailable");
     }
   };
+  if (name === "apply_patch") {
+    const denial = checkPatchOperands(fields.command, path => check("path", path, true));
+    if (denial) return denial;
+  }
   if (shellTools.has(name)) {
     const denial = check("shell", fields.command);
     if (denial) return denial;

@@ -278,6 +278,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       io.stderr(notStarted(runtime, "the selected mode requires managed capabilities unavailable on Codex", "Check the team's supported launch routes"));
       return 1;
     }
+    if (codex && mode?.requires?.length) {
+      io.stderr(notStarted(runtime, "PA cannot verify the runtime capabilities required by this mode on Codex",
+        "Check which runtime supports the selected mode with the team owner"));
+      return 1;
+    }
     if (codex && modeId && !mode) { io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration")); return 1; }
     if (parsed.mode && !mode) { io.stderr(notStarted(runtime, `the team ${team.name} has no mode ${parsed.mode}`, `run ${cli} deploy ${team.name} --list-modes to list its modes, or leave --mode out`)); return 1; }
   }

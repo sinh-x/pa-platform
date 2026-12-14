@@ -91,6 +91,31 @@ A refusal returns an explicit denial. Native [hook behavior](https://learn.chatg
 allows gaps on errors, timeouts, untrusted definitions and unsupported tool
 paths. This bridge does not establish isolation or complete tool coverage.
 
+## Where PA checks stop
+
+PA checks a selected mode before preview, registration, or the Codex version
+probe. A managed session, document profile, capability policy, or nonempty
+`requires` list stops the launch. Codex has no verified PA capability profile.
+Check the mode with the team owner and use a runtime that satisfies its
+requirements. Keep the original requirements in place.
+
+An ordinary interactive session can still run without a hook. Use it only
+for work that is safe under the existing native permissions. The following
+checks apply when the trusted bridge receives a matching session event.
+
+| Operation | Bridge behavior | Limit |
+| --- | --- | --- |
+| Shell commands | Check the declared command and declared working directory against the shared shell policy, including redirection rules. | Shell analysis covers a bounded grammar. It cannot predict every program's behavior. |
+| Native patches | Check every add, delete, update and move endpoint before admitting the batch. Check existing ancestors for new paths. Reject ambiguous framing, traversal and unresolved links. | These are preflight checks. Filesystem changes after the check remain possible. |
+| Other tools | Check declared path fields using the shared policy. | Opaque MCP arguments, child processes and alternate writers have no general containment guarantee. |
+| Continued input | The initial shell command can be checked. | Later stdin writes do not receive their own tool check. |
+
+An unreadable policy, malformed operands or mismatched session produces a
+native denial when the bridge is running. The decision does not depend on
+writing an activity log. A silent reply leaves native permissions in charge.
+A missing, untrusted, timed-out or interrupted hook cannot provide this
+guarantee. No protected workflow is enabled by installing the bridge.
+
 ## Status and recovery
 
 Use the printed deployment ID with `pa status <id>`. If registration fails,
@@ -100,7 +125,7 @@ the actual session and any work before retrying. Retain the primer and registry
 history if an outcome is uncertain. To roll back, select the prior PA package
 and review any optional hook entries referencing the removed version.
 
-This first phase excludes Codex headless and ticket-worktree launches, usage
+This adapter excludes Codex headless and ticket-worktree launches, usage
 rollup, managed deploy, API dispatch, Manager delegation and protected team
 workflows. Choosing a team supplies instructions only. Use existing Pi or
 Claude Code routes for capabilities that require them.
