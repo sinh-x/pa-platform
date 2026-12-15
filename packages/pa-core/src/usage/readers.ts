@@ -204,9 +204,10 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
   const scan = emptyScan("codex", ctx.rootSource);
   const seen = coverage(ctx);
   const calls = new Map<string, UsageEvent | null>();
+  const inWindow = new Set<string>();
   const summaryOnly = new Set<string>();
   let hasResponses = false;
-  const tree = scanSessionTree(ctx.fs, ctx.root, ctx.mtimeFloorMs, ctx.limits, false, {
+  const tree = scanSessionTree(ctx.fs, ctx.root, Number.NEGATIVE_INFINITY, ctx.limits, false, {
     // Include legacy token_count summaries, even when no "usage" field exists.
     marker: Buffer.from('"token_'),
     onFile: () => { hasResponses = false; },
@@ -222,8 +223,10 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
       summaryOnly.delete(file.path);
       const timestamp = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
       if (!Number.isFinite(timestamp)) { scan.uncountedRecords++; return; }
-      const date = seen.see(timestamp);
-      if (date === null) return;
+      // Even an older rollout outside the requested window may contradict
+      // a response inside it. Project onto days only after deduplication.
+      const selected = seen.see(timestamp);
+      const date = selected ?? ctx.localDate(timestamp);
       const thread = payload?.["thread_id"];
       const response = payload?.["response_id"];
       const usage = asRecord(payload?.["usage"]);
@@ -238,18 +241,18 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
           input === null || output === null || total === null || total !== input + output ||
           cacheRead === null || cacheCreate === null || cacheRead > input ||
           reasoning === null || reasoning > output) {
-        scan.uncountedRecords++;
+        if (selected !== null) scan.uncountedRecords++;
         return;
       }
       const key = JSON.stringify([thread, response]);
       const model = safeModelName(payload?.["model"]);
+      if (selected !== null) inWindow.add(key);
       const existing = calls.get(key);
       if (existing === null) return;
       if (existing) {
         if (existing.date !== date || existing.model !== model || existing.input !== input ||
             existing.output !== output || existing.cacheRead !== cacheRead || existing.cacheCreate !== cacheCreate) {
           calls.set(key, null);
-          scan.ambiguousCopies++;
         }
         return;
       }
@@ -259,8 +262,10 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
   });
   applyTree(scan, tree);
   scan.uncountedRecords += summaryOnly.size;
-  for (const event of calls.values()) {
+  for (const key of inWindow) {
+    const event = calls.get(key);
     if (event) scan.events.push(event);
+    else scan.ambiguousCopies++;
   }
   seen.apply(scan);
   return scan;

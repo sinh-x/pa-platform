@@ -10,6 +10,7 @@ export class CodexEvents {
   private thread?: string;
   private failed = false;
   private count = 0;
+  private readonly activeItems = new Map<string, string>();
 
   constructor(private readonly directory: string, private readonly observe: (name: string) => void) {}
 
@@ -49,13 +50,33 @@ export class CodexEvents {
         if (item.type !== "error" || typeof item.id !== "string" || !item.id ||
             Object.keys(item).length !== 3 || typeof item.message !== "string" ||
             !/^Model metadata for `[a-zA-Z0-9._/-]{1,128}` not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/.test(item.message)) throw Error();
-      } else if (type === "turn.completed" && this.state === "active") this.state = "complete";
+      } else if (type === "turn.completed" && this.state === "active") {
+        if (this.activeItems.size) throw Error();
+        this.state = "complete";
+      }
       else if (this.state === "active" && (type === "item.started" || type === "item.updated" || type === "item.completed")) {
         const item = event.item as Record<string, unknown>;
         if (typeof item.type !== "string" || !item.type || typeof item.id !== "string" || !item.id ||
             item.type === "error" || item.error != null ||
             (item.status !== undefined && typeof item.status !== "string") ||
             ["declined", "denied", "rejected"].includes(String(item.status))) throw Error();
+        // Remember only bounded identities, never tool input or output.
+        if (item.id.length > 256 || item.type.length > 128) throw Error();
+        const previous = this.activeItems.get(item.id);
+        if (previous && previous !== item.type) throw Error();
+        if (type !== "item.completed") {
+          if ((previous && type === "item.started") || (!previous && this.activeItems.size >= 1024) ||
+              item.exit_code != null || (item.status !== undefined && item.status !== "in_progress")) throw Error();
+          this.activeItems.set(item.id, item.type);
+        } else {
+          this.activeItems.delete(item.id);
+          if (item.type === "command_execution") {
+            if (typeof item.command !== "string" || !item.command ||
+                (item.status !== "failed" && (item.status !== "completed" || item.exit_code !== 0))) throw Error();
+          } else if (item.exit_code != null ||
+              ((item.status !== undefined || item.type === "file_change" || item.type === "mcp_tool_call") &&
+               item.status !== "completed")) throw Error();
+        }
         // A command such as grep can return 1 during an otherwise successful
         // turn. Only accept the native completed-command shape, and continue
         // checking the rest of the stream and the separate PA denial marker.

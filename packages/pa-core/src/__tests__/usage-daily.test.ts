@@ -565,6 +565,22 @@ test("Codex counts a thread and response once across replays, files and local da
   assert.match(all.out, /\(partial\)/);
 });
 
+test("Codex conflicts survive projection onto either individual day", async t => {
+  const roots = makeRoots();
+  t.after(() => rmSync(roots.root, { recursive: true, force: true }));
+  const dir = join(roots.root, "codex", "sessions");
+  const days = ["2026-12-10", "2026-12-11"];
+  for (const day of days) {
+    const when = day + "T02:00:00Z";
+    write(join(dir, day + ".jsonl"), [codexCall("thread", "shared", when), codexCall("thread", day, when)]);
+  }
+  for (const day of days) {
+    const result = await run(daily(roots, ["--runtime=codex", "--since", day, "--until", day]));
+    assert.match(result.out, /Codex usage incomplete: 1 call counted/);
+    assert.match(result.out, /1 response with conflicting copies/);
+  }
+});
+
 test("Codex excludes conflicting response copies and discloses incomplete history", async t => {
   const roots = makeRoots();
   t.after(() => rmSync(roots.root, { recursive: true, force: true }));

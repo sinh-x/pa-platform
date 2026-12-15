@@ -43,11 +43,18 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     mkdirSync(join(root, "skills/global/demo"), { recursive: true });
     writeFileSync(join(root, "skills/global/demo/SKILL.md"), "skill body");
     writeFileSync(join(root, "teams/demo.yaml"), JSON.stringify({ name: "demo", description: "Demo", objective: "Work",
-      agents: [{ name: "one", role: "Worker" }], default_mode: "review",
-      deploy_modes: [{ id: "review", label: "Review", codex_model: "mode-model", require_ticket: true,
+      global_docs: ["shared.md"], agents: [{ name: "one", role: "Worker" }], default_mode: "review",
+      deploy_modes: [{ id: "review", label: "Review", global_docs: ["shared.md", "review.md"], project_guides: { demo: ["project.md"], other: ["unused.md"] }, codex_model: "mode-model", require_ticket: true,
         skills: [{ name: "demo", "inject-as": "reference" }, { name: "missing", "inject-as": "reference" },
           { name: "private-marker\ninvalid", "inject-as": "reference" }] }] }));
     const args = ["--team", "demo", "--ticket", "PAP-1", "--objective", "private objective", "--auto"];
+    execFileSync("git", ["init", "-q", root]);
+    writeFileSync(join(root, "repos.yaml"), JSON.stringify({ repos: { demo: { path: root } } }));
+    writeFileSync(join(root, "shared.md"), "Shared instructions");
+    writeFileSync(join(root, "project.md"), "Selected project");
+    assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 1);
+    assert.match(output.at(-1)!, /Required workflow guide #3/);
+    writeFileSync(join(root, "review.md"), "Mode instructions for {{TICKET_ID}}");
     assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { cwd: root, io, run: assert.fail }), 0);
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
     assert.match(output.join(" "), /codex --approve-for-me --no-daemon --model mode-model --no-alt-screen/);
@@ -99,7 +106,14 @@ test("private preview, live kickoff, native hook identity, registry and interrup
           const dir = env.PA_DEPLOYMENT_DIR!;
           const primer = join(dir, "primer.md");
           assert.equal(statSync(primer).mode & 0o777, 0o600);
-          if (explicit) assert.match(readFileSync(primer, "utf8"), /Skill demo: .*SKILL.md/);
+          if (explicit) {
+            const text = readFileSync(primer, "utf8");
+            assert.match(text, /Skill demo: .*SKILL.md/);
+            assert.equal(text.split("Shared instructions").length, 2);
+            assert.ok(text.includes(join(root, "review.md")));
+            assert.match(text, /Mode instructions for PAP-1/);
+            assert.match(text, /Selected project/);
+          }
           const pointer = join(dir, "session-id-codex.txt");
           assert.ok(!existsSync(pointer));
           const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({

@@ -11,7 +11,7 @@ import { closeSync, constants, fstatSync, readSync, realpathSync, unlinkSync, mk
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
-import { codexTeamInstructions, generatePrimer } from "../primer/index.js";
+import { CodexGuideError, codexTeamInstructions, generatePrimer } from "../primer/index.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { RegistryReadError } from "../registry/db.js";
@@ -194,9 +194,21 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   child.once(opts.onData ? "close" : "exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
 
+function codexBusyMessage(busy: string): string {
+  const unreadable = busy === "unreadable";
+  const inspect = /^d-[a-f0-9]{6}$/.test(busy) ? `pa status ${busy}` : "pa status --running";
+  return "Codex background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "This request did not start a background session", source: "PA registry check for this folder",
+    reason: unreadable ? "PA could not read the registry" : "Another session is recorded for this work",
+    correction: (unreadable ? "Check registry access with pa status --running and the PA owner" : `Inspect the original session with ${inspect}`) +
+      ". Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access",
+    resumeAction: "Retry only after the PA owner has reconciled existing work. PA checks the registry again",
+  }, 1900);
+}
+
 function notStarted(runtime: TrackedRuntime, reason: string, correction: string, source = `${runtime.cli} run argument and team selection`): string {
   if (runtime.runtime === "codex") return "Codex session did not start.\n" + formatBoundedFiveFieldDiagnostic({
-    condition: "PA could not start this interactive session", source, reason,
+    condition: "PA could not start this Codex session", source, reason,
     correction: `${correction}. Impact: read-only. Actor: operator. Approval: none for inspection. Prerequisite: the original request`,
     resumeAction: "After correcting the cause, retry pa run codex. PA checks the launch again",
   }, 1950);
@@ -360,8 +372,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
   const cwd = selected?.cwd ?? worktree?.repoRoot ?? requestCwd;
   if (parsed.headless && !parsed.dryRun) {
-    const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"] });
+    const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: !!codex });
     if (busy) {
+      if (codex) { io.stderr(codexBusyMessage(busy)); return 1; }
       io.stderr(notStarted(runtime, busy === "unreadable" ? "the PA registry could not be read to check for another session in this folder"
         : `deployment ${busy} (${teamName}${mode ? `/${mode.id}` : ""}) is still running in ${cwd}`,
         busy === "unreadable" ? `check the registry with ${cli} status` : `wait for ${busy} to finish (check with ${cli} status ${busy}), or start this session without --headless`, `${cli} run --headless check for a running session`));
@@ -394,10 +407,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     try {
       primer = plainPrimer(runtime, identity);
       if (team) primer += "\n" + codexTeamInstructions(team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
-        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" });
+        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
-    } catch {
-      io.stderr(notStarted(runtime, "the requested team instructions could not be read", "Check the team objective and role files"));
+    } catch (error) {
+      const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
+      io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
       return 1;
     }
   } else if (team) {
@@ -467,7 +481,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       claim = path;
       const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)),
         { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: true });
-      if (busy) throw Error();
+      if (busy) { io.stderr(codexBusyMessage(busy)); return 1; }
     }
     clearPiForegroundCompletion(deployDir);
     root = selected?.repoRoot ?? checkout.checkoutRoot;

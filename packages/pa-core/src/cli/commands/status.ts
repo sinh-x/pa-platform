@@ -50,7 +50,6 @@ const MIN_STATUS_WAIT_SECONDS = 60;
 const MAX_STATUS_WAIT_SECONDS = 7200;
 const PI_SUPERVISOR_FILE = "pi-supervisor.json";
 const PI_SUPERVISOR_POLL_MS = 250;
-const CODEX_SETTLEMENT_GRACE_MS = 5000;
 const PROCESS_CLEANUP_TIMEOUT_MS = 4_900;
 const PROCESS_TERM_GRACE_MS = 250;
 const PROCESS_CLEANUP_POLL_MS = 25;
@@ -192,17 +191,11 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
       io.stdout(`${refreshed.status} - ${refreshed.summary ?? refreshed.status}`);
       return refreshed.status === "success" || refreshed.status === "partial" ? 0 : 1;
     }
-    if (deployment.status === "running" && deployment.pid !== undefined && !runtime.processAlive(deployment.pid)) {
-      // Codex records the native child PID. Its launcher still has to drain
-      // stdout and retry terminal writes (100 + 400 + 1600 ms) after exit.
-      if (deployment.runtime === "codex") {
-        ownedStaleSince ??= runtime.clock();
-        const remaining = CODEX_SETTLEMENT_GRACE_MS - (runtime.clock() - ownedStaleSince);
-        if (remaining > 0) {
-          await runtime.sleep(Math.min(250, remaining));
-          continue;
-        }
-      }
+    // Codex records the native child, not the launcher that owns settlement.
+    // Its absence cannot prove abandonment. Keep observing the registry and
+    // respect the wait-only timeout even while the launcher drains output.
+    if (deployment.runtime !== "codex" && deployment.status === "running" &&
+        deployment.pid !== undefined && !runtime.processAlive(deployment.pid)) {
       const supervisor = piSupervisor;
       const supervisorOwnsFinalization = supervisor?.ready === true && (supervisor.state === "active" || supervisor.state === "finalizing");
       if (supervisorOwnsFinalization && runtime.processAlive(supervisor.supervisorPid)) {

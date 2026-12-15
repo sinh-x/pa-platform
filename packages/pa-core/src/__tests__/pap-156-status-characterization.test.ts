@@ -317,10 +317,10 @@ test("status wait escalates a TERM-resistant orphan and records verified cleanup
   }
 });
 
-test("Codex wait allows terminal retries after native exit and still reconciles an abandoned PID", async () => {
+test("Codex wait observes delayed settlement and leaves abandoned work for explicit reconciliation", async () => {
   const root = mkdtempSync(join(tmpdir(), "pa-codex-wait-"));
   const previous = process.env;
-  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root };
+  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root, PA_STATUS_WAIT_TIMEOUT: "60" };
   try {
     for (const settles of [true, false]) {
       const id = settles ? "d-a00111" : "d-a00112";
@@ -331,15 +331,20 @@ test("Codex wait allows terminal retries after native exit and still reconciles 
         io: capture().io, processAlive: () => false, clock: () => elapsed,
         sleep: async ms => {
           elapsed += ms;
-          assert.ok(elapsed <= 5000);
-          if (settles && elapsed >= 2100) reconcileTerminalRegistryEvent({
+          assert.ok(elapsed <= 60000);
+          if (settles && elapsed >= 20000) reconcileTerminalRegistryEvent({
             deployment_id: id, team: "builder", event: "completed", status: "success",
             timestamp: new Date().toISOString(), exit_code: 0, summary: "verified",
           });
         },
       });
       assert.equal(code, settles ? 0 : 1);
-      assert.equal(elapsed, settles ? 2250 : 5000);
+      assert.equal(elapsed, settles ? 20000 : 60000);
+      if (!settles) {
+        assert.ok(!getDeploymentEvents(id).some(e => e.event === "crashed"));
+        reconcileTerminalRegistryEvent({ deployment_id: id, team: "builder", event: "crashed",
+          timestamp: new Date().toISOString(), exit_code: -1, error: "Owner confirmed abandonment" });
+      }
       assert.deepEqual(getDeploymentEvents(id).filter(e => ["completed", "crashed"].includes(e.event))
         .map(e => e.event), [settles ? "completed" : "crashed"]);
     }

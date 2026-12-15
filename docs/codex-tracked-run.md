@@ -208,8 +208,12 @@ PA records `command.nonzero` and continues checking the turn. Confirm the goal
 was achieved before staging success. A PA hook denial in either interactive
 or background use marks the deployment failed on normal exit. A denial or invalid
 event stream, including malformed UTF-8, prevents a staged success.
-When the native process exits, `pa status <id> --wait` gives the launcher
-up to five seconds to finish recording its result before reporting a stale PID.
+An unfinished command also prevents success. The recorded PID belongs to
+the native child. Its launcher can still be saving the result after the child
+exits. `pa status <id> --wait` observes that result. Set
+`PA_STATUS_WAIT_TIMEOUT=60` to stop waiting after a minute without changing
+the deployment. If the launcher disappears, have the PA owner reconcile the
+original record before retrying.
 An unsuccessful process exit or
 signal takes precedence. If the supervisor reply is lost, follow the same
 deployment. PA keeps the original start and retries transient settlement
@@ -253,6 +257,11 @@ deployment and its own native review settings. No writer permission, hook
 trust or workflow approval transfers from the Manager.
 
 ## Session tasks and reports
+
+Team primers include configured team and mode guides and the guides selected
+for the registered repository. Relative links start at each named source.
+A missing required guide blocks launch. Check the guide number in team, mode,
+then project order. Codex uses the shell helpers below for task tracking.
 
 Use the packaged `cxpa` helper from the running tracked Codex session.
 It verifies the deployment and launch before accessing session records.

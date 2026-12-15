@@ -112,9 +112,12 @@ stream_max_retries = 0
     server.calls = 0
     (home / "config.yaml").write_text(f"repos:\n  fixture:\n    path: {work}\n    prefix: FIX\n")
     (home / "teams").mkdir(exist_ok=True)
+    (home / "shared.md").write_text("Shared workflow fixture")
+    (home / "manager.md").write_text("Manager workflow for {{TICKET_ID}}")
     (home / "teams/builder.yaml").write_text(json.dumps({
         "name": "builder", "objective": "Verify previews", "agents": [{"name": "tester", "role": "Tester"}],
-        "deploy_modes": [{"id": "manager"}, {"id": "implement"}],
+        "global_docs": ["shared.md"],
+        "deploy_modes": [{"id": "manager", "global_docs": ["shared.md", "manager.md"]}, {"id": "implement"}],
     }))
     created = run(pa, "ticket", "create", "--project", "fixture", "--title", "Fixture",
                   "--type", "task", "--priority", "high", "--estimate", "S",
@@ -146,6 +149,8 @@ stream_max_retries = 0
                                       "--mode", "manager", "--ticket", ticket,
                                       "--objective", "Exercise the disposable fixture")
     assert "fixture-task" in status and "1/1 completed" in status, status
+    primer = (directory / "primer.md").read_text()
+    assert primer.count("Shared workflow fixture") == 1 and f"Manager workflow for {ticket}" in primer
     for runtime, selector in (("codex", "codex"), ("pi", "pi"), ("claudecode", "claude")):
         preview = (work / ("preview-" + runtime)).read_text()
         assert f"pa run {selector} --team builder --mode implement --ticket {ticket} --ticket-worktree --headless" in preview

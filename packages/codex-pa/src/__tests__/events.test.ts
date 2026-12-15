@@ -24,9 +24,20 @@ function replay(events: unknown[], tail = "", pointer?: string) {
 }
 
 test("bind a single thread and expose bounded event names only", () => {
-  assert.equal(replay([...start, ...Array(600).fill({ type: "item.completed", item }), end], "", "fixture"), "complete");
+  assert.equal(replay([...start, ...Array(600).fill({ type: "item.completed", item: { ...item, status: "completed", exit_code: 0 } }), end], "", "fixture"), "complete");
   assert.equal(replay(start), "partial");
   assert.equal(replay([]), "partial");
+});
+
+test("a completed turn cannot hide unfinished or contradictory native work", () => {
+  const open = { type: "item.started", item: { ...item, status: "in_progress", exit_code: null } };
+  const done = { type: "item.completed", item: { ...item, status: "completed", exit_code: 0 } };
+  assert.equal(replay([...start, open, done, end]), "complete");
+  for (const records of [[open], [{ ...open, type: "item.completed" }], [open, { ...done, item: { ...done.item, id: "other" } }],
+    [open, { ...done, item: { id: item.id, type: "agent_message" } }], [{ ...done, item }],
+    [{ ...done, item: { id: "x", type: "file_change", status: "in_progress" } }]]) {
+    assert.equal(replay([...start, ...records, end]), "failed");
+  }
 });
 
 test("crossed identities, failed tools and malformed streams cannot succeed", () => {

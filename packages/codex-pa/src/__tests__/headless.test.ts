@@ -34,9 +34,12 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
       assert.equal(readFileSync(claim, "utf8"), content);
     }
     rmSync(claim);
+    assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail, runningSessions: () => { throw Error("private-marker"); } }), 1);
+    assert.match(log.at(-1)!, /could not read the registry/);
+    assert.doesNotMatch(log.at(-1)!, /private-marker|cxpa status|interactive/);
     const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
       { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
-    for (const scenario of [...changes, "normal", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "lost"]) {
+    for (const scenario of [...changes, "normal", "unfinished", "in_progress", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "lost"]) {
       let env: NodeJS.ProcessEnv = {};
       assert.equal(await runTrackedCodex(args, { cwd: root, io, run: assert.fail, detach: async opts => {
         env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
@@ -53,6 +56,10 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
       } else if (scenario === "normal") {
         assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
+        const message = log.at(-1)!;
+        assert.ok(message.length <= 2000 && message.includes("pa status " + id));
+        assert.doesNotMatch(message, /cxpa status|without --headless|interactive/);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
       } else if (typeof scenario === "object") {
         writeFileSync(file, JSON.stringify({ ...data, ...scenario }));
         assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
@@ -67,7 +74,10 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         assert.deepEqual(argv, data.args);
         assert.equal(opts.env.PA_HEADLESS_DIGEST, undefined);
         if (scenario === "denied") writeFileSync(join(dir, "codex-denied"), "1");
+        const unfinished = scenario === "unfinished" || scenario === "in_progress";
         const events = [{ type: "thread.started", thread_id: id }, { type: "turn.started" },
+          unfinished ? { type: scenario === "unfinished" ? "item.started" : "item.completed",
+            item: { type: "command_execution", id: "cmd", status: "in_progress", command: "private", exit_code: null } } :
           { type: "item.completed", item: { type: "command_execution", id: "cmd", status: "failed",
             command: "grep private fixture", exit_code: 1 } }, { type: "turn.completed" }];
         if (scenario !== "missing") opts.onData!(Buffer.from(events.map(e => JSON.stringify(e) + "\n").join("")));
