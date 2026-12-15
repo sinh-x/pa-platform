@@ -190,3 +190,17 @@ and review any optional hook entries referencing the removed version.
 This adapter excludes managed deploy, API dispatch and protected team
 workflows. Choosing a team supplies instructions only. Use existing Pi or
 Claude Code routes for capabilities that require them.
+
+## Manager preview
+
+From a tracked Builder Manager, use `pa delegate --runtime codex --headless`
+to print the background Implement command. The preview records an activity
+entry and starts no child. Omit the runtime to use the tracked Manager's
+runtime. A Codex Manager must match the running registry entry, start event,
+launch identity, registered repository and active ticket. A managed Manager
+cannot select a Codex child.
+
+Running the printed command is a separate decision. Check the original
+assignment and running deployments first. An authorized start uses a new
+deployment and its own native review settings. No writer permission, hook
+trust or workflow approval transfers from the Manager.

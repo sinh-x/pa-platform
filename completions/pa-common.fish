@@ -441,7 +441,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'
-    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode' -d 'Runtime for the child'
+    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode codex' -d 'Runtime for the child'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l headless -d 'Print the background command (tracked) or start without a terminal, where supported'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate builder-writer' -l json -d 'Output as JSON'
     complete -c "$binary" -n '__fish_seen_subcommand_from builder-writer; and not __fish_seen_subcommand_from claim release status' -a 'claim release status'
