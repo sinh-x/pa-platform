@@ -107,7 +107,7 @@ checks apply when the trusted bridge receives a matching session event.
 | --- | --- | --- |
 | Shell commands | Check the declared command and declared working directory against the shared shell policy, including redirection rules. | Shell analysis covers a bounded grammar. It cannot predict every program's behavior. |
 | Native patches | Check every add, delete, update and move endpoint before admitting the batch. Check existing ancestors for new paths. Reject ambiguous framing, traversal and unresolved links. | These are preflight checks. Filesystem changes after the check remain possible. |
-| Other tools | Check declared path fields using the shared policy. | Opaque MCP arguments, child processes and alternate writers have no general containment guarantee. |
+| Other tools | Check declared path fields relative to the tool’s selected directory. | Opaque MCP arguments, child processes and alternate writers have no general containment guarantee. |
 | Continued input | The initial shell command can be checked. | Later stdin writes do not receive their own tool check. |
 
 An unreadable policy, malformed operands or mismatched session produces a
@@ -133,8 +133,8 @@ For launch checks it substitutes a local test process for Codex. That process
 deliberately reads and writes fixture files after a missing, malformed,
 interrupted or timed-out hook. Each ordinary launch must demonstrate the
 effect. The same request under a managed mode or a mode requiring `RC-GATE`
-must stop before the runtime probe, leave no process or read marker and
-preserve the file hashes.
+must stop before the runtime probe in both interactive and headless runs,
+leave no process or read marker and preserve the file hashes.
 
 This checks PA's refusal before launch. Native hook trust, live Codex
 behavior and containment of other writers require separate verification.
@@ -151,7 +151,14 @@ To verify a package with the native Codex CLI, run
 temporary home, a loopback server with two scripted responses and a disposable
 Git repository. It checks an ordinary shell write without trusting the fixture
 hook, then repeats the report after copying the rollout. No sign-in is needed.
-This exercises the native CLI separately from the PA interactive launcher.
+A second run uses the installed PA background launcher. It checks the task
+lifecycle, staged completion, transcript association and log privacy with the
+same scripted provider. Its fixture Manager previews Codex, Pi and Claude Code
+Implement commands and checks that no child deployment was created.
+The verifier then checks the Codex preview against fixed arguments and runs
+one scripted Implement session in a disposable Treehouse lease. It verifies the
+selected branch, retained lease and stable usage across all three sessions.
+These checks use a temporary profile and synthetic team instructions.
 
 ## Background work and ticket checkouts
 
@@ -184,12 +191,16 @@ Use the printed deployment ID with `pa status <id>`. A transcript path
 appears only when a unique local rollout matches the thread ID, checkout
 and launch interval. PA checks the session metadata in nearby date folders
 under the selected Codex home. Missing or ambiguous evidence omits the path.
- If registration fails,
-an interactive session can continue unrecorded. Background launches stop. Use `pa registry complete <id> --status success --summary "…"`
+
+If registration fails, an interactive session can continue unrecorded. Background launches stop.
+Use `pa registry complete <id> --status success --summary "…"`
 from the owning session only when the work has succeeded. PA stages the
 result until exit. Select `partial` or `failed` for incomplete or failed work.
 A clean exit without a completion record is partial. A denial or invalid
-event stream prevents a staged success. An unsuccessful process exit or
+event stream, including malformed UTF-8, prevents a staged success.
+When the native process exits, `pa status <id> --wait` gives the launcher
+up to five seconds to finish recording its result before reporting a stale PID.
+An unsuccessful process exit or
 signal takes precedence. If the supervisor reply is lost, follow the same
 deployment. PA keeps the original start and retries transient settlement
 errors against that ID. An interrupted process can be recorded as crashed. Verify
@@ -207,8 +218,8 @@ From a tracked Builder Manager, use `pa delegate --runtime codex --headless`
 to print the background Implement command. The preview records an activity
 entry and starts no child. Omit the runtime to use the tracked Manager's
 runtime. A Codex Manager must match the running registry entry, start event,
-launch identity, registered repository and active ticket. A managed Manager
-cannot select a Codex child.
+launch identity, registered repository and an active ticket for that project.
+A managed Manager cannot select a Codex child.
 
 Running the printed command is a separate decision. Check the original
 assignment and running deployments first. An authorized start uses a new

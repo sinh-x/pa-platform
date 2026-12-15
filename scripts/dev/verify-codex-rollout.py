@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ class Responses(http.server.BaseHTTPRequestHandler):
         if index == 0:
             item = {
                 "type": "function_call", "call_id": "call_fixture", "name": "exec_command",
-                "arguments": json.dumps({"cmd": "printf fixture > observed"}),
+                "arguments": json.dumps({"cmd": self.server.command, "login": False, "yield_time_ms": 30000}),
             }
         else:
             item = {
@@ -77,8 +78,11 @@ stream_max_retries = 0
     # No trust grants. An untrusted hook cannot be relied on to mediate the write.
     hook = {"type": "command", "command": "printf called > hook-marker"}
     (home / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}))
-    run("git", "init", "-q")
+    run("git", "init", "-q", "-b", "develop")
+    run("git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--allow-empty", "-qm", "fixture")
     start = datetime.datetime.now(datetime.UTC).date()
+    server.command = "printf fixture > observed"
     output = run(codex, "exec", "--json", "--approve-for-me", "Exercise the disposable fixture")
     events = [json.loads(line) for line in output.splitlines()]
     assert server.calls == 2 and events[-1]["type"] == "turn.completed"
@@ -99,6 +103,84 @@ stream_max_retries = 0
     shutil.copyfile(rollouts[0], home / "sessions" / "replay.jsonl")
     assert report() == first
     print("Two responses, 14 tokens. Replaying the native rollout left the report unchanged.")
+
+    # Exercise the installed launcher and supervisor with the same local provider.
+    # Keep PA state and all child effects inside this temporary fixture.
+    env.update(PA_PLATFORM_CONFIG=str(home), PA_PLATFORM_HOME=str(home),
+               PA_AI_USAGE_HOME=str(home), PA_REGISTRY_DB=str(home / "registry.db"),
+               PA_CXPA_CODEX_BIN=codex)
+    server.calls = 0
+    (home / "config.yaml").write_text(f"repos:\n  fixture:\n    path: {work}\n    prefix: FIX\n")
+    (home / "teams").mkdir(exist_ok=True)
+    (home / "teams/builder.yaml").write_text(json.dumps({
+        "name": "builder", "objective": "Verify previews", "agents": [{"name": "tester", "role": "Tester"}],
+        "deploy_modes": [{"id": "manager"}, {"id": "implement"}],
+    }))
+    created = run(pa, "ticket", "create", "--project", "fixture", "--title", "Fixture",
+                  "--type", "task", "--priority", "high", "--estimate", "S",
+                  "--assignee", "builder", "--status", "implementing")
+    ticket = re.search(r"FIX-\d+", created).group()
+    task = shlex.quote(str(pa.with_name("cxpa"))) + " task"
+    server.command = " && ".join([
+        f"{task} add fixture-task", f"{task} start 1", f"{task} complete 1",
+        *(f"{shlex.quote(str(pa))} delegate --headless --runtime {runtime} --objective fixture > preview-{runtime}"
+          for runtime in ("codex", "pi", "claudecode")),
+        f'{shlex.quote(str(pa))} registry complete "$PA_DEPLOYMENT_ID" --status success --summary fixture',
+    ])
+
+    def background(*args):
+        launched = run(pa, *args)
+        deployment = re.search(r"Started in the background: (d-[a-f0-9]{6})", launched).group(1)
+        run(pa, "status", deployment, "--wait")
+        status = run(pa, "status", deployment)
+        assert server.calls == 2 and re.search(r"Status:\s+success", status), status
+        directory = home / "deployments" / deployment
+        thread = (directory / "session-id-codex.txt").read_text().strip()
+        assert thread and f"-{thread}.jsonl" in status, status
+        launch = json.loads((directory / "headless-launch.json").read_text())
+        assert launch["args"][:3] == ["exec", "--approve-for-me", "--json"]
+        assert launch["args"].count("--approve-for-me") == 1 and launch["ticket"] == ticket
+        return directory, status, launch
+
+    directory, status, _ = background("run", "codex", "--auto", "--headless", "--team", "builder",
+                                      "--mode", "manager", "--ticket", ticket,
+                                      "--objective", "Exercise the disposable fixture")
+    assert "fixture-task" in status and "1/1 completed" in status, status
+    for runtime, selector in (("codex", "codex"), ("pi", "pi"), ("claudecode", "claude")):
+        preview = (work / ("preview-" + runtime)).read_text()
+        assert f"pa run {selector} --team builder --mode implement --ticket {ticket} --ticket-worktree --headless" in preview
+    assert list((home / "deployments").glob("d-*")) == [directory]
+    for name in ("headless.log", "activity.jsonl"):
+        log = (directory / name).read_text()
+        assert "fixture-task" not in log and "Exercise the disposable fixture" not in log
+    print("Installed headless session completed its task, transcript lookup and staged success.")
+
+    # Reuse a real disposable lease. Never evaluate shell text from a preview.
+    treehouse = pa.with_name("treehouse")
+    env.update(TREEHOUSE_ROOT=str(root / "pool"), PA_TREEHOUSE_BINARY=str(treehouse))
+    branch = f"feature/{ticket}-fixture"
+    lease = json.loads(run(treehouse, "get", "--no-fetch", "--lease", "--json", "--lease-holder",
+                           f"pa:fixture:{ticket}", "--base", "develop", "--branch", branch))
+    checkout = Path(lease["path"])
+    assert checkout.is_relative_to(root / "pool")
+    child_args = ["run", "codex", "--team", "builder", "--mode", "implement", "--ticket", ticket,
+                  "--ticket-worktree", "--headless", "--objective", "fixture"]
+    assert shlex.split((work / "preview-codex").read_text()) == ["cd", str(work), "&&", "pa", *child_args]
+    server.calls = 0
+    server.command = (f'printf fixture > child-marker && {shlex.quote(str(pa))} registry complete '
+                      '"$PA_DEPLOYMENT_ID" --status success --summary child')
+    child_dir, _, launch = background(*child_args)
+    assert set((home / "deployments").glob("d-*")) == {directory, child_dir}
+    assert launch["cwd"] == str(checkout) and launch["branch"] == branch
+    assert (checkout / "child-marker").read_text() == "fixture" and not (work / "child-marker").exists()
+    retained, = json.loads(run(treehouse, "status", "--json"))
+    assert retained["lease_id"] == lease["lease_id"] and retained["status"] == "leased"
+    end = datetime.datetime.now(datetime.UTC).date()
+    combined = report()
+    assert "Codex: 6 calls counted." in combined
+    assert re.search(r"^Range total\s+30\s+12\s+0\s+0\s+42\s+unavailable$", combined, re.M)
+    assert report() == combined
+    print("Manager previews started no child. One Implement completed in the retained ticket checkout.")
 
 
 def main():

@@ -1,6 +1,6 @@
 # PA interaction foundation (PAP-282)
 
-## PAP-442 interactive Codex
+## PAP-442 tracked Codex
 
 The explicit Codex selector adds forms to the existing operator CLI help
 (read), primer preview (write) and interactive run (launch) entries. The
@@ -10,7 +10,14 @@ tool denials. Patch headers now go through shared tracked policy before
 any member of the batch is admitted. Launch and preview reject modes with
 explicit capability requirements before runtime probing. These checks do
 not give the optional hook authority over unobserved effects.
-No managed, API, delegated, headless or worktree route is added.
+Declared file operands use the tool’s working directory. The headless
+launcher validates event bytes before settlement. Status wait allows a
+short interval for the launcher to finish recording the native exit.
+Delegation previews check the ticket project and record activity without
+starting a child. Ticket worktree selection retains the lease. Session task
+mutations write the owned snapshot and report lookup reads existing links.
+These changes preserve the existing operation names, aliases and effects.
+Managed and API launches remain unavailable for Codex.
 See [Codex behavior and limits](../../../../docs/codex-tracked-run.md).
 
 The inventory also reconciles PAP-427's already-shipped tracked model

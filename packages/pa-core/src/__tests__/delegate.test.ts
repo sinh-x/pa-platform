@@ -216,7 +216,7 @@ test("tracked Codex Manager previews each child without writer authority or a la
     runtime: "codex", binary: "cxpa", repo: f.repo, repo_root: f.repo, timestamp: status.started_at, note: "cxpa-run/v1 track-only" };
   const options = { ...callerSeams(ID, status), events: () => [start], headless: true,
     environment: { PA_DEPLOYMENT_ID: ID, PA_DEPLOYMENT_DIR: dir, PA_TICKET_ID: TICKET, PA_TRACK_ONLY: "1", PA_CODEX_LAUNCH: "fixture" },
-    readTicket: () => ({ id: TICKET, status: "implementing" as const, linkedBranches: [] }) };
+    readTicket: () => ({ id: TICKET, project: REPO_KEY, status: "implementing" as const, linkedBranches: [] }) };
   for (const [runtime, selector] of [[undefined, "codex"], ["pi", "pi"], ["claudecode", "claude"]] as const) {
     const result = delegateImplement({ ...options, runtime });
     assert.equal(result.mode, "print");
@@ -231,6 +231,8 @@ test("tracked Codex Manager previews each child without writer authority or a la
   refusal(() => resolveBuilderManagerCaller("Writer claim", options));
   refusal(() => delegateImplement({ ...options, events: () => [{ ...start, ticket_id: "PAP-999" }] }));
   refusal(() => delegateImplement({ ...options, readTicket: () => undefined }));
+  refusal(() => delegateImplement({ ...options, readTicket: () => ({ ...options.readTicket(), project: "other" }) }));
+  refusal(() => delegateImplement({ ...options, readTicket: () => ({ ...options.readTicket(), status: "done" }) }));
   refusal(() => delegateImplement({ ...options, environment: { ...options.environment, PA_CODEX_LAUNCH: "other" } }));
   assertNothingStarted(f);
 }));

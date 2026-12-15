@@ -14,7 +14,7 @@ export interface DelegateOptions extends BuilderManagerCallerDependencies {
   /** Child runtime; omitted means the team's configured runtime decides. */
   readonly runtime?: string;
   readonly headless?: boolean;
-  readonly readTicket?: (id: string) => Pick<Ticket, "id" | "status" | "linkedBranches"> | undefined;
+  readonly readTicket?: (id: string) => Pick<Ticket, "id" | "project" | "status" | "linkedBranches"> | undefined;
   readonly objective?: string;
   /** From the calling runtime's profile. Absent means not supported. */
   readonly headlessSupported?: (runtime: RuntimeName | undefined) => boolean;
@@ -67,7 +67,7 @@ export function delegateImplement(options: DelegateOptions = {}): DelegateResult
     let current = false;
     try {
       const ticket = options.readTicket ? options.readTicket(caller.ticket) : new TicketStore(undefined, {}, false).get(caller.ticket);
-      current = ticket?.id === caller.ticket && !TERMINAL_STATUSES.includes(ticket.status) &&
+      current = ticket?.id === caller.ticket && ticket.project === caller.repoKey && !TERMINAL_STATUSES.includes(ticket.status) &&
         (!ticket.linkedBranches.length || ticket.linkedBranches.some(link => link.repo === caller.repoKey));
     } catch { /* Unverified ticket. */ }
     if (!current) throw new BuilderSessionError("Delegate not run: the Manager ticket could not be verified.", {

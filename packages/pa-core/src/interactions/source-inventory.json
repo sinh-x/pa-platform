@@ -133,7 +133,7 @@
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
-    "packages/pa-core/src/cli/commands/status.ts": "a66c148eaf9ad63c72444d05751f57aabf1955211fb0b2b728cbca1897751ae7",
+    "packages/pa-core/src/cli/commands/status.ts": "c3501edd62024a3179b622185a654583f326f2f9dc8ca23b90624e4d08edfccc",
     "packages/pa-core/src/cli/commands/teams.ts": "a60cd20df8e836f096c5ffa4799dade2485d014fd4bf700893c23fe3863745d3",
     "packages/pa-core/src/cli/commands/template.ts": "1c566fe6f2b2cdc112ffb1295a594efc91d8951706a0514ffcb5a779e743a058",
     "packages/pa-core/src/cli/commands/ticket.ts": "9dbc35ff95a495e6bfc66561b05a14dbe8dfa0d134f44fe3c64e2811f475a5fa",
@@ -289,7 +289,7 @@
     "packages/pa-core/src/context/git-context-state.ts": "3debed0b0120e177b94093a9fd40915bffc32f1f5fdbf599a724a71db2a67007",
     "packages/pa-core/src/context/render.ts": "e8f27da288a483dfea0bf16a6e3b615eef2d8c9089e7779720b787eb791def65",
     "packages/pa-core/src/deploy/tracked-checkout.ts": "a9ae349b29aa04de30d96fb751224f14d59aebdb144027278eb01af4c13eddb5",
-    "packages/pa-core/src/operations/delegate.ts": "24ee74cf5e78d1ad887c2914edd3ebfb346e44d8c2196c37b79dd46cb94fde0e",
+    "packages/pa-core/src/operations/delegate.ts": "12470eb4d23b4fac2451744dd10215141da015550f13ca435aaee9213ba3acd6",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "38129bf44a722a957cebdfdec719767c734ce398fda5bf31942f6e9e6f9f1b6d",
     "packages/pa-core/src/deploy/tracked-run.ts": "1f778027d99983736273e8696c024290e6f09dc59160fc9990e538236cc578f2",
@@ -315,9 +315,9 @@
     "packages/pa-core/src/deploy/events.ts": "d35a70dd82faa6e9d2f63e3a3403e33ad8ed28bbbd7c6a987585648ade82562d",
     "packages/codex-pa/hooks.json": "b54a90149e533ce6db5184b65a26ad20a7d102526517b209e55f238e41f59547",
     "packages/codex-pa/src/cli.ts": "00043af07063e47bd707995ef0dd8c2ab176466ac645779c95dfcbe4f5e746ff",
-    "packages/codex-pa/src/events.ts": "2ff96eae798274254d403c8b6394f38f0f69d3ee740cf9016bb6a2644fc6fc3d",
+    "packages/codex-pa/src/events.ts": "3875d8f631de492d8fe48e086e04666bcb680da6b21908ef7b5a8b8821dda9c8",
     "packages/codex-pa/src/session-tools.ts": "6c98251f2a8994b408a5f33cfdb1150b1c88f09de9d8e3fa3c57050f86594a3e",
     "packages/codex-pa/src/run.ts": "88152b281ff086f64e8128db63239a6930a51a32d00b0992e86e37af5fce131b",
-    "packages/codex-pa/src/bridge/hook.ts": "162a5b6e8a7e1bbb2da9f413c43ef4f7f8676b092951b7df895133f87a23b8ed"
+    "packages/codex-pa/src/bridge/hook.ts": "eea769f91a3b3990b0b4b71a3ab3275fed2d152fa9bd7ad493ab7b25ff8f554f"
   }
 }
