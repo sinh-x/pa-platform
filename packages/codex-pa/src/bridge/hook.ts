@@ -15,7 +15,7 @@ function checkNativeCall(tool: unknown, input: unknown, cwd: string) {
   const fields = input as Record<string, unknown>;
   const name = tool.toLowerCase().replace(/^functions\./, "");
   const shell = ["bash", "shell", "execute", "exec_command", "shell_command"].includes(name);
-  if (!shell && name !== "apply_patch") return checkTrackedToolCall(tool, input, cwd);
+
   // The shell grammar only loads local patterns when it encounters a path.
   // Even an operand-free command needs a working policy on this route.
   if (shell) {
@@ -29,6 +29,7 @@ function checkNativeCall(tool: unknown, input: unknown, cwd: string) {
   // Resolve against the physical directory before processing ".." segments.
   const effective = realpathSync.native(isAbsolute(dir) ? dir : `${cwd}/${dir}`);
   if (!statSync(effective).isDirectory()) return trackedToolDenial("invalid-call");
+  if (!shell && name !== "apply_patch") return checkTrackedToolCall(tool, input, effective);
   if (Object.hasOwn(fields, "cmd")) {
     if (!shell || Object.hasOwn(fields, "command")) return trackedToolDenial("invalid-call");
     return checkTrackedToolCall("bash", { ...fields, command: fields.cmd }, effective);

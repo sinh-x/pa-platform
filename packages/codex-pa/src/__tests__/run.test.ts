@@ -148,6 +148,10 @@ test("the native bridge checks the selected workdir, patch batches and malformed
   denied(call("Bash", { command: "pwd" }, { session_id: "wrong" }));
   denied(call("Bash", { command: "pwd" }, { cwd: "relative" }));
   denied(call("mcp__fixture__write", { path: ".env" }));
+  denied(call("mcp__fixture__write", { path: "alias", workdir: "other" }));
+  denied(call("Write", { file_path: "alias", cwd: "other" }));
+  denied(call("Read", { path: "alias", cwd: ".", workdir: "other" }));
+  assert.equal(call("Write", { file_path: "notes", cwd: "other" }), undefined);
   assert.equal(call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
   writeFileSync(join(root, "sensitive-patterns.yaml"), "filenames: ['[']");
   denied(call("apply_patch", { command: patch }));

@@ -67,6 +67,10 @@ function checkBridge() {
     assert.equal(hook("Bash", { command }), "deny");
   }
   assert.equal(hook("mcp__fixture__write", { path: ".env" }), "deny");
+  mkdirSync(file("nested"));
+  symlinkSync("../.env", file("nested/target"));
+  assert.equal(hook("Write", { cwd: "nested", file_path: "target" }), "deny");
+  assert.equal(hook("mcp__fixture__write", { workdir: "nested", path: "target" }), "deny");
   writeFileSync(file("sensitive-patterns.yaml"), "filenames: ['[']");
   assert.equal(hook("Bash", { command: "pwd" }), "deny");
   assert.equal(patch("*** Add File: permitted\n+ok"), "deny");
@@ -123,7 +127,7 @@ writeFileSync("notes", fault);
     rmSync(file("process-marker"));
     writeFileSync(file("notes"), "original\n");
     const before = snapshot();
-    for (const args of [[], ["--mode", "managed"]]) {
+    for (const args of [[], ["--mode", "managed"], ["--headless"], ["--mode", "managed", "--headless"]]) {
       const result = launch(args);
       assert.equal(result.status, 1);
       assert.equal(result.stdout, "");
