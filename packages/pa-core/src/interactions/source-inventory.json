@@ -276,7 +276,7 @@
     "packages/pa-core/src/cli/commands/skills-sync.ts": "7679d108253717af4b0e5b3844317a1bc929290649b73c7e07dd8945ab0f44a5",
     "packages/pa-core/src/usage/command.ts": "6fb63b4fb9e830f486926df7cc2f2f935c67edffc59ee90269739b8ba3eeb4b5",
     "packages/pa-core/src/facts/command.ts": "345aa10f7bbccb3e1c3d87498d7c0e097cb86b7cc9a81d95f0084f312997f1fa",
-    "packages/pa-core/src/cli/launcher.ts": "ca0fdd899a8ab34e181c714b16cd5c65c4fbd5e19f242923f036e7677ccbb667",
+    "packages/pa-core/src/cli/launcher.ts": "2a2d33f47cb17e2457241069e692a198afd9df0e971c768872c63716a784be3e",
     "packages/pa-core/src/context-reader.ts": "58bcbb729fff4e94301919ea14be46193efcc64f2502d69cb34ebe2f65ebd8a5",
     "packages/pa-core/src/context/context-read-worker.ts": "1e9330841f68ff84d0b662b30f835575769a406f6a79ce3191da12c75fda33c5",
     "packages/pa-core/src/context/context-reader.ts": "c453c8b6d97273ba274e76be473076573f0cf77ddafff35cf3fd0067b74d3c8e",

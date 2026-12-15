@@ -50,6 +50,11 @@ test("pa launcher selects ppa or cpa from team, mode, config and --runtime, and 
     assert.deepEqual(pick(["ticket", "list"]), ["pi", "default", "ppa", "ticket list"]);
     writeFileSync(join(config, "config.yaml"), "repos: {}\ndefaults:\n  runtime: claudecode\n");
     assert.deepEqual(pick(["deploy", "plain"]), ["claudecode", "config", "cpa", "deploy plain"]);
+    for (const child of ["pi", "claudecode", "codex"]) {
+      const args = ["delegate", "--runtime", child, "--headless", "--json"];
+      assert.deepEqual(pick(args), ["claudecode", "config", "cpa", args.join(" ")]);
+    }
+    assert.throws(() => selectLauncher(["deploy", "plain", "--runtime", "codex"]));
     assert.deepEqual(pick(["status"]), ["claudecode", "config", "cpa", "status"]);
     assert.throws(() => selectLauncher(["deploy", "missing-team"]), /Team not found/);
     assert.throws(() => selectLauncher(["deploy", "plain", "--runtime", "droid"]), /retired/);

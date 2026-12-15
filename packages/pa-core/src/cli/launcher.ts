@@ -51,7 +51,10 @@ function deployTeam(args: readonly string[]): string | undefined {
 
 /** Pure selection: which launcher runs this command line, and why. Throws on an invalid runtime or team. */
 export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): LauncherSelection {
-  const requested = flagValue(argv, "--runtime");
+  // For delegate the option selects the child. The configured launcher
+  // must pass it intact to the Manager operation, including Codex.
+  const childSelector = argv[0] === "delegate";
+  const requested = childSelector ? undefined : flagValue(argv, "--runtime");
   const configDefault = loadConfig().defaults?.runtime;
   const teamName = argv[0] === "deploy" ? deployTeam(argv) : undefined;
   let selection: { runtime: RuntimeName; source: PreferredRuntimeSource };
@@ -63,7 +66,7 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   const name = runtimeBinaryName(selection.runtime);
   // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
   const binary = env[`PA_${name.toUpperCase()}_BIN`] || name;
-  return { ...selection, binary, args: withoutRuntimeFlag(argv) };
+  return { ...selection, binary, args: childSelector ? [...argv] : withoutRuntimeFlag(argv) };
 }
 
 /**
