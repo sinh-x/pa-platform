@@ -1,5 +1,5 @@
 import { PRICE_AGE_WARNING_DAYS, UNPRICED } from "./prices.js";
-import { isIncomplete, RUNTIME_LABEL, type ReportWindow, type RuntimeScan, type UsageEvent, type UsageRuntime } from "./types.js";
+import { isIncomplete, RUNTIME_LABEL, SESSION_FLAG, type ReportWindow, type RuntimeScan, type UsageEvent, type UsageRuntime } from "./types.js";
 
 export interface UsageTotals {
   input: number;
@@ -93,7 +93,7 @@ function numbers(totals: UsageTotals): string[] {
 }
 
 function rootName(scan: RuntimeScan): string {
-  const where = scan.rootSource === "flag" ? `given with ${scan.runtime === "pi" ? "--pi-session-dir" : "--claude-projects-dir"}` : scan.rootSource === "env" ? "set by the environment" : "default location";
+  const where = scan.rootSource === "flag" ? `given with ${SESSION_FLAG[scan.runtime]}` : scan.rootSource === "env" ? "set by the environment" : "default location";
   return `the ${RUNTIME_LABEL[scan.runtime]} sessions folder (${where})`;
 }
 
@@ -102,8 +102,11 @@ function incompleteReasons(scan: RuntimeScan): string[] {
   if (scan.skippedLines > 0) reasons.push(`${plural(scan.skippedLines, "unreadable line")} skipped`);
   if (scan.partialFiles > 0) reasons.push(`${plural(scan.partialFiles, "file")} with a cut-off last line`);
   if (scan.unreadableFiles > 0) reasons.push(`${plural(scan.unreadableFiles, "file or folder", "files or folders")} could not be read`);
-  if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "usage record")} without a time or call id left out`);
-  if (scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "possible duplicate entry", "possible duplicate entries")} set aside because a copy could not be proven`);
+  if (scan.runtime === "codex") {
+    if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "unusable record or summary-only file", "unusable records or summary-only files")} excluded`);
+    if (scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "response with conflicting copies", "responses with conflicting copies")} excluded`);
+  } else if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "usage record")} without a time or call id left out`);
+  if (scan.runtime !== "codex" && scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "possible duplicate entry", "possible duplicate entries")} set aside because a copy could not be proven`);
   if (scan.limitHit === "bytes") reasons.push("the read size limit was reached before the oldest files");
   if (scan.limitHit === "files") reasons.push("the file count limit was reached");
   return reasons;
@@ -113,7 +116,7 @@ function sourceLine(scan: RuntimeScan): string {
   const label = RUNTIME_LABEL[scan.runtime];
   if (scan.rootState !== "ok") {
     const cause = scan.rootState === "missing" ? "was not found" : "could not be read";
-    const option = scan.runtime === "pi" ? "--pi-session-dir" : "--claude-projects-dir";
+    const option = SESSION_FLAG[scan.runtime];
     return `${label} sessions unavailable: ${rootName(scan)} ${cause}. This is not zero usage. Check the folder or pass ${option}.`;
   }
   const history = scan.earliestDate && scan.latestDate ? ` Saved history: ${scan.earliestDate} to ${scan.latestDate}.` : "";
@@ -145,7 +148,8 @@ export function renderUsageReport(input: ReportInput): string[] {
   ];
   const out: string[] = [
     `AI usage, ${span} (${window.timezone}).`,
-    `USD is estimated: ${sources.join("; ")}. Not a charge or subscription cost.`,
+    ...(sources.length ? [`USD is estimated: ${sources.join("; ")}. Not a charge or subscription cost.`] : []),
+    ...(runtimes.has("codex") ? ["Codex costs are unavailable. Codex input includes cached tokens and output includes reasoning tokens."] : []),
     "",
   ];
   if (usage.rows.length > 0) {

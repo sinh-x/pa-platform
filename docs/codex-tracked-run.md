@@ -139,6 +139,20 @@ preserve the file hashes.
 This checks PA's refusal before launch. Native hook trust, live Codex
 behavior and containment of other writers require separate verification.
 
+## Daily token usage
+
+Run `pa usage daily --runtime codex` to read saved Codex responses. The default
+`all` also includes Pi and Claude Code. Use `--codex-session-dir` to select a
+different session folder. See the [usage reference](api/cli-reference.md#usage-daily)
+for date boundaries, duplicate handling and incomplete history.
+
+To verify a package with the native Codex CLI, run
+`python3 scripts/dev/verify-codex-rollout.py "$out/bin/pa"`. This uses a
+temporary home, a loopback server with two scripted responses and a disposable
+Git repository. It checks an ordinary shell write without trusting the fixture
+hook, then repeats the report after copying the rollout. No sign-in is needed.
+This exercises the native CLI separately from the PA interactive launcher.
+
 ## Status and recovery
 
 Use the printed deployment ID with `pa status <id>`. If registration fails,
@@ -148,7 +162,7 @@ the actual session and any work before retrying. Retain the primer and registry
 history if an outcome is uncertain. To roll back, select the prior PA package
 and review any optional hook entries referencing the removed version.
 
-This adapter excludes Codex headless and ticket-worktree launches, usage
-rollup, managed deploy, API dispatch, Manager delegation and protected team
+This adapter excludes Codex headless and ticket-worktree launches,
+managed deploy, API dispatch, Manager delegation and protected team
 workflows. Choosing a team supplies instructions only. Use existing Pi or
 Claude Code routes for capabilities that require them.

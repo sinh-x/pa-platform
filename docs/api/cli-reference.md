@@ -76,7 +76,7 @@ Reference for `ppa`, the public CLI for Pi deployments and shared PA services.
 | 17 | [signal](#signal) | collect | Manage Signal note-to-self collection |
 | 18 | [semantic](#semantic) | rebuild, refresh, query, briefing | Semantic briefing and search |
 | 19 | [repos](#repos) | list | List registered repositories |
-| 20 | [usage](#usage) | daily | Daily AI usage from saved Pi and Claude Code sessions (read-only; PAP-404, added after the count note below) |
+| 20 | [usage](#usage) | daily | Daily AI usage from saved Pi, Claude Code and Codex sessions (read-only; PAP-404, added after the count note below) |
 
 > **Note on count:** The dispatch in `core-command.ts` routes 22 distinct command names. The four serve-lifecycle verbs (`serve`, `stop`, `restart`, `serve-status`) are grouped here as a single "serve" command with four actions, yielding the 19 top-level commands referenced in the requirements plan. Each verb is documented individually below for clarity.
 
@@ -1241,7 +1241,7 @@ Read-only daily rollup of model usage from sessions saved on this machine by Pi 
 
 ### usage daily
 
-**Usage:** `usage daily [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--timezone <IANA name>] [--runtime <pi|claudecode|all>] [--pi-session-dir <dir>] [--claude-projects-dir <dir>]`
+**Usage:** `usage daily [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--timezone <IANA name>] [--runtime <pi|claudecode|codex|all>] [--pi-session-dir <dir>] [--claude-projects-dir <dir>] [--codex-session-dir <dir>]`
 
 Prints one row per local date, runtime and model: input, output, cache create, cache read, total tokens and `USD (est.)`, with day totals and a range total. It changes no file, uses no network and starts no process; it prints only numbers, dates and bounded model names, never transcript text or full paths.
 
@@ -1252,9 +1252,11 @@ Prints one row per local date, runtime and model: input, output, cache create, c
 | `--runtime` | `all` | Which saved sessions to read. On `pa` this flag belongs to `usage` and does not pick a launcher |
 | `--pi-session-dir` | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions` | Pi sessions folder |
 | `--claude-projects-dir` | `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` | Claude Code projects folder |
+| `--codex-session-dir` | `$CODEX_HOME/sessions`, else `~/.codex/sessions` | Codex rollout folder |
 
 How to read the result:
 
+- **Codex.** Use `pa usage daily --runtime codex` to read only Codex sessions. The default `all` includes Codex. Each saved `token_usage_record` counts once per thread and response ID across files. Input includes cached tokens and output includes reasoning tokens. The report ignores cumulative totals when adding calls. It flags missing IDs, conflicting copies and history with only summaries. Codex costs are unavailable.
 - **Counting.** Each model call is counted once. Claude Code writes one transcript line per content block, so lines are grouped by message id and request id, across files. A Pi entry copied by a fork is counted once when the fork's session header proves the lineage; an identical entry in an unrelated file is set aside and reported as a possible duplicate.
 - **USD is an estimate, not a charge or subscription cost.** Pi rows use the cost Pi stored. Claude Code rows use the bundled list-price table `packages/pa-core/src/usage/claude-prices.json`, whose date is printed in the header. A call that cannot be priced (model not in the table, non-standard speed or tier, cache write without a 5-minute/1-hour split, or a Pi call with no stored cost) keeps its tokens and makes the USD `(partial)`; a row with no priced call shows `unavailable`, never `$0`.
 - **Sources.** One line per runtime says how many calls were counted and the saved history range, or that the runtime is `unavailable` (folder missing or unreadable), `incomplete` (unreadable lines, cut-off files, a read limit), or has `no recorded usage in this date range`. These are different states; a missing day is never shown as zero.

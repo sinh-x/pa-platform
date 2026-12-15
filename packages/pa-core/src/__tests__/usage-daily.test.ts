@@ -24,6 +24,7 @@ function makeRoots(): Roots {
   const root = mkdtempSync(join(tmpdir(), "pa-usage-"));
   const pi = join(root, "pi-sessions");
   const claude = join(root, "claude-projects");
+  mkdirSync(join(root, "codex", "sessions"), { recursive: true });
   mkdirSync(pi);
   mkdirSync(claude);
   return { root, pi, claude };
@@ -68,7 +69,7 @@ async function run(args: string[], deps: UsageCommandDeps = {}): Promise<{ code:
 }
 
 function daily(roots: Roots, extra: string[] = []): string[] {
-  return ["daily", "--pi-session-dir", roots.pi, "--claude-projects-dir", roots.claude, "--timezone", TZ, ...extra];
+  return ["daily", "--pi-session-dir", roots.pi, "--claude-projects-dir", roots.claude, "--codex-session-dir", join(roots.root, "codex", "sessions"), "--timezone", TZ, ...extra];
 }
 
 /** The table row for a date/runtime/model, as cells. */
@@ -413,7 +414,7 @@ test("usage daily is read-only, private and honest about failures (AC6)", async 
     const none = await run(["daily", "--pi-session-dir", join(roots.root, "nope"), "--claude-projects-dir", join(roots.root, "nope2"), "--timezone", TZ]);
     assert.equal(none.code, 1);
     assert.equal(none.out, "");
-    assert.match(none.err, /^Usage report unavailable: no Claude Code and Pi sessions folder could be read\./);
+    assert.match(none.err, /^Usage report unavailable: no selected sessions folder could be read\./);
     for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(none.err.split(label).length, 2);
     assert.ok(none.err.length <= 2000);
     assertPrivate(none.err, roots);
@@ -500,7 +501,7 @@ test("the usage module is self-contained and loaded lazily (AC7)", async () => {
   for (const binaryName of ["pa", "cpa", "ppa"]) {
     const out: string[] = [];
     assert.equal(await runCoreCommand(["--help"], { binaryName, io: { stdout: (s) => { out.push(s); }, stderr: () => {} } }), 0);
-    assert.ok(out.some((line) => /^ {2}usage\s+Daily AI usage from saved Pi and Claude Code sessions \(read-only\)$/.test(line)), `${binaryName} help lists usage`);
+    assert.ok(out.some((line) => /^ {2}usage\s+Daily AI usage from saved Pi, Claude Code and Codex sessions \(read-only\)$/.test(line)), `${binaryName} help lists usage`);
   }
 });
 
@@ -528,4 +529,89 @@ test("the Claude Code price table is valid, dated, and warns when old (AC8)", as
   const release = readFileSync(join(HERE, "..", "..", "..", "..", "docs", "release-process.md"), "utf8");
   assert.match(release, /Check Claude Code prices/);
   assert.match(release, /packages\/pa-core\/src\/usage\/claude-prices\.json/);
+});
+
+function codexCall(thread: string, response: string, timestamp: string, model = "gpt-test") {
+  const usage = { input_tokens: 10, cached_input_tokens: 6, cache_write_input_tokens: 1,
+    output_tokens: 4, reasoning_output_tokens: 3, total_tokens: 14 };
+  return { type: "token_usage_record", timestamp, payload: { thread_id: thread, response_id: response,
+    usage, model, thread_token_usage: { total_tokens: 420 }, turn_token_usage: { total_tokens: 140 } } };
+}
+
+test("Codex counts a thread and response once across replays, files and local days", async t => {
+  const roots = makeRoots();
+  t.after(() => rmSync(roots.root, { recursive: true, force: true }));
+  workedExample(roots);
+  const home = join(roots.root, "codex");
+  const before = codexCall("one", "same", "2026-12-10T16:59:59Z");
+  const after = codexCall("two", "same", "2026-12-10T17:00:00Z", "gpt-next");
+  const summary = { type: "event_msg", timestamp: after.timestamp, payload: { type: "token_count", info: { total_token_usage: after.payload.usage } } };
+  for (const name of ["a", "b"]) write(join(home, "sessions", "2026", name + ".jsonl"), [before, summary, after, before, after]);
+  const args = ["--since", "2026-12-10", "--until", "2026-12-11"];
+  const hash = hashTree(home);
+  const result = await run(["daily", "--runtime", "codex", ...args], { env: { CODEX_HOME: home } });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(hashTree(home), hash);
+  assert.match(result.out, /Codex: 2 calls counted/);
+  assert.doesNotMatch(result.out, /Claude Code|Pi:|\$0|incomplete/);
+  assert.deepEqual(row(result.out, "2026-12-10", "Codex", "gpt-test").slice(3), ["10", "4", "1", "6", "14", "unavailable"]);
+  assert.deepEqual(row(result.out, "2026-12-11", "Codex", "gpt-next").slice(3), ["10", "4", "1", "6", "14", "unavailable"]);
+  assert.deepEqual(row(result.out, "Range total").slice(1), ["20", "8", "2", "12", "28", "unavailable"]);
+  const all = await run(daily(roots, [...args, "--runtime", "all"]));
+  assert.equal(all.out, (await run(daily(roots, args))).out);
+  assert.match(all.out, /Codex: 2 calls counted/);
+  assert.match(all.out, /Pi: 3 calls counted/);
+  assert.match(all.out, /Claude Code: 3 calls counted/);
+  assert.match(all.out, /\(partial\)/);
+});
+
+test("Codex excludes conflicting response copies and discloses incomplete history", async t => {
+  const roots = makeRoots();
+  t.after(() => rmSync(roots.root, { recursive: true, force: true }));
+  const dir = join(roots.root, "codex", "sessions");
+  const ts = "2026-12-11T02:00:00Z";
+  const first = codexCall("one", "copy", ts);
+  write(join(dir, "a.jsonl"), [first, codexCall("two", "valid", ts), codexCall(SECRET, "", ts),
+    { ...first, payload: { ...first.payload, response_id: "bad", usage: { input_tokens: -1 } } }, "{"]);
+  write(join(dir, "b.jsonl"), [codexCall("one", "copy", ts, "changed"), first]);
+  write(join(dir, "legacy.jsonl"), [{ type: "event_msg", timestamp: ts, payload: { type: "token_count", info: { total_token_usage: first.payload.usage } } }]);
+  const result = await run(daily(roots, ["--runtime=codex"]));
+  assert.equal(result.code, 0);
+  assert.match(result.out, /Codex usage incomplete: 1 call counted/);
+  assert.match(result.out, /1 response with conflicting copies/);
+  assert.match(result.out, /3 unusable/);
+  assert.match(result.out, /1 unreadable line/);
+  assert.match(result.out, /Range total \(incomplete\)/);
+  assertPrivate(result.out, roots);
+  const missing = await run(["daily", "--runtime", "codex"]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /--codex-session-dir/);
+  assert.doesNotMatch(missing.err, /--pi-session-dir|--claude-projects-dir/);
+});
+
+test("Codex response totals reconcile to the last cumulative count without adding summaries", async t => {
+  const roots = makeRoots();
+  t.after(() => rmSync(roots.root, { recursive: true, force: true }));
+  const dir = join(roots.root, "codex", "sessions");
+  let expected = 0;
+  for (const length of [48, 66]) {
+    const records = [];
+    let cumulative = 0;
+    for (let i = 0; i < length; i++) {
+      const call = codexCall("thread-" + length, "response-" + i, "2026-12-11T01:00:00Z");
+      call.payload.usage.input_tokens += i;
+      call.payload.usage.total_tokens += i;
+      cumulative += 14 + i;
+      call.payload.thread_token_usage.total_tokens = cumulative;
+      records.push(call, { type: "event_msg", timestamp: call.timestamp,
+        payload: { type: "token_count", info: { total_token_usage: call.payload.thread_token_usage } } });
+    }
+    expected += cumulative;
+    write(join(dir, length + ".jsonl"), records);
+    write(join(dir, "copy", length + ".jsonl"), records);
+  }
+  const result = await run(daily(roots, ["--runtime", "codex"]));
+  assert.equal(result.code, 0);
+  assert.match(result.out, /Codex: 114 calls counted/);
+  assert.equal(row(result.out, "Range total").at(-2), expected.toLocaleString("en-US"));
 });

@@ -194,3 +194,74 @@ export function readPiSessions(ctx: ReaderContext): RuntimeScan {
   seen.apply(scan);
   return scan;
 }
+
+/**
+ * Codex records response usage separately from cumulative turn and thread
+ * totals. Forks and replays may repeat a response in another rollout.
+ * Conflicting copies cannot be attributed safely in either scan order.
+ */
+export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
+  const scan = emptyScan("codex", ctx.rootSource);
+  const seen = coverage(ctx);
+  const calls = new Map<string, UsageEvent | null>();
+  const summaryOnly = new Set<string>();
+  let hasResponses = false;
+  const tree = scanSessionTree(ctx.fs, ctx.root, ctx.mtimeFloorMs, ctx.limits, false, {
+    // Include legacy token_count summaries, even when no "usage" field exists.
+    marker: Buffer.from('"token_'),
+    onFile: () => { hasResponses = false; },
+    onOldFile: (file, start) => { seen.see(start.timestampMs ?? file.mtimeMs); },
+    onRecord: (file, record) => {
+      const payload = asRecord(record["payload"]);
+      if (record["type"] === "event_msg" && payload?.["type"] === "token_count" && payload["info"] && !hasResponses) {
+        const when = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
+        if (!Number.isFinite(when) || seen.see(when) !== null) summaryOnly.add(file.path);
+      }
+      if (record["type"] !== "token_usage_record") return;
+      hasResponses = true;
+      summaryOnly.delete(file.path);
+      const timestamp = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
+      if (!Number.isFinite(timestamp)) { scan.uncountedRecords++; return; }
+      const date = seen.see(timestamp);
+      if (date === null) return;
+      const thread = payload?.["thread_id"];
+      const response = payload?.["response_id"];
+      const usage = asRecord(payload?.["usage"]);
+      const input = tokenCount(usage?.["input_tokens"]);
+      const output = tokenCount(usage?.["output_tokens"]);
+      const total = tokenCount(usage?.["total_tokens"]);
+      const cacheRead = tokenCount(usage?.["cached_input_tokens"] ?? 0);
+      const cacheCreate = tokenCount(usage?.["cache_write_input_tokens"] ?? 0);
+      const reasoning = tokenCount(usage?.["reasoning_output_tokens"] ?? 0);
+      if (typeof thread !== "string" || !thread.trim() || thread.length > 256 ||
+          typeof response !== "string" || !response.trim() || response.length > 256 ||
+          input === null || output === null || total === null || total !== input + output ||
+          cacheRead === null || cacheCreate === null || cacheRead > input ||
+          reasoning === null || reasoning > output) {
+        scan.uncountedRecords++;
+        return;
+      }
+      const key = JSON.stringify([thread, response]);
+      const model = safeModelName(payload?.["model"]);
+      const existing = calls.get(key);
+      if (existing === null) return;
+      if (existing) {
+        if (existing.date !== date || existing.model !== model || existing.input !== input ||
+            existing.output !== output || existing.cacheRead !== cacheRead || existing.cacheCreate !== cacheCreate) {
+          calls.set(key, null);
+          scan.ambiguousCopies++;
+        }
+        return;
+      }
+      calls.set(key, { runtime: "codex", date, model, input, output, cacheRead, cacheCreate,
+        total, totalIncomplete: false, usd: null });
+    },
+  });
+  applyTree(scan, tree);
+  scan.uncountedRecords += summaryOnly.size;
+  for (const event of calls.values()) {
+    if (event) scan.events.push(event);
+  }
+  seen.apply(scan);
+  return scan;
+}

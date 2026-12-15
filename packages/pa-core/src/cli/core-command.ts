@@ -171,7 +171,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  signal              Manage signals");
   io.stdout("  semantic            Semantic briefing");
   io.stdout("  facts               Save daily facts or regenerate the offline dashboard");
-  io.stdout("  usage               Daily AI usage from saved Pi and Claude Code sessions (read-only)");
+  io.stdout("  usage               Daily AI usage from saved Pi, Claude Code and Codex sessions (read-only)");
   io.stdout("  repos               List registered repositories");
   io.stdout("  repository          Inspect or safely quarantine repository ownership evidence");
   io.stdout("  repo-setup          Operator-only catalogue approval and credential lifecycle");

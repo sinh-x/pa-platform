@@ -1,9 +1,10 @@
 // Daily AI usage report (PAP-404). This folder is self-contained: it imports only
 // node:fs, node:os, node:path and its own files, and is loaded only by the usage command.
 
-export type UsageRuntime = "pi" | "claudecode";
+export type UsageRuntime = "pi" | "claudecode" | "codex";
 
-export const RUNTIME_LABEL: Record<UsageRuntime, string> = { claudecode: "Claude Code", pi: "Pi" };
+export const RUNTIME_LABEL: Record<UsageRuntime, string> = { claudecode: "Claude Code", pi: "Pi", codex: "Codex" };
+export const SESSION_FLAG = { pi: "--pi-session-dir", claudecode: "--claude-projects-dir", codex: "--codex-session-dir" } as const;
 
 /** One model call, reduced to numbers, a local date and a bounded model name. */
 export interface UsageEvent {
