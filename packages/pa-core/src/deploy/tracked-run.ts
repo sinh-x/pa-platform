@@ -7,14 +7,14 @@
 // where its transcript is.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, readSync, realpathSync, unlinkSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, readSync, realpathSync, lstatSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
 import { CodexGuideError, codexTeamInstructions, generatePrimer } from "../primer/index.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
-import { RegistryReadError } from "../registry/db.js";
+import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
@@ -357,23 +357,24 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const deploymentId = `d-${randomBytes(3).toString("hex")}`;
   // All tracked adapters share the same short-lived claim. Release on
   // every return, including failed worktree selection and primer generation.
-  let claim: string | undefined;
-  using startClaim = {
-    [Symbol.dispose]() {
-      if (!claim) return;
-      try { unlinkSync(claim); }
-      catch { io.stderr(`PA could not release the start claim for ${deploymentId}. Inspect pa status ${deploymentId} with the PA owner before retrying.`); }
-    },
-  };
+  let claim: ReturnType<typeof holdTrackedLock> | undefined;
+  using startClaim = { [Symbol.dispose]() { claim?.[Symbol.dispose](); } };
   const claimTarget = (cwd: string): boolean => {
     if (!parsed.headless || parsed.dryRun) return true;
     try {
       mkdirSync(getDeploymentsDir(), { recursive: true });
       const key = createHash("sha256").update(JSON.stringify([realpathSync(cwd), teamName, mode?.id])).digest("hex");
       const path = resolve(getDeploymentsDir(), ".start-" + key);
-      try { writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 }); }
+      claim = holdTrackedLock(path + ".sqlite", "start");
+      // Preserve legacy reservations. A missing claimant is not proof
+      // that an older launcher has stopped.
+      let legacy = true;
+      try { lstatSync(path); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        legacy = false;
+      }
+      if (legacy) {
         const owner = startClaimant(path);
         io.stderr(label + " background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
           condition: "This request did not start a background session", source: "PA background start check",
@@ -383,7 +384,6 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         }, 1900));
         return false;
       }
-      claim = path;
     } catch {
       io.stderr(notStarted(runtime, "PA could not reserve this folder", "Inspect pa status --running with the PA owner"));
       return false;
@@ -498,9 +498,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const modelLabel = intent.model ?? (intent.nativeSelector ? "native-selected" : runtime.defaultModel);
   const provider = intent.provider ?? runtime.provider;
   const startedAt = new Date().toISOString();
+  let launcher: ReturnType<typeof holdTrackedLock> | undefined;
+  using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   let recorded = true;
   let root: string | undefined;
   try {
+    if (codex) launcher = holdTrackedLock(resolve(deployDir, "codex-owner.sqlite"), "launch",
+      JSON.stringify([deploymentId, startedAt]));
     clearPiForegroundCompletion(deployDir);
     root = selected?.repoRoot ?? checkout.checkoutRoot;
     emitTrackedStart({
@@ -541,7 +545,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     session.mode = mode?.id;
     session.branch = selected?.branch;
   }
-  if (parsed.headless) return startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor);
+  if (parsed.headless) return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor);
   const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
@@ -634,12 +638,16 @@ function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
 async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner): Promise<number> {
   let session: SupervisedSession;
   let claimed: { deployDir: string; team: string } | undefined;
+  let supervisor: ReturnType<typeof holdTrackedLock> | undefined;
+  using ownership = { [Symbol.dispose]() { supervisor?.[Symbol.dispose](); } };
   try {
     if (!/^d-[0-9a-f]{6}$/.test(deploymentId)) throw new Error("invalid deployment id");
     const deployDir = getDeployPaths(deploymentId).deployDir;
     if (runtime.runtime === "codex") {
       if (!env.PA_HEADLESS_DIGEST || env.PA_DEPLOYMENT_ID !== deploymentId || env.PA_DEPLOYMENT_DIR !== deployDir ||
           readFileSync(resolve(deployDir, "supervisor.digest"), "utf8") !== env.PA_HEADLESS_DIGEST) throw Error();
+      supervisor = holdTrackedLock(resolve(deployDir, "codex-owner.sqlite"), "supervise",
+        JSON.stringify([deploymentId, env.PA_CONTEXT_STARTED_AT]));
       const status = queryDeploymentStatus(deploymentId);
       if (status?.status !== "running" || status.runtime !== "codex" || status.team !== env.PA_TEAM ||
           status.repo !== env.PA_REPO || (status.mode ?? "") !== env.PA_MODE || (status.ticket_id ?? "") !== env.PA_TICKET_ID ||
@@ -682,7 +690,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
   const childEnv = { ...env };
   delete childEnv[PA_HEADLESS_SUPERVISOR_ENV];
   delete childEnv.PA_HEADLESS_DIGEST;
-  return superviseChild(session, runtime, io, childEnv, run);
+  return await superviseChild(session, runtime, io, childEnv, run);
 }
 
 // A missing or unreadable launch receipt must not promote staged success.
@@ -702,6 +710,10 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   const stream = session.version ? runtime.background?.events(deployDir, name => {
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: "text", source: runtime.runtime, body: name }), paths.activityLogPath);
   }) : undefined;
+  // Recovery cannot assume a missing PID means no child was spawned.
+  if (runtime.runtime === "codex" && recorded) {
+    writeFileSync(resolve(deployDir, "codex-spawning"), deploymentId, { flag: "wx", mode: 0o600 });
+  }
   const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
     if (!recorded) return;
     try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
@@ -740,7 +752,12 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     else io.stdout(`Session ${deploymentId} recorded as ${event.status}.`);
     if (stream && event.status === "failed") return 1;
   } catch (error) {
-    io.stderr(runtime.runtime === "codex" ? `Codex exited. The final record is uncertain. Check pa status ${deploymentId} before retrying.` : `Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
+    io.stderr(runtime.runtime === "codex" ? "Codex exited. The final record is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: `PA could not confirm the result for ${deploymentId}`, source: "Codex settlement",
+      reason: "Recording or reading the final result did not complete",
+      correction: `Inspect pa status ${deploymentId} with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+      resumeAction: "Verify the original work and registry outcome before retrying",
+    }, 1900) : `Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
   }
   return result.exitCode;
 }

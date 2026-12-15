@@ -74,7 +74,7 @@
     "packages/pi-pa/src/execution-native.ts": "bfd66fbadbaae4245de28986f9e5217dc194265ee3efa60bf66dc144eb1210f5",
     "packages/pi-pa/src/workflow-consumers.ts": "f0793a0e752143a8bf02939beaafa6bacd4af4cbeb2d3c626932ef0fb936ff76",
     "packages/pa-core/src/auto/coordination.ts": "43d7e78ce0a4815ff50b86eee74852198a77a1f6407d8b8cb14f17c0ca44f4eb",
-    "packages/pa-core/src/registry/db.ts": "9d3881fc6cf469aec68e20a83f026ccbc2fdd926c8249c6b4e4a58f86aac71ec",
+    "packages/pa-core/src/registry/db.ts": "f3e5b543fd588720f878a8707f83ffb44ccc98ebd8bfaf1cec5ec56b9ca40e7d",
     "packages/pi-pa/src/auto-contract.ts": "c965b16a8ae9922bfe347b65b45d5d26f9781b91abb55401c4732096a2d252aa",
     "packages/pa-core/src/auto/waitlist.ts": "01058d7fac658c583e93bbdbbbaca46df8bc462112fbb975831b6af37413a28b",
     "packages/pa-core/src/safety-policy.ts": "e929b1b6de106052da06fdbb04ed37c8d7a20f622808abb8f8891e83996cca84",
@@ -125,7 +125,7 @@
     "packages/pa-core/src/cli/commands/evaluate.ts": "05e8c63c73a9f967a6bf514efc87488abc9e4a0e342d54a003c581d690eff733",
     "packages/pa-core/src/cli/commands/health.ts": "4121a41751e6d85b92e23cdecd42a9eea9c476a2608cf3b70c7882a73b3d93e6",
     "packages/pa-core/src/cli/commands/operation.ts": "a0df99fcdcf0a3bb7fbc1813a1dcf491614d0304a59f10465b6e5eee30a1c3c7",
-    "packages/pa-core/src/cli/commands/registry.ts": "66e483fc4afdaf97c464012ccce4cb0f344fa17f7b5497b7c5a68622fb4e7759",
+    "packages/pa-core/src/cli/commands/registry.ts": "7e1d604bab67ef635b3466d32c3e7cbdb183dd4e6437de1765db1d15418995bd",
     "packages/pa-core/src/cli/commands/repo-setup.ts": "e335d182bb02aef3fe79be301ebf2c0585106d5020a048251fbe5474d300941b",
     "packages/pa-core/src/cli/commands/repos.ts": "37c47de87ee9eb9f3d9b8ef2b0a1a9e95a04d44c6c169a4ee2938ca456ed8889",
     "packages/pa-core/src/cli/commands/repository.ts": "c10f609ee8f28761f082f19072e3607ab865974f2bafabad9604388a96001844",
@@ -291,8 +291,8 @@
     "packages/pa-core/src/deploy/tracked-checkout.ts": "a9ae349b29aa04de30d96fb751224f14d59aebdb144027278eb01af4c13eddb5",
     "packages/pa-core/src/operations/delegate.ts": "58efc971a5b1a56faab1c99bd7ec47fe7b53a631d26981e0bf54389a628b7507",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
-    "packages/pa-core/src/tracked-tool-safety.ts": "38129bf44a722a957cebdfdec719767c734ce398fda5bf31942f6e9e6f9f1b6d",
-    "packages/pa-core/src/deploy/tracked-run.ts": "e97279dbd59205feddee701879693a8277817237c8ab9485460f6e6a82bf384e",
+    "packages/pa-core/src/tracked-tool-safety.ts": "ea21a55e889335e6a1dfe96340ec21fa00e3bf65bf847e2995f2c74f818328a7",
+    "packages/pa-core/src/deploy/tracked-run.ts": "8be42d4ee9a9220f92e032dfdd7f330bbb8228ca28f918bc3090874b2cb130ee",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "000dac8854d22b6243dfcb169d5c9ec33f36a730b1ef52cb24425619076bb311",
     "packages/pa-core/src/deploy/treehouse.ts": "e42e1443e879bf05655c9c8790cd0aa542fa4974df64db281b2cd6904090456e",
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
@@ -315,9 +315,9 @@
     "packages/pa-core/src/deploy/events.ts": "d35a70dd82faa6e9d2f63e3a3403e33ad8ed28bbbd7c6a987585648ade82562d",
     "packages/codex-pa/hooks.json": "b54a90149e533ce6db5184b65a26ad20a7d102526517b209e55f238e41f59547",
     "packages/codex-pa/src/cli.ts": "0d33f4f4695d49238384da713e45b283b686d78533a4eb82f68f3ff46e40c926",
-    "packages/codex-pa/src/events.ts": "57916f8c89f06833782618cb9190fa083f591b94b5eed4b26d01cc3650eea403",
+    "packages/codex-pa/src/events.ts": "109528fb3da1ae67df2a4e1929e3eb399f579e22a88c58bc8b33696d9b23d59c",
     "packages/codex-pa/src/session-tools.ts": "2c85442642371355932a3c0facf1c88ab9e19019c02498b23b68b1489cfaea90",
     "packages/codex-pa/src/run.ts": "88152b281ff086f64e8128db63239a6930a51a32d00b0992e86e37af5fce131b",
-    "packages/codex-pa/src/bridge/hook.ts": "520431ad52102c505193cc9271c2d9513933e277ec8c031a955779208fc1f733"
+    "packages/codex-pa/src/bridge/hook.ts": "0aab7887b55e8200715a4481bc2c41b46b1970415d6ba92074b9e7250e1804d6"
   }
 }

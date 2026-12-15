@@ -61,6 +61,11 @@ function checkBridge() {
   const patch = body => hook("apply_patch", { command: "*** Begin Patch\n" + body + "\n*** End Patch" });
   assert.equal(patch("*** Update File: notes\n@@\n-original\n+allowed"), undefined);
   const before = snapshot();
+  const shellPatch = target => "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: " + target +
+    "\n@@\n-original\n+edited\n*** End Patch\nPATCH";
+  assert.equal(hook("exec_command", { cmd: shellPatch("notes") }), undefined);
+  assert.equal(hook("exec_command", { cmd: shellPatch(".env") }), "deny");
+  assert.equal(hook("Bash", { command: shellPatch("alias") }), "deny");
   assert.equal(patch("*** Update File: notes\n@@\n-original\n+edited\n*** Update File: source\n*** Move to: .env\n@@\n-old\n+changed"), "deny");
   assert.equal(patch("*** Update File: alias\n@@\n-private-fixture\n+changed"), "deny");
   for (const command of ["cat alias", "cat .env", "printf data > .env", "cat .env > read-marker"]) {

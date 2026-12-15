@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CodexEvents } from "../events.js";
+import { CodexEvents, bindCodexThread } from "../events.js";
 
 const start = [{ type: "thread.started", thread_id: "fixture" }, { type: "turn.started" }];
 const end = { type: "turn.completed" };
@@ -93,4 +93,15 @@ test("only the native pre-turn model metadata advisory can precede a successful 
   for (const extra of [{ status: "denied" }, { message: "private error" }, { message: message + " denied" }]) {
     assert.equal(beforeTurn({ ...notice, item: { ...notice.item, ...extra } }), "failed");
   }
+});
+
+test("the hook and stream may publish only the same complete pointer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pa-codex-pointer-"));
+  try {
+    bindCodexThread(dir, "same");
+    bindCodexThread(dir, "same");
+    assert.throws(() => bindCodexThread(dir, "other"));
+    assert.deepEqual(readdirSync(dir), ["session-id-codex.txt"]);
+    assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8"), "same\n");
+  } finally { rmSync(dir, { recursive: true }); }
 });

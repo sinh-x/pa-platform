@@ -166,6 +166,16 @@ test("the native bridge checks the selected workdir, patch batches and malformed
   symlinkSync(".env", join(root, "other", "alias"));
   const patch = "*** Begin Patch\n*** Add File: a\n+hello\n*** Update File: b\n*** Move to: alias\n@@\n-old\n+new\n*** End Patch";
   assert.equal(call("apply_patch", { command: patch }), undefined);
+  const context = "*** Begin Patch\n*** Update File: a\n@@\n one\n\n-three\n+four\n*** End Patch";
+  assert.equal(call("apply_patch", { command: context }), undefined);
+  assert.equal(call("Bash", { command: "apply_patch <<'END'\n" + context + "\nEND" }), undefined);
+  assert.equal(call("exec_command", { cmd: "applypatch '" + context + "'" }), undefined);
+  denied(call("exec_command", { cmd: "apply_patch <<'PATCH'\n" + patch + "\nPATCH", workdir: "other" }));
+  denied(call("shell_command", { command: "applypatch '" + patch + "'", cwd: "other" }));
+  for (const command of ["apply_patch < patch.txt", "apply_patch <<EOF\n" + patch + "\nEOF",
+    "cd other && apply_patch '" + patch + "'", "apply_patch <<'X'\n" + context + "\nX\npwd\nX"]) {
+    denied(call("Bash", { command }));
+  }
   denied(call("functions.apply_patch", { command: patch, workdir: "other" }));
   denied(call("Bash", { command: "cat alias", cwd: "other" }));
   denied(call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));

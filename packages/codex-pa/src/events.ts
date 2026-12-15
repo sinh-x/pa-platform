@@ -1,5 +1,22 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+
+// Publish complete bytes without replacing another writer's binding.
+// SessionStart and thread.started may arrive in either order.
+export function bindCodexThread(directory: string, id: string): void {
+  if (!/^[\w-]{1,128}$/.test(id)) throw Error("Invalid thread ID");
+  const pointer = join(directory, "session-id-codex.txt");
+  const temporary = join(directory, ".thread-" + randomUUID());
+  writeFileSync(temporary, id + "\n", { flag: "wx", mode: 0o600 });
+  try {
+    linkSync(temporary, pointer);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(pointer, "utf8").trim() !== id) throw error;
+  } finally {
+    unlinkSync(temporary);
+  }
+}
 
 // Retain at most one bounded JSONL record. Never copy a prompt, command,
 // provider error, or native tool result to the PA activity log.
@@ -35,9 +52,7 @@ export class CodexEvents {
     if (type === "thread.started" && this.state === "initial") {
       const id = event.thread_id;
       if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id)) throw Error();
-      const pointer = join(this.directory, "session-id-codex.txt");
-      try { writeFileSync(pointer, id + "\n", { flag: "wx", mode: 0o600 }); }
-      catch { if (readFileSync(pointer, "utf8").trim() !== id) throw Error(); }
+      bindCodexThread(this.directory, id);
       this.thread = id;
       this.state = "ready";
     } else {

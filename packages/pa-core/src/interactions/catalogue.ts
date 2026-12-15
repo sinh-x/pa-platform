@@ -147,7 +147,7 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     ["clean.preview", ["registry clean", "registry clean --dry-run"], "read", "operator"],
     ["clean.apply", ["registry clean --mark-dead"], "write", "operator"],
     ["sweep.preview", ["registry sweep", "registry sweep --dry-run"], "read", "operator"],
-    ["sweep.apply", ["registry sweep --fix"], "write", "operator"],
+    ["sweep.apply", ["registry sweep --fix", "registry sweep --codex --fix"], "write", "operator"],
   ]),
   ...family("ticket", "ticket store and lifecycle", [
     ["list", ["ticket list", "ticket list --all", "ticket list --archived"], "read", "native"],

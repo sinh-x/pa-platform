@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import { resolve } from "node:path";
 import { getDeployPaths } from "../../deploy/paths.js";
-import { PA_PI_EXECUTION_MODE_ENV, appendRegistryEvent, associateDeploymentTicket, getDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion } from "../../registry/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, appendRegistryEvent, associateDeploymentTicket, getDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, reconcileTerminalRegistryEventIfAbsent, writePiForegroundCompletion } from "../../registry/index.js";
+import { holdTrackedLock } from "../../registry/db.js";
 import { nowUtc, parseTimestamp } from "../../time.js";
 import type { DeploymentStatus } from "../../types.js";
 import { isSupportedRuntime } from "../../deploy/runtime-config.js";
@@ -171,8 +172,9 @@ function printRegistryCleanHelp(io: Required<CliIo>): void {
 function printRegistrySweepHelp(io: Required<CliIo>): void {
   io.stdout("Usage: registry sweep [options]");
   io.stdout("");
-  io.stdout("Sweep orphaned deployments with no running process.");
-  io.stdout("Excludes Codex. Check pa status <deploy-id> with the PA owner.");
+  io.stdout("Bulk sweep excludes Codex. Check pa status <deploy-id> with the PA owner.");
+  io.stdout("For one verified abandoned Codex launch, run pa registry sweep --codex <deploy-id> --fix.");
+  io.stdout("This records a crash only after checking launcher ownership and child absence.");
   io.stdout("");
   io.stdout("Options:");
   io.stdout("  --fix               Write fallback completion markers (dry-run by default)");
@@ -541,11 +543,56 @@ function parseRegistryCleanArgs(argv: string[]): { thresholdHours: number; markD
   return opts;
 }
 
+// Only the explicit, single-deployment operator route may settle abandoned
+// Codex work. The exclusive lock fences a late supervisor until the registry
+// records the crash. The supervisor rechecks the row after taking its lock.
+function recoverCodex(argv: string[], io: Required<CliIo>): number {
+  const [flag, id, fix] = argv;
+  const blocked = (reason: string) => printError("Codex recovery blocked.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "PA did not confirm recovery", source: "Registry sweep for one Codex deployment", reason,
+    correction: "Inspect pa status --running and verify the original work. Impact: read-only. Actor: PA owner. Approval: none for inspection. Prerequisite: registry access",
+    resumeAction: "Only the PA owner should run pa registry sweep --codex <deploy-id> --fix after confirming abandonment. This records a crash",
+  }, 1900), io);
+  if (argv.length !== 3 || flag !== "--codex" || !id || !/^d-[a-f0-9]{6}$/.test(id) || fix !== "--fix" ||
+      process.env.PA_DEPLOYMENT_ID || process.env.PA_TRACK_ONLY) {
+    return blocked("Recovery requires a standalone operator shell and one explicit Codex deployment ID with --fix");
+  }
+  try {
+    const row = queryDeploymentStatus(id);
+    if (row?.runtime !== "codex" || row.status !== "running") return blocked("The requested deployment is not a running Codex session");
+    const dir = getDeployPaths(id).deployDir;
+    using owner = holdTrackedLock(resolve(dir, "codex-owner.sqlite"), "recover", JSON.stringify([id, row.started_at]));
+    const current = queryDeploymentStatus(id);
+    if (current?.status !== "running" || current.runtime !== "codex" || current.started_at !== row.started_at) {
+      return blocked("The original deployment has changed");
+    }
+    if (current.pid === undefined) {
+      try {
+        lstatSync(resolve(dir, "codex-spawning"));
+        return blocked("The native launch began but the child identity is unknown");
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    } else {
+      if (!Number.isSafeInteger(current.pid) || current.pid <= 0) return blocked("The native process identity is invalid");
+      try {
+        process.kill(current.pid, 0);
+        return blocked("The recorded native process is still present");
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    const summary = "Codex launcher abandoned before settlement. Reconciled by the PA owner.";
+    const result = reconcileTerminalRegistryEventIfAbsent({ event: "crashed", deployment_id: id, team: current.team,
+      timestamp: nowUtc(), exit_code: -1, error: summary, summary });
+    if (result.retainedExisting) return blocked("Another process already recorded a terminal outcome");
+    io.stdout(`Recorded ${id} as crashed. Check pa status ${id} before retrying.`);
+    return 0;
+  } catch { return blocked("The launcher may still be active or PA could not verify exclusive ownership"); }
+}
+
 function runRegistrySweep(argv: string[], io: Required<CliIo>): number {
   if (argv[0] === "--help" || argv[0] === "-h") {
     printRegistrySweepHelp(io);
     return 0;
   }
+  if (argv.includes("--codex")) return recoverCodex(argv, io);
   const fix = argv.includes("--fix");
   const unsupported = argv.find((arg) => arg !== "--fix" && arg !== "--dry-run");
   if (unsupported) return printError(`Unsupported registry sweep option: ${unsupported}`, io);

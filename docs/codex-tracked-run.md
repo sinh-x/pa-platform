@@ -116,6 +116,11 @@ checks apply when the trusted bridge receives a matching session event.
 | Other tools | Check declared path fields relative to the tool’s selected directory. | Opaque MCP arguments, child processes and alternate writers have no general containment guarantee. |
 | Continued input | The initial shell command can be checked. | Later stdin writes do not receive their own tool check. |
 
+Use the native patch tool when possible. The bridge checks literal patches
+in standalone shell invocations with a single-quoted argument or a quoted
+heredoc delimiter. It refuses ambiguous shell patch forms. The hook and
+event stream publish the thread pointer atomically without overwriting it.
+
 An unreadable policy, malformed operands or mismatched session produces a
 native denial when the bridge is running. The decision does not depend on
 writing an activity log. A silent reply leaves native permissions in charge.
@@ -156,7 +161,7 @@ in that rollout, PA flags incomplete history. Only responses contribute
 to the reported total.
 
 To verify a package with the native Codex CLI, run
-`python3 scripts/dev/verify-codex-rollout.py "$out/bin/pa"`. This uses a
+`python3 scripts/dev/verify-codex-rollout.py "$out/bin/pa"`. Add `--repeat 10` for ten independent runs. Failed fixtures remain private for local diagnosis. Each run uses a
 temporary home, a loopback server with two scripted responses and a disposable
 Git repository. It checks an ordinary shell write without trusting the fixture
 hook, then repeats the report after copying the rollout. No sign-in is needed.
@@ -224,10 +229,15 @@ original record before retrying.
 
 Inspect `pa status <id>` and `pa registry show <id>` with the PA owner.
 Check the launcher, its deployment directory and any work already performed.
-Registry sweep and clean skip Codex. Only the matching active session can
-stage completion. If the launcher is gone and no terminal record exists,
-keep the start blocked and escalate to the registry owner. There is no
-supported operator command to force a Codex result.
+Bulk sweep and clean skip Codex. Only the matching active session can
+stage completion. After confirming abandonment and inspecting the work,
+the PA owner can run `pa registry sweep --codex <id> --fix` outside a
+deployment. This records a crash for that ID only. It requires an exclusive
+lock on the matching launch record and checks that no native child remains.
+A late supervisor checks the terminal record before it can start work.
+If the launch lacks ownership evidence, a process remains, or a child
+may have started without a recorded PID, keep the run blocked and escalate
+to the registry owner. Never remove lock files to force recovery.
 
 Headless startup diagnostics omit raw stderr. Check the exit code and
 verify sign-in and provider configuration locally. If necessary, open
@@ -247,15 +257,17 @@ Claude Code routes for capabilities that require them.
 
 ### When a start or task update stays blocked
 
-PA reserves a background start with a file named `.start-<hash>` in the
+PA reserves a background start with a SQLite lock on `.start-<hash>.sqlite` in the
 deployments directory. The hash covers the physical checkout, team and
 mode. Pi, Claude Code and Codex share this reservation for tracked
 background starts. PA checks the retained checkout before switching its
 branch. A running Codex record remains visible and blocks conflicting
 starts until settlement, even after the native process exits.
-The file contains the deployment ID. Task updates reserve
+The operating system releases the lock when the process exits, including
+after an interruption. The file remains available for reuse. Older
+`.start-<hash>` reservations require owner inspection. Task updates reserve
 `deployment-tasks.json.lock` in that deployment's directory. A process
-interruption can leave either reservation behind.
+interruption can leave the task reservation behind.
 
 Use `pa status <id>` for the recorded ID and check the original launch or
 task result with the PA owner. For tasks, `cxpa task list` in the original

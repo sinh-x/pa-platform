@@ -772,7 +772,12 @@ Find and optionally mark orphaned running deployments as crashed.
 
 **Usage:** `registry sweep [--fix] [--dry-run]`
 
-Resolve orphaned `running` deployments with no live PID by writing fallback `completed` (status `partial`) markers. `--fix` writes; without it, dry-run only.
+Bulk sweep excludes Codex. A standalone PA owner can use
+`pa registry sweep --codex <deploy-id> --fix` for a verified abandoned
+Codex launch. This checks exclusive ownership and child absence and records
+a crash for that ID only. Missing evidence blocks recovery.
+
+Resolve other orphaned `running` deployments with no live PID by writing fallback `completed` (status `partial`) markers. `--fix` writes; without it, dry-run only.
 
 **Examples:**
 ```bash

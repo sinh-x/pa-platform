@@ -65,7 +65,7 @@ function checkPatchOperands(command: unknown, check: (path: string) => string | 
     } else if (line === "@@" || line.startsWith("@@ ")) {
       if (state === "hunk") return invalid();
       state = "hunk";
-    } else if (/^[ +\-]/.test(line)) {
+    } else if (/^[ +\-]/.test(line) || (line === "" && (state === "hunk" || state === "body"))) {
       state = "body";
     } else return invalid();
   }

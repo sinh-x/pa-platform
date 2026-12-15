@@ -1,12 +1,25 @@
 #!/usr/bin/env node
 import { unlinkSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { bindCodexThread } from "../events.js";
 import { fileURLToPath } from "node:url";
 import { formatBoundedFiveFieldDiagnostic, getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 
 function deny(reason = trackedToolDenial("invalid-call")) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+}
+
+// Only a single literal invocation has an unambiguous patch and cwd.
+// Never evaluate shell syntax or expand variables to derive a path.
+function shellPatch(command: string): string | undefined {
+  const text = command.trim();
+  const literal = /^(?:apply_patch|applypatch)[ \t]+'([^']+)'$/.exec(text);
+  if (literal) return literal[1];
+  const lines = text.split("\n");
+  const opening = /^(?:apply_patch|applypatch)[ \t]*<<[ \t]*(['"])([A-Za-z_][A-Za-z0-9_]*)\1[ \t]*$/.exec(lines.shift()!);
+  if (!opening || lines.pop() !== opening[2] || lines.includes(opening[2]!)) return;
+  return lines.join("\n");
 }
 
 // The session cwd can differ from the directory selected by a shell tool.
@@ -30,11 +43,17 @@ function checkNativeCall(tool: unknown, input: unknown, cwd: string) {
   const effective = realpathSync.native(isAbsolute(dir) ? dir : `${cwd}/${dir}`);
   if (!statSync(effective).isDirectory()) return trackedToolDenial("invalid-call");
   if (!shell && name !== "apply_patch") return checkTrackedToolCall(tool, input, effective);
-  if (Object.hasOwn(fields, "cmd")) {
-    if (!shell || Object.hasOwn(fields, "command")) return trackedToolDenial("invalid-call");
-    return checkTrackedToolCall("bash", { ...fields, command: fields.cmd }, effective);
+  const hasCmd = Object.hasOwn(fields, "cmd");
+  if (hasCmd && (!shell || Object.hasOwn(fields, "command"))) return trackedToolDenial("invalid-call");
+  const command = hasCmd ? fields.cmd : fields.command;
+  if (shell && typeof command === "string" && /\bapply_?patch\b|\*\*\* Begin Patch/.test(command)) {
+    const patch = shellPatch(command);
+    if (!patch) return trackedToolDenial("invalid-call");
+    // Validate endpoints before checking the original shell request too.
+    const denial = checkTrackedToolCall("apply_patch", { command: patch }, effective);
+    if (denial) return denial;
   }
-  return checkTrackedToolCall(shell ? "bash" : "apply_patch", fields, effective);
+  return checkTrackedToolCall(shell ? "bash" : "apply_patch", { ...fields, command }, effective);
 }
 
 function evaluate(raw: string, env = process.env) {
@@ -52,8 +71,8 @@ function evaluate(raw: string, env = process.env) {
     const pointer = join(dir, "session-id-codex.txt");
     if (event.hook_event_name === "SessionStart") {
       if (event.cwd !== launch.cwd || !isAbsolute(event.cwd)) return;
-      try { writeFileSync(pointer, session + "\n", { flag: "wx", mode: 0o600 }); }
-      catch { if (readFileSync(pointer, "utf8").trim() !== session) return; }
+      try { bindCodexThread(dir, session); }
+      catch { return; }
       return { hookSpecificOutput: { hookEventName: "SessionStart",
         additionalContext: `PA session ${id}. Read ${JSON.stringify(join(dir, "primer.md"))} before working. PA protection is unverified.` } };
     }

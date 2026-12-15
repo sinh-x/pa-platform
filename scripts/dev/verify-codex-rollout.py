@@ -134,7 +134,14 @@ stream_max_retries = 0
     def background(*args):
         launched = run(pa, *args)
         deployment = re.search(r"Started in the background: (d-[a-f0-9]{6})", launched).group(1)
-        run(pa, "status", deployment, "--wait")
+        try:
+            run(pa, "status", deployment, "--wait")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # No prompts, commands or provider output in the console log.
+            status = run(pa, "status", deployment)
+            state = re.search(r"Status:\s+(\w+)", status)
+            print("Unsuccessful wait", deployment, state.group(1) if state else "unknown")
+            raise
         status = run(pa, "status", deployment)
         assert server.calls == len(server.commands) + 1 and re.search(r"Status:\s+success", status), status
         directory = home / "deployments" / deployment
@@ -195,22 +202,33 @@ stream_max_retries = 0
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pa", type=Path, help="Path to the candidate pa launcher")
+    parser.add_argument("--repeat", type=int, default=1, help="Number of independent disposable runs")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
     if not __debug__:
         parser.error("Run without Python optimization so verification assertions are active.")
     codex = shutil.which("codex")
     if not codex:
         parser.error("Install the native Codex CLI first.")
-    with tempfile.TemporaryDirectory(prefix="pa-rollout-") as root, \
-            http.server.HTTPServer(("127.0.0.1", 0), Responses) as server:
-        server.calls = 0
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+    for attempt in range(1, args.repeat + 1):
+        print(f"Installed rollout {attempt}/{args.repeat}", flush=True)
+        root = Path(tempfile.mkdtemp(prefix="pa-rollout-"))
         try:
-            verify(args.pa.resolve(strict=True), codex, Path(root), server)
-        finally:
-            server.shutdown()
-            thread.join()
+            with http.server.HTTPServer(("127.0.0.1", 0), Responses) as server:
+                server.calls = 0
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    verify(args.pa.resolve(strict=True), codex, root, server)
+                finally:
+                    server.shutdown()
+                    thread.join()
+        except BaseException:
+            print(f"Retained private fixture at {root}. Inspect home/deployments and home/registry.db locally.")
+            raise
+        else:
+            shutil.rmtree(root)
 
 
 if __name__ == "__main__":
