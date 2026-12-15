@@ -7,8 +7,8 @@ import { closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/
 import { codexRuntime, runTrackedCodex } from "../run.js";
 import { handle } from "../bridge/hook.js";
 
-test("reject conflicting controls, hidden switches, prompts and later modes", async () => {
-  for (const args of [["--headless"], ["--ticket-worktree", "--ticket", "PAP-1"], ["--provider", "openai"],
+test("reject conflicting controls, hidden switches, prompts and invalid background options", async () => {
+  for (const args of [["--headless"], ["--headless", "--objective", "work", "--", "-m", "native"], ["--ticket-worktree"], ["--provider", "openai"],
     ["--model", "a", "--", "-mb"], ["--model=a", "--model=b"], ["--", "--auto"], ["--", "--sandbox=read-only"],
     ["--", "-c", "model=x"], ["--", "--approve-for-me"], ["--", "--dangerously-bypass-hook-trust"],
     ["--", "--yolo"], ["--", "--cd=/tmp"], ["--", "resume"], ["--", "new prompt"], ["--", "--model"]]) {

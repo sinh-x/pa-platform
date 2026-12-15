@@ -1,4 +1,4 @@
-# Interactive Codex sessions
+# Tracked Codex sessions
 
 Run `pa run codex` from the directory where you want to work. PA starts the
 native Codex CLI on your PATH. Existing repositories are supported. Install a
@@ -67,7 +67,7 @@ No default launcher change or PAPC edit is required.
 
 ## Optional PA hooks
 
-**PA enforcement is unverified. Use this route for ordinary interactive work only.**
+**PA enforcement is unverified. Use this route only for ordinary work within native permissions.**
 The adapter never modifies a Codex profile or grants hook trust. A missing
 or untrusted bridge leaves native controls in effect. The launch warning is
 unconditional because PA cannot prove that Codex will run a trusted hook.
@@ -153,16 +153,40 @@ Git repository. It checks an ordinary shell write without trusting the fixture
 hook, then repeats the report after copying the rollout. No sign-in is needed.
 This exercises the native CLI separately from the PA interactive launcher.
 
+## Background work and ticket checkouts
+
+```sh
+pa run codex --headless --objective "Summarize changes" --dry-run
+pa run codex --ticket PAP-442 --ticket-worktree --objective "Review the checkout" --dry-run
+```
+
+Remove `--dry-run` to request an actual launch. Background work requires
+a team or objective. It uses `codex exec --approve-for-me --json` with a
+private primer and accepts no passthrough. PA returns the deployment ID
+and private log path after starting the supervisor. A start confirms no
+work outcome. Use `pa status <id>` to check progress. Raw model output,
+commands and provider errors are excluded from the background log.
+
+An explicit ticket worktree uses PA's existing Treehouse selection. PA
+retains the lease after exit. A preview leaves branches and leases unchanged.
+Review the branch before working. Selection grants no managed writer rights.
+
+The supervisor checks the recorded launch against the parent digest, registry,
+executable, argument list and selected checkout. It claims the launch once.
+If the reply is lost, check the original deployment before requesting more work.
+A running entry or unresolved start can block another launch. Inspect the
+registry and the original process before recovery. A missing PID alone cannot
+establish that a worker has stopped.
+
 ## Status and recovery
 
 Use the printed deployment ID with `pa status <id>`. If registration fails,
-the ordinary session can continue unrecorded. A clean exit without a completion
+an interactive session can continue unrecorded. Background launches stop. A clean exit without a completion
 record is partial. An interrupted process can be recorded as crashed. Verify
 the actual session and any work before retrying. Retain the primer and registry
 history if an outcome is uncertain. To roll back, select the prior PA package
 and review any optional hook entries referencing the removed version.
 
-This adapter excludes Codex headless and ticket-worktree launches,
-managed deploy, API dispatch, Manager delegation and protected team
+This adapter excludes managed deploy, API dispatch and protected team
 workflows. Choosing a team supplies instructions only. Use existing Pi or
 Claude Code routes for capabilities that require them.

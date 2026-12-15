@@ -292,7 +292,7 @@
     "packages/pa-core/src/operations/delegate.ts": "ee69d5c0174901873c02b0a883e3453e0bfaff220f38d80a261bb94141435f71",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "ac690d91ba899e848ffc135694b993f8305b2973dcff5da7b025fa9f3dcd1257",
     "packages/pa-core/src/tracked-tool-safety.ts": "38129bf44a722a957cebdfdec719767c734ce398fda5bf31942f6e9e6f9f1b6d",
-    "packages/pa-core/src/deploy/tracked-run.ts": "44a3086aadd8825b84f27e2482f663750718fcfc477d9be6717f52b276c3c8fb",
+    "packages/pa-core/src/deploy/tracked-run.ts": "e9cab977324f8f61f5fc9e2daf8010e0b71b5139d3b992337b3391f261aa6be5",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "edc9049da1aab4dee32b4fa66180fd185f711ad173175e27d697181137c16f33",
     "packages/pa-core/src/deploy/treehouse.ts": "e42e1443e879bf05655c9c8790cd0aa542fa4974df64db281b2cd6904090456e",
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
@@ -315,7 +315,7 @@
     "packages/pa-core/src/deploy/events.ts": "d35a70dd82faa6e9d2f63e3a3403e33ad8ed28bbbd7c6a987585648ade82562d",
     "packages/codex-pa/hooks.json": "b54a90149e533ce6db5184b65a26ad20a7d102526517b209e55f238e41f59547",
     "packages/codex-pa/src/cli.ts": "d62c7a13c8dd62031ec23d0804e787c2274d657e388e2710ed9e7fcfb68c5671",
-    "packages/codex-pa/src/run.ts": "6a004c99caf208ef6c8971e483e0dee4614e70e8619c1d3d58341801024c8183",
-    "packages/codex-pa/src/bridge/hook.ts": "35100be2884de45debc20f208a6f0d8992fa1d30313e9f1f7ae035c0dc9db594"
+    "packages/codex-pa/src/run.ts": "f370aa3210c606dd64358768a54b2f597b1c2a1e96a23c374d0e4492f19c2a0a",
+    "packages/codex-pa/src/bridge/hook.ts": "162a5b6e8a7e1bbb2da9f413c43ef4f7f8676b092951b7df895133f87a23b8ed"
   }
 }

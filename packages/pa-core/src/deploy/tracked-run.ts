@@ -6,13 +6,13 @@
 // A runtime supplies only `TrackedRuntime`: how to build its command line and
 // where its transcript is.
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { closeSync, realpathSync, unlinkSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
 import { codexTeamInstructions, generatePrimer } from "../primer/index.js";
-import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { RegistryReadError } from "../registry/db.js";
 import { loadTeamConfig } from "../teams/index.js";
@@ -37,7 +37,7 @@ const HEADLESS_LAUNCH_FILE = "headless-launch.json";
 export interface TrackedRunRequest { nativeModel?: string; team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; headless?: boolean; objective?: string; model?: string; provider?: string; dryRun: boolean; passthrough: string[] }
 export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
 export interface TrackedChildResult { exitCode: number; signal?: NodeJS.Signals | null; errorMessage?: string }
-export type TrackedRunner = (binary: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; onPid?: (pid: number) => void }) => Promise<TrackedChildResult>;
+export type TrackedRunner = (binary: string, args: readonly string[], opts: { cwd: string; env: NodeJS.ProcessEnv; onPid?: (pid: number) => void; onData?: (data: Buffer) => void }) => Promise<TrackedChildResult>;
 /** Starts the detached supervisor for a headless session; resolves false when it could not be started. */
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
@@ -61,7 +61,15 @@ export interface TrackedRuntime {
   readonly runtime: TrackedRuntimeName;
   readonly help?: string;
   validate?(request: TrackedRunRequest): { error: string; correction: string } | undefined;
-  preflight?(): { error: string; correction: string } | undefined;
+  preflight?(request: TrackedRunRequest): { error: string; correction: string } | undefined;
+  /** Adapters with a native JSON protocol own headless argv and stream validation. */
+  background?: {
+    validate(binary: string, args: string[], env: NodeJS.ProcessEnv): boolean;
+    events(directory: string, observe: (name: string) => void): {
+      push(chunk: Buffer): void;
+      finish(): "complete" | "partial" | "failed";
+    };
+  };
   /** Tracked adapter executable. */
   readonly cli: string;
   /** Readable runtime name for messages. */
@@ -79,7 +87,7 @@ export interface TrackedRuntime {
   /** File in the deployment folder that holds the runtime session id. */
   readonly sessionFileName: string;
   /** Build the command line. May write runtime files into the deployment folder.
-   * For `--headless`, PA puts `--print` in front of these arguments; the runtime must accept it. */
+   * For legacy adapters only, PA puts `--print` in front of these arguments; the runtime must accept it. */
   command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
   /** Where the runtime left the conversation record, when known after exit. */
   transcript?(launch: TrackedLaunch): string | undefined;
@@ -164,7 +172,7 @@ export function parseTrackedRunArgs(...args: Parameters<typeof parseOptions>): R
 /** Runs the child attached to this terminal and survives Ctrl-C to record the outcome. */
 export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promise((resolveResult) => {
   let child: ReturnType<typeof spawn>;
-  try { child = spawn(binary, [...args], { cwd: opts.cwd, env: opts.env, stdio: "inherit" }); }
+  try { child = spawn(binary, [...args], { cwd: opts.cwd, env: opts.env, stdio: opts.onData ? ["ignore", "pipe", "ignore"] : "inherit" }); }
   catch (error) { resolveResult({ exitCode: 127, errorMessage: error instanceof Error ? error.message : String(error) }); return; }
   // The terminal delivers Ctrl-C to the whole foreground process group, so the
   // child already receives it; the wrapper must survive to record the outcome.
@@ -182,7 +190,8 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   };
   child.once("spawn", () => { if (child.pid !== undefined) opts.onPid?.(child.pid); });
   child.once("error", (error) => done({ exitCode: 127, errorMessage: error.message }));
-  child.once("exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
+  if (opts.onData) child.stdout!.on("data", opts.onData);
+  child.once(opts.onData ? "close" : "exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
 
 function notStarted(runtime: TrackedRuntime, reason: string, correction: string, source = `${runtime.cli} run argument and team selection`): string {
@@ -232,11 +241,16 @@ function plainPrimer(runtime: TrackedRuntime, input: Identity): string {
 }
 
 /** Publish exactly one terminal event: the agent's own completion wins; otherwise the exit decides. */
-export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string }): RegistryEvent {
+export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed" }): RegistryEvent {
   const base = { deployment_id: input.deploymentId, team: input.team, timestamp: new Date().toISOString() };
-  const staged = readPiForegroundCompletion(input.deployDir);
+  const staged = input.native === "failed" || (input.native && (input.exitCode || input.signal || input.errorMessage))
+    ? undefined : readPiForegroundCompletion(input.deployDir);
   let event: RegistryEvent;
-  if (staged && staged.deploymentId === input.deploymentId) {
+  const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
+  if (input.native === "failed" && clean) {
+    event = { ...base, event: "completed", status: "failed", summary: "Codex reported a failure or PA could not verify the event stream.", exit_code: 1 };
+  } else if (staged && staged.deploymentId === input.deploymentId &&
+      (!input.native || (clean && (input.native === "complete" || staged.status === "failed")))) {
     event = { ...base, event: "completed", status: staged.status, summary: staged.summary ?? `${input.cli} session ${staged.status}`, exit_code: staged.status === "failed" ? 1 : 0,
       ...(staged.logFile ? { log_file: staged.logFile } : {}), ...(staged.rating ? { rating: staged.rating } : {}) };
   } else if (input.exitCode === 0 && !input.signal && !input.errorMessage) {
@@ -255,7 +269,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const { cli, label } = runtime;
   const supervised = env[PA_HEADLESS_SUPERVISOR_ENV];
   const codex = runtime.runtime === "codex";
-  if (codex && supervised !== undefined) {
+  if (codex && supervised !== undefined && !runtime.background) {
     io.stderr(notStarted(runtime, "Codex background execution is unavailable", "Check the parent launch settings"));
     return 1;
   }
@@ -299,7 +313,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, issue.message, issue.correction, `${cli} run model selection`));
     return 1;
   }
-  const unavailable = !parsed.dryRun && runtime.preflight?.();
+  const unavailable = !parsed.dryRun && runtime.preflight?.(parsed);
   if (unavailable) {
     io.stderr(notStarted(runtime, unavailable.error, unavailable.correction, "Native Codex compatibility check"));
     return 1;
@@ -386,7 +400,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
     ...((codex || parsed.passthrough.length === 0) && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
   const built = runtime.command(launch);
-  const command = parsed.headless ? { ...built, args: ["--print", ...built.args] } : built;
+  const command = parsed.headless && !runtime.background ? { ...built, args: ["--print", ...built.args] } : built;
 
   if (codex) {
     io.stdout(`Codex Auto-review (initial conversation, workspace-write). Model: ${intent.model ?? "native default"} (${intent.source}).`);
@@ -403,7 +417,19 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const startedAt = new Date().toISOString();
   let recorded = true;
   let root: string | undefined;
+  let claim: string | undefined;
   try {
+    if (codex && parsed.headless) {
+      // Serialize the final same-work check and registry insert. A stale
+      // claim is evidence of an uncertain start. Never steal it using a PID.
+      const key = createHash("sha256").update(JSON.stringify([realpathSync(cwd), teamName, mode?.id])).digest("hex");
+      const path = resolve(getDeploymentsDir(), ".start-" + key);
+      writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 });
+      claim = path;
+      const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)),
+        { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: true });
+      if (busy) throw Error();
+    }
     clearPiForegroundCompletion(deployDir);
     root = selected?.repoRoot ?? checkout.checkoutRoot;
     emitTrackedStart({
@@ -413,8 +439,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
     });
   } catch (error) {
+    if (codex && parsed.headless) {
+      io.stderr(notStarted(runtime, "PA could not confirm an exclusive recorded start", "Inspect pa status for this folder before retrying"));
+      return 1;
+    }
     recorded = false;
     io.stderr(codex ? "Codex will start without a PA registry record. Check registry availability before relying on pa status." : `Session not recorded: the PA registry could not be written (${short(error)}). ${label} starts anyway; this session will not appear in ${cli} status.`);
+  } finally {
+    if (claim) unlinkSync(claim);
   }
   if (recorded && !codex) {
     try { writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 }); }
@@ -433,6 +465,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     delete childEnv["PA_ROGUE_ONE"];
   }
   const session: SupervisedSession = { deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded };
+  if (parsed.headless && codex) {
+    session.version = 1;
+    session.runtime = "codex";
+    session.ticket = ticket;
+    session.mode = mode?.id;
+    session.branch = selected?.branch;
+  }
   if (parsed.headless) return startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor);
   const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild);
   let transcript: string | undefined;
@@ -441,10 +480,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   return exitCode;
 }
 
-interface SupervisedSession { deploymentId: string; team: string; deployDir: string; cwd: string; binary: string; args: string[]; recorded: boolean }
+interface SupervisedSession { version?: 1; runtime?: "codex"; ticket?: string; mode?: string; branch?: string; deploymentId: string; team: string; deployDir: string; cwd: string; binary: string; args: string[]; recorded: boolean }
 
 /** Another running session of the same team and mode in the same folder, other than the caller. Dead pids do not count. */
-function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string }): string | undefined {
+function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string; conservative?: boolean }): string | undefined {
   let sessions: DeploymentStatus[];
   try { sessions = read(); }
   catch (error) {
@@ -453,7 +492,7 @@ function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string
     return "unreadable";
   }
   return sessions.find(s => s.deploy_id !== want.caller && s.status === "running" && s.team === want.team && (s.mode ?? undefined) === want.mode
-    && (s.worktree_root === want.cwd || s.repo === want.cwd) && (s.pid === undefined || pidAlive(s.pid)))?.deploy_id;
+    && (s.worktree_root === want.cwd || s.repo === want.cwd) && (want.conservative || s.pid === undefined || pidAlive(s.pid)))?.deploy_id;
 }
 
 function pidAlive(pid: number): boolean {
@@ -480,36 +519,86 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
   try {
-    writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), JSON.stringify(session), { encoding: "utf8", mode: 0o600 });
+    const serialized = JSON.stringify(session);
+    writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    if (session.version) {
+      env = { ...env, PA_HEADLESS_DIGEST: launchDigest(serialized, env) };
+      writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
+    }
     started = await detach({ deploymentId, cwd, env, logPath });
   } catch { started = false; }
   if (!started) {
     if (session.recorded) {
-      try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label }); } catch { /* reported below */ }
+      try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
+    }
+    if (session.version) {
+      io.stderr(notStarted(runtime, "PA could not start the Codex supervisor", `Check pa status ${deploymentId} before retrying`));
+      return 1;
     }
     io.stderr(`Session not started: the background ${runtime.label} session ${deploymentId} could not be started.${session.recorded ? " It is recorded as crashed." : ""} Run the command again, or run it without --headless.`);
     return 1;
   }
   io.stdout(`Started in the background: ${deploymentId}. This command returns now; the session keeps running.`);
   io.stdout(`Output: ${logPath}`);
-  if (session.recorded) io.stdout(`Follow it with: ${runtime.cli} status ${deploymentId}`);
+  if (session.recorded) io.stdout(`Follow it with: ${session.version ? "pa" : runtime.cli} status ${deploymentId}`);
   return 0;
+}
+
+function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
+  return createHash("sha256").update(JSON.stringify([serialized, env.PA_CODEX_LAUNCH, env.PA_MODEL,
+    env.PA_REPO_ROOT, env.PA_WORKTREE_ROOT, env.PA_CONTEXT_STARTED_AT])).digest("hex");
 }
 
 /** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
 async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner): Promise<number> {
   let session: SupervisedSession;
+  let claimed: { deployDir: string; team: string } | undefined;
   try {
     if (!/^d-[0-9a-f]{6}$/.test(deploymentId)) throw new Error("invalid deployment id");
     const deployDir = getDeployPaths(deploymentId).deployDir;
-    session = JSON.parse(readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8")) as SupervisedSession;
-    if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args) || session.args[0] !== "--print") throw new Error("launch file does not match");
+    if (runtime.runtime === "codex") {
+      if (!env.PA_HEADLESS_DIGEST || env.PA_DEPLOYMENT_ID !== deploymentId || env.PA_DEPLOYMENT_DIR !== deployDir ||
+          readFileSync(resolve(deployDir, "supervisor.digest"), "utf8") !== env.PA_HEADLESS_DIGEST) throw Error();
+      const status = queryDeploymentStatus(deploymentId);
+      if (status?.status !== "running" || status.runtime !== "codex" || status.team !== env.PA_TEAM ||
+          status.repo !== env.PA_REPO || (status.mode ?? "") !== env.PA_MODE || (status.ticket_id ?? "") !== env.PA_TICKET_ID ||
+          status.started_at !== env.PA_CONTEXT_STARTED_AT) throw Error();
+      writeFileSync(resolve(deployDir, "supervisor.started"), String(process.pid), { flag: "wx", mode: 0o600 });
+      claimed = { deployDir, team: status.team };
+    }
+    const raw = readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8");
+    session = JSON.parse(raw) as SupervisedSession;
+    if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args)) throw Error("launch file does not match");
+    if (runtime.runtime === "codex") {
+      if (session.version !== 1 || session.runtime !== "codex" || !session.recorded ||
+          env.PA_HEADLESS_DIGEST !== launchDigest(raw, env) || env.PA_DEPLOYMENT_ID !== deploymentId ||
+          env.PA_DEPLOYMENT_DIR !== deployDir || env.PA_REPO !== session.cwd || env.PA_TEAM !== session.team ||
+          env.PA_MODE !== (session.mode ?? "") || env.PA_TICKET_ID !== (session.ticket ?? "") ||
+          !runtime.background?.validate(session.binary, session.args, env)) throw Error();
+      if (session.branch) {
+        const selected = resolveTrackedWorktree({ cwd: session.cwd, ticket: session.ticket!, dryRun: true, env });
+        if (selected.kind !== "reused" || selected.cwd !== session.cwd || selected.branch !== session.branch ||
+            selected.repoRoot !== env.PA_REPO_ROOT) throw Error();
+      }
+
+    } else if (session.version !== undefined || session.runtime !== undefined || session.args[0] !== "--print") throw Error("launch file does not match");
   } catch (error) {
+    if (runtime.runtime === "codex") {
+      if (claimed) {
+        try {
+          finalizeTrackedSession({ ...claimed, deploymentId, cli: "pa", label: runtime.label, exitCode: 127,
+            native: "failed", errorMessage: "Background launch verification failed" });
+        } catch { /* The start record and single-use claim remain for reconciliation. */ }
+      }
+      io.stderr(notStarted(runtime, "PA could not verify the recorded background launch", "Check pa status and reconcile the original deployment before retrying"));
+      return 1;
+    }
     io.stderr(`Headless session not started: ${short(error)}.`);
     return 1;
   }
   const childEnv = { ...env };
   delete childEnv[PA_HEADLESS_SUPERVISOR_ENV];
+  delete childEnv.PA_HEADLESS_DIGEST;
   return superviseChild(session, runtime, io, childEnv, run);
 }
 
@@ -518,14 +607,21 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   const { label } = runtime;
   const cli = runtime.runtime === "codex" ? "pa" : runtime.cli;
   const paths = getDeployPaths(deploymentId);
-  const result = await run(session.binary, session.args, { cwd, env, onPid: (pid: number) => {
+  const stream = session.version ? runtime.background?.events(deployDir, name => {
+    appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: "text", source: runtime.runtime, body: name }), paths.activityLogPath);
+  }) : undefined;
+  const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
     if (!recorded) return;
     try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
-  } });
+  } }).catch((error): TrackedChildResult => {
+    if (!stream) throw error;
+    return { exitCode: 127, errorMessage: "Codex process startup failed" };
+  });
 
   if (!recorded) return result.exitCode;
   try {
-    const event = finalizeTrackedSession({ deploymentId, team: teamName, deployDir, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    const native = stream && existsSync(resolve(deployDir, "codex-denied")) ? "failed" : stream?.finish();
+    const event = finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: runtime.runtime,
       body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), paths.activityLogPath);
     if (event.event === "crashed" && runtime.runtime === "codex") {
@@ -539,6 +635,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     else if (event.fallback && runtime.runtime === "codex") io.stdout(`Codex session ${deploymentId} ended without a completion record. PA recorded a partial outcome. Inspect it with pa status ${deploymentId}.`);
     else if (event.fallback) io.stdout(`Session ${deploymentId} recorded as partial: it ended without a completion record. To set the outcome, run: ${cli} registry update ${deploymentId} --help`);
     else io.stdout(`Session ${deploymentId} recorded as ${event.status}.`);
+    if (native && event.status === "failed") return 1;
   } catch (error) {
     io.stderr(runtime.runtime === "codex" ? `Codex exited. The final record is uncertain. Check pa status ${deploymentId} before retrying.` : `Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
   }

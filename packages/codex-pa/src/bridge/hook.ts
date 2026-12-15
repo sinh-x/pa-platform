@@ -36,7 +36,7 @@ function checkNativeCall(tool: unknown, input: unknown, cwd: string) {
   return checkTrackedToolCall(shell ? "bash" : "apply_patch", fields, effective);
 }
 
-export function handle(raw: string, env = process.env) {
+function evaluate(raw: string, env = process.env) {
   const id = env.PA_DEPLOYMENT_ID;
   if (env.PA_CODEX_LAUNCH === undefined) return;
   if (!env.PA_CODEX_LAUNCH || env.PA_TRACK_ONLY !== "1" || !id || !/^d-[0-9a-f]{6}$/.test(id)) return deny();
@@ -62,6 +62,17 @@ export function handle(raw: string, env = process.env) {
     if (reason) return deny(reason);
     // Silence preserves all other hooks and native permission decisions.
   } catch { return deny(); }
+}
+
+export function handle(raw: string, env = process.env) {
+  const reply = evaluate(raw, env);
+  const id = env.PA_DEPLOYMENT_ID;
+  if (reply && "permissionDecision" in reply.hookSpecificOutput && id && /^d-[0-9a-f]{6}$/.test(id) &&
+      env.PA_DEPLOYMENT_DIR === getDeploymentDir(id)) {
+    try { writeFileSync(join(env.PA_DEPLOYMENT_DIR, "codex-denied"), "1", { flag: "wx", mode: 0o600 }); }
+    catch { /* Recording is best effort. Always return the original denial. */ }
+  }
+  return reply;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

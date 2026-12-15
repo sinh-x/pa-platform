@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { closeDb, getDeploymentEvents, queryDeploymentStatus, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { runTrackedCodex } from "../run.js";
+
+test("Codex supervisor verifies the handoff, consumes it once and reconciles contradictory evidence", async () => {
+  const original = process.env;
+  const root = mkdtempSync(join(tmpdir(), "pa-cx-background-"));
+  const binary = join(root, "codex");
+  const log: string[] = [];
+  const io = { stdout: (s: string) => log.push(s), stderr: (s: string) => log.push(s) };
+  try {
+    process.env = { PATH: original.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
+      PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
+    writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --json\n', { mode: 0o700 });
+    const args = ["--headless", "--model", "fixture", "--ticket", "PAP-1", "--objective", "private"];
+    assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 0);
+    assert.match(log.join(" "), /codex exec --approve-for-me --json --model fixture/);
+    const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
+      { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
+    for (const scenario of [...changes, "normal", "malformed", "interrupt", "nonzero", "missing", "success", "denied"]) {
+      let env: NodeJS.ProcessEnv = {};
+      assert.equal(await runTrackedCodex(args, { cwd: root, io, run: assert.fail, detach: async opts => {
+        env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        return true;
+      } }), 0, log.join("\n"));
+      const id = env.PA_DEPLOYMENT_ID!;
+      const dir = env.PA_DEPLOYMENT_DIR!;
+      const file = join(dir, "headless-launch.json");
+      const raw = readFileSync(file, "utf8");
+      const data = JSON.parse(raw);
+      if (scenario === "normal") {
+        assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
+      } else if (typeof scenario === "object") {
+        writeFileSync(file, JSON.stringify({ ...data, ...scenario }));
+        assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
+        assert.equal(queryDeploymentStatus(id)?.status, "crashed");
+        continue;
+      } else writePiForegroundCompletion(dir, { type: "registry_complete", deploymentId: id,
+        timestamp: new Date().toISOString(), status: "success" });
+      let runs = 0;
+      await runTrackedCodex([], { cwd: root, io, env, run: async (path, argv, opts) => {
+        runs++;
+        assert.equal(path, binary);
+        assert.deepEqual(argv, data.args);
+        assert.equal(opts.env.PA_HEADLESS_DIGEST, undefined);
+        if (scenario === "denied") writeFileSync(join(dir, "codex-denied"), "1");
+        const events = [{ type: "thread.started", thread_id: id }, { type: "turn.started" }, { type: "turn.completed" }];
+        if (scenario !== "missing") opts.onData!(Buffer.from(events.map(e => JSON.stringify(e) + "\n").join("")));
+        if (scenario === "malformed") opts.onData!(Buffer.from("{"));
+        return { exitCode: scenario === "nonzero" ? 2 : 0, signal: scenario === "interrupt" ? "SIGTERM" : null };
+      } });
+      assert.equal(runs, 1, log.join("\n"));
+      assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
+      const expected = ["normal", "missing"].includes(scenario) ? "partial" : ["interrupt", "nonzero"].includes(scenario) ? "crashed" : scenario === "success" ? "success" : "failed";
+      assert.equal(queryDeploymentStatus(id)?.status, expected, scenario);
+      assert.equal(getDeploymentEvents(id).filter(e => ["crashed", "completed"].includes(e.event)).length, 1);
+    }
+    assert.doesNotMatch(log.join(" "), /private objective|--extra/);
+  } finally { closeDb(); process.env = original; rmSync(root, { recursive: true, force: true }); }
+});
