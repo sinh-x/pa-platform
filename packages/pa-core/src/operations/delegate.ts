@@ -45,7 +45,10 @@ export function delegateImplement(options: DelegateOptions = {}): DelegateResult
   if (options.runtime !== undefined && options.runtime !== "pi" && options.runtime !== "claudecode" && !(caller.tracked && options.runtime === "codex")) throw new BuilderSessionError("Delegate not run: the child runtime is not one PA can launch.", {
     condition: "Nothing was started", source: "Delegate operation, runtime option",
     reason: caller.tracked ? "the runtime must be pi, claudecode or codex" : "the runtime must be pi or claudecode",
-    correction: "Call delegate again with --runtime pi or --runtime claudecode, or without --runtime. Impact: none. Actor: agent. New approval: not required. Prerequisite: none",
+    correction: (caller.tracked
+      ? "Choose --runtime pi, --runtime claudecode or --runtime codex, or omit --runtime."
+      : "Call delegate again with --runtime pi or --runtime claudecode, or without --runtime.") +
+      " Impact: none. Actor: agent. New approval: not required. Prerequisite: none",
     resumeAction: "Call delegate again; it prints the launch command and starts nothing",
   });
   const runtime = options.runtime as TrackedRuntimeName | undefined ?? (caller.tracked ? caller.runtime : undefined);

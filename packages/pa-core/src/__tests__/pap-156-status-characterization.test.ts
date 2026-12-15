@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { checkDeployments } from "../health/checks.js";
 import { appendRegistryEvent, closeDb, getDeploymentEvents, reconcileTerminalRegistryEvent, runCoreCommand } from "../index.js";
 
 function restoreEnv(name: string, value: string | undefined): void {
@@ -348,6 +349,38 @@ test("Codex wait observes delayed settlement and leaves abandoned work for expli
       assert.deepEqual(getDeploymentEvents(id).filter(e => ["completed", "crashed"].includes(e.event))
         .map(e => e.event), [settles ? "completed" : "crashed"]);
     }
+  } finally {
+    closeDb();
+    process.env = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cleanup and health cannot classify Codex ownership from age or native PID", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-clean-"));
+  const previous = process.env;
+  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root };
+  try {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    for (const [id, pid] of [["d-a00113", 99999999], ["d-a00114", undefined]] as const) {
+      appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", runtime: "codex", timestamp, binary: "cxpa", pid });
+    }
+    appendRegistryEvent({ deployment_id: "d-a00115", team: "general", event: "started", timestamp, pid: 99999999 });
+    const health = checkDeployments({ since: "2025", until: "2027" });
+    assert.equal(health.stats?.orphanCount, 1);
+    assert.ok(health.findings.some(entry => entry.message.includes("d-a00115")));
+    for (const args of [["sweep", "--fix"], ["clean", "--mark-dead"]]) {
+      const output = capture();
+      assert.equal(await runCoreCommand(["registry", ...args], { io: output.io }), 0);
+      assert.doesNotMatch(output.stdout.join(" "), /d-a0011[34]/);
+    }
+    for (const id of ["d-a00113", "d-a00114"]) {
+      assert.deepEqual(getDeploymentEvents(id).map(e => e.event), ["started"]);
+      reconcileTerminalRegistryEvent({ deployment_id: id, team: "builder", event: "completed",
+        status: "failed", timestamp: new Date().toISOString(), exit_code: 1 });
+      assert.equal(getDeploymentEvents(id).at(-1)?.status, "failed");
+    }
+    assert.equal(getDeploymentEvents("d-a00115").at(-1)?.status, "partial");
   } finally {
     closeDb();
     process.env = previous;

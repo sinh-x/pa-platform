@@ -84,6 +84,10 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         if (scenario === "malformed") opts.onData!(Buffer.from("{"));
         return { exitCode: scenario === "nonzero" ? 2 : 0, signal: scenario === "interrupt" ? "SIGTERM" : null };
       } });
+      if (scenario === "nonzero") {
+        assert.match(log.at(-1)!, /Codex exited with code 2/);
+        assert.doesNotMatch(log.at(-1)!, /private/);
+      }
       assert.equal(runs, 1, log.join("\n"));
       assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
       const expected = ["normal", "missing", "lost"].includes(scenario) ? "partial" : ["interrupt", "nonzero"].includes(scenario) ? "crashed" : scenario === "success" ? "success" : "failed";

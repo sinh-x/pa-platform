@@ -655,7 +655,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
             native: "failed", errorMessage: "Background launch verification failed" });
         } catch { /* The start record and single-use claim remain for reconciliation. */ }
       }
-      io.stderr(notStarted(runtime, "PA could not verify the recorded background launch", "Check pa status and reconcile the original deployment before retrying"));
+      io.stderr(notStarted(runtime, "PA could not verify the recorded background launch", `Inspect pa status ${deploymentId} with the PA owner and verify the launcher outcome before retrying`));
       return 1;
     }
     io.stderr(`Headless session not started: ${short(error)}.`);
@@ -702,7 +702,8 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     if (event.event === "crashed" && runtime.runtime === "codex") {
       io.stderr("Codex session ended unexpectedly.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA recorded ${deploymentId} as crashed`, source: "Codex process monitor",
-        reason: result.signal ? "The session was interrupted" : "Codex could not start or exited unsuccessfully",
+        reason: result.signal ? "The session was interrupted" : result.errorMessage ? "Codex could not start" :
+          `Codex exited with code ${result.exitCode}`,
         correction: `Inspect pa status ${deploymentId}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
         resumeAction: "Verify the original outcome before another launch. PA checks admission again",
       }));

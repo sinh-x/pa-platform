@@ -25,7 +25,7 @@ export function checkDeployments(window: HealthWindow): CategoryResult {
   const successCount = deployments.filter((deployment) => deployment.status === "success" || deployment.status === "partial").length;
   const failCount = deployments.filter((deployment) => deployment.status === "failed").length;
   const crashCount = deployments.filter((deployment) => deployment.status === "crashed").length;
-  const runningDead = deployments.filter((deployment) => deployment.status === "running" && deployment.pid && !isProcessAlive(deployment.pid));
+  const runningDead = deployments.filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && deployment.pid && !isProcessAlive(deployment.pid));
   const successRate = (successCount / deployments.length) * 100;
   findings.push(makeFinding("pass", category, `Deployments analyzed: ${deployments.length}`, `Success: ${successCount}, Failed: ${failCount}, Crashed: ${crashCount}`));
   if (successRate >= 80) findings.push(makeFinding("pass", category, `Success rate: ${successRate.toFixed(1)}%`));

@@ -217,6 +217,8 @@ test("tracked Codex Manager previews each child without writer authority or a la
   const options = { ...callerSeams(ID, status), events: () => [start], headless: true,
     environment: { PA_DEPLOYMENT_ID: ID, PA_DEPLOYMENT_DIR: dir, PA_TICKET_ID: TICKET, PA_TRACK_ONLY: "1", PA_CODEX_LAUNCH: "fixture" },
     readTicket: () => ({ id: TICKET, project: REPO_KEY, status: "implementing" as const, linkedBranches: [] }) };
+  const invalid = refusal(() => delegateImplement({ ...options, runtime: "unknown" }));
+  assert.match(invalid.message, /Correction: Choose --runtime pi, --runtime claudecode or --runtime codex/);
   for (const [runtime, selector] of [[undefined, "codex"], ["pi", "pi"], ["claudecode", "claude"]] as const) {
     const result = delegateImplement({ ...options, runtime });
     assert.equal(result.mode, "print");

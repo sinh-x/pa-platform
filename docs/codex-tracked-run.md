@@ -214,6 +214,18 @@ exits. `pa status <id> --wait` observes that result. Set
 `PA_STATUS_WAIT_TIMEOUT=60` to stop waiting after a minute without changing
 the deployment. If the launcher disappears, have the PA owner reconcile the
 original record before retrying.
+
+Inspect `pa status <id>` and `pa registry show <id>` with the PA owner.
+Check the launcher, its deployment directory and any work already performed.
+Registry sweep and clean skip Codex. Only the matching active session can
+stage completion. If the launcher is gone and no terminal record exists,
+keep the start blocked and escalate to the registry owner. There is no
+supported operator command to force a Codex result.
+
+Headless startup diagnostics omit raw stderr. Check the exit code and
+verify sign-in and provider configuration locally. If necessary, open
+a bare foreground session for diagnosis after resolving the original run.
+Avoid replaying the original objective.
 An unsuccessful process exit or
 signal takes precedence. If the supervisor reply is lost, follow the same
 deployment. PA keeps the original start and retries transient settlement

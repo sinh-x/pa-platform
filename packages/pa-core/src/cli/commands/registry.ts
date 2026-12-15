@@ -155,6 +155,7 @@ function printRegistryCleanHelp(io: Required<CliIo>): void {
   io.stdout("Usage: registry clean [options]");
   io.stdout("");
   io.stdout("Find and optionally mark orphaned running deployments as crashed.");
+  io.stdout("Excludes Codex. Check pa status <deploy-id> with the PA owner.");
   io.stdout("");
   io.stdout("Options:");
   io.stdout("  --mark-dead         Actually mark orphans as crashed (dry-run by default)");
@@ -171,6 +172,7 @@ function printRegistrySweepHelp(io: Required<CliIo>): void {
   io.stdout("Usage: registry sweep [options]");
   io.stdout("");
   io.stdout("Sweep orphaned deployments with no running process.");
+  io.stdout("Excludes Codex. Check pa status <deploy-id> with the PA owner.");
   io.stdout("");
   io.stdout("Options:");
   io.stdout("  --fix               Write fallback completion markers (dry-run by default)");
@@ -503,7 +505,9 @@ function runRegistryClean(argv: string[], io: Required<CliIo>): number {
   if ("error" in opts) return printError(opts.error, io);
   const thresholdMs = opts.thresholdHours * 60 * 60 * 1000;
   const now = Date.now();
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
+  // Neither age nor the native child PID proves the Codex launcher has
+  // stopped finalizing. Preserve its ownership even before PID publication.
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;
@@ -545,7 +549,9 @@ function runRegistrySweep(argv: string[], io: Required<CliIo>): number {
   const fix = argv.includes("--fix");
   const unsupported = argv.find((arg) => arg !== "--fix" && arg !== "--dry-run");
   if (unsupported) return printError(`Unsupported registry sweep option: ${unsupported}`, io);
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
+  // Neither age nor the native child PID proves the Codex launcher has
+  // stopped finalizing. Preserve its ownership even before PID publication.
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;
