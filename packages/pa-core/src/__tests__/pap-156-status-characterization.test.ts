@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { getRunningDeploymentsForTeam } from "../teams/index.js";
 import { checkDeployments } from "../health/checks.js";
 import { appendRegistryEvent, closeDb, getDeploymentEvents, reconcileTerminalRegistryEvent, runCoreCommand } from "../index.js";
 
@@ -366,6 +367,10 @@ test("cleanup and health cannot classify Codex ownership from age or native PID"
       appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", runtime: "codex", timestamp, binary: "cxpa", pid });
     }
     appendRegistryEvent({ deployment_id: "d-a00115", team: "general", event: "started", timestamp, pid: 99999999 });
+    const running = capture();
+    assert.equal(await runCoreCommand(["status", "--running"], { io: running.io }), 0);
+    assert.match(running.stdout.join(" "), /d-a00113/);
+    assert.ok(getRunningDeploymentsForTeam("builder").includes("d-a00113"));
     const health = checkDeployments({ since: "2025", until: "2027" });
     assert.equal(health.stats?.orphanCount, 1);
     assert.ok(health.findings.some(entry => entry.message.includes("d-a00115")));

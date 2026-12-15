@@ -103,7 +103,7 @@ export function getTeamModel(teamName: string, teamsDir = getTeamsDir()): string
 
 export function getRunningDeploymentsForTeam(teamName: string): string[] {
   return queryDeploymentStatuses()
-    .filter((deployment) => deployment.team === teamName && deployment.status === "running" && (!deployment.pid || isProcessAlive(deployment.pid)))
+    .filter((deployment) => deployment.team === teamName && deployment.status === "running" && (deployment.runtime === "codex" || !deployment.pid || isProcessAlive(deployment.pid)))
     .map((deployment) => deployment.deploy_id);
 }
 

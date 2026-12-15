@@ -354,6 +354,50 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, unavailable.error, unavailable.correction, "Native Codex compatibility check"));
     return 1;
   }
+  const deploymentId = `d-${randomBytes(3).toString("hex")}`;
+  // All tracked adapters share the same short-lived claim. Release on
+  // every return, including failed worktree selection and primer generation.
+  let claim: string | undefined;
+  using startClaim = {
+    [Symbol.dispose]() {
+      if (!claim) return;
+      try { unlinkSync(claim); }
+      catch { io.stderr(`PA could not release the start claim for ${deploymentId}. Inspect pa status ${deploymentId} with the PA owner before retrying.`); }
+    },
+  };
+  const claimTarget = (cwd: string): boolean => {
+    if (!parsed.headless || parsed.dryRun) return true;
+    try {
+      mkdirSync(getDeploymentsDir(), { recursive: true });
+      const key = createHash("sha256").update(JSON.stringify([realpathSync(cwd), teamName, mode?.id])).digest("hex");
+      const path = resolve(getDeploymentsDir(), ".start-" + key);
+      try { writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const owner = startClaimant(path);
+        io.stderr(label + " background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
+          condition: "This request did not start a background session", source: "PA background start check",
+          reason: `An existing start claim${owner ? " for " + owner : ""} may still be active`,
+          correction: `Inspect ${owner ? "pa status " + owner : "the deployment registry"} and the retained claim with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access`,
+          resumeAction: "Wait for the owner to reconcile the original start before retrying. PA checks the claim again",
+        }, 1900));
+        return false;
+      }
+      claim = path;
+    } catch {
+      io.stderr(notStarted(runtime, "PA could not reserve this folder", "Inspect pa status --running with the PA owner"));
+      return false;
+    }
+    const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: !!codex });
+    if (busy) {
+      if (codex) { io.stderr(codexBusyMessage(busy)); return false; }
+      io.stderr(notStarted(runtime, busy === "unreadable" ? "the PA registry could not be read to check for another session in this folder"
+        : `deployment ${busy} (${teamName}${mode ? `/${mode.id}` : ""}) is still running in ${cwd}`,
+        busy === "unreadable" ? `check the registry with ${cli} status` : `wait for ${busy} to finish (check with ${cli} status ${busy})`, `${cli} run --headless check for a running session`));
+      return false;
+    }
+    return true;
+  };
   let worktree: TrackedWorktree | undefined;
   if (parsed.ticketWorktree) {
     const issue = worktreeTicketError(parsed);
@@ -361,8 +405,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       io.stderr(notStarted(runtime, issue.error, issue.correction));
       return 1;
     }
-    try { worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env }, deps.worktree); }
-    catch (error) { io.stderr(trackedWorktreeNotStarted(error)); return 1; }
+    const blocked = new Error("Worktree start blocked");
+    try {
+      worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
+        beforeSwitch: cwd => { if (!claimTarget(cwd)) throw blocked; } }, deps.worktree);
+    } catch (error) {
+      if (error !== blocked) io.stderr(trackedWorktreeNotStarted(error));
+      return 1;
+    }
     if (worktree.kind === "would-acquire") io.stdout("Worktree: would acquire a free worktree. The preview uses the primary repository because the path is not assigned yet.");
     else {
       io.stdout(`Worktree: ${worktree.cwd} (branch ${worktree.branch}, ${parsed.dryRun ? "would reuse; no branch switched" : worktree.kind})`);
@@ -371,17 +421,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
   const cwd = selected?.cwd ?? worktree?.repoRoot ?? requestCwd;
-  if (parsed.headless && !parsed.dryRun) {
-    const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: !!codex });
-    if (busy) {
-      if (codex) { io.stderr(codexBusyMessage(busy)); return 1; }
-      io.stderr(notStarted(runtime, busy === "unreadable" ? "the PA registry could not be read to check for another session in this folder"
-        : `deployment ${busy} (${teamName}${mode ? `/${mode.id}` : ""}) is still running in ${cwd}`,
-        busy === "unreadable" ? `check the registry with ${cli} status` : `wait for ${busy} to finish (check with ${cli} status ${busy}), or start this session without --headless`, `${cli} run --headless check for a running session`));
-      return 1;
-    }
-  }
-  const deploymentId = `d-${randomBytes(3).toString("hex")}`;
+  if (!parsed.ticketWorktree && !claimTarget(cwd)) return 1;
   const paths = getDeployPaths(deploymentId);
   const deployDir = paths.deployDir;
   if (codex) {
@@ -442,6 +482,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
     ...((codex || parsed.passthrough.length === 0) && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
   const built = runtime.command(launch);
+  if (codex && !parsed.dryRun) writeFileSync(resolve(deployDir, "codex-outcome"), sessionId, { flag: "wx", mode: 0o600 });
   const command = parsed.headless && !runtime.background ? { ...built, args: ["--print", ...built.args] } : built;
 
   if (codex) {
@@ -459,30 +500,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const startedAt = new Date().toISOString();
   let recorded = true;
   let root: string | undefined;
-  let claim: string | undefined;
   try {
-    if (codex && parsed.headless) {
-      // Serialize the final same-work check and registry insert. A stale
-      // claim is evidence of an uncertain start. Never steal it using a PID.
-      const key = createHash("sha256").update(JSON.stringify([realpathSync(cwd), teamName, mode?.id])).digest("hex");
-      const path = resolve(getDeploymentsDir(), ".start-" + key);
-      try { writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 }); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const owner = startClaimant(path);
-        io.stderr("Codex background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
-          condition: "This request did not start a background session", source: "PA background start check",
-          reason: `An existing start claim${owner ? " for " + owner : ""} may still be active`,
-          correction: `Inspect ${owner ? "pa status " + owner : "the deployment registry"} and the retained claim with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access`,
-          resumeAction: "Wait for the owner to reconcile the original start before retrying. PA checks the claim again",
-        }, 1900));
-        return 1;
-      }
-      claim = path;
-      const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)),
-        { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: true });
-      if (busy) { io.stderr(codexBusyMessage(busy)); return 1; }
-    }
     clearPiForegroundCompletion(deployDir);
     root = selected?.repoRoot ?? checkout.checkoutRoot;
     emitTrackedStart({
@@ -498,8 +516,6 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     }
     recorded = false;
     io.stderr(codex ? "Codex will start without a PA registry record. Check registry availability before relying on pa status." : `Session not recorded: the PA registry could not be written (${short(error)}). ${label} starts anyway; this session will not appear in ${cli} status.`);
-  } finally {
-    if (claim) unlinkSync(claim);
   }
   if (recorded && !codex) {
     try { writeFileSync(resolve(deployDir, runtime.sessionFileName), `${sessionId}\n`, { encoding: "utf8", mode: 0o600 }); }
@@ -535,7 +551,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
 interface SupervisedSession { version?: 1; runtime?: "codex"; ticket?: string; mode?: string; branch?: string; deploymentId: string; team: string; deployDir: string; cwd: string; binary: string; args: string[]; recorded: boolean }
 
-/** Another running session of the same team and mode in the same folder, other than the caller. Dead pids do not count. */
+/** Another running session of the same team and mode in the same folder, other than the caller. Codex child exit does not establish launcher settlement. */
 function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string; conservative?: boolean }): string | undefined {
   let sessions: DeploymentStatus[];
   try { sessions = read(); }
@@ -545,7 +561,7 @@ function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string
     return "unreadable";
   }
   return sessions.find(s => s.deploy_id !== want.caller && s.status === "running" && s.team === want.team && (s.mode ?? undefined) === want.mode
-    && (s.worktree_root === want.cwd || s.repo === want.cwd) && (want.conservative || s.pid === undefined || pidAlive(s.pid)))?.deploy_id;
+    && (s.worktree_root === want.cwd || s.repo === want.cwd) && (s.runtime === "codex" || want.conservative || s.pid === undefined || pidAlive(s.pid)))?.deploy_id;
 }
 
 function pidAlive(pid: number): boolean {
@@ -655,7 +671,9 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
             native: "failed", errorMessage: "Background launch verification failed" });
         } catch { /* The start record and single-use claim remain for reconciliation. */ }
       }
-      io.stderr(notStarted(runtime, "PA could not verify the recorded background launch", `Inspect pa status ${deploymentId} with the PA owner and verify the launcher outcome before retrying`));
+      io.stderr(notStarted(runtime, "PA could not verify the recorded background launch", /^d-[0-9a-f]{6}$/.test(deploymentId)
+        ? `Inspect pa status ${deploymentId} with the PA owner and verify the launcher outcome before retrying`
+        : "Inspect pa status --running with the PA owner", "Background supervisor handoff"));
       return 1;
     }
     io.stderr(`Headless session not started: ${short(error)}.`);
@@ -665,6 +683,15 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
   delete childEnv[PA_HEADLESS_SUPERVISOR_ENV];
   delete childEnv.PA_HEADLESS_DIGEST;
   return superviseChild(session, runtime, io, childEnv, run);
+}
+
+// A missing or unreadable launch receipt must not promote staged success.
+// The bridge invalidates this pre-existing file independently of the deny marker.
+function codexOutcomeIntact(directory: string, nonce?: string): boolean {
+  try {
+    return !!nonce && readFileSync(resolve(directory, "codex-outcome"), "utf8") === nonce &&
+      !existsSync(resolve(directory, "codex-denied"));
+  } catch { return false; }
 }
 
 async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner): Promise<number> {
@@ -685,7 +712,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
 
   if (!recorded) return result.exitCode;
   try {
-    const native = runtime.runtime !== "codex" ? undefined : existsSync(resolve(deployDir, "codex-denied"))
+    const native = runtime.runtime !== "codex" ? undefined : !codexOutcomeIntact(deployDir, env.PA_CODEX_LAUNCH)
       ? "failed" : stream?.finish() ?? "complete";
     const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
     let event: RegistryEvent;

@@ -151,6 +151,9 @@ Run `pa usage daily --runtime codex` to read saved Codex responses. The default
 `all` also includes Pi and Claude Code. Use `--codex-session-dir` to select a
 different session folder. See the [usage reference](api/cli-reference.md#usage-daily)
 for date boundaries, duplicate handling and incomplete history.
+When a saved cumulative checkpoint exceeds the unique response tokens
+in that rollout, PA flags incomplete history. Only responses contribute
+to the reported total.
 
 To verify a package with the native Codex CLI, run
 `python3 scripts/dev/verify-codex-rollout.py "$out/bin/pa"`. This uses a
@@ -208,6 +211,10 @@ PA records `command.nonzero` and continues checking the turn. Confirm the goal
 was achieved before staging success. A PA hook denial in either interactive
 or background use marks the deployment failed on normal exit. A denial or invalid
 event stream, including malformed UTF-8, prevents a staged success.
+A delivered denial invalidates a pre-existing launch receipt and separately
+attempts to save a denial marker. An absent or unreadable receipt prevents
+success even if the marker could not be created. Neither file can prove
+delivery if the hook never runs or storage prevents both changes.
 An unfinished command also prevents success. The recorded PID belongs to
 the native child. Its launcher can still be saving the result after the child
 exits. `pa status <id> --wait` observes that result. Set
@@ -242,7 +249,11 @@ Claude Code routes for capabilities that require them.
 
 PA reserves a background start with a file named `.start-<hash>` in the
 deployments directory. The hash covers the physical checkout, team and
-mode. The file contains the deployment ID. Task updates reserve
+mode. Pi, Claude Code and Codex share this reservation for tracked
+background starts. PA checks the retained checkout before switching its
+branch. A running Codex record remains visible and blocks conflicting
+starts until settlement, even after the native process exits.
+The file contains the deployment ID. Task updates reserve
 `deployment-tasks.json.lock` in that deployment's directory. A process
 interruption can leave either reservation behind.
 

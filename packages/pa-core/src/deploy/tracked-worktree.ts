@@ -95,7 +95,7 @@ function selectBranch(git: NonNullable<TrackedWorktreeDependencies["git"]>, cwd:
 }
 
 /** Explicit checkout routing only. No PA custody, managed admission or ticket updates. */
-export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
+export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv; beforeSwitch?: (cwd: string) => void }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
   const env = noGitOverrides(input.env);
   const git = deps.git ?? gitRunner(env);
   const { repoRoot, commonDir } = findPrimary(git, input.cwd);
@@ -134,6 +134,9 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
   const branch = currentBranch(git, cwd);
   if (input.dryRun) return { kind, repoRoot, cwd, branch };
 
+  // A retained checkout may already belong to a running worker. Admit the
+  // physical target before inspecting the ticket link or switching branches.
+  input.beforeSwitch?.(cwd);
   let linked: string | undefined;
   try {
     const ticket = (deps.ticket ?? (id => new TicketStore(undefined, {}, false).get(id)))(input.ticket);

@@ -605,6 +605,17 @@ test("Codex excludes conflicting response copies and discloses incomplete histor
   assert.doesNotMatch(missing.err, /--pi-session-dir|--claude-projects-dir/);
 });
 
+test("Codex flags missing responses inside a mixed rollout without adding cumulative totals", async t => {
+  const roots = makeRoots();
+  t.after(() => rmSync(roots.root, { recursive: true, force: true }));
+  const call = codexCall("thread", "one", "2026-12-11T01:00:00Z");
+  write(join(roots.root, "codex", "sessions", "partial.jsonl"), [call, call,
+    { type: "event_msg", timestamp: call.timestamp, payload: { type: "token_count", info: { total_token_usage: { total_tokens: 28 } } } }]);
+  const result = await run(daily(roots, ["--runtime", "codex"]));
+  assert.match(result.out, /Codex usage incomplete: 1 call counted/);
+  assert.equal(row(result.out, "Range total (incomplete)").at(-2), "14");
+});
+
 test("Codex response totals reconcile to the last cumulative count without adding summaries", async t => {
   const roots = makeRoots();
   t.after(() => rmSync(roots.root, { recursive: true, force: true }));

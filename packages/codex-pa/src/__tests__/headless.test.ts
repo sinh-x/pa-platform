@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { closeDb, getDeploymentEvents, queryDeploymentStatus, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { handle } from "../bridge/hook.js";
 import { runTrackedCodex } from "../run.js";
 
 test("Codex supervisor verifies the handoff, consumes it once and reconciles contradictory evidence", async () => {
@@ -20,6 +21,9 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     const args = ["--headless", "--model", "fixture", "--ticket", "PAP-1", "--objective", "private"];
     assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 0);
     assert.match(log.join(" "), /codex exec --approve-for-me --json --model fixture/);
+    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_HEADLESS_SUPERVISOR: "private-marker" }, run: assert.fail }), 1);
+    assert.doesNotMatch(log.at(-1)!, /private-marker/);
+    assert.match(log.at(-1)!, /pa status --running/);
     const key = createHash("sha256").update(JSON.stringify([root, "general", null])).digest("hex");
     const claim = join(root, "deployments", ".start-" + key);
     for (const content of ["d-123abc", "private-marker", "d-1234\n!"]) {
@@ -39,7 +43,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     assert.doesNotMatch(log.at(-1)!, /private-marker|cxpa status|interactive/);
     const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
       { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
-    for (const scenario of [...changes, "normal", "unfinished", "in_progress", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "lost"]) {
+    for (const scenario of [...changes, "normal", "unfinished", "in_progress", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "receipt", "lost"]) {
       let env: NodeJS.ProcessEnv = {};
       assert.equal(await runTrackedCodex(args, { cwd: root, io, run: assert.fail, detach: async opts => {
         env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
@@ -65,6 +69,16 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
         assert.equal(queryDeploymentStatus(id)?.status, "crashed");
         continue;
+      } else if (scenario === "receipt") {
+        // Simulate an unavailable denial marker, then remove the obstruction
+        // before staging. The independently invalidated receipt must suffice.
+        const marker = join(dir, "codex-denied");
+        mkdirSync(marker);
+        const reply = handle("{", env);
+        assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
+        rmSync(marker, { recursive: true });
+        writePiForegroundCompletion(dir, { type: "registry_complete", deploymentId: id,
+          timestamp: new Date().toISOString(), status: "success" });
       } else writePiForegroundCompletion(dir, { type: "registry_complete", deploymentId: id,
         timestamp: new Date().toISOString(), status: "success" });
       let runs = 0;

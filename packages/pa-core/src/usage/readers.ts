@@ -205,22 +205,32 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
   const seen = coverage(ctx);
   const calls = new Map<string, UsageEvent | null>();
   const inWindow = new Set<string>();
-  const summaryOnly = new Set<string>();
-  let hasResponses = false;
+  // Compare checkpoints only within a rollout. Copies count once per
+  // file for this check and once globally for the actual usage report.
+  let keys = new Set<string>();
+  let responseTotal = 0;
+  let checkpoint: number | undefined;
+  const checkFile = () => {
+    if (checkpoint !== undefined && (!keys.size || checkpoint > responseTotal)) scan.uncountedRecords++;
+    keys = new Set();
+    responseTotal = 0;
+    checkpoint = undefined;
+  };
   const tree = scanSessionTree(ctx.fs, ctx.root, Number.NEGATIVE_INFINITY, ctx.limits, false, {
     // Include legacy token_count summaries, even when no "usage" field exists.
     marker: Buffer.from('"token_'),
-    onFile: () => { hasResponses = false; },
+    onFile: checkFile,
     onOldFile: (file, start) => { seen.see(start.timestampMs ?? file.mtimeMs); },
     onRecord: (file, record) => {
       const payload = asRecord(record["payload"]);
-      if (record["type"] === "event_msg" && payload?.["type"] === "token_count" && payload["info"] && !hasResponses) {
+      if (record["type"] === "event_msg" && payload?.["type"] === "token_count" && payload["info"]) {
         const when = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
-        if (!Number.isFinite(when) || seen.see(when) !== null) summaryOnly.add(file.path);
+        if (!Number.isFinite(when) || seen.see(when) !== null) {
+          const cumulative = asRecord(asRecord(payload["info"])?.["total_token_usage"]);
+          checkpoint = Math.max(checkpoint ?? 0, tokenCount(cumulative?.["total_tokens"]) ?? 0);
+        }
       }
       if (record["type"] !== "token_usage_record") return;
-      hasResponses = true;
-      summaryOnly.delete(file.path);
       const timestamp = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
       if (!Number.isFinite(timestamp)) { scan.uncountedRecords++; return; }
       // Even an older rollout outside the requested window may contradict
@@ -246,6 +256,10 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
       }
       const key = JSON.stringify([thread, response]);
       const model = safeModelName(payload?.["model"]);
+      if (!keys.has(key)) {
+        keys.add(key);
+        responseTotal += total;
+      }
       if (selected !== null) inWindow.add(key);
       const existing = calls.get(key);
       if (existing === null) return;
@@ -261,7 +275,7 @@ export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
     },
   });
   applyTree(scan, tree);
-  scan.uncountedRecords += summaryOnly.size;
+  checkFile();
   for (const key of inWindow) {
     const event = calls.get(key);
     if (event) scan.events.push(event);

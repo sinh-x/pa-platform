@@ -101,7 +101,7 @@
     "packages/pa-core/src/deploy/rogue-one-config.ts": "900bb1dc1e7025a6316fad4398e638fe5db16f5c92813e24d957ff0bddecd0a6",
     "packages/pa-core/src/deploy/config-script-dependencies.ts": "f01ecb6e6422190b189fd92677463eb67649bde0e1480cd4439706e85fe46e65",
     "packages/pa-core/src/validation/review-contract.ts": "530809194f593b2d35b5f43ef805a06fb979169144138728320d94b306efadc5",
-    "packages/pa-core/src/teams/index.ts": "8768125d9c03dca036ee4084d2ccc33d5cb284aa52f1276974d2500db1cd664a",
+    "packages/pa-core/src/teams/index.ts": "01ccbecd088d80a952b4588dbfc189ad35a73cbff83a7cfde905d3b437fbf054",
     "packages/pa-core/src/agent-api/routes/deploy-control.ts": "c1565da8e40254ebcf1049be56f0a174f4c0250021752b3e4ddf612647d36552",
     "pnpm-lock.yaml": "ddbd1a17705fb059b44fb8580af23bf3852a5cea033e6c440e0a524cfd7b5301",
     "packages/pa-core/src/interactions/tickets.ts": "0294e72623b1127fa4f49842bd141470b01e7e3580f6cb037d43ef1785b572f0",
@@ -133,7 +133,7 @@
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
-    "packages/pa-core/src/cli/commands/status.ts": "a636541367a58feaa7eb438d5798bbf3b8870fd979cc74d38e91e6755f89e907",
+    "packages/pa-core/src/cli/commands/status.ts": "ed98e339b0da3b92407bdaee64985de311654c1d95c9df4269437df8adfa7778",
     "packages/pa-core/src/cli/commands/teams.ts": "a60cd20df8e836f096c5ffa4799dade2485d014fd4bf700893c23fe3863745d3",
     "packages/pa-core/src/cli/commands/template.ts": "1c566fe6f2b2cdc112ffb1295a594efc91d8951706a0514ffcb5a779e743a058",
     "packages/pa-core/src/cli/commands/ticket.ts": "9dbc35ff95a495e6bfc66561b05a14dbe8dfa0d134f44fe3c64e2811f475a5fa",
@@ -292,8 +292,8 @@
     "packages/pa-core/src/operations/delegate.ts": "58efc971a5b1a56faab1c99bd7ec47fe7b53a631d26981e0bf54389a628b7507",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "38129bf44a722a957cebdfdec719767c734ce398fda5bf31942f6e9e6f9f1b6d",
-    "packages/pa-core/src/deploy/tracked-run.ts": "587ef69a6e210e69278717f9d18e312986522dbfc1cad569d1bb03205d2503b1",
-    "packages/pa-core/src/deploy/tracked-worktree.ts": "edc9049da1aab4dee32b4fa66180fd185f711ad173175e27d697181137c16f33",
+    "packages/pa-core/src/deploy/tracked-run.ts": "e97279dbd59205feddee701879693a8277817237c8ab9485460f6e6a82bf384e",
+    "packages/pa-core/src/deploy/tracked-worktree.ts": "000dac8854d22b6243dfcb169d5c9ec33f36a730b1ef52cb24425619076bb311",
     "packages/pa-core/src/deploy/treehouse.ts": "e42e1443e879bf05655c9c8790cd0aa542fa4974df64db281b2cd6904090456e",
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
     "packages/claudecode-pa/src/bridge/passive-hook.ts": "7b8309a5d4b91f5dfcc9fe51a473430223e4e19ed3b745a068b080eb3147ab88",
@@ -318,6 +318,6 @@
     "packages/codex-pa/src/events.ts": "57916f8c89f06833782618cb9190fa083f591b94b5eed4b26d01cc3650eea403",
     "packages/codex-pa/src/session-tools.ts": "2c85442642371355932a3c0facf1c88ab9e19019c02498b23b68b1489cfaea90",
     "packages/codex-pa/src/run.ts": "88152b281ff086f64e8128db63239a6930a51a32d00b0992e86e37af5fce131b",
-    "packages/codex-pa/src/bridge/hook.ts": "140667e4bac1268d9b8938714cc8b98fa4722b535a8ea778053ff4eb81d63356"
+    "packages/codex-pa/src/bridge/hook.ts": "520431ad52102c505193cc9271c2d9513933e277ec8c031a955779208fc1f733"
   }
 }

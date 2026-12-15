@@ -120,6 +120,7 @@ test("--headless starts a detached supervisor, returns at once, and refuses a se
     assert.equal(await start({ runningSessions: other({}), env: { PA_DEPLOYMENT_ID: "d-aaaaaa" } }), 0);
     assert.equal(await start({ runningSessions: () => { throw new RegistryReadError("registry-missing"); } }), 0, "no registry yet: nothing can be running");
     assert.equal(await start({ runningSessions: other({ pid: 2 ** 22 + 7 }) }), 0);
+    assert.equal(await start({ runningSessions: other({ runtime: "codex", pid: 2 ** 22 + 7 }) }), 1);
     assert.equal(await start({ runningSessions: other({ mode: "manager" }) }), 0);
     assert.equal(detached.length, 4);
 

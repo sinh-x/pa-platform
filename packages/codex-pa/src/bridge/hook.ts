@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { unlinkSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatBoundedFiveFieldDiagnostic, getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
@@ -78,6 +78,10 @@ export function handle(raw: string, env = process.env) {
   const id = env.PA_DEPLOYMENT_ID;
   if (reply && "permissionDecision" in reply.hookSpecificOutput && id && /^d-[0-9a-f]{6}$/.test(id) &&
       env.PA_DEPLOYMENT_DIR === getDeploymentDir(id)) {
+    // Invalidate the launch receipt even if no new marker can be allocated.
+    // Never follow a replacement symlink or withhold the native denial.
+    try { unlinkSync(join(env.PA_DEPLOYMENT_DIR, "codex-outcome")); }
+    catch { /* independent marker below */ }
     try { writeFileSync(join(env.PA_DEPLOYMENT_DIR, "codex-denied"), "1", { flag: "wx", mode: 0o600 }); }
     catch { /* Recording is best effort. Always return the original denial. */ }
   }

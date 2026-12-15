@@ -103,7 +103,7 @@ function incompleteReasons(scan: RuntimeScan): string[] {
   if (scan.partialFiles > 0) reasons.push(`${plural(scan.partialFiles, "file")} with a cut-off last line`);
   if (scan.unreadableFiles > 0) reasons.push(`${plural(scan.unreadableFiles, "file or folder", "files or folders")} could not be read`);
   if (scan.runtime === "codex") {
-    if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "unusable record or summary-only file", "unusable records or summary-only files")} excluded`);
+    if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "unusable record or unmatched summary", "unusable records or unmatched summaries")} excluded`);
     if (scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "response with conflicting copies", "responses with conflicting copies")} excluded`);
   } else if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "usage record")} without a time or call id left out`);
   if (scan.runtime !== "codex" && scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "possible duplicate entry", "possible duplicate entries")} set aside because a copy could not be proven`);
