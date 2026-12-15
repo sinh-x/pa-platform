@@ -1,3 +1,4 @@
+import { runRegistryCommand } from "../cli/commands/registry.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -126,4 +127,32 @@ test("--headless starts a detached supervisor, returns at once, and refuses a se
     assert.equal(await start({ detach: async () => false }), 1);
     assert.match(errors.pop()!, /could not be started\. It is recorded as crashed/);
   } finally { delete process.env.PA_PLATFORM_TEAMS; f.cleanup(); }
+});
+
+test("registry complete stages Codex success only for its live launch and a signal still wins", async () => {
+  const f = builderFixture();
+  const saved = process.env;
+  const output: string[] = [];
+  const io = { stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+  try {
+    let id = "";
+    const adapter: TrackedRuntime = { runtime: "codex", cli: "cxpa", label: "Codex", defaultModel: "fixture",
+      sessionFileName: "session-id-codex.txt", command(launch) {
+        id = launch.deploymentId;
+        writeFileSync(join(launch.deployDir, "codex-launch.json"), JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd }));
+        return { binary: "fixture", args: [], env: { PA_CODEX_LAUNCH: launch.sessionId } };
+      } };
+    const complete = () => runRegistryCommand(["complete", id, "--status", "success"], io);
+    const code = await runTrackedSession([], adapter, { cwd: f.repo, io, run: async (_, __, { env }) => {
+      assert.equal(complete(), 1);
+      process.env = { ...env };
+      assert.equal(complete(), 0);
+      assert.match(output.at(-1)!, /Staged success/);
+      assert.equal(queryDeploymentStatus(id)?.status, "running");
+      return { exitCode: 1, signal: "SIGTERM" };
+    } });
+    assert.equal(code, 1);
+    assert.equal(queryDeploymentStatus(id)?.status, "crashed");
+    assert.equal(complete(), 1);
+  } finally { process.env = saved; f.cleanup(); }
 });

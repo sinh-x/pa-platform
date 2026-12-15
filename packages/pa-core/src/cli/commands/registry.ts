@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import { resolve } from "node:path";
 import { getDeployPaths } from "../../deploy/paths.js";
 import { PA_PI_EXECUTION_MODE_ENV, appendRegistryEvent, associateDeploymentTicket, getDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion } from "../../registry/index.js";
@@ -237,7 +239,17 @@ function runRegistryComplete(argv: string[], io: Required<CliIo>): number {
         ...(parsed.fallback ? { fallback: true } : {}),
       });
     } catch (error) {
+      if (deployment.runtime === "codex") return printError("Codex completion was not staged.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: "PA could not save the requested result", source: "Tracked completion file",
+        reason: "The deployment folder could not accept the completion record",
+        correction: "Check storage and permissions for the deployment. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access",
+        resumeAction: "After storage is available, retry from the same active session",
+      }), io);
       return printError(`Could not stage foreground Pi completion: ${error instanceof Error ? error.message : String(error)}`, io);
+    }
+    if (deployment.runtime === "codex") {
+      io.stdout(`Staged ${parsed.status} for ${deployId}. PA checks the outcome when Codex exits. Follow it with pa status ${deployId}.`);
+      return 0;
     }
     io.stdout(`Staged ${deployId} with status ${parsed.status}; completion publishes when foreground ${deployment.runtime === "claudecode" ? "Claude Code" : "Pi"} exits`);
     return 0;
@@ -248,6 +260,22 @@ function runRegistryComplete(argv: string[], io: Required<CliIo>): number {
 }
 
 function piForegroundStagingTarget(deployId: string, deployment: DeploymentStatus): { kind: "immediate" } | { kind: "stage"; deployDir: string } | { kind: "error"; error: string } {
+  if (deployment.runtime === "codex") {
+    const dir = getDeployPaths(deployId).deployDir;
+    try {
+      const launch = JSON.parse(readFileSync(resolve(dir, "codex-launch.json"), "utf8"));
+      if (deployment.status === "running" && process.env.PA_TRACK_ONLY === "1" &&
+          process.env.PA_DEPLOYMENT_ID === deployId && process.env.PA_DEPLOYMENT_DIR === dir &&
+          launch.nonce && launch.nonce === process.env.PA_CODEX_LAUNCH && launch.cwd === deployment.repo &&
+          process.env[PA_PI_EXECUTION_MODE_ENV] === "foreground") return { kind: "stage", deployDir: dir };
+    } catch { /* Never publish immediately for an unverified Codex caller. */ }
+    return { kind: "error", error: "Codex completion was not staged.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "PA could not stage the requested result", source: "Tracked Codex session identity",
+      reason: "The running launch and caller could not be matched",
+      correction: "Inspect pa status for the deployment. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access",
+      resumeAction: "Only the matching active session can stage its own result before exit",
+    }) };
+  }
   if (process.env[PA_PI_EXECUTION_MODE_ENV] !== "foreground" || process.env["PA_DEPLOYMENT_ID"] !== deployId || !isSupportedRuntime(deployment.runtime) || deployment.status !== "running") return { kind: "immediate" };
   const configured = process.env["PA_DEPLOYMENT_DIR"]?.trim();
   if (!configured) return { kind: "error", error: "Cannot stage foreground Pi completion: PA_DEPLOYMENT_DIR is missing" };

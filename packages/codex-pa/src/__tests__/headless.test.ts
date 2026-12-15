@@ -21,18 +21,22 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     assert.match(log.join(" "), /codex exec --approve-for-me --json --model fixture/);
     const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
       { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
-    for (const scenario of [...changes, "normal", "malformed", "interrupt", "nonzero", "missing", "success", "denied"]) {
+    for (const scenario of [...changes, "normal", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "lost"]) {
       let env: NodeJS.ProcessEnv = {};
       assert.equal(await runTrackedCodex(args, { cwd: root, io, run: assert.fail, detach: async opts => {
         env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        if (scenario === "lost") throw Error("reply lost");
         return true;
-      } }), 0, log.join("\n"));
+      } }), scenario === "lost" ? 1 : 0, log.join("\n"));
       const id = env.PA_DEPLOYMENT_ID!;
       const dir = env.PA_DEPLOYMENT_DIR!;
       const file = join(dir, "headless-launch.json");
       const raw = readFileSync(file, "utf8");
       const data = JSON.parse(raw);
-      if (scenario === "normal") {
+      if (scenario === "lost") {
+        assert.equal(queryDeploymentStatus(id)?.status, "running");
+        assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
+      } else if (scenario === "normal") {
         assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
       } else if (typeof scenario === "object") {
         writeFileSync(file, JSON.stringify({ ...data, ...scenario }));
@@ -55,7 +59,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
       } });
       assert.equal(runs, 1, log.join("\n"));
       assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
-      const expected = ["normal", "missing"].includes(scenario) ? "partial" : ["interrupt", "nonzero"].includes(scenario) ? "crashed" : scenario === "success" ? "success" : "failed";
+      const expected = ["normal", "missing", "lost"].includes(scenario) ? "partial" : ["interrupt", "nonzero"].includes(scenario) ? "crashed" : scenario === "success" ? "success" : "failed";
       assert.equal(queryDeploymentStatus(id)?.status, expected, scenario);
       assert.equal(getDeploymentEvents(id).filter(e => ["crashed", "completed"].includes(e.event)).length, 1);
     }

@@ -220,6 +220,7 @@ function closingInstructions(cli: string, deploymentId: string): string {
     "Use only available tools. PA hook enforcement is unverified. No managed or protected workflow authority.",
     "Auto-review applies to the initial conversation only. Human workflow approvals remain with the operator.",
     `Inspect this deployment with pa status ${deploymentId}.`,
+    `When finished, stage your actual outcome with pa registry complete ${deploymentId} --status success|partial|failed --summary "<one line>". PA checks the result at exit.`,
   ].join("\n");
   return [
     "## Recording this session",
@@ -240,11 +241,18 @@ function plainPrimer(runtime: TrackedRuntime, input: Identity): string {
     ...(input.objective ? ["## Objective", input.objective, ""] : []), contextBlock(input), "", closingInstructions(runtime.cli, input.deploymentId), ""].join("\n");
 }
 
-/** Publish exactly one terminal event: the agent's own completion wins; otherwise the exit decides. */
+/** Codex requires consistent native and staged evidence. Preserve legacy precedence elsewhere. */
 export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed" }): RegistryEvent {
   const base = { deployment_id: input.deploymentId, team: input.team, timestamp: new Date().toISOString() };
-  const staged = input.native === "failed" || (input.native && (input.exitCode || input.signal || input.errorMessage))
-    ? undefined : readPiForegroundCompletion(input.deployDir);
+  let staged: ReturnType<typeof readPiForegroundCompletion>;
+  try {
+    if (!input.native || (input.native !== "failed" && !input.exitCode && !input.signal && !input.errorMessage)) {
+      staged = readPiForegroundCompletion(input.deployDir);
+    }
+  } catch (error) {
+    if (!input.native) throw error;
+    input = { ...input, native: "failed" };
+  }
   let event: RegistryEvent;
   const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
   if (input.native === "failed" && clean) {
@@ -518,6 +526,7 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   const { deploymentId, deployDir, team, cwd } = session;
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
+  let handedOff = false;
   try {
     const serialized = JSON.stringify(session);
     writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -525,8 +534,19 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
       env = { ...env, PA_HEADLESS_DIGEST: launchDigest(serialized, env) };
       writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
     }
+    handedOff = true;
     started = await detach({ deploymentId, cwd, env, logPath });
-  } catch { started = false; }
+  } catch {
+    if (session.version && handedOff) {
+      io.stderr("Codex background start is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA retained the start record for ${deploymentId}`, source: "Detached supervisor handoff",
+        reason: "PA did not receive a reliable start response",
+        correction: `Inspect pa status ${deploymentId}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+        resumeAction: "Follow the original deployment and reconcile its state before another launch",
+      }));
+      return 1;
+    }
+  }
   if (!started) {
     if (session.recorded) {
       try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
@@ -620,8 +640,18 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
 
   if (!recorded) return result.exitCode;
   try {
-    const native = stream && existsSync(resolve(deployDir, "codex-denied")) ? "failed" : stream?.finish();
-    const event = finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    const native = runtime.runtime !== "codex" ? undefined : existsSync(resolve(deployDir, "codex-denied"))
+      ? "failed" : stream?.finish() ?? "complete";
+    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    let event: RegistryEvent;
+    for (let attempt = 0; ; attempt++) {
+      try { event = settle(); break; }
+      catch (error) {
+        if (!native || attempt >= 3) throw error;
+        // The transaction may already have committed. Reconcile the same ID.
+        await new Promise(resolveRetry => setTimeout(resolveRetry, 100 * 4 ** attempt));
+      }
+    }
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: runtime.runtime,
       body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), paths.activityLogPath);
     if (event.event === "crashed" && runtime.runtime === "codex") {
@@ -635,7 +665,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     else if (event.fallback && runtime.runtime === "codex") io.stdout(`Codex session ${deploymentId} ended without a completion record. PA recorded a partial outcome. Inspect it with pa status ${deploymentId}.`);
     else if (event.fallback) io.stdout(`Session ${deploymentId} recorded as partial: it ended without a completion record. To set the outcome, run: ${cli} registry update ${deploymentId} --help`);
     else io.stdout(`Session ${deploymentId} recorded as ${event.status}.`);
-    if (native && event.status === "failed") return 1;
+    if (stream && event.status === "failed") return 1;
   } catch (error) {
     io.stderr(runtime.runtime === "codex" ? `Codex exited. The final record is uncertain. Check pa status ${deploymentId} before retrying.` : `Session ${deploymentId} ended, but its final status could not be recorded (${short(error)}). The start record is kept; check it with: ${cli} status ${deploymentId}`);
   }

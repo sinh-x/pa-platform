@@ -185,8 +185,14 @@ appears only when a unique local rollout matches the thread ID, checkout
 and launch interval. PA checks the session metadata in nearby date folders
 under the selected Codex home. Missing or ambiguous evidence omits the path.
  If registration fails,
-an interactive session can continue unrecorded. Background launches stop. A clean exit without a completion
-record is partial. An interrupted process can be recorded as crashed. Verify
+an interactive session can continue unrecorded. Background launches stop. Use `pa registry complete <id> --status success --summary "…"`
+from the owning session only when the work has succeeded. PA stages the
+result until exit. Select `partial` or `failed` for incomplete or failed work.
+A clean exit without a completion record is partial. A denial or invalid
+event stream prevents a staged success. An unsuccessful process exit or
+signal takes precedence. If the supervisor reply is lost, follow the same
+deployment. PA keeps the original start and retries transient settlement
+errors against that ID. An interrupted process can be recorded as crashed. Verify
 the actual session and any work before retrying. Retain the primer and registry
 history if an outcome is uncertain. To roll back, select the prior PA package
 and review any optional hook entries referencing the removed version.
