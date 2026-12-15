@@ -1,3 +1,4 @@
+import { codexTranscript } from "../../deploy/codex-transcript.js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { maskSecrets, readActivityEvents } from "../../activity/index.js";
@@ -621,7 +622,8 @@ export async function runStatusCommand(argv: string[], io: Required<CliIo>, now:
     const events = getDeploymentEvents(deployment.deploy_id);
     const launchTicketId = events.find((event) => event.event === "started")?.ticket_id ?? null;
     const detail = formatRegistryShow(deployment, events.length, launchTicketId);
-    io.stdout(`${detail}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id)}`);
+    const transcript = codexTranscript(deployment);
+    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id)}`);
     return 0;
   }
 

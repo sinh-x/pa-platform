@@ -180,7 +180,11 @@ establish that a worker has stopped.
 
 ## Status and recovery
 
-Use the printed deployment ID with `pa status <id>`. If registration fails,
+Use the printed deployment ID with `pa status <id>`. A transcript path
+appears only when a unique local rollout matches the thread ID, checkout
+and launch interval. PA checks the session metadata in nearby date folders
+under the selected Codex home. Missing or ambiguous evidence omits the path.
+ If registration fails,
 an interactive session can continue unrecorded. Background launches stop. A clean exit without a completion
 record is partial. An interrupted process can be recorded as crashed. Verify
 the actual session and any work before retrying. Retain the primer and registry

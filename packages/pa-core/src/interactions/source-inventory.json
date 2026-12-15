@@ -133,7 +133,7 @@
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
-    "packages/pa-core/src/cli/commands/status.ts": "ebddbab155f3710ebf99ab6498a096cfa249e9c305a0108b84fd787749ded50d",
+    "packages/pa-core/src/cli/commands/status.ts": "a66c148eaf9ad63c72444d05751f57aabf1955211fb0b2b728cbca1897751ae7",
     "packages/pa-core/src/cli/commands/teams.ts": "a60cd20df8e836f096c5ffa4799dade2485d014fd4bf700893c23fe3863745d3",
     "packages/pa-core/src/cli/commands/template.ts": "1c566fe6f2b2cdc112ffb1295a594efc91d8951706a0514ffcb5a779e743a058",
     "packages/pa-core/src/cli/commands/ticket.ts": "9dbc35ff95a495e6bfc66561b05a14dbe8dfa0d134f44fe3c64e2811f475a5fa",
