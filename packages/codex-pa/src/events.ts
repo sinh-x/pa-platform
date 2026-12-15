@@ -52,9 +52,20 @@ export class CodexEvents {
       } else if (type === "turn.completed" && this.state === "active") this.state = "complete";
       else if (this.state === "active" && (type === "item.started" || type === "item.updated" || type === "item.completed")) {
         const item = event.item as Record<string, unknown>;
-        if (typeof item.type !== "string" || typeof item.id !== "string" || item.type === "error" ||
-            ["failed", "declined", "denied", "rejected"].includes(String(item.status)) ||
-            item.error || (typeof item.exit_code === "number" && item.exit_code !== 0)) throw Error();
+        if (typeof item.type !== "string" || !item.type || typeof item.id !== "string" || !item.id ||
+            item.type === "error" || item.error != null ||
+            (item.status !== undefined && typeof item.status !== "string") ||
+            ["declined", "denied", "rejected"].includes(String(item.status))) throw Error();
+        // A command such as grep can return 1 during an otherwise successful
+        // turn. Only accept the native completed-command shape, and continue
+        // checking the rest of the stream and the separate PA denial marker.
+        if (item.status === "failed" || (item.exit_code != null && item.exit_code !== 0)) {
+          if (type !== "item.completed" || item.type !== "command_execution" || item.status !== "failed" ||
+              typeof item.command !== "string" || !item.command || typeof item.exit_code !== "number" ||
+              !Number.isInteger(item.exit_code) || item.exit_code < 1 || item.exit_code > 255) throw Error();
+          if (++this.count <= 512) this.observe("command.nonzero");
+          return;
+        }
       } else throw Error();
     }
     if (++this.count <= 512) this.observe(type);

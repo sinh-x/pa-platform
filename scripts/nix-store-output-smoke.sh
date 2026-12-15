@@ -169,7 +169,10 @@ for variant in "${variant_names[@]}"; do
     preview=$("$store_output/bin/pa" run codex --auto --dry-run)
     [[ "$preview" == *"codex --approve-for-me --no-daemon"* ]]
     [[ "$preview" != *"--approve-for-me"*"--approve-for-me"* ]]
-    [[ -z $(echo '{}' | "$store_output/bin/pa-codex-hook") ]]
+    # Probe standalone behavior without inheriting a tracked caller's launch.
+    hook_reply=$(unset PA_CODEX_LAUNCH PA_DEPLOYMENT_ID PA_DEPLOYMENT_DIR PA_TRACK_ONLY
+      echo '{}' | "$store_output/bin/pa-codex-hook")
+    [[ -z "$hook_reply" ]]
     "$store_output/libexec/pa-platform-node" -e '
       const { hooks } = require(process.argv[1] + "/share/pa-codex/hooks.json");
       for (const event of ["SessionStart", "PreToolUse"]) {

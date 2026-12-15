@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
-import { sessionTask, sessionReport } from "../session-tools.js";
+import { sessionTask, sessionReport, TaskLockConflict } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
 test("reject conflicting controls, hidden switches, prompts and invalid background options", async () => {
@@ -45,12 +45,15 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     writeFileSync(join(root, "teams/demo.yaml"), JSON.stringify({ name: "demo", description: "Demo", objective: "Work",
       agents: [{ name: "one", role: "Worker" }], default_mode: "review",
       deploy_modes: [{ id: "review", label: "Review", codex_model: "mode-model", require_ticket: true,
-        skills: [{ name: "demo", "inject-as": "reference" }, { name: "missing", "inject-as": "reference" }] }] }));
+        skills: [{ name: "demo", "inject-as": "reference" }, { name: "missing", "inject-as": "reference" },
+          { name: "private-marker\ninvalid", "inject-as": "reference" }] }] }));
     const args = ["--team", "demo", "--ticket", "PAP-1", "--objective", "private objective", "--auto"];
     assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { cwd: root, io, run: assert.fail }), 0);
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
     assert.match(output.join(" "), /codex --approve-for-me --no-daemon --model mode-model --no-alt-screen/);
-    assert.doesNotMatch(output.join(" "), /private objective/);
+    assert.match(output.join(" "), /Skill missing is unavailable/);
+    assert.match(output.join(" "), /Skill #3 is unavailable/);
+    assert.doesNotMatch(output.join(" "), /private objective|private-marker|\x1b/);
     writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --no-daemon\n', { mode: 0o700 });
     for (const explicit of [false, true]) {
       let id = "";
@@ -64,7 +67,23 @@ test("private preview, live kickoff, native hook identity, registry and interrup
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
           } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
           const env = opts.env;
+          const lock = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.lock");
+          writeFileSync(lock, "another writer");
+          assert.throws(() => sessionTask(["add", "blocked"], env),
+            (error: unknown) => error instanceof TaskLockConflict && error.deployment === env.PA_DEPLOYMENT_ID);
+          if (explicit) {
+            const conflict = spawnSync(process.execPath, ["--import=tsx", "src/cli.ts", "task", "add", "private-marker"],
+              { env: { ...env, NO_COLOR: "1" }, encoding: "utf8", timeout: 15000 });
+            assert.equal(conflict.status, 1);
+            assert.equal(conflict.stdout, "");
+            assert.ok(conflict.stderr.startsWith("Task update blocked.") && conflict.stderr.includes(env.PA_DEPLOYMENT_ID!));
+            assert.ok(conflict.stderr.length <= 2000);
+            assert.doesNotMatch(conflict.stderr, /private-marker|another writer|\x1b/);
+            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(conflict.stderr.split(label + ":").length, 2);
+          }
+          assert.equal(readFileSync(lock, "utf8"), "another writer");
           assert.deepEqual(sessionTask(["list"], env).tasks, []);
+          rmSync(lock);
           assert.equal(sessionTask(["add", "Review"], env).tasks[0]?.status, "pending");
           assert.equal(sessionTask(["start", "1"], env).tasks[0]?.status, "in_progress");
           sessionTask(["add", "Other"], env);
@@ -145,7 +164,13 @@ test("the native bridge checks the selected workdir, patch batches and malformed
   denied(call("Bash", { command: "cat alias", workdir: "linked/.." }));
   denied(call("apply_patch", { command: patch, cmd: patch }));
   denied(call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
-  denied(call("Bash", { command: "pwd" }, { session_id: "wrong" }));
+  const switched = call("Bash", { command: "pwd" }, { session_id: "wrong" });
+  denied(switched);
+  const reason = switched?.hookSpecificOutput.permissionDecisionReason ?? "";
+  assert.match(reason, /bound to a different Codex conversation/);
+  assert.ok(reason.length <= 2000);
+  for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(reason.split(key + ":").length, 2);
+  assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8").trim(), "session");
   denied(call("Bash", { command: "pwd" }, { cwd: "relative" }));
   denied(call("mcp__fixture__write", { path: ".env" }));
   denied(call("mcp__fixture__write", { path: "alias", workdir: "other" }));

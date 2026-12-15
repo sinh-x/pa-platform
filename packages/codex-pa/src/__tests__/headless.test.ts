@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,20 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     const args = ["--headless", "--model", "fixture", "--ticket", "PAP-1", "--objective", "private"];
     assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 0);
     assert.match(log.join(" "), /codex exec --approve-for-me --json --model fixture/);
+    const key = createHash("sha256").update(JSON.stringify([root, "general", null])).digest("hex");
+    const claim = join(root, "deployments", ".start-" + key);
+    for (const content of ["d-123abc", "private-marker", "d-1234\n!"]) {
+      writeFileSync(claim, content);
+      assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail }), 1);
+      const message = log.at(-1)!;
+      assert.ok(message.length <= 2000);
+      assert.match(message, /existing start claim/);
+      assert.doesNotMatch(message, /private-marker|\x1b/);
+      assert.equal(message.includes("pa status d-123abc"), content === "d-123abc");
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
+      assert.equal(readFileSync(claim, "utf8"), content);
+    }
+    rmSync(claim);
     const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
       { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
     for (const scenario of [...changes, "normal", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "lost"]) {
@@ -52,7 +67,9 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         assert.deepEqual(argv, data.args);
         assert.equal(opts.env.PA_HEADLESS_DIGEST, undefined);
         if (scenario === "denied") writeFileSync(join(dir, "codex-denied"), "1");
-        const events = [{ type: "thread.started", thread_id: id }, { type: "turn.started" }, { type: "turn.completed" }];
+        const events = [{ type: "thread.started", thread_id: id }, { type: "turn.started" },
+          { type: "item.completed", item: { type: "command_execution", id: "cmd", status: "failed",
+            command: "grep private fixture", exit_code: 1 } }, { type: "turn.completed" }];
         if (scenario !== "missing") opts.onData!(Buffer.from(events.map(e => JSON.stringify(e) + "\n").join("")));
         if (scenario === "malformed") opts.onData!(Buffer.from("{"));
         return { exitCode: scenario === "nonzero" ? 2 : 0, signal: scenario === "interrupt" ? "SIGTERM" : null };

@@ -2,7 +2,7 @@
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
+import { formatBoundedFiveFieldDiagnostic, getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 
 function deny(reason = trackedToolDenial("invalid-call")) {
@@ -58,7 +58,15 @@ function evaluate(raw: string, env = process.env) {
         additionalContext: `PA session ${id}. Read ${JSON.stringify(join(dir, "primer.md"))} before working. PA protection is unverified.` } };
     }
     if (event.hook_event_name !== "PreToolUse") return;
-    if (readFileSync(pointer, "utf8").trim() !== session || !isAbsolute(event.cwd)) return deny();
+    if (readFileSync(pointer, "utf8").trim() !== session) {
+      return deny("Tool call blocked in this conversation.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: "The requested tool did not start", source: "PA conversation check",
+        reason: "This launch is bound to a different Codex conversation",
+        correction: "Check the original conversation and any work already performed. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to the original session",
+        resumeAction: "Resume in the original conversation after checking its state. PA checks each call again",
+      }, 1900));
+    }
+    if (!isAbsolute(event.cwd)) return deny();
     const reason = checkNativeCall(event.tool_name, event.tool_input, event.cwd);
     if (reason) return deny(reason);
     // Silence preserves all other hooks and native permission decisions.

@@ -31,13 +31,23 @@ function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
   throw Error();
 }
 
+export class TaskLockConflict extends Error {
+  constructor(readonly deployment: string) { super("Task lock already exists"); }
+}
+
 export function sessionTask(args: readonly string[], env = process.env) {
   const request = taskRequest(args);
   const { id, dir } = owner(env);
   const path = deploymentTaskSnapshotPath(dir);
   const lock = path + ".lock";
   const write = request.action !== "list";
-  if (write) writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
+  if (write) {
+    try { writeFileSync(lock, id, { flag: "wx", mode: 0o600 }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new TaskLockConflict(id);
+      throw error;
+    }
+  }
   try {
     const store = new TodoStore();
     if (existsSync(path)) {

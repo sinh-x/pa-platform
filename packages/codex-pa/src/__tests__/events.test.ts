@@ -38,6 +38,20 @@ test("crossed identities, failed tools and malformed streams cannot succeed", ()
   for (const tail of ["{", "invalid\n", "x".repeat(1024 * 1024 + 1)]) assert.equal(replay([...start, end], tail), "failed");
 });
 
+test("a nonzero command result permits recovery but never erases a denial or turn failure", () => {
+  const failed = { ...item, status: "failed", exit_code: 1 };
+  const result = { type: "item.completed", item: failed };
+  assert.equal(replay([...start, result, end]), "complete");
+  assert.equal(replay([...start, result]), "partial");
+  assert.equal(replay([...start, result, { type: "turn.failed" }]), "failed");
+  assert.equal(replay([...start, { ...result, type: "item.started" }, end]), "failed");
+  for (const override of [{ type: "file_change" }, { error: "private" }, { exit_code: null },
+    { exit_code: 0 }, { exit_code: "1" }, { exit_code: 1.2 }, { status: "declined" },
+    { status: "rejected" }, { status: "denied" }]) {
+    assert.equal(replay([...start, result, { ...result, item: { ...failed, ...override } }, end]), "failed");
+  }
+});
+
 test("reject corrupt UTF-8 inside valid JSON and after completion across chunk boundaries", () => {
   const dir = mkdtempSync(join(tmpdir(), "pa-events-"));
   try {

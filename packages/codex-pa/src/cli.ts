@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
-import { sessionTask, sessionReport } from "./session-tools.js";
+import { sessionTask, sessionReport, TaskLockConflict } from "./session-tools.js";
 import { runTrackedCodex } from "./run.js";
 
 if (process.argv[2] === "task" || process.argv[2] === "report") {
@@ -10,8 +10,15 @@ if (process.argv[2] === "task" || process.argv[2] === "report") {
   else try {
     const result = (task ? sessionTask : sessionReport)(process.argv.slice(3));
     console.log(JSON.stringify(result));
-  } catch {
-    console.error("Codex session operation could not be confirmed.\n" + formatBoundedFiveFieldDiagnostic({
+  } catch (error) {
+    if (error instanceof TaskLockConflict) {
+      console.error("Task update blocked.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: "This update did not start", source: "Tracked task lock",
+        reason: `Deployment ${error.deployment} has a task lock. Another update may still be running`,
+        correction: `Inspect pa status ${error.deployment} and the task snapshot with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to this deployment`,
+        resumeAction: "Retry only after the owner reconciles the lock and the original update. PA checks ownership again",
+      }, 1900));
+    } else console.error("Codex session operation could not be confirmed.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "PA could not verify the requested operation",
       source: task ? "Tracked deployment tasks" : "Ticket report lookup",
       reason: task ? "The session, arguments or task state could not be validated" : "The session, ticket or owned report could not be verified",

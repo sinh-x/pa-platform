@@ -20,7 +20,7 @@ class Responses(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/v1/responses" or self.server.calls >= 2:
+        if self.path != "/v1/responses" or self.server.calls > len(self.server.commands):
             self.send_error(400)
             return
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -31,10 +31,10 @@ class Responses(http.server.BaseHTTPRequestHandler):
         self.server.calls += 1
         response_id = f"resp_fixture_{index}"
         self.emit("response.created", response={"id": response_id})
-        if index == 0:
+        if index < len(self.server.commands):
             item = {
-                "type": "function_call", "call_id": "call_fixture", "name": "exec_command",
-                "arguments": json.dumps({"cmd": self.server.command, "login": False, "yield_time_ms": 30000}),
+                "type": "function_call", "call_id": f"call_fixture_{index}", "name": "exec_command",
+                "arguments": json.dumps({"cmd": self.server.commands[index], "login": False, "yield_time_ms": 30000}),
             }
         else:
             item = {
@@ -82,7 +82,7 @@ stream_max_retries = 0
     run("git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--allow-empty", "-qm", "fixture")
     start = datetime.datetime.now(datetime.UTC).date()
-    server.command = "printf fixture > observed"
+    server.commands = ["printf fixture > observed"]
     output = run(codex, "exec", "--json", "--approve-for-me", "Exercise the disposable fixture")
     events = [json.loads(line) for line in output.splitlines()]
     assert server.calls == 2 and events[-1]["type"] == "turn.completed"
@@ -121,19 +121,19 @@ stream_max_retries = 0
                   "--assignee", "builder", "--status", "implementing")
     ticket = re.search(r"FIX-\d+", created).group()
     task = shlex.quote(str(pa.with_name("cxpa"))) + " task"
-    server.command = " && ".join([
+    server.commands = [" && ".join([
         f"{task} add fixture-task", f"{task} start 1", f"{task} complete 1",
         *(f"{shlex.quote(str(pa))} delegate --headless --runtime {runtime} --objective fixture > preview-{runtime}"
           for runtime in ("codex", "pi", "claudecode")),
         f'{shlex.quote(str(pa))} registry complete "$PA_DEPLOYMENT_ID" --status success --summary fixture',
-    ])
+    ])]
 
     def background(*args):
         launched = run(pa, *args)
         deployment = re.search(r"Started in the background: (d-[a-f0-9]{6})", launched).group(1)
         run(pa, "status", deployment, "--wait")
         status = run(pa, "status", deployment)
-        assert server.calls == 2 and re.search(r"Status:\s+success", status), status
+        assert server.calls == len(server.commands) + 1 and re.search(r"Status:\s+success", status), status
         directory = home / "deployments" / deployment
         thread = (directory / "session-id-codex.txt").read_text().strip()
         assert thread and f"-{thread}.jsonl" in status, status
@@ -167,18 +167,22 @@ stream_max_retries = 0
                   "--ticket-worktree", "--headless", "--objective", "fixture"]
     assert shlex.split((work / "preview-codex").read_text()) == ["cd", str(work), "&&", "pa", *child_args]
     server.calls = 0
-    server.command = (f'printf fixture > child-marker && {shlex.quote(str(pa))} registry complete '
-                      '"$PA_DEPLOYMENT_ID" --status success --summary child')
+    # A no-match tool result must not discard the later staged success.
+    server.commands = [
+        "printf fixture > child-marker && grep no-match child-marker",
+        f'{shlex.quote(str(pa))} registry complete "$PA_DEPLOYMENT_ID" --status success --summary child',
+    ]
     child_dir, _, launch = background(*child_args)
     assert set((home / "deployments").glob("d-*")) == {directory, child_dir}
     assert launch["cwd"] == str(checkout) and launch["branch"] == branch
     assert (checkout / "child-marker").read_text() == "fixture" and not (work / "child-marker").exists()
+    assert "command.nonzero" in (child_dir / "activity.jsonl").read_text()
     retained, = json.loads(run(treehouse, "status", "--json"))
     assert retained["lease_id"] == lease["lease_id"] and retained["status"] == "leased"
     end = datetime.datetime.now(datetime.UTC).date()
     combined = report()
-    assert "Codex: 6 calls counted." in combined
-    assert re.search(r"^Range total\s+30\s+12\s+0\s+0\s+42\s+unavailable$", combined, re.M)
+    assert "Codex: 7 calls counted." in combined
+    assert re.search(r"^Range total\s+35\s+14\s+0\s+0\s+49\s+unavailable$", combined, re.M)
     assert report() == combined
     print("Manager previews started no child. One Implement completed in the retained ticket checkout.")
 

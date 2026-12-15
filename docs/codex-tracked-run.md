@@ -33,7 +33,7 @@ for its presence. Verify the actual ticket before relying on its contents.
 A team or objective starts one prompt asking Codex to read the private primer.
 This works even with `--no-alt-screen`. The primer includes the selected role,
 mode objective, skill references or inline content, checkout and ticket facts.
-Missing optional skills produce a warning. Missing requested instructions
+Missing optional skills produce a warning with a short skill name or its position in the mode’s list. Missing requested instructions
 stop the launch. A plain session waits for input. The optional startup hook
 supplies a primer reference. Keep secrets out of objectives, which PA also
 records in the registry. A model reading or following instructions requires
@@ -86,6 +86,12 @@ unconditional because PA cannot prove that Codex will run a trusted hook.
    the integration, remove only the two PA entries and restart Codex.
 
 SessionStart stores the native session ID under the corresponding deployment.
+The bridge binds only the first conversation. Switching conversations in the
+same process, including with `/new`, leaves that binding unchanged. The bridge
+denies tool calls from another conversation. Check the original conversation
+and any completed work before resuming there. A PA denial remains recorded
+even if later calls succeed.
+
 PreToolUse checks Bash and declared patch targets through PA's shared policy.
 A refusal returns an explicit denial. Native [hook behavior](https://learn.chatgpt.com/docs/hooks)
 allows gaps on errors, timeouts, untrusted definitions and unsupported tool
@@ -196,7 +202,11 @@ If registration fails, an interactive session can continue unrecorded. Backgroun
 Use `pa registry complete <id> --status success --summary "…"`
 from the owning session only when the work has succeeded. PA stages the
 result until exit. Select `partial` or `failed` for incomplete or failed work.
-A clean exit without a completion record is partial. A denial or invalid
+A clean exit without a completion record is partial. A command inside a
+background turn may return a nonzero code, such as a search with no matches.
+PA records `command.nonzero` and continues checking the turn. Confirm the goal
+was achieved before staging success. A PA hook denial in either interactive
+or background use marks the deployment failed on normal exit. A denial or invalid
 event stream, including malformed UTF-8, prevents a staged success.
 When the native process exits, `pa status <id> --wait` gives the launcher
 up to five seconds to finish recording its result before reporting a stale PID.
@@ -211,6 +221,22 @@ and review any optional hook entries referencing the removed version.
 This adapter excludes managed deploy, API dispatch and protected team
 workflows. Choosing a team supplies instructions only. Use existing Pi or
 Claude Code routes for capabilities that require them.
+
+### When a start or task update stays blocked
+
+PA reserves a background start with a file named `.start-<hash>` in the
+deployments directory. The hash covers the physical checkout, team and
+mode. The file contains the deployment ID. Task updates reserve
+`deployment-tasks.json.lock` in that deployment's directory. A process
+interruption can leave either reservation behind.
+
+Use `pa status <id>` for the recorded ID and check the original launch or
+task result with the PA owner. For tasks, `cxpa task list` in the original
+running session can still read the snapshot. If the ID is unavailable,
+give the owner the checkout, team, mode and time of the attempted operation.
+Preserve the files. The PA owner must reconcile the registry, the original
+operation and any active writer before resolving a stale reservation.
+A missing process ID alone cannot establish that the reservation is stale.
 
 ## Manager preview
 

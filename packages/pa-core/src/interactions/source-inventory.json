@@ -292,7 +292,7 @@
     "packages/pa-core/src/operations/delegate.ts": "12470eb4d23b4fac2451744dd10215141da015550f13ca435aaee9213ba3acd6",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "38129bf44a722a957cebdfdec719767c734ce398fda5bf31942f6e9e6f9f1b6d",
-    "packages/pa-core/src/deploy/tracked-run.ts": "1f778027d99983736273e8696c024290e6f09dc59160fc9990e538236cc578f2",
+    "packages/pa-core/src/deploy/tracked-run.ts": "caa68df377dbdb7fa464d4fe5028ca599711d93ddbc037ac509675dfe907899a",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "edc9049da1aab4dee32b4fa66180fd185f711ad173175e27d697181137c16f33",
     "packages/pa-core/src/deploy/treehouse.ts": "e42e1443e879bf05655c9c8790cd0aa542fa4974df64db281b2cd6904090456e",
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
@@ -314,10 +314,10 @@
     "packages/pa-core/src/deploy/tracked-model.ts": "17267ea7427cb5b9a70ab8e343dbb4e833186f9155d4702b9f9ab4e0f59ceef7",
     "packages/pa-core/src/deploy/events.ts": "d35a70dd82faa6e9d2f63e3a3403e33ad8ed28bbbd7c6a987585648ade82562d",
     "packages/codex-pa/hooks.json": "b54a90149e533ce6db5184b65a26ad20a7d102526517b209e55f238e41f59547",
-    "packages/codex-pa/src/cli.ts": "00043af07063e47bd707995ef0dd8c2ab176466ac645779c95dfcbe4f5e746ff",
-    "packages/codex-pa/src/events.ts": "3875d8f631de492d8fe48e086e04666bcb680da6b21908ef7b5a8b8821dda9c8",
-    "packages/codex-pa/src/session-tools.ts": "6c98251f2a8994b408a5f33cfdb1150b1c88f09de9d8e3fa3c57050f86594a3e",
+    "packages/codex-pa/src/cli.ts": "0d33f4f4695d49238384da713e45b283b686d78533a4eb82f68f3ff46e40c926",
+    "packages/codex-pa/src/events.ts": "668a6a37945ca76edbdb7c56818ee22c5a28efe5e61c7e1d0f213e90deb28340",
+    "packages/codex-pa/src/session-tools.ts": "2c85442642371355932a3c0facf1c88ab9e19019c02498b23b68b1489cfaea90",
     "packages/codex-pa/src/run.ts": "88152b281ff086f64e8128db63239a6930a51a32d00b0992e86e37af5fce131b",
-    "packages/codex-pa/src/bridge/hook.ts": "eea769f91a3b3990b0b4b71a3ab3275fed2d152fa9bd7ad493ab7b25ff8f554f"
+    "packages/codex-pa/src/bridge/hook.ts": "140667e4bac1268d9b8938714cc8b98fa4722b535a8ea778053ff4eb81d63356"
   }
 }

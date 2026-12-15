@@ -7,7 +7,7 @@
 // where its transcript is.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, realpathSync, unlinkSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, readSync, realpathSync, unlinkSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
@@ -207,6 +207,22 @@ function notStarted(runtime: TrackedRuntime, reason: string, correction: string,
   });
 }
 
+// The contents identify a recorded claimant only. Never use this hint to
+// take over a claim, infer liveness, or follow a symlink during diagnosis.
+function startClaimant(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size !== 8 || stat.nlink !== 1) return;
+    const bytes = Buffer.alloc(8);
+    if (readSync(fd, bytes) !== 8) return;
+    const id = bytes.toString("utf8");
+    if (/^d-[0-9a-f]{6}$/.test(id)) return id;
+  } catch { /* The claim may have disappeared. */ }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
 function short(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return text.length > 300 ? `${text.slice(0, 297)}...` : text;
@@ -364,10 +380,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
   // Shared instructions and skills. A missing skill or an unreadable team file is reported, not fatal.
   const skills: Array<{ name: string; path: string }> = [];
-  for (const skill of mode?.skills ?? []) {
+  for (const [index, skill] of (mode?.skills ?? []).entries()) {
     const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
     if (existsSync(path)) skills.push({ name: skill.name, path });
-    else io.stderr(codex ? "A selected skill is unavailable. Check the team skill configuration before relying on it." : `Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
+    else if (codex) {
+      const label = /^[a-z][a-z0-9-]{0,63}$/.test(skill.name) && !skill.name.startsWith("sk-")
+        ? skill.name : `#${index + 1}`;
+      io.stderr(`Skill ${label} is unavailable. The primer omits it. Check the selected mode's skill list.`);
+    } else io.stderr(`Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
   }
   let primer: string;
   if (codex) {
@@ -432,7 +452,18 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       // claim is evidence of an uncertain start. Never steal it using a PID.
       const key = createHash("sha256").update(JSON.stringify([realpathSync(cwd), teamName, mode?.id])).digest("hex");
       const path = resolve(getDeploymentsDir(), ".start-" + key);
-      writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 });
+      try { writeFileSync(path, deploymentId, { flag: "wx", mode: 0o600 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const owner = startClaimant(path);
+        io.stderr("Codex background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
+          condition: "This request did not start a background session", source: "PA background start check",
+          reason: `An existing start claim${owner ? " for " + owner : ""} may still be active`,
+          correction: `Inspect ${owner ? "pa status " + owner : "the deployment registry"} and the retained claim with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access`,
+          resumeAction: "Wait for the owner to reconcile the original start before retrying. PA checks the claim again",
+        }, 1900));
+        return 1;
+      }
       claim = path;
       const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)),
         { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: true });
