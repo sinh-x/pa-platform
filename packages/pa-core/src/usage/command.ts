@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { BUNDLED_CLAUDE_PRICES, priceTableAgeDays, type PriceTable } from "./prices.js";
-import { readClaudeCodeSessions, readPiSessions, type ReaderContext } from "./readers.js";
+import { readClaudeCodeSessions, readCodexSessions, readPiSessions, type ReaderContext } from "./readers.js";
 import { renderUsageReport } from "./report.js";
 import { realUsageFs, type UsageFs } from "./scan.js";
-import { DEFAULT_READ_LIMITS, RUNTIME_LABEL, type ReadLimits, type ReportWindow, type RootSource, type RuntimeScan, type UsageRuntime } from "./types.js";
+import { DEFAULT_READ_LIMITS, RUNTIME_LABEL, SESSION_FLAG, type ReadLimits, type ReportWindow, type RootSource, type RuntimeScan, type UsageRuntime } from "./types.js";
 
 export interface UsageIo { stdout: (text: string) => void; stderr: (text: string) => void }
 
@@ -21,29 +21,30 @@ export interface UsageCommandDeps {
 }
 
 const DEFAULT_DAYS = 7;
-const VALUE_FLAGS = ["--since", "--until", "--timezone", "--runtime", "--pi-session-dir", "--claude-projects-dir"] as const;
+const VALUE_FLAGS = ["--since", "--until", "--timezone", "--runtime", ...Object.values(SESSION_FLAG)] as const;
 type ValueFlag = typeof VALUE_FLAGS[number];
 
 function helpLines(binary: string): string[] {
   return [
     `Usage: ${binary} usage daily [options]`,
     "",
-    "Show model usage per day from sessions saved on this machine by Pi and Claude Code,",
+    "Show model usage per day from sessions saved on this machine by Pi, Claude Code and Codex,",
     `whether they were started plainly or through ${binary === "pa-core" ? "pa" : binary} run. Read-only: it changes no file and uses no network.`,
     "",
     "Options:",
     "  --since <YYYY-MM-DD>          First day to include (default: 7 days ending at --until)",
     "  --until <YYYY-MM-DD>          Last day to include (default: today)",
     "  --timezone <IANA name>        Timezone that defines each day (default: this machine's)",
-    "  --runtime <pi|claudecode|all> Which sessions to read (default: all)",
+    "  --runtime <pi|claudecode|codex|all> Which sessions to read (default: all)",
     "  --pi-session-dir <dir>        Pi sessions folder (default: $PI_CODING_AGENT_SESSION_DIR, else ~/.pi/agent/sessions)",
     "  --claude-projects-dir <dir>   Claude Code projects folder (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)",
+    "  --codex-session-dir <dir>     Codex sessions folder (default: $CODEX_HOME/sessions, else ~/.codex/sessions)",
     "  -h, --help                    Show this help; reads no session file",
     "",
     "Columns: date, runtime, model, input, output, cache create, cache read, total tokens, USD (est.).",
-    "USD is an estimate, not a charge or subscription cost: Pi rows use the cost Pi stored;",
-    "Claude Code rows use the bundled list-price table. Calls without a price are shown as",
-    "partial or unavailable, never as $0. Days with no saved sessions are missing, not zero.",
+    "USD is an estimate, not a charge or subscription cost. Pi uses stored costs.",
+    "Claude Code uses bundled list prices. Codex costs are unavailable.",
+    "Unpriced calls make estimates partial. Missing days do not imply zero usage.",
   ];
 }
 
@@ -127,8 +128,8 @@ function parseOptions(argv: string[], binary: string, now: Date, hostTimezone: s
   const since = flags["--since"] ?? shiftDate(until, -(DEFAULT_DAYS - 1));
   if (since > until) return { error: optionProblem(binary, "--since is after --until.", "The first day of the range must not be later than the last day.", example) };
   const runtime = flags["--runtime"] ?? "all";
-  if (runtime !== "pi" && runtime !== "claudecode" && runtime !== "all") return { error: optionProblem(binary, "--runtime is not one of pi, claudecode, all.", "--runtime selects which saved sessions to read and accepts only pi, claudecode or all.", `${binary} usage daily --runtime pi`) };
-  return { window: { since, until, timezone }, runtimes: runtime === "all" ? ["claudecode", "pi"] : [runtime], flags };
+  if (runtime !== "pi" && runtime !== "claudecode" && runtime !== "codex" && runtime !== "all") return { error: optionProblem(binary, "--runtime is not one of pi, claudecode, codex, all.", "--runtime selects which saved sessions to read and accepts only pi, claudecode, codex or all.", `${binary} usage daily --runtime pi`) };
+  return { window: { since, until, timezone }, runtimes: runtime === "all" ? ["claudecode", "pi", "codex"] : [runtime], flags };
 }
 
 function expandHome(path: string, home: string): string {
@@ -143,11 +144,15 @@ export function resolveSessionRoot(runtime: UsageRuntime, flag: string | undefin
     if (env["PI_CODING_AGENT_DIR"]) return { root: resolve(expandHome(env["PI_CODING_AGENT_DIR"], home), "sessions"), source: "env" };
     return { root: join(home, ".pi", "agent", "sessions"), source: "default" };
   }
+  if (runtime === "codex") {
+    if (env["CODEX_HOME"]) return { root: resolve(expandHome(env["CODEX_HOME"], home), "sessions"), source: "env" };
+    return { root: join(home, ".codex", "sessions"), source: "default" };
+  }
   if (env["CLAUDE_CONFIG_DIR"]) return { root: resolve(expandHome(env["CLAUDE_CONFIG_DIR"], home), "projects"), source: "env" };
   return { root: join(home, ".claude", "projects"), source: "default" };
 }
 
-/** `usage` command: read-only daily rollup of saved Pi and Claude Code model usage. */
+/** `usage` command: read-only daily rollup of saved Pi, Claude Code and Codex model usage. */
 export async function runUsageCommand(argv: string[], io: UsageIo, deps: UsageCommandDeps = {}): Promise<number> {
   const binary = deps.binaryName ?? "pa";
   const [subcommand, ...rest] = argv;
@@ -180,8 +185,9 @@ export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps =
     localDate: localDateFormatter(window.timezone),
   };
   const scans: RuntimeScan[] = runtimes.map((runtime) => {
-    const { root, source } = resolveSessionRoot(runtime, flags[runtime === "pi" ? "--pi-session-dir" : "--claude-projects-dir"], env, home);
+    const { root, source } = resolveSessionRoot(runtime, flags[SESSION_FLAG[runtime]], env, home);
     const ctx: ReaderContext = { ...base, root, rootSource: source };
+    if (runtime === "codex") return readCodexSessions(ctx);
     return runtime === "pi" ? readPiSessions(ctx) : readClaudeCodeSessions(ctx, prices);
   });
 
@@ -190,12 +196,12 @@ export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps =
 
 function printDailyUsage(scans: RuntimeScan[], prices: PriceTable, window: ReportWindow, now: Date, io: UsageIo): number {
   if (scans.every((scan) => scan.rootState !== "ok")) {
-    const names = scans.map((scan) => RUNTIME_LABEL[scan.runtime]).join(" and ");
-    io.stderr(diagnostic(`Usage report unavailable: no ${names} sessions folder could be read.`, {
+    const options = scans.map(scan => SESSION_FLAG[scan.runtime]).join(", ");
+    io.stderr(diagnostic("Usage report unavailable: no selected sessions folder could be read.", {
       condition: "The usage report ran but found no readable sessions folder, so it has no figures. This is not zero usage.",
       source: "Sessions folder check.",
       reason: scans.map((scan) => `The ${RUNTIME_LABEL[scan.runtime]} sessions folder ${scan.rootState === "missing" ? "was not found" : "exists but could not be listed"}.`).join(" "),
-      action: "Run the command again and name the folders with --pi-session-dir and --claude-projects-dir.",
+      action: `Check the selected folders or specify their locations with ${options}.`,
       prerequisite: "the folder exists and this user can read it.",
       resume: "Run the command again once a sessions folder is readable; it reads the folders again.",
     }));

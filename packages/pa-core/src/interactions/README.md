@@ -1,5 +1,32 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-442 tracked Codex
+
+The explicit Codex selector adds forms to the existing operator CLI help
+(read), primer preview (write) and interactive run (launch) entries. The
+packaged cxpa adapter uses Auto-review once, including with `--auto`.
+The optional trusted hook can record a native session pointer and return
+tool denials. Patch headers now go through shared tracked policy before
+any member of the batch is admitted. Launch and preview reject modes with
+explicit capability requirements before runtime probing. These checks do
+not give the optional hook authority over unobserved effects.
+Declared file operands use the tool’s working directory. The headless
+launcher validates event bytes before settlement. Status wait allows a
+short interval for the launcher to finish recording the native exit.
+Delegation previews check the ticket project and record activity without
+starting a child. Ticket worktree selection retains the lease. Session task
+mutations write the owned snapshot and report lookup reads existing links.
+These changes preserve the existing operation names, aliases and effects.
+Managed and API launches remain unavailable for Codex.
+See [Codex behavior and limits](../../../../docs/codex-tracked-run.md).
+
+The inventory also reconciles PAP-427's already-shipped tracked model
+selection. Team loading forwards the tracked parsing option, selected
+model validation is deferred to the resolver, and the Fish helper reads
+aliases without launching a runtime. Managed selection is unchanged.
+The new workspace importer links to core and reuses existing dependencies.
+These digests record source review only.
+
 ## PAP-405 Claude Code runtime re-admission
 
 `cpa` (runtime `claudecode`) is admitted again for fresh foreground plain-interactive

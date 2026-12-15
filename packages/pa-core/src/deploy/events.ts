@@ -44,6 +44,16 @@ export interface StartDeploymentOpts extends DeploymentCorrelationOpts {
  */
 export function emitStartedEvent(opts: StartDeploymentOpts): void {
   if (opts.runtime !== undefined) assertSupportedRuntime(opts.runtime);
+  recordStart(opts);
+}
+
+/** Track-only entry. Managed emission still validates the managed runtime set. */
+export function emitTrackedStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime: RuntimeName | "codex" }): void {
+  if (opts.runtime !== "codex") assertSupportedRuntime(opts.runtime);
+  recordStart(opts);
+}
+
+function recordStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime?: RuntimeName | "codex" }): void {
   appendRegistryEvent({
     deployment_id: opts.deploymentId,
     team: opts.team,

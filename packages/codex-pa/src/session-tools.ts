@@ -1,0 +1,86 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getDeploymentDir, getDeploymentEvents, listRepos, queryDeploymentStatus, reportAttachmentService, TicketStore } from "@pa-platform/pa-core";
+import { TodoStore, type TodoInput } from "@pa-platform/pa-core/task-store";
+import { createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, readDeploymentTaskSnapshot, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core/task-snapshot";
+
+function owner(env: NodeJS.ProcessEnv) {
+  const id = env.PA_DEPLOYMENT_ID;
+  if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_TRACK_ONLY !== "1" || !env.PA_CODEX_LAUNCH) throw Error();
+  const dir = getDeploymentDir(id);
+  if (env.PA_DEPLOYMENT_DIR !== dir || realpathSync(dir) !== dir) throw Error();
+  const row = queryDeploymentStatus(id);
+  if (row?.status !== "running" || row.runtime !== "codex" || row.team !== env.PA_TEAM ||
+      (row.mode ?? "") !== env.PA_MODE || (row.ticket_id ?? "") !== env.PA_TICKET_ID) throw Error();
+  const starts = getDeploymentEvents(id).filter(event => event.event === "started");
+  const start = starts[0];
+  const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
+  if (starts.length !== 1 || start?.note !== "cxpa-run/v1 track-only" || start.runtime !== "codex" ||
+      start.repo !== row.repo || launch.cwd !== row.repo || launch.nonce !== env.PA_CODEX_LAUNCH) throw Error();
+  return { id, dir, row };
+}
+
+function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
+  if (extra.length) throw Error();
+  if (action === "list" && value === undefined) return { action };
+  if (action === "add" && value?.trim() && value.length <= 1024 && !/\p{Cc}/u.test(value)) return { action, text: value };
+  if ((action === "start" || action === "complete" || action === "cancel") && value && /^[1-9]\d{0,9}$/.test(value)) {
+    return { action, id: Number(value) };
+  }
+  throw Error();
+}
+
+export class TaskLockConflict extends Error {
+  constructor(readonly deployment: string) { super("Task lock already exists"); }
+}
+
+export function sessionTask(args: readonly string[], env = process.env) {
+  const request = taskRequest(args);
+  const { id, dir } = owner(env);
+  const path = deploymentTaskSnapshotPath(dir);
+  const lock = path + ".lock";
+  const write = request.action !== "list";
+  if (write) {
+    try { writeFileSync(lock, id, { flag: "wx", mode: 0o600 }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new TaskLockConflict(id);
+      throw error;
+    }
+  }
+  try {
+    const store = new TodoStore();
+    if (existsSync(path)) {
+      if (realpathSync(path) !== path) throw Error();
+      store.restore({ action: "list", ...readDeploymentTaskSnapshot(path, id) });
+    }
+    const result = store.apply(request, { rejectConcurrentStart: true });
+    if (result.error) throw Error();
+    if (write) {
+      owner(env);
+      writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ ...result, deploymentId: id }));
+    }
+    return result;
+  } finally { if (write) unlinkSync(lock); }
+}
+
+// Tracked sessions have no managed report-add capability. Use the shared
+// reader so another producer's links cannot serve as this deployment's work.
+export function sessionReport(args: readonly string[], env = process.env) {
+  const [action, path] = args;
+  if (!(action === "list" && args.length === 1 || action === "resolve" && args.length === 2)) throw Error();
+  const authenticate = () => {
+    const { id, row } = owner(env);
+    if (!row.repo_root || !row.ticket_id) throw Error();
+    const root = realpathSync(row.repo_root);
+    const roots = listRepos().filter(repo => {
+      try { return realpathSync(repo.path) === root; } catch { return false; }
+    });
+    if (roots.length !== 1) throw Error();
+    return { deploymentId: id, project: roots[0]!.name, ticket: row.ticket_id, actor: row.team + "/" + (row.mode ?? "default"),
+      identitySha256: createHash("sha256").update(env.PA_CODEX_LAUNCH!).digest("hex"), canAdd: false };
+  };
+  const { deploymentId: producer, project, ticket } = authenticate();
+  return reportAttachmentService(JSON.stringify({ schemaVersion: "pa-ticket-report/v1", action, project, ticket, producer, path }),
+    { store: new TicketStore(undefined, {}, false), authenticate });
+}

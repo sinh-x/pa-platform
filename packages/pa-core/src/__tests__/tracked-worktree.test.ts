@@ -176,3 +176,27 @@ test("both runtime launches use the selected checkout and record canonical and e
     assert.ok(stdout[0]?.startsWith(`Worktree: ${f.worktree}`));
   }
 });
+
+test("a busy retained checkout is checked before switching the ticket branch across runtimes", async t => {
+  const f = fixture(t);
+  f.state.entries = [{ ...f.allocation, status: "leased" }];
+  const saved = process.env;
+  process.env = { ...env, PA_AI_USAGE_HOME: join(f.root, "usage"), PA_REGISTRY_DB: join(f.root, "registry.db") };
+  t.after(() => { closeDb(); process.env = saved; });
+  const before = git(f.worktree, "rev-parse", "HEAD");
+  for (const runtime of ["pi", "claudecode", "codex"] as const) {
+    const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "fixture",
+      sessionFileName: "fixture", command: assert.fail };
+    const output: string[] = [];
+    const code = await runTrackedSession(["--headless", "--objective", "work", "--ticket", ticket, "--ticket-worktree"], adapter,
+      { cwd: f.other, worktree: f.deps, io: { stdout: assert.fail, stderr: line => output.push(line) }, detach: assert.fail,
+        runningSessions: () => [{ deploy_id: "d-aaaaaa", status: "running", team: "general", repo: f.worktree,
+          runtime: runtime === "codex" ? "pi" : "codex", pid: 99999999, started_at: new Date().toISOString() }] });
+    assert.equal(code, 1);
+    assert.match(output.join(" "), /d-aaaaaa/);
+    assert.equal(git(f.worktree, "rev-parse", "HEAD"), before);
+    assert.equal(git(f.worktree, "branch", "--show-current"), "");
+    assert.equal(git(f.worktree, "status", "--porcelain"), "");
+    assert.deepEqual(f.state.entries, [{ ...f.allocation, status: "leased" }]);
+  }
+});

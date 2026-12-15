@@ -404,7 +404,48 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
   return count;
 }
 
-function resolveConfiguredObjective(options: GeneratePrimerOptions, mode: DeployMode | undefined): string {
+/** Tracked Codex uses the same team selection and resources, without managed
+ * deployment instructions or claims about another adapter's tools. */
+export class CodexGuideError extends Error {}
+
+export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd = process.cwd()): string {
+  const agents = selectAgents(teamConfig, mode);
+  if (mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new Error("Missing selected agent");
+  const objective = resolveConfiguredObjective({ teamConfig, templateVars }, mode);
+  if (!objective.trim() || (mode?.objective?.endsWith(".md") && objective === mode.objective)) throw new Error("Missing objective");
+  const lines = [objective];
+  const emitted = new Set<string>();
+  function include(file: string, label: string) {
+    const path = resolve(getPlatformHomeDir(), file);
+    if (emitted.has(path)) return;
+    const body = readFileSync(path, "utf8");
+    if (!body.trim()) throw new Error("Empty team resource");
+    emitted.add(path);
+    lines.push(`${label} (${path})`, applyTemplateVars(body, { ...templateVars, RUNTIME_ADAPTER: "pa" }));
+  }
+  for (const agent of agents) {
+    lines.push(`### Agent: ${agent.name}`, agent.role);
+    if (agent.instruction) include(agent.instruction, "Role instructions");
+  }
+  const repoKey = mode?.project_guides && Object.keys(mode.project_guides).length
+    ? resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true }).repoKey : undefined;
+  const guides = collectGlobalDocs(teamConfig, mode, repoKey);
+  if (guides.length) lines.push("## Workflow guides",
+    "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities.");
+  for (const [index, guide] of guides.entries()) {
+    try { include(guide, "Workflow guide"); }
+    catch { throw new CodexGuideError(`Required workflow guide #${index + 1} could not be read`); }
+  }
+  for (const skill of collectSkills(teamConfig, mode)) {
+    const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
+    if (!existsSync(path)) continue;
+    lines.push(`Skill ${skill.name}: ${path}`);
+    if (skill["inject-as"] !== "reference") lines.push(readFileSync(path, "utf8"));
+  }
+  return lines.join("\n\n").replaceAll("<runtime-adapter>", "pa");
+}
+
+function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});

@@ -61,7 +61,7 @@ test('workspace test gates build core once per invocation without omitting sourc
   }
   assert.match(scripts['test:drivers:run'], /^node --test (?:scripts\/dev\/[\w-]+\.test\.mjs ?)+$/);
   assert.match(scripts['test:run'], /-r --workspace-concurrency=1 test:source$/);
-  for (const [name, lane] of [['pa-core', 'test:code'], ['pi-pa', 'test:code:source']]) {
+  for (const [name, lane] of [['pa-core', 'test:code'], ['codex-pa', 'test:source'], ['pi-pa', 'test:code:source']]) {
     assert.ok(scripts['test:code:run'].includes(`--filter @pa-platform/${name} ${lane}`));
     const child = pkg(`packages/${name}/package.json`).scripts;
     assert.match(child['test:source'], /isolated-test-env\.mjs -- /);
@@ -119,8 +119,9 @@ test('develop-fast builds first, uses shared drivers and runs the exact selected
   } }), 0);
   assert.deepEqual(calls.map(({ argv }) => argv.slice(0, 3)), [
     ['pnpm', 'run', 'build'], ['pnpm', 'run', 'test:drivers:run'], ['pnpm', 'exec', 'tsx'],
-    ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'],
+    ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'], ['pnpm', '--filter', '@pa-platform/codex-pa'],
   ]);
+  assert.equal(calls[5].argv.at(-1), 'test:source');
   assert.deepEqual(calls[3].argv, ['pnpm', 'exec', 'tsx', '--test', 'scripts/**/*.test.mjs']);
   for (const [i, name] of [[2, 'pa-core'], [4, 'pi-pa']]) {
     assert.deepEqual(calls[i].argv.slice(3), ['--test', '--test-concurrency=1', ...[...fastEntries[name]].sort()]);

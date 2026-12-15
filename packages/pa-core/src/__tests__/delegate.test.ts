@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { runDelegateCommand } from "../cli/commands/builder.js";
 import { BuilderSessionError } from "../deploy/builder-session.js";
@@ -194,7 +194,7 @@ test("the delegate command prints help without a session and refuses outside one
   assert.equal(runDelegateCommand(["--help"], io, "cpa"), 0);
   assert.equal(out[0], "Usage: cpa delegate [options]");
   assert.ok(out.some(line => line.includes("Nothing is started.")));
-  for (const flag of ["--runtime <pi|claudecode>", "--headless", "--json"]) assert.ok(out.some(line => line.includes(flag)), flag);
+  for (const flag of ["--runtime <pi|claudecode|codex>", "--headless", "--json"]) assert.ok(out.some(line => line.includes(flag)), flag);
   assert.deepEqual(err, []);
 
   out.length = 0;
@@ -206,3 +206,35 @@ test("the delegate command prints help without a session and refuses outside one
   assert.throws(() => runDelegateCommand([], io, "ppa"), (error: unknown) => error instanceof BuilderSessionError && error.message.startsWith(NOT_RUN));
   assert.deepEqual(out, []);
 });
+
+test("tracked Codex Manager previews each child without writer authority or a launch", () => withFixture(f => {
+  const dir = getDeployPaths(ID).deployDir;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "fixture", cwd: f.repo }));
+  const status = managerStatus(f, ID, "pi", { runtime: "codex", repo: f.repo });
+  const start = { event: "started" as const, deployment_id: ID, team: "builder", mode: "manager", ticket_id: TICKET,
+    runtime: "codex", binary: "cxpa", repo: f.repo, repo_root: f.repo, timestamp: status.started_at, note: "cxpa-run/v1 track-only" };
+  const options = { ...callerSeams(ID, status), events: () => [start], headless: true,
+    environment: { PA_DEPLOYMENT_ID: ID, PA_DEPLOYMENT_DIR: dir, PA_TICKET_ID: TICKET, PA_TRACK_ONLY: "1", PA_CODEX_LAUNCH: "fixture" },
+    readTicket: () => ({ id: TICKET, project: REPO_KEY, status: "implementing" as const, linkedBranches: [] }) };
+  const invalid = refusal(() => delegateImplement({ ...options, runtime: "unknown" }));
+  assert.match(invalid.message, /Correction: Choose --runtime pi, --runtime claudecode or --runtime codex/);
+  for (const [runtime, selector] of [[undefined, "codex"], ["pi", "pi"], ["claudecode", "claude"]] as const) {
+    const result = delegateImplement({ ...options, runtime });
+    assert.equal(result.mode, "print");
+    assert.match(result.command, new RegExp("pa run " + selector + " .*--ticket-worktree --headless$"));
+  }
+  for (const runtime of RUNTIMES) {
+    const parent = callerSeams(ID, managerStatus(f, ID, runtime));
+    const events = () => [{ ...start, runtime, note: (runtime === "pi" ? "ppa" : "cpa") + "-run/v1 track-only" }];
+    assert.match(delegateImplement({ ...parent, events, runtime: "codex", readTicket: options.readTicket }).command, /pa run codex /);
+    refusal(() => delegateImplement({ ...parent, runtime: "codex" }));
+  }
+  refusal(() => resolveBuilderManagerCaller("Writer claim", options));
+  refusal(() => delegateImplement({ ...options, events: () => [{ ...start, ticket_id: "PAP-999" }] }));
+  refusal(() => delegateImplement({ ...options, readTicket: () => undefined }));
+  refusal(() => delegateImplement({ ...options, readTicket: () => ({ ...options.readTicket(), project: "other" }) }));
+  refusal(() => delegateImplement({ ...options, readTicket: () => ({ ...options.readTicket(), status: "done" }) }));
+  refusal(() => delegateImplement({ ...options, environment: { ...options.environment, PA_CODEX_LAUNCH: "other" } }));
+  assertNothingStarted(f);
+}));

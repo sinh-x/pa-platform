@@ -1,13 +1,14 @@
 // Who is calling a Builder Manager operation (PAP-406). The answer comes from
 // PA_DEPLOYMENT_ID and the registry row for that deployment, never from arguments.
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { BuilderSessionError } from "../deploy/builder-session.js";
 import { getDeployPaths } from "../deploy/paths.js";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
 import { getDeploymentEvents, queryDeploymentStatus } from "../registry/index.js";
 import { listRepos } from "../repos.js";
-import type { DeploymentStatus, RuntimeName } from "../types.js";
+import type { DeploymentStatus, RuntimeName, TrackedRuntimeName } from "../types.js";
 
 export interface BuilderManagerCaller {
   readonly deploymentId: string;
@@ -16,7 +17,7 @@ export interface BuilderManagerCaller {
   readonly ticket: string;
   readonly repoKey: string;
   readonly repoRoot: string;
-  readonly runtime: RuntimeName;
+  readonly runtime: TrackedRuntimeName;
   readonly tracked?: true;
   /** Runtime process of the Manager session, from its registry record. */
   readonly pid?: number;
@@ -30,12 +31,14 @@ export interface BuilderManagerCallerDependencies {
 
 function physical(path: string): string { try { return realpathSync(path); } catch { return path; } }
 
+export function resolveBuilderManagerCaller(operation: "Delegate", dependencies?: BuilderManagerCallerDependencies): BuilderManagerCaller;
+export function resolveBuilderManagerCaller(operation: string, dependencies?: BuilderManagerCallerDependencies): BuilderManagerCaller & { runtime: RuntimeName };
 export function resolveBuilderManagerCaller(operation: string, dependencies: BuilderManagerCallerDependencies = {}): BuilderManagerCaller {
   const environment = dependencies.environment ?? process.env;
   const refuse = (reason: string): BuilderSessionError => new BuilderSessionError(`${operation} not run: it works only inside a running Builder Manager session with a ticket.`, {
     condition: "Nothing was started, claimed or changed", source: "Builder Manager caller check (PA_DEPLOYMENT_ID and the deployment registry)",
     reason,
-    correction: "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>" + (operation === "Delegate" ? " or pa run <pi|claude> --team builder --mode manager --ticket <ID>" : ""),
+    correction: "Run this from inside a Builder Manager session. Impact: none. Actor: operator or agent. New approval: not required. Prerequisite: the Manager was started with pa deploy builder --mode manager --ticket <ID>" + (operation === "Delegate" ? " or pa run <pi|claude|codex> --team builder --mode manager --ticket <ID>" : ""),
     resumeAction: "Call the operation again from that session; the caller is checked again",
   });
   const deploymentId = environment["PA_DEPLOYMENT_ID"];
@@ -47,13 +50,25 @@ export function resolveBuilderManagerCaller(operation: string, dependencies: Bui
   if (status.team !== "builder" || status.mode !== "manager") throw refuse(`deployment ${deploymentId} is ${status.team}/${status.mode ?? "default"}, not builder/manager`);
   if (status.status !== "running") throw refuse(`deployment ${deploymentId} is ${status.status}, not running`);
   if (!status.ticket_id) throw refuse(`deployment ${deploymentId} has no ticket`);
-  if (status.runtime !== "pi" && status.runtime !== "claudecode") throw refuse(`deployment ${deploymentId} runs on an unsupported runtime`);
+  if (status.runtime !== "pi" && status.runtime !== "claudecode" && !(operation === "Delegate" && status.runtime === "codex")) throw refuse(`deployment ${deploymentId} runs on an unsupported runtime`);
   let repoRoot = status.repo_root ?? status.repo;
   let tracked = false;
   if (operation === "Delegate") {
     try {
-      const start = (dependencies.events ?? getDeploymentEvents)(deploymentId).find(event => event.event === "started");
-      tracked = start?.note === `${status.runtime === "pi" ? "ppa" : "cpa"}-run/v1 track-only`;
+      const starts = (dependencies.events ?? getDeploymentEvents)(deploymentId).filter(event => event.event === "started");
+      const start = starts[0];
+      const binary = status.runtime === "codex" ? "cxpa" : status.runtime === "pi" ? "ppa" : "cpa";
+      tracked = start?.note === `${binary}-run/v1 track-only`;
+      if (status.runtime === "codex") {
+        const dir = getDeployPaths(deploymentId).deployDir;
+        const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
+        if (!tracked || starts.length !== 1 || start?.deployment_id !== deploymentId || start.team !== "builder" ||
+            start.mode !== "manager" || start.ticket_id !== status.ticket_id || start.runtime !== "codex" ||
+            start.binary !== binary || start.repo !== status.repo || start.repo_root !== status.repo_root ||
+            !status.repo || launch.cwd !== status.repo || !launch.nonce || launch.nonce !== environment.PA_CODEX_LAUNCH ||
+            environment.PA_DEPLOYMENT_DIR !== dir || environment.PA_TRACK_ONLY !== "1" ||
+            environment.PA_TICKET_ID !== status.ticket_id) throw Error();
+      }
     } catch { throw refuse(`the start record of deployment ${deploymentId} could not be read`); }
     if (tracked && repoRoot) repoRoot = observeTrackedCheckout(repoRoot, process.env).primaryRoot;
   }

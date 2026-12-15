@@ -14,6 +14,7 @@ import { resolvePreferredRuntime, runtimeBinaryName, type PreferredRuntimeSource
 import { loadTeamConfig } from "../teams/index.js";
 import type { RuntimeName } from "../types.js";
 import { runSkillsSync } from "./commands/skills-sync.js";
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { normalizeIo } from "./utils.js";
 
 /** Deploy flags that take a value, so the next token is not the team name. */
@@ -50,7 +51,10 @@ function deployTeam(args: readonly string[]): string | undefined {
 
 /** Pure selection: which launcher runs this command line, and why. Throws on an invalid runtime or team. */
 export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): LauncherSelection {
-  const requested = flagValue(argv, "--runtime");
+  // For delegate the option selects the child. The configured launcher
+  // must pass it intact to the Manager operation, including Codex.
+  const childSelector = argv[0] === "delegate";
+  const requested = childSelector ? undefined : flagValue(argv, "--runtime");
   const configDefault = loadConfig().defaults?.runtime;
   const teamName = argv[0] === "deploy" ? deployTeam(argv) : undefined;
   let selection: { runtime: RuntimeName; source: PreferredRuntimeSource };
@@ -62,20 +66,25 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
   const name = runtimeBinaryName(selection.runtime);
   // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
   const binary = env[`PA_${name.toUpperCase()}_BIN`] || name;
-  return { ...selection, binary, args: withoutRuntimeFlag(argv) };
+  return { ...selection, binary, args: childSelector ? [...argv] : withoutRuntimeFlag(argv) };
 }
 
 /**
- * `pa run [claude|pi] ...`: the thin tracked launch (PAP-419). Without a runtime
+ * `pa run [claude|pi|codex] ...`: the thin tracked launch (PAP-419). Without a runtime
  * word it uses the configured default runtime, or Claude Code when none is set.
  */
 export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { error: string } {
   const named = argv[1] !== undefined && argv[1] !== "help" && !argv[1].startsWith("-") ? argv[1] : undefined;
   const runtime = runRuntime(named, configDefault);
   if (!runtime) {
-    return { error: `Session not started: ${named!.slice(0, 40)} is not a runtime pa run knows. Use pa run claude or pa run pi.` };
+    return { error: "Session did not start.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "PA could not select a runtime", source: "Tracked launcher",
+      reason: "The requested runtime is unknown",
+      correction: "Check the selector against pa run pi, pa run claude or pa run codex. Impact: read-only. Actor: operator. Approval: none. Prerequisite: the original command",
+      resumeAction: "Retry with a supported selector. PA checks the launch again",
+    }) };
   }
-  const name = runtimeBinaryName(runtime);
+  const name = runtime === "codex" ? "cxpa" : runtimeBinaryName(runtime);
   // PA_PPA_BIN / PA_CPA_BIN let a packaged install pin sibling launchers.
   return { binary: env[`PA_${name.toUpperCase()}_BIN`] || name, args: ["run", ...argv.slice(named === undefined ? 1 : 2)] };
 }
@@ -94,6 +103,15 @@ export async function runLauncher(argv: readonly string[]): Promise<number> {
     const run = selectRun(argv, process.env, configDefault);
     if ("error" in run) { process.stderr.write(`${run.error}\n`); return 1; }
     const result = spawnSync(run.binary, run.args, { stdio: "inherit" });
+    if (result.error && argv[1] === "codex") {
+      process.stderr.write("Codex session did not start.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: "PA could not run its Codex adapter", source: "Tracked launcher",
+        reason: "The cxpa executable could not be started",
+        correction: "Ask the installation owner to check cxpa. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: failed launch",
+        resumeAction: "After the adapter is available, retry pa run codex. PA checks the launch again",
+      }) + "\n");
+      return 127;
+    }
     if (result.error) {
       process.stderr.write(`Session not started: ${run.binary} could not be run (${result.error.message}). Install it or put it on PATH, then retry.\n`);
       return 127;

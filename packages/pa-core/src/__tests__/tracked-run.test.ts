@@ -1,3 +1,6 @@
+import { runRegistryCommand } from "../cli/commands/registry.js";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,7 +8,7 @@ import test from "node:test";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
 import { PA_HEADLESS_SUPERVISOR_ENV, runTrackedSession, type TrackedRuntime } from "../deploy/tracked-run.js";
 import { queryDeploymentStatus } from "../registry/index.js";
-import { RegistryReadError } from "../registry/db.js";
+import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
 import type { DeploymentStatus } from "../types.js";
 import { builderFixture, clearPaEnvironment } from "./builder-session-fixture.js";
 
@@ -119,6 +122,7 @@ test("--headless starts a detached supervisor, returns at once, and refuses a se
     assert.equal(await start({ runningSessions: other({}), env: { PA_DEPLOYMENT_ID: "d-aaaaaa" } }), 0);
     assert.equal(await start({ runningSessions: () => { throw new RegistryReadError("registry-missing"); } }), 0, "no registry yet: nothing can be running");
     assert.equal(await start({ runningSessions: other({ pid: 2 ** 22 + 7 }) }), 0);
+    assert.equal(await start({ runningSessions: other({ runtime: "codex", pid: 2 ** 22 + 7 }) }), 1);
     assert.equal(await start({ runningSessions: other({ mode: "manager" }) }), 0);
     assert.equal(detached.length, 4);
 
@@ -126,4 +130,98 @@ test("--headless starts a detached supervisor, returns at once, and refuses a se
     assert.equal(await start({ detach: async () => false }), 1);
     assert.match(errors.pop()!, /could not be started\. It is recorded as crashed/);
   } finally { delete process.env.PA_PLATFORM_TEAMS; f.cleanup(); }
+});
+
+test("registry complete stages Codex success only for its live launch and a signal still wins", async () => {
+  const f = builderFixture();
+  const saved = process.env;
+  const output: string[] = [];
+  const io = { stdout: (s: string) => output.push(s), stderr: (s: string) => output.push(s) };
+  try {
+    let id = "";
+    const adapter: TrackedRuntime = { runtime: "codex", cli: "cxpa", label: "Codex", defaultModel: "fixture",
+      sessionFileName: "session-id-codex.txt", command(launch) {
+        id = launch.deploymentId;
+        writeFileSync(join(launch.deployDir, "codex-launch.json"), JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd }));
+        return { binary: "fixture", args: [], env: { PA_CODEX_LAUNCH: launch.sessionId } };
+      } };
+    const complete = () => runRegistryCommand(["complete", id, "--status", "success"], io);
+    const code = await runTrackedSession([], adapter, { cwd: f.repo, io, run: async (_, __, { env }) => {
+      assert.equal(complete(), 1);
+      process.env = { ...env };
+      assert.equal(complete(), 0);
+      assert.match(output.at(-1)!, /Staged success/);
+      assert.equal(queryDeploymentStatus(id)?.status, "running");
+      return { exitCode: 1, signal: "SIGTERM" };
+    } });
+    assert.equal(code, 1);
+    assert.equal(queryDeploymentStatus(id)?.status, "crashed");
+    assert.equal(complete(), 1);
+  } finally { process.env = saved; f.cleanup(); }
+});
+
+test("a start lock survives contention but is released on abrupt launcher exit", async () => {
+  const f = builderFixture();
+  const path = join(f.dir, "start.sqlite");
+  const module = new URL("../registry/db.ts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--import=tsx", "--input-type=module", "-e",
+    `import { holdTrackedLock } from ${JSON.stringify(module)};
+     const lock = holdTrackedLock(process.argv[1], "start");
+     process.stdout.write("ready"); setInterval(() => void lock, 1000);`, path],
+    { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const exited = once(child, "exit");
+    const ready = await Promise.race([once(child.stdout!, "data"), exited]);
+    assert.equal(String(ready[0]), "ready");
+    assert.throws(() => holdTrackedLock(path, "start"), /locked/);
+    child.kill("SIGKILL");
+    await exited;
+    using next = holdTrackedLock(path, "start");
+    assert.ok(existsSync(path));
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    f.cleanup();
+  }
+});
+
+test("targeted recovery fences active and late supervisors and never guesses an unknown child", async () => {
+  const f = builderFixture();
+  const log: string[] = [];
+  const io = { stdout: (s: string) => log.push(s), stderr: (s: string) => log.push(s) };
+  const adapter: TrackedRuntime = { runtime: "codex", cli: "cxpa", label: "Codex", defaultModel: "fixture",
+    sessionFileName: "fixture", command: input => ({ binary: "fixture", args: [], env: { PA_CODEX_LAUNCH: input.sessionId } }),
+    background: { validate: () => true, events: assert.fail } };
+  const fix = (id: string) => runRegistryCommand(["sweep", "--codex", id, "--fix"], io);
+  try {
+    let env: NodeJS.ProcessEnv = {};
+    const launch = () => runTrackedSession(["--headless", "--objective", "fixture"], adapter, {
+      cwd: f.repo, io, detach: async opts => {
+        env = { ...opts.env, [PA_HEADLESS_SUPERVISOR_ENV]: opts.deploymentId };
+        assert.equal(fix(opts.deploymentId), 1);
+        assert.equal(queryDeploymentStatus(opts.deploymentId)?.status, "running");
+        return true;
+      },
+    });
+    assert.equal(await launch(), 0);
+    const id = env.PA_DEPLOYMENT_ID!;
+    assert.equal(runRegistryCommand(["sweep", "--codex", id], io), 1);
+    {
+      using active = holdTrackedLock(join(env.PA_DEPLOYMENT_DIR!, "codex-owner.sqlite"), "supervise",
+        JSON.stringify([id, env.PA_CONTEXT_STARTED_AT]));
+      assert.equal(fix(id), 1);
+      assert.equal(queryDeploymentStatus(id)?.status, "running");
+    }
+    assert.equal(fix(id), 0);
+    assert.equal(queryDeploymentStatus(id)?.status, "crashed");
+    assert.equal(await runTrackedSession([], adapter, { env, io, run: assert.fail }), 1);
+    assert.equal(fix(id), 1);
+    assert.equal(await launch(), 0);
+    writeFileSync(join(env.PA_DEPLOYMENT_DIR!, "codex-spawning"), env.PA_DEPLOYMENT_ID!);
+    assert.equal(fix(env.PA_DEPLOYMENT_ID!), 1);
+    assert.equal(queryDeploymentStatus(env.PA_DEPLOYMENT_ID!)?.status, "running");
+    assert.match(log.at(-1)!, /child identity is unknown/);
+    assert.equal(fix("private-marker"), 1);
+    assert.doesNotMatch(log.at(-1)!, /private-marker/);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(log.at(-1)!.split(label + ":").length, 2);
+  } finally { f.cleanup(); }
 });

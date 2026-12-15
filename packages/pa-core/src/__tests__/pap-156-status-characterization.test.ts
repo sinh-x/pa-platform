@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { getRunningDeploymentsForTeam } from "../teams/index.js";
+import { checkDeployments } from "../health/checks.js";
 import { appendRegistryEvent, closeDb, getDeploymentEvents, reconcileTerminalRegistryEvent, runCoreCommand } from "../index.js";
 
 function restoreEnv(name: string, value: string | undefined): void {
@@ -313,6 +315,80 @@ test("status wait escalates a TERM-resistant orphan and records verified cleanup
     closeDb();
     restoreEnv("PA_REGISTRY_DB", previousRegistry);
     restoreEnv("PA_AI_USAGE_HOME", previousHome);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex wait observes delayed settlement and leaves abandoned work for explicit reconciliation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-wait-"));
+  const previous = process.env;
+  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root, PA_STATUS_WAIT_TIMEOUT: "60" };
+  try {
+    for (const settles of [true, false]) {
+      const id = settles ? "d-a00111" : "d-a00112";
+      appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", runtime: "codex",
+        timestamp: new Date().toISOString(), binary: "cxpa", pid: 999999 });
+      let elapsed = 0;
+      const code = await runCoreCommand(["status", id, "--wait"], {
+        io: capture().io, processAlive: () => false, clock: () => elapsed,
+        sleep: async ms => {
+          elapsed += ms;
+          assert.ok(elapsed <= 60000);
+          if (settles && elapsed >= 20000) reconcileTerminalRegistryEvent({
+            deployment_id: id, team: "builder", event: "completed", status: "success",
+            timestamp: new Date().toISOString(), exit_code: 0, summary: "verified",
+          });
+        },
+      });
+      assert.equal(code, settles ? 0 : 1);
+      assert.equal(elapsed, settles ? 20000 : 60000);
+      if (!settles) {
+        assert.ok(!getDeploymentEvents(id).some(e => e.event === "crashed"));
+        reconcileTerminalRegistryEvent({ deployment_id: id, team: "builder", event: "crashed",
+          timestamp: new Date().toISOString(), exit_code: -1, error: "Owner confirmed abandonment" });
+      }
+      assert.deepEqual(getDeploymentEvents(id).filter(e => ["completed", "crashed"].includes(e.event))
+        .map(e => e.event), [settles ? "completed" : "crashed"]);
+    }
+  } finally {
+    closeDb();
+    process.env = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cleanup and health cannot classify Codex ownership from age or native PID", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-clean-"));
+  const previous = process.env;
+  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root };
+  try {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    for (const [id, pid] of [["d-a00113", 99999999], ["d-a00114", undefined]] as const) {
+      appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", runtime: "codex", timestamp, binary: "cxpa", pid });
+    }
+    appendRegistryEvent({ deployment_id: "d-a00115", team: "general", event: "started", timestamp, pid: 99999999 });
+    const running = capture();
+    assert.equal(await runCoreCommand(["status", "--running"], { io: running.io }), 0);
+    assert.match(running.stdout.join(" "), /d-a00113/);
+    assert.ok(getRunningDeploymentsForTeam("builder").includes("d-a00113"));
+    const health = checkDeployments({ since: "2025", until: "2027" });
+    assert.equal(health.stats?.orphanCount, 1);
+    assert.ok(health.findings.some(entry => entry.message.includes("d-a00115")));
+    for (const args of [["sweep", "--fix"], ["clean", "--mark-dead"]]) {
+      const output = capture();
+      assert.equal(await runCoreCommand(["registry", ...args], { io: output.io }), 0);
+      assert.doesNotMatch(output.stdout.join(" "), /d-a0011[34]/);
+    }
+    for (const id of ["d-a00113", "d-a00114"]) {
+      assert.deepEqual(getDeploymentEvents(id).map(e => e.event), ["started"]);
+      reconcileTerminalRegistryEvent({ deployment_id: id, team: "builder", event: "completed",
+        status: "failed", timestamp: new Date().toISOString(), exit_code: 1 });
+      assert.equal(getDeploymentEvents(id).at(-1)?.status, "failed");
+    }
+    assert.equal(getDeploymentEvents("d-a00115").at(-1)?.status, "partial");
+  } finally {
+    closeDb();
+    process.env = previous;
     rmSync(root, { recursive: true, force: true });
   }
 });

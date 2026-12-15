@@ -5,13 +5,16 @@
 import { BuilderSessionError } from "../deploy/builder-session.js";
 import { trackedWorktreeTicket } from "../deploy/tracked-worktree.js";
 import { runtimeBinaryName } from "../deploy/runtime-config.js";
-import type { RuntimeName } from "../types.js";
+import { TicketStore } from "../tickets/store.js";
+import { TERMINAL_STATUSES, type Ticket } from "../tickets/types.js";
+import type { RuntimeName, TrackedRuntimeName } from "../types.js";
 import { noteBuilderManagerActivity, resolveBuilderManagerCaller, type BuilderManagerCallerDependencies } from "./builder-manager-caller.js";
 
 export interface DelegateOptions extends BuilderManagerCallerDependencies {
   /** Child runtime; omitted means the team's configured runtime decides. */
   readonly runtime?: string;
   readonly headless?: boolean;
+  readonly readTicket?: (id: string) => Pick<Ticket, "id" | "project" | "status" | "linkedBranches"> | undefined;
   readonly objective?: string;
   /** From the calling runtime's profile. Absent means not supported. */
   readonly headlessSupported?: (runtime: RuntimeName | undefined) => boolean;
@@ -22,7 +25,7 @@ export interface DelegateResult {
   readonly command: string;
   readonly ticket: string;
   readonly repoKey: string;
-  readonly runtime?: RuntimeName;
+  readonly runtime?: TrackedRuntimeName;
   readonly managerDeploymentId: string;
   readonly objective?: string;
   readonly message: string;
@@ -39,13 +42,16 @@ function shellArgument(text: string): string {
 
 export function delegateImplement(options: DelegateOptions = {}): DelegateResult {
   const caller = resolveBuilderManagerCaller("Delegate", options);
-  if (options.runtime !== undefined && options.runtime !== "pi" && options.runtime !== "claudecode") throw new BuilderSessionError("Delegate not run: the child runtime is not one PA can launch.", {
+  if (options.runtime !== undefined && options.runtime !== "pi" && options.runtime !== "claudecode" && !(caller.tracked && options.runtime === "codex")) throw new BuilderSessionError("Delegate not run: the child runtime is not one PA can launch.", {
     condition: "Nothing was started", source: "Delegate operation, runtime option",
-    reason: "the runtime must be pi or claudecode",
-    correction: "Call delegate again with --runtime pi or --runtime claudecode, or without --runtime. Impact: none. Actor: agent. New approval: not required. Prerequisite: none",
+    reason: caller.tracked ? "the runtime must be pi, claudecode or codex" : "the runtime must be pi or claudecode",
+    correction: (caller.tracked
+      ? "Choose --runtime pi, --runtime claudecode or --runtime codex, or omit --runtime."
+      : "Call delegate again with --runtime pi or --runtime claudecode, or without --runtime.") +
+      " Impact: none. Actor: agent. New approval: not required. Prerequisite: none",
     resumeAction: "Call delegate again; it prints the launch command and starts nothing",
   });
-  const runtime = options.runtime as RuntimeName | undefined ?? (caller.tracked ? caller.runtime : undefined);
+  const runtime = options.runtime as TrackedRuntimeName | undefined ?? (caller.tracked ? caller.runtime : undefined);
   const objective = options.objective;
   if (objective !== undefined && (!caller.tracked || !objective.length || objective.length > 1024 || /\p{Cc}/u.test(objective))) {
     throw new BuilderSessionError("Delegate not run: the objective cannot be used for this child.", {
@@ -60,10 +66,24 @@ export function delegateImplement(options: DelegateOptions = {}): DelegateResult
     correction: "Inspect the Manager's recorded ticket and repository. Impact: read-only. Actor: operator. New approval: not required. Prerequisite: Manager record",
     resumeAction: "Request the command only from a Manager with a suitable ticket and path",
   });
+  if (runtime === "codex" || caller.runtime === "codex") {
+    let current = false;
+    try {
+      const ticket = options.readTicket ? options.readTicket(caller.ticket) : new TicketStore(undefined, {}, false).get(caller.ticket);
+      current = ticket?.id === caller.ticket && ticket.project === caller.repoKey && !TERMINAL_STATUSES.includes(ticket.status) &&
+        (!ticket.linkedBranches.length || ticket.linkedBranches.some(link => link.repo === caller.repoKey));
+    } catch { /* Unverified ticket. */ }
+    if (!current) throw new BuilderSessionError("Delegate not run: the Manager ticket could not be verified.", {
+      condition: "No command was printed or child started", source: "Manager ticket and repository check",
+      reason: "PA needs a current ticket for this repository",
+      correction: "Check the ticket and its branch links. Impact: read-only. Actor: operator. Approval: none. Prerequisite: ticket access",
+      resumeAction: "Request the command again from the matching Manager",
+    });
+  }
   const background = caller.tracked && options.headless === true;
-  const launch = caller.tracked ? `cd ${shellArgument(caller.repoRoot)} && pa run ${runtime === "pi" ? "pi" : "claude"} --team builder --mode implement --ticket ${caller.ticket} --ticket-worktree${background ? " --headless" : ""}` : delegateCommand(caller.ticket, caller.repoKey, runtime);
+  const launch = caller.tracked ? `cd ${shellArgument(caller.repoRoot)} && pa run ${runtime === "claudecode" ? "claude" : runtime} --team builder --mode implement --ticket ${caller.ticket} --ticket-worktree${background ? " --headless" : ""}` : delegateCommand(caller.ticket, caller.repoKey, options.runtime as RuntimeName | undefined);
   const command = objective === undefined ? launch : `${launch} --objective ${shellArgument(objective)}`;
-  if (options.headless && !caller.tracked && !(options.headlessSupported?.(runtime) ?? false)) throw new BuilderSessionError("Delegate not run: a headless child session is not supported on this runtime.", {
+  if (options.headless && !caller.tracked && runtime !== "codex" && !(options.headlessSupported?.(runtime) ?? false)) throw new BuilderSessionError("Delegate not run: a headless child session is not supported on this runtime.", {
     condition: "No child session was started", source: "Delegate operation, headless option and the runtime capability profile",
     reason: `${runtime ? runtimeBinaryName(runtime) : "the child runtime"} declares delegate headless as unsupported, so a child Implement can only be started by the operator in a terminal`,
     correction: caller.tracked ? `Use delegate without --headless to print the tracked command (${launch}). Impact: none. Actor: agent. New approval: not required. Prerequisite: running Manager session` : `Ask the operator to run this in another terminal: ${command}. Impact: state-changing (starts one Implement session). Actor: operator. New approval: not required. Prerequisite: no other session is writing in the ${caller.ticket} checkout`,

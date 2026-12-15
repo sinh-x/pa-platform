@@ -323,6 +323,11 @@ function __pa_run_active
     return 0
 end
 
+function __pa_run_codex
+    set -l tokens (commandline -opc)
+    test (path basename -- "$tokens[1]") = pa; and test "$tokens[3]" = codex
+end
+
 function __pa_run_model_query --argument-names query
     set -l tokens (commandline -opc)
     set -l selector ''
@@ -388,8 +393,8 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __pa_run_active -l team -x -a '(__pa_teams)' -d 'Share this team\'s instructions and skills'
     complete -c "$binary" -n __pa_run_active -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
     complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
-    complete -c "$binary" -n __pa_run_active -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
-    complete -c "$binary" -n __pa_run_active -l headless -d 'Start without a terminal and return at once'
+    complete -c "$binary" -n '__pa_run_active' -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
+    complete -c "$binary" -n '__pa_run_active' -l headless -d 'Start without a terminal and return at once'
     complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
     complete -c "$binary" -n __pa_run_active -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
     complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
@@ -424,18 +429,19 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from facts' -a 'scan dashboard'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l date -x -d 'ICT calendar date (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l json -d 'Print saved facts as JSON'
-    complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved Pi and Claude Code sessions'
+    complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved Pi, Claude Code and Codex sessions'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage; and not __fish_seen_subcommand_from daily' -a daily -d 'Usage per day, runtime and model'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l since -x -d 'First day (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l until -x -d 'Last day (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l timezone -x -d 'IANA timezone that defines each day'
-    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l runtime -x -a 'pi claudecode all' -d 'Which sessions to read'
+    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l runtime -x -a 'pi claudecode codex all' -d 'Which sessions to read'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l pi-session-dir -r -a '(__fish_complete_directories)' -d 'Pi sessions folder'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l claude-projects-dir -r -a '(__fish_complete_directories)' -d 'Claude Code projects folder'
+    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l codex-session-dir -r -a '(__fish_complete_directories)' -d 'Codex sessions folder'
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'
-    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode' -d 'Runtime for the child'
+    complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l runtime -x -a 'pi claudecode codex' -d 'Runtime for the child'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l headless -d 'Print the background command (tracked) or start without a terminal, where supported'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate builder-writer' -l json -d 'Output as JSON'
     complete -c "$binary" -n '__fish_seen_subcommand_from builder-writer; and not __fish_seen_subcommand_from claim release status' -a 'claim release status'

@@ -150,15 +150,36 @@ for variant in "${variant_names[@]}"; do
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", [".ppa-selected-pi", "cpa", "pa", "ppa", "treehouse"]],
+      ["bin", [".ppa-selected-pi", "cpa", "cxpa", "pa-codex-hook", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
       ["libexec", ["pa-passive-claude", "pa-platform-node"]],
-      ["share/pa-platform/packages", ["claudecode-pa", "pa-core", "pi-pa"]],
+      ["share/pa-platform/packages", ["claudecode-pa", "codex-pa", "pa-core", "pi-pa"]],
       ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
     ]) assert.deepEqual(readdirSync(join(root, path)).sort(), expected.sort(), path);
   '
   if [[ "$variant" == neither ]]; then
     "$store_output/libexec/pa-platform-node" scripts/dev/check-ppa-api-boundary.mjs "$store_output/bin/ppa"
   fi
+  # Exercise pinned dispatch and the hook definition outside the source tree.
+  (
+    cd "$smoke_root"
+    export PA_PLATFORM_CONFIG="$smoke_root/config"
+    export PA_PLATFORM_HOME="$smoke_root"
+    export PATH="$smoke_root/empty-bin"
+    "$store_output/bin/pa" run codex --help >/dev/null
+    preview=$("$store_output/bin/pa" run codex --auto --dry-run)
+    [[ "$preview" == *"codex --approve-for-me --no-daemon"* ]]
+    [[ "$preview" != *"--approve-for-me"*"--approve-for-me"* ]]
+    # Probe standalone behavior without inheriting a tracked caller's launch.
+    hook_reply=$(unset PA_CODEX_LAUNCH PA_DEPLOYMENT_ID PA_DEPLOYMENT_DIR PA_TRACK_ONLY
+      echo '{}' | "$store_output/bin/pa-codex-hook")
+    [[ -z "$hook_reply" ]]
+    "$store_output/libexec/pa-platform-node" -e '
+      const { hooks } = require(process.argv[1] + "/share/pa-codex/hooks.json");
+      for (const event of ["SessionStart", "PreToolUse"]) {
+        require("node:assert/strict").equal(hooks[event][0].hooks[0].command, process.argv[1] + "/bin/pa-codex-hook");
+      }
+    ' "$store_output"
+  )
   for command in "ppa status" "ppa --help"; do
     "$store_output/bin/${command%% *}" ${command#* } >/dev/null
   done
@@ -257,7 +278,8 @@ for variant in "${variant_names[@]}"; do
     "const core = await import('$store_output/share/pa-platform/packages/pa-core/dist/index.js'); const native = core.verifyRegistryNativeAddon(process.env.ADDON_PATH); const statuses = core.queryDeploymentStatuses(); core.closeDb(); process.stdout.write(JSON.stringify({...native, registryQuery: 'queryDeploymentStatuses', queryRows: statuses.length, close: 'explicit'}));")
   PA_TEST_PPA_ROOT="$store_output" "$store_output/libexec/pa-platform-node" --test scripts/dev/ppa-wrapper-environment.test.mjs >&2
   preflight=$(PATH="$smoke_root/empty-bin" "$store_output/bin/ppa" pi preflight)
-  tool_smoke=$(PATH="$smoke_root/conflicting-bin" "$store_output/bin/ppa" pi smoke-tools)
+  # This standalone probe is not part of the caller's foreground session.
+  tool_smoke=$(unset PA_PI_EXECUTION_MODE; PATH="$smoke_root/conflicting-bin" "$store_output/bin/ppa" pi smoke-tools)
   test ! -e "$smoke_root/path-pi-executed"
 
   NODE22_SMOKE="$node22_smoke" PREFLIGHT="$preflight" TOOL_SMOKE="$tool_smoke" \

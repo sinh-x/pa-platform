@@ -20,7 +20,7 @@ function printDelegateHelp(io: Required<CliIo>, binary: string): void {
   io.stdout("the child Implement session for the Manager's ticket. Nothing is started.");
   io.stdout("");
   io.stdout("Options:");
-  io.stdout("  --runtime <pi|claudecode>  Child runtime (tracked: Manager's runtime; managed: team's default)");
+  io.stdout("  --runtime <pi|claudecode|codex>  Codex requires a tracked Manager");
   io.stdout("  --objective <text>         Tracked child objective (1–1024 characters, no control characters)");
   io.stdout("  --headless                 Tracked: print the background form, which you run yourself; it returns at once");
   io.stdout("  --json                     Output as JSON");

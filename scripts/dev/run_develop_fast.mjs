@@ -42,6 +42,7 @@ export function createDevelopFastPlan() {
       stage('Core source tests', serial(core.selected), workspace('pa-core')),
       stage('Pi script tests', ['exec', 'tsx', '--test', 'scripts/**/*.test.mjs'], workspace('pi-pa')),
       stage('Pi source tests', serial(pi.selected), workspace('pi-pa')),
+      stage('Codex source tests', ['--filter', '@pa-platform/codex-pa', 'test:source']),
     ],
   };
 }
