@@ -1,10 +1,12 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
+import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
+import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
 test("reject conflicting controls, hidden switches, prompts and invalid background options", async () => {
@@ -62,6 +64,17 @@ test("private preview, live kickoff, native hook identity, registry and interrup
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
           } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
           const env = opts.env;
+          assert.deepEqual(sessionTask(["list"], env).tasks, []);
+          assert.equal(sessionTask(["add", "Review"], env).tasks[0]?.status, "pending");
+          assert.equal(sessionTask(["start", "1"], env).tasks[0]?.status, "in_progress");
+          sessionTask(["add", "Other"], env);
+          assert.throws(() => sessionTask(["start", "2"], env));
+          assert.throws(() => sessionTask(["cancel", "1"], { ...env, PA_CODEX_LAUNCH: "foreign" }));
+          assert.throws(() => sessionReport(["resolve", "../other.html"], env));
+          assert.throws(() => sessionReport(["add-if-missing", "reports/a.html"], env));
+          sessionTask(["complete", "1"], env);
+          sessionTask(["cancel", "2"], env);
+          assert.deepEqual(sessionTask(["list"], env).tasks.map(t => t.status), ["completed", "cancelled"]);
           id = env.PA_DEPLOYMENT_ID!;
           opts.onPid!(process.pid);
           const dir = env.PA_DEPLOYMENT_DIR!;
@@ -174,4 +187,41 @@ test("protected modes stop before probing a runtime, even without a trusted hook
       assert.ok(!existsSync(witness) && !existsSync(process.env.PA_REGISTRY_DB!) && !existsSync(join(root, "deployments")));
     }
   }
+});
+
+test("tracked report reader resolves its own non-primary link and preserves all ticket references", async () => {
+  const saved = process.env;
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-reports-"));
+  const binary = join(root, "codex");
+  try {
+    process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_CONFIG: root, PA_PLATFORM_HOME: root,
+      PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --no-daemon\n', { mode: 0o700 });
+    writeFileSync(join(root, "config.yaml"), `repos:\n  fixture:\n    path: ${root}\n    prefix: FIX\n`);
+    const store = new TicketStore();
+    const primary = { type: "req", primary: true, path: "other.md", addedAt: new Date().toISOString(), addedBy: "operator" };
+    const ticket = store.create({ title: "Review", project: "fixture", status: "implementing", doc_refs: [primary] } as Parameters<TicketStore["create"]>[0]);
+    const io = { stdout: () => {}, stderr: () => {} };
+    let session: NodeJS.ProcessEnv = {};
+    assert.equal(await runTrackedCodex(["--ticket", ticket.id], { cwd: root, io, run: async (_, __, { env }) => {
+      session = env;
+      const dir = join(env.PA_DEPLOYMENT_DIR!, "artifacts/reports");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "session.html"), "<h1>Fixture review</h1>");
+      const path = `deployments/${env.PA_DEPLOYMENT_ID}/artifacts/reports/session.html`;
+      store.attach(ticket.id, path, "operator");
+      const before = store.get(ticket.id)!.doc_refs;
+      assert.equal(before.length, 2);
+      assert.deepEqual(before[0], primary);
+      assert.equal(before[1]!.primary, false);
+      assert.equal(sessionReport(["list"], env).entries?.length, 1);
+      assert.equal(sessionReport(["resolve", "reports/session.html"], env).artifact?.ref, path);
+      assert.throws(() => sessionReport(["resolve", "../reports/session.html"], env));
+      assert.throws(() => sessionReport(["list"], { ...env, PA_TICKET_ID: "FIX-99" }));
+      assert.deepEqual(store.get(ticket.id)!.doc_refs, before);
+      return { exitCode: 0 };
+    } }), 0);
+    assert.throws(() => sessionTask(["add", "late"], session));
+  } finally { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); }
 });

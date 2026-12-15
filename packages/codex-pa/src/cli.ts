@@ -1,9 +1,27 @@
 #!/usr/bin/env node
 import { formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
+import { sessionTask, sessionReport } from "./session-tools.js";
 import { runTrackedCodex } from "./run.js";
 
-if (process.argv[2] !== "run") {
-  console.error("Use pa run codex --help for interactive Codex options.");
+if (process.argv[2] === "task" || process.argv[2] === "report") {
+  const task = process.argv[2] === "task";
+  const usage = task ? "cxpa task list | add <text> | start <id> | complete <id> | cancel <id>" : "cxpa report list | resolve reports/<name>.html";
+  if (process.argv[3] === "--help") console.log(usage);
+  else try {
+    const result = (task ? sessionTask : sessionReport)(process.argv.slice(3));
+    console.log(JSON.stringify(result));
+  } catch {
+    console.error("Codex session operation could not be confirmed.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "PA could not verify the requested operation",
+      source: task ? "Tracked deployment tasks" : "Ticket report lookup",
+      reason: task ? "The session, arguments or task state could not be validated" : "The session, ticket or owned report could not be verified",
+      correction: `Inspect ${task ? "cxpa task list" : "cxpa report list"} and pa status. Impact: read-only. Actor: operator. Approval: none. Prerequisite: a running tracked Codex session`,
+      resumeAction: `After checking the current state, use ${usage}`,
+    }));
+    process.exitCode = 1;
+  }
+} else if (process.argv[2] !== "run") {
+  console.error("Use pa run codex --help for Codex options.");
   process.exitCode = 1;
 } else {
   try { process.exitCode = await runTrackedCodex(process.argv.slice(3)); }

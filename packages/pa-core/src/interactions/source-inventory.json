@@ -314,8 +314,10 @@
     "packages/pa-core/src/deploy/tracked-model.ts": "17267ea7427cb5b9a70ab8e343dbb4e833186f9155d4702b9f9ab4e0f59ceef7",
     "packages/pa-core/src/deploy/events.ts": "d35a70dd82faa6e9d2f63e3a3403e33ad8ed28bbbd7c6a987585648ade82562d",
     "packages/codex-pa/hooks.json": "b54a90149e533ce6db5184b65a26ad20a7d102526517b209e55f238e41f59547",
-    "packages/codex-pa/src/cli.ts": "d62c7a13c8dd62031ec23d0804e787c2274d657e388e2710ed9e7fcfb68c5671",
-    "packages/codex-pa/src/run.ts": "f370aa3210c606dd64358768a54b2f597b1c2a1e96a23c374d0e4492f19c2a0a",
+    "packages/codex-pa/src/cli.ts": "00043af07063e47bd707995ef0dd8c2ab176466ac645779c95dfcbe4f5e746ff",
+    "packages/codex-pa/src/events.ts": "2ff96eae798274254d403c8b6394f38f0f69d3ee740cf9016bb6a2644fc6fc3d",
+    "packages/codex-pa/src/session-tools.ts": "6c98251f2a8994b408a5f33cfdb1150b1c88f09de9d8e3fa3c57050f86594a3e",
+    "packages/codex-pa/src/run.ts": "88152b281ff086f64e8128db63239a6930a51a32d00b0992e86e37af5fce131b",
     "packages/codex-pa/src/bridge/hook.ts": "162a5b6e8a7e1bbb2da9f413c43ef4f7f8676b092951b7df895133f87a23b8ed"
   }
 }

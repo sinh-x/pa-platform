@@ -204,3 +204,30 @@ Running the printed command is a separate decision. Check the original
 assignment and running deployments first. An authorized start uses a new
 deployment and its own native review settings. No writer permission, hook
 trust or workflow approval transfers from the Manager.
+
+## Session tasks and reports
+
+Use the packaged `cxpa` helper from the running tracked Codex session.
+It verifies the deployment and launch before accessing session records.
+Successful requests print JSON. A refusal goes to stderr and exits with 1.
+
+```sh
+cxpa task add "Check acceptance evidence"
+cxpa task list
+cxpa task start 1
+cxpa task complete 1
+cxpa report list
+cxpa report resolve reports/session.html
+```
+
+Use the ID returned by the task list. Finish or cancel the active task
+before starting another. Use `cxpa task cancel <id>` for abandoned work.
+PA status reads the same deployment task snapshot.
+
+Report lookup requires the registered checkout and associated ticket.
+Use a relative path under this deployment's artifacts. The shared reader
+checks the attachment and distinguishes verified evidence from a visible
+link without matching audit evidence. It cannot add a link, replace the
+primary report, publish an analysis package or record a human decision.
+When a required role tool is unavailable, record the gap and leave the
+decision with the role owner.
