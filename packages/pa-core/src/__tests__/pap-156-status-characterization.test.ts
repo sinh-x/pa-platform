@@ -316,3 +316,36 @@ test("status wait escalates a TERM-resistant orphan and records verified cleanup
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Codex wait allows terminal retries after native exit and still reconciles an abandoned PID", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-wait-"));
+  const previous = process.env;
+  process.env = { ...previous, PA_REGISTRY_DB: join(root, "registry.db"), PA_AI_USAGE_HOME: root };
+  try {
+    for (const settles of [true, false]) {
+      const id = settles ? "d-a00111" : "d-a00112";
+      appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", runtime: "codex",
+        timestamp: new Date().toISOString(), binary: "cxpa", pid: 999999 });
+      let elapsed = 0;
+      const code = await runCoreCommand(["status", id, "--wait"], {
+        io: capture().io, processAlive: () => false, clock: () => elapsed,
+        sleep: async ms => {
+          elapsed += ms;
+          assert.ok(elapsed <= 5000);
+          if (settles && elapsed >= 2100) reconcileTerminalRegistryEvent({
+            deployment_id: id, team: "builder", event: "completed", status: "success",
+            timestamp: new Date().toISOString(), exit_code: 0, summary: "verified",
+          });
+        },
+      });
+      assert.equal(code, settles ? 0 : 1);
+      assert.equal(elapsed, settles ? 2250 : 5000);
+      assert.deepEqual(getDeploymentEvents(id).filter(e => ["completed", "crashed"].includes(e.event))
+        .map(e => e.event), [settles ? "completed" : "crashed"]);
+    }
+  } finally {
+    closeDb();
+    process.env = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

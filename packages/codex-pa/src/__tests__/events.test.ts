@@ -37,3 +37,35 @@ test("crossed identities, failed tools and malformed streams cannot succeed", ()
   }
   for (const tail of ["{", "invalid\n", "x".repeat(1024 * 1024 + 1)]) assert.equal(replay([...start, end], tail), "failed");
 });
+
+test("reject corrupt UTF-8 inside valid JSON and after completion across chunk boundaries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pa-events-"));
+  try {
+    for (const [content, tail, expected] of [
+      [[0xe2, 0x82, 0xac], [], "complete"],
+      [[0xff], [], "failed"],
+      [[], [0xe2], "failed"],
+    ] as const) {
+      const parser = new CodexEvents(dir, () => {});
+      const bytes = Buffer.concat([
+        Buffer.from(start.map(event => JSON.stringify(event) + "\n").join("") +
+          '{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"'),
+        Buffer.from(content), Buffer.from('"}}\n{"type":"turn.completed"}\n'), Buffer.from(tail),
+      ]);
+      for (const byte of bytes) parser.push(Buffer.from([byte]));
+      assert.equal(parser.finish(), expected);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("only the native pre-turn model metadata advisory can precede a successful turn", () => {
+  const message = "Model metadata for `private-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
+  const notice = { type: "item.completed", item: { id: "item_0", type: "error", message } };
+  const beforeTurn = (event: unknown) => replay([start[0], event, start[1], end]);
+  assert.equal(beforeTurn(notice), "complete");
+  assert.equal(replay([start[0], notice]), "partial");
+  assert.equal(replay([...start, notice, end]), "failed");
+  for (const extra of [{ status: "denied" }, { message: "private error" }, { message: message + " denied" }]) {
+    assert.equal(beforeTurn({ ...notice, item: { ...notice.item, ...extra } }), "failed");
+  }
+});

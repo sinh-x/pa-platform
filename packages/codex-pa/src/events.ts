@@ -1,11 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { StringDecoder } from "node:string_decoder";
 
 // Retain at most one bounded JSONL record. Never copy a prompt, command,
 // provider error, or native tool result to the PA activity log.
 export class CodexEvents {
-  private decoder = new StringDecoder("utf8");
+  private decoder = new TextDecoder("utf-8", { fatal: true });
   private pending = "";
   private state: "initial" | "ready" | "active" | "complete" = "initial";
   private thread?: string;
@@ -16,7 +15,10 @@ export class CodexEvents {
 
   push(chunk: Buffer) {
     if (this.failed) return;
-    for (const part of this.decoder.write(chunk).split(/(?<=\n)/)) {
+    let text: string;
+    try { text = this.decoder.decode(chunk, { stream: true }); }
+    catch { this.failed = true; return; }
+    for (const part of text.split(/(?<=\n)/)) {
       if (this.pending.length + part.length > 1024 * 1024) { this.failed = true; return; }
       this.pending += part;
       if (!part.endsWith("\n")) continue;
@@ -40,7 +42,14 @@ export class CodexEvents {
     } else {
       if (!this.thread || ("thread_id" in event && event.thread_id !== this.thread)) throw Error();
       if (type === "turn.started" && this.state === "ready") this.state = "active";
-      else if (type === "turn.completed" && this.state === "active") this.state = "complete";
+      else if (this.state === "ready" && type === "item.completed") {
+        // Codex 0.177.4 emits this advisory as an error item before the
+        // turn for local providers. Never relax checks on actual tool results.
+        const item = event.item as Record<string, unknown>;
+        if (item.type !== "error" || typeof item.id !== "string" || !item.id ||
+            Object.keys(item).length !== 3 || typeof item.message !== "string" ||
+            !/^Model metadata for `[a-zA-Z0-9._/-]{1,128}` not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/.test(item.message)) throw Error();
+      } else if (type === "turn.completed" && this.state === "active") this.state = "complete";
       else if (this.state === "active" && (type === "item.started" || type === "item.updated" || type === "item.completed")) {
         const item = event.item as Record<string, unknown>;
         if (typeof item.type !== "string" || typeof item.id !== "string" || item.type === "error" ||
@@ -52,7 +61,9 @@ export class CodexEvents {
   }
 
   finish(): "complete" | "partial" | "failed" {
-    if (this.failed || this.pending || this.decoder.end()) return "failed";
+    if (this.failed || this.pending) return "failed";
+    try { this.decoder.decode(); } // Reject a truncated final UTF-8 sequence.
+    catch { return "failed"; }
     return this.state === "complete" ? "complete" : "partial";
   }
 }
