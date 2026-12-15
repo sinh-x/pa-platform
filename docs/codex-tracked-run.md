@@ -116,6 +116,29 @@ writing an activity log. A silent reply leaves native permissions in charge.
 A missing, untrusted, timed-out or interrupted hook cannot provide this
 guarantee. No protected workflow is enabled by installing the bridge.
 
+## Verify the installed safety checks
+
+From the repository root, build the package and run the verifier with Node 22.
+
+```sh
+out=$(nix build --no-link --print-out-paths .#default) &&
+  node scripts/dev/verify-codex-safety.mjs "$out"
+```
+
+The verifier creates a disposable home, registry and team. It sends synthetic
+events to the packaged hook and checks the responses for shell commands,
+patches, aliases, a declared MCP path and an invalid local policy.
+
+For launch checks it substitutes a local test process for Codex. That process
+deliberately reads and writes fixture files after a missing, malformed,
+interrupted or timed-out hook. Each ordinary launch must demonstrate the
+effect. The same request under a managed mode or a mode requiring `RC-GATE`
+must stop before the runtime probe, leave no process or read marker and
+preserve the file hashes.
+
+This checks PA's refusal before launch. Native hook trust, live Codex
+behavior and containment of other writers require separate verification.
+
 ## Status and recovery
 
 Use the printed deployment ID with `pa status <id>`. If registration fails,
