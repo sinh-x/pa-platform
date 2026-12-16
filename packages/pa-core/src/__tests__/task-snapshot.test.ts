@@ -165,10 +165,10 @@ test("task section renders shared lifecycle markers, active state, dependencies,
   assert.equal(formatDeploymentTaskSection(value), [
     "Session tasks: 1/4 completed",
     `  Freshness: ${UPDATED_AT}`,
-    "  ✓ #8 Complete",
-    "  ▶ #2 Active ← #8",
+    "  ✓ #8 Complete · actual unavailable",
+    "  ▶ #2 Active ← #8 · running unavailable",
     "  ○ #7 Pending ← #8,#2",
-    "  − #5 Cancelled ← #8",
+    "  − #5 Cancelled ← #8 · cancelled · actual unavailable",
   ].join("\n"));
 });
 
@@ -412,4 +412,53 @@ test("V2 cancelled sole children permit cancellation but never imply a parent st
   assert.equal(deploymentTaskDurationMs(list.tasks[1]!), undefined);
   list = apply(list, { action: "start", id: 1 }, 1);
   assert.equal(apply(list, { action: "complete", id: 1 }, 2).tasks[0]!.status, "completed");
+});
+
+test("V6 groups families in stored order and recomputes open intervals without mutating tasks", () => {
+  const value = createDeploymentTaskSnapshot({ deploymentId: "d-clock", updatedAt: at(14), nextId: 5, tasks: [
+    { id: 1, order: 1, status: "pending", text: "Verify persistence", dependencies: [], startedAt: at(0), estimateSeconds: 1800 },
+    { id: 4, order: 2, status: "pending", text: "Publish", dependencies: [1] },
+    { id: 2, order: 3, parentId: 1, status: "completed", text: "Check restore", dependencies: [], startedAt: at(2), endedAt: at(12) },
+    { id: 3, order: 4, parentId: 1, status: "in_progress", text: "Check recovery", dependencies: [2], startedAt: at(14), estimateSeconds: 480 },
+  ] });
+  const before = JSON.stringify(value);
+  const view = (minute: number) => formatDeploymentTaskSection(value, undefined, { asOf: at(minute) });
+  assert.match(view(19), /1\/4 completed[\s\S]*tracking children · actual 19m · computed 15m so far · estimate 30m\n    ✓ #2 .*actual 10m\n    ▶ #3 Check recovery ← #2 · running 5m · estimate 8m\n  ○ #4 Publish ← #1/);
+  assert.match(view(20), /actual 20m · computed 16m so far[\s\S]*running 6m/);
+  assert.match(formatDeploymentTaskSection(value, undefined, { interrupted: true }), /interrupted · end unknown/);
+  assert.equal(JSON.stringify(value), before);
+  Object.assign(value.tasks[0]!, { status: "completed", endedAt: at(25) });
+  assert.match(view(26), /inconsistent progress · total incomplete/);
+  Object.assign(value.tasks[3]!, { status: "completed", endedAt: at(24) });
+  assert.match(view(26), /3\/4 completed[\s\S]*actual 25m · computed 20m · estimate 30m/);
+  assert.equal(view(26), view(35));
+  value.tasks[3]!.endedAt = at(26);
+  assert.match(view(27), /total incomplete/);
+});
+
+test("V6 sums overlapping and cancelled intervals before rounding, with explicit partial coverage", () => {
+  const value = createDeploymentTaskSnapshot({ deploymentId: "d-clock", updatedAt: at(20), nextId: 4, tasks: [
+    { id: 1, order: 1, status: "pending", text: "Root", dependencies: [], startedAt: at(0) },
+    { id: 2, order: 2, parentId: 1, status: "cancelled", text: "A", dependencies: [], startedAt: at(1), endedAt: at(11) },
+    { id: 3, order: 3, parentId: 1, status: "pending", text: "B", dependencies: [] },
+  ] });
+  const view = () => formatDeploymentTaskSection(value, undefined, { asOf: at(20) });
+  assert.match(view(), /computed 10m so far · 1 of 2 timed · 1 pending/);
+  Object.assign(value.tasks[2]!, { status: "completed", startedAt: at(9), endedAt: at(19) });
+  assert.match(view(), /computed 20m so far/);
+  for (const child of value.tasks.slice(1)) {
+    child.startedAt = at(0);
+    child.endedAt = "2026-12-16T09:00:00.999Z";
+  }
+  assert.match(view(), /computed 1s so far[\s\S]*cancelled · actual <1s/);
+  value.tasks[1]!.endedAt = at(0);
+  assert.match(view(), /actual 0s/);
+  value.tasks[1]!.startedAt = at(1);
+  assert.match(view(), /actual unavailable/);
+  value.tasks[2]!.endedAt = "2026-12-16T09:05:30.999Z";
+  assert.match(view(), /computed 5m 30s so far · 1 of 2 timed/);
+  value.tasks[2]!.endedAt = "2026-12-16T10:05:00.000Z";
+  assert.match(view(), /computed 1h 5m so far/);
+  value.tasks[2]!.text = "x".repeat(MAX_DEPLOYMENT_TASK_SECTION_BYTES);
+  assert.match(view(), /computed 1h 5m so far[\s\S]*1 task omitted/);
 });

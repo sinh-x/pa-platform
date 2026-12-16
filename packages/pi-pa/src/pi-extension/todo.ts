@@ -12,6 +12,8 @@ import {
   createDeploymentTaskSnapshot,
   deploymentTaskSnapshotPath,
   deploymentTaskStatusMarker,
+  taskDisplayRows,
+  sanitizeDeploymentTaskText,
   TODO_ACTIONS,
   TodoStore,
   type TodoAction,
@@ -109,8 +111,9 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
       if (details.tasks.length === 0) return new Text(theme.fg("dim", "No tasks"), 0, 0);
       const completed = details.tasks.filter((task) => task.status === "completed").length;
       let text = theme.fg("success", `✓ ${completed}/${details.tasks.length} completed`);
-      const shown = expanded ? details.tasks : details.tasks.slice(0, 5);
-      for (const task of shown) text += `\n${renderTask(task, theme)}`;
+      const rows = taskDisplayRows(details.tasks, { asOf: new Date().toISOString() });
+      const shown = expanded ? rows : rows.slice(0, 5);
+      for (const { task, indent, timing } of shown) text += `\n${indent}${renderTask(task, theme)}${theme.fg("dim", timing)}`;
       if (!expanded && details.tasks.length > shown.length) text += `\n${theme.fg("dim", `... ${details.tasks.length - shown.length} more`)}`;
       return new Text(text, 0, 0);
     },
@@ -202,10 +205,10 @@ function describeMutation(details: TodoDetails): string {
 
 function formatTasks(tasks: TodoTask[]): string {
   if (tasks.length === 0) return "No tasks";
-  return tasks.map((task) => {
+  return taskDisplayRows(tasks, { asOf: new Date().toISOString() }).map(({ task, indent, timing }) => {
     const status = { pending: " ", in_progress: ">", completed: "x", cancelled: "-" }[task.status];
     const dependencies = task.dependencies.length ? ` (depends on ${task.dependencies.map((id) => `#${id}`).join(", ")})` : "";
-    return `[${status}] #${task.id} ${task.text}${dependencies}`;
+    return `${indent}[${status}] #${task.id} ${sanitizeDeploymentTaskText(task.text)}${dependencies}${timing}`;
   }).join("\n");
 }
 
@@ -216,7 +219,7 @@ function renderTask(task: TodoTask, theme: { fg: (color: string, text: string) =
         : "dim";
   const marker = theme.fg(markerColor, deploymentTaskStatusMarker(task.status));
   const dependencies = task.dependencies.length ? theme.fg("dim", ` ← ${task.dependencies.map((id) => `#${id}`).join(",")}`) : "";
-  return `${marker} ${theme.fg("accent", `#${task.id}`)} ${theme.fg(task.status === "pending" || task.status === "in_progress" ? "muted" : "dim", task.text)}${dependencies}`;
+  return `${marker} ${theme.fg("accent", `#${task.id}`)} ${theme.fg(task.status === "pending" || task.status === "in_progress" ? "muted" : "dim", sanitizeDeploymentTaskText(task.text))}${dependencies}`;
 }
 
 function isTodoDetails(value: unknown): value is TodoDetails {

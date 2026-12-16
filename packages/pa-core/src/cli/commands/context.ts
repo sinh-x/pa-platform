@@ -23,6 +23,17 @@ interface ContextResult extends PaContextSnapshot {
   gitComparison?: GitContextState;
 }
 
+// Task timing and publication notices belong to the human display. Preserve
+// the existing JSON task shape for all context views, including the active row.
+function contextJson(result: ContextResult): string {
+  const { tasks, completed, total, active } = result.todo;
+  const project = ({ id, text, status, order, dependencies }: typeof tasks[number]) =>
+    ({ id, text, status, order, dependencies });
+  return JSON.stringify({ ...result, todo: {
+    tasks: tasks.map(project), total, completed, active: active && project(active),
+  } }, null, 2);
+}
+
 async function loadContext(id: string, view: View): Promise<{ result: ContextResult; ticketState: ContextTicketState } | undefined> {
   const reader = new ContextNativeReader({ deadlineMs: 2_000 });
   const observed = await reader.readResult({ kind: "deployment", deploymentId: id, location: true });
@@ -31,7 +42,7 @@ async function loadContext(id: string, view: View): Promise<{ result: ContextRes
   const env = { PA_DEPLOYMENT_ID: id, PA_TEAM: location.team, PA_MODE: location.mode, PA_PROVIDER: location.provider,
     PA_MODEL: location.model, PA_TICKET_ID: location.launchTicket, PA_REPO_KEY: project, PA_REPO_ROOT: location.root, PA_REPO: location.cwd };
   let todo;
-  try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id); }
+  try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id, location.runtime); }
   catch { /* no task evidence, not an empty verified task list */ }
   const input = { cwd: location.cwd, todo };
   const snapshot = await collectContext(initialContextSnapshot(input, { env }), input, { env, deadlineMs: 2_000, deploymentLookup: async () => observed.value });
@@ -104,7 +115,7 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
     const loaded = await loadContext(id!, view);
     if (!loaded) return unavailable("the deployment could not be verified in the registry. Check its ID and repository registration.");
     const { result, ticketState } = loaded;
-    if (parsed.booleans.has("--json")) io.stdout(JSON.stringify(result, null, 2));
+    if (parsed.booleans.has("--json")) io.stdout(contextJson(result));
     else {
       const lines = view === "ticket" ? formatTicketLines(result, ticketState)
         : view === "git" && result.gitComparison ? formatGitContextLines(result.gitComparison, result.repository.cwd)

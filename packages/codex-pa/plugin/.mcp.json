@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "pa-task-status": { "command": "pa-codex-statusline" }
+  }
+}

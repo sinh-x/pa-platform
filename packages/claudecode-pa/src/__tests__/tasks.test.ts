@@ -247,3 +247,13 @@ test("V10 managed Claude bounds many children and retains accepted tracked close
   assert.ok(f.read().snapshot?.tasks[0]?.endedAt);
   assert.match(f.read().notice!, /incomplete/);
 });
+
+test("native creation metadata must agree with the accepted request", t => {
+  const f = published(t);
+  const before = readFileSync(f.path);
+  f.seed(1);
+  writeFileSync(f.file(1), JSON.stringify({ id: "1", subject: "Test", status: "pending", metadata: { estimateSeconds: 90 } }));
+  f.add(1, { estimateSeconds: 60 }, true);
+  assert.equal(f.marker().phase, "conflict");
+  assert.deepEqual(readFileSync(f.path), before);
+});

@@ -192,27 +192,108 @@ export function sanitizeDeploymentTaskText(text: string): string {
     .trim();
 }
 
-export function formatDeploymentTaskSection(snapshot: DeploymentTaskSnapshot, notice?: string): string {
+export function formatTaskSeconds(seconds: number): string {
+  if (seconds === 0) return "0s";
+  if (seconds < 1) return "<1s";
+  const whole = Math.floor(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor(whole / 60) % 60;
+  const rest = whole % 60;
+  return [hours && `${hours}h`, minutes && `${minutes}m`, rest && `${rest}s`].filter(Boolean).join(" ");
+}
+
+function durationLabel(ms: number | undefined): string {
+  return ms === undefined ? "unavailable" : formatTaskSeconds(ms / 1000);
+}
+
+export interface TaskClock {
+  /** Supplied by the reader. Omit when the current state cannot be verified. */
+  asOf?: string;
+  interrupted?: boolean;
+  frozen?: boolean;
+}
+
+function taskTiming(task: DeploymentTask, children: DeploymentTask[], clock: TaskClock): string {
+  const fields: string[] = [];
+  const tracking = !clock.interrupted && !terminal(task) && !!task.startedAt && children.some(child => child.status === "in_progress");
+  if (tracking) fields.push("tracking children");
+  if (task.status === "cancelled") fields.push("cancelled");
+  if (terminal(task)) {
+    fields.push("actual " + durationLabel(deploymentTaskDurationMs(task)));
+  } else if (task.startedAt || task.status === "in_progress") {
+    if (clock.interrupted) fields.push("interrupted", "end unknown");
+    else {
+      const label = tracking || task.status === "pending" || clock.frozen ? "actual" : "running";
+      fields.push(label + " " + durationLabel(deploymentTaskDurationMs(task, clock.asOf)));
+    }
+  }
+  if (children.length) {
+    let subtotal = 0, timed = 0, pending = 0;
+    let incomplete = false;
+    for (const child of children) {
+      if (child.status === "pending" && !child.startedAt) pending++;
+      if (terminal(task) && (!terminal(child) ||
+          (task.endedAt && child.endedAt && Date.parse(child.endedAt) > Date.parse(task.endedAt)))) {
+        incomplete = true;
+      }
+      const elapsed = deploymentTaskDurationMs(child, clock.asOf);
+      if (elapsed !== undefined) {
+        timed++;
+        subtotal += elapsed;
+      }
+    }
+    if (incomplete) fields.push("inconsistent progress", "total incomplete");
+    const ongoing = !terminal(task) && !clock.interrupted && timed > 0;
+    fields.push("computed " + durationLabel(timed ? subtotal : undefined) + (ongoing ? " so far" : ""));
+    if (timed < children.length) fields.push(`${timed} of ${children.length} timed`);
+    if (pending) fields.push(`${pending} pending`);
+  }
+  if (task.estimateSeconds) fields.push("estimate " + formatTaskSeconds(task.estimateSeconds));
+  return fields.length ? " · " + fields.join(" · ") : "";
+}
+
+/** Validated snapshots are already in stored order. Aggregate before clipping any view. */
+export function taskDisplayRows(tasks: readonly DeploymentTask[], clock: TaskClock) {
+  const families = new Map<number, DeploymentTask[]>();
+  for (const child of tasks) {
+    if (child.parentId === undefined) continue;
+    const siblings = families.get(child.parentId) ?? [];
+    siblings.push(child);
+    families.set(child.parentId, siblings);
+  }
+  const rows: { task: DeploymentTask; indent: string; timing: string }[] = [];
+  for (const task of tasks) {
+    if (task.parentId !== undefined) continue;
+    const children = families.get(task.id) ?? [];
+    rows.push({ task, indent: "", timing: taskTiming(task, children, clock) });
+    for (const child of children) rows.push({ task: child, indent: "  ", timing: taskTiming(child, [], clock) });
+  }
+  return rows;
+}
+
+export function formatTaskRows(tasks: readonly DeploymentTask[], clock: TaskClock, limit = tasks.length): string[] {
+  return taskDisplayRows(tasks, clock).slice(0, limit).map(({ task, indent, timing }) => {
+    const dependencies = task.dependencies.length ? " ← " + task.dependencies.map(id => "#" + id).join(",") : "";
+    return `${indent}${deploymentTaskStatusMarker(task.status)} #${task.id} ${sanitizeDeploymentTaskText(task.text)}${dependencies}${timing}`;
+  });
+}
+
+export function formatDeploymentTaskSection(snapshot: DeploymentTaskSnapshot, notice?: string, clock: TaskClock = {}): string {
   const completed = snapshot.tasks.filter((task) => task.status === "completed").length;
   const header = [`Session tasks: ${completed}/${snapshot.tasks.length} completed`, `  Freshness: ${snapshot.updatedAt}`, ...(notice ? [notice] : [])];
   if (snapshot.tasks.length === 0) return [...header, "  No session tasks"].join("\n");
 
-  const rows = [...snapshot.tasks]
-    .sort((left, right) => left.order - right.order || left.id - right.id)
-    .map((task) => {
-      const dependencies = task.dependencies.length > 0
-        ? ` ← ${task.dependencies.map((id) => `#${id}`).join(",")}`
-        : "";
-      return `  ${deploymentTaskStatusMarker(task.status)} #${task.id} ${sanitizeDeploymentTaskText(task.text)}${dependencies}`;
-    });
+  const rows = formatTaskRows(snapshot.tasks, clock).map(row => "  " + row);
   const complete = [...header, ...rows];
   if (fitsTaskSection(complete)) return complete.join("\n");
 
   const selected: string[] = [];
+  let bytes = Buffer.byteLength(header.join("\n"));
   for (const row of rows) {
     const omitted = rows.length - selected.length - 1;
-    const candidate = [...header, ...selected, row, taskOmissionNotice(omitted)];
-    if (!fitsTaskSection(candidate)) break;
+    bytes += 1 + Buffer.byteLength(row);
+    if (header.length + selected.length + 2 > MAX_DEPLOYMENT_TASK_SECTION_LINES ||
+        bytes + 1 + Buffer.byteLength(taskOmissionNotice(omitted)) > MAX_DEPLOYMENT_TASK_SECTION_BYTES) break;
     selected.push(row);
   }
   const omitted = rows.length - selected.length;

@@ -326,3 +326,24 @@ link without matching audit evidence. It cannot add a link, replace the
 primary report, publish an analysis package or record a human decision.
 When a required role tool is unavailable, record the gap and leave the
 decision with the role owner.
+
+### Reading task time
+
+Use `pa status <deployment-id>` for the tree or `pa context` in the session.
+Use `pa context --statusline` with empty stdin for a compact preview.
+Parent elapsed time runs from the first start, including waits. Computed time
+adds each direct child's duration, including timed cancellations. Overlapping
+work can make the sum larger than the parent's elapsed time. Check the timed
+count before relying on a subtotal. An interrupted task has no known end.
+
+The optional local plugin is packaged under `share/pa-codex/plugin`.
+It requires a host with status line providers and the authenticated PA
+SessionStart hook. After the operator installs and verifies both, choose
+**PA task progress** in `/statusline`. This replaces the visible footer while
+selected. Select the default status line to return to the native layout.
+PA does not edit the saved layout or enable the plugin on launch.
+
+The provider reads the displayed thread's binding again on each refresh.
+If it cannot verify exactly one running interactive launch, it displays
+**PA unavailable**. Check the SessionStart binding with the runtime owner.
+Use the deployment ID with `pa status` in the meantime.

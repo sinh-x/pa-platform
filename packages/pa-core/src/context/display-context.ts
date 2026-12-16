@@ -54,7 +54,7 @@ export function displayContextSnapshot(input: ContextRefreshInput, env: NodeJS.P
   let todo = input.todo;
   const id = resolved.PA_DEPLOYMENT_ID;
   if (!hideTasks && id && /^d-[a-zA-Z0-9_-]{1,120}$/.test(id)) {
-    try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeploymentDir(id)), id); }
+    try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeploymentDir(id)), id, location?.runtime); }
     catch { /* no current task snapshot */ }
   }
   const refreshInput = { ...input, todo };

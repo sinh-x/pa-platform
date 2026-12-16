@@ -230,7 +230,7 @@
             cp packages/codex-pa/package.json $share/packages/codex-pa/
             cp -r packages/codex-pa/dist $share/packages/codex-pa/
             ln -s ../../../pa-core $share/packages/codex-pa/node_modules/@pa-platform/pa-core
-            for entry in cxpa:cli pa-codex-hook:bridge/hook; do
+            for entry in cxpa:cli pa-codex-hook:bridge/hook pa-codex-statusline:statusline; do
               name="''${entry%%:*}"
               module="''${entry#*:}"
               test -f "$share/packages/codex-pa/dist/$module.js"
@@ -240,6 +240,9 @@
                 --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node"
             done
             mkdir -p $out/share/pa-codex
+            cp -r packages/codex-pa/plugin "$out/share/pa-codex/plugin"
+            substituteInPlace "$out/share/pa-codex/plugin/.mcp.json" \
+              --replace-fail '"pa-codex-statusline"' '"'"$out"'/bin/pa-codex-statusline"'
             substitute packages/codex-pa/hooks.json "$out/share/pa-codex/hooks.json" \
               --replace-fail pa-codex-hook "$out/bin/pa-codex-hook"
 

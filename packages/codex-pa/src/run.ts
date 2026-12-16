@@ -102,7 +102,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
       if (launch.prompt) args.push(kickoff(launch.primerPath));
       // This nonce correlates hook calls. Only SessionStart knows the native ID.
       if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),
-        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd }), { flag: "wx", mode: 0o600 });
+        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless }), { flag: "wx", mode: 0o600 });
       if (launch.request.headless) return {
         binary: launch.request.dryRun ? binary : executable(binary, env)!,
         args: backgroundArgs(launch.primerPath, launch.request.model), env: { PA_CODEX_LAUNCH: launch.sessionId },

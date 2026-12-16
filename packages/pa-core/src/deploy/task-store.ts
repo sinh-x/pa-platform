@@ -36,8 +36,8 @@ export interface TodoDetails extends Record<string, unknown> {
   frozenAt?: string;
 }
 
-export function readPublishedTodo(path: string, id: string): TodoDetails {
-  const { snapshot, notice, frozenAt } = readTaskPublication(path, id);
+export function readPublishedTodo(path: string, id: string, runtime?: string): TodoDetails {
+  const { snapshot, notice, frozenAt } = readTaskPublication(path, id, runtime);
   return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt };
 }
 

@@ -207,9 +207,11 @@ export function handleTaskEvent(event: string, payload: TaskPayload, env: NodeJS
           }
           if (!row || old && (old.createdAt === undefined || old.status !== "pending")) throw Error();
           if (protocol && row.status !== "pending") throw Error();
-          const supplied = { ...metadata(row), ...metadata(created), ...fields };
+          const supplied: Metadata = { ...metadata(created), ...fields };
+          if (row.parentId !== undefined) supplied.parentId ??= row.parentId;
+          if (row.estimateSeconds !== undefined) supplied.estimateSeconds ??= row.estimateSeconds;
           assertMatches(supplied, metadata(created));
-          assertMatches(supplied, metadata(row));
+          assertMatches(supplied, row);
           if (old) assertMatches(old, supplied);
           Object.assign(row, supplied);
         } else if (change) {
