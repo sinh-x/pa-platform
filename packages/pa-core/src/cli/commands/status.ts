@@ -8,7 +8,7 @@ import {
   deploymentTaskSnapshotUnavailableReason,
   formatDeploymentTaskSection,
   formatDeploymentTasksUnavailable,
-  readDeploymentTaskSnapshot,
+  readTaskPublication,
 } from "../../deploy/index.js";
 import { getAiUsageDir, getDeploymentDir } from "../../paths.js";
 import { getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, reconcileTerminalRegistryEventIfAbsent } from "../../registry/index.js";
@@ -593,11 +593,13 @@ function localDate(timestamp: string): string {
   return parseTimestamp(timestamp).toLocaleDateString("en-CA");
 }
 
-function formatDeploymentTaskEvidence(deployId: string): string {
+function formatDeploymentTaskEvidence(deployId: string, asOf: string | undefined, runtime?: string): string {
   const path = deploymentTaskSnapshotPath(getDeploymentDir(deployId));
-  if (!existsSync(path)) return formatDeploymentTasksUnavailable("snapshot file is missing");
   try {
-    return formatDeploymentTaskSection(readDeploymentTaskSnapshot(path, deployId));
+    const { snapshot, notice, frozenAt } = readTaskPublication(path, deployId, runtime);
+    return snapshot ? formatDeploymentTaskSection(snapshot, notice, {
+      asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt,
+    }) : notice!;
   } catch (error) {
     return formatDeploymentTasksUnavailable(deploymentTaskSnapshotUnavailableReason(error));
   }
@@ -627,7 +629,7 @@ export async function runStatusCommand(argv: string[], io: Required<CliIo>, now:
     const launchTicketId = events.find((event) => event.event === "started")?.ticket_id ?? null;
     const detail = formatRegistryShow(deployment, events.length, launchTicketId);
     const transcript = codexTranscript(deployment);
-    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id)}`);
+    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id, deployment.status === "running" ? now.toISOString() : undefined, deployment.runtime ?? undefined)}`);
     return 0;
   }
 

@@ -124,5 +124,5 @@ function validProjection(p: unknown): p is VerifiedDisplayProjection {
     && (objective === undefined || typeof objective === "string")
     && !!location && typeof location.cwd === "string" && isAbsolute(location.cwd) && typeof location.root === "string" && isAbsolute(location.root)
     && typeof location.team === "string" && location.team.length > 0
-    && [location.mode, location.provider, location.model, location.launchTicket].every(value => value === undefined || typeof value === "string");
+    && [location.runtime, location.mode, location.provider, location.model, location.launchTicket].every(value => value === undefined || typeof value === "string");
 }

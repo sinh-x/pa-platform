@@ -89,7 +89,7 @@ test('actual local CLI completes isolated source checks and reports timeout as i
   const data = records(completed);
   assert.equal(data.at(-1).outcome, 'completed');
   assert.equal(data.at(-1).acceptance, false);
-  assert.equal(data.find(record => record.event === 'cases-end').counts.passed, 12);
+  assert.equal(data.find(record => record.event === 'cases-end').counts.passed, 14);
   assert.match(data[0].selectionSha256, /^[0-9a-f]{64}$/);
   const timed = invoke(['pi-pa', '--file', 'src/__tests__/pi-todo.test.ts', '--file', 'src/__tests__/pi-workflow-code-cases.ts', '--budget-ms', '1']);
   assert.equal(timed.status, 1);

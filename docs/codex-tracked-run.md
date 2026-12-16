@@ -312,7 +312,11 @@ cxpa report resolve reports/session.html
 ```
 
 Use the ID returned by the task list. Finish or cancel the active task
-before starting another. Use `cxpa task cancel <id>` for abandoned work.
+before starting another, except when handing off to its child. For example,
+`cxpa task add "Check reload" --parent 1 --estimate-seconds 90` adds a child
+with a 90-second estimate. Both flags are optional. Start the parent first.
+Starting its child pauses the parent. Resolve each child before starting
+a sibling, then close the parent separately. Use `cxpa task cancel <id>` for abandoned work.
 PA status reads the same deployment task snapshot.
 
 Report lookup requires the registered checkout and associated ticket.
@@ -322,3 +326,29 @@ link without matching audit evidence. It cannot add a link, replace the
 primary report, publish an analysis package or record a human decision.
 When a required role tool is unavailable, record the gap and leave the
 decision with the role owner.
+
+### Reading task time
+
+Use `pa status <deployment-id>` for the tree or `pa context` in the session.
+Use `pa context --statusline` with empty stdin for a compact preview.
+Parent elapsed time runs from the first start, including waits. Computed time
+adds each direct child's duration, including timed cancellations. Overlapping
+work can make the sum larger than the parent's elapsed time. Check the timed
+count before relying on a subtotal. An interrupted task has no known end.
+
+Interactive `pa run codex` sessions select **PA task progress** by default
+when Codex supports status line providers and the feature is enabled.
+The launcher supplies the packaged provider for this process only. It leaves
+your saved layout, standalone Codex and headless launches unchanged.
+Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
+A dry run previews the requested settings without checking host support.
+
+To display tasks, the [PA SessionStart hook](#optional-pa-hooks) must be
+installed and trusted. The launcher cannot grant trust. The separate plugin
+under `share/pa-codex/plugin` is optional for manual selection in `/statusline`.
+No plugin installation is required for the launcher.
+
+The provider reads the displayed thread's binding again on each refresh.
+If it cannot verify exactly one running interactive launch, it displays
+**PA unavailable**. Check the SessionStart binding with the runtime owner.
+Use the deployment ID with `pa status` in the meantime.

@@ -90,7 +90,8 @@ test("cpa run records a session in an unregistered, non-Git directory with the o
     assert.match(primer, /Continue the thin launch/);
     assert.equal(primer.split("## Launch facts").length, 2);
     assert.match(primer, /Checkout kind: not a Git repository/);
-    assert.match(primer, /PA helpers: no in-session PA tools\nCLI: cpa/);
+    assert.match(primer, /PA helpers: TaskCreate accepts optional numeric metadata\.parentId and metadata\.estimateSeconds\./);
+    assert.match(primer, /set it to pending with TaskUpdate before starting its child.*\nCLI: cpa/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
 
     const events = getDeploymentEvents(id);
@@ -145,7 +146,7 @@ test("cpa run supplies verified context and the configured Claude status callbac
     const { statusLine } = readSettings(launch);
     assert.ok(statusLine);
     const line = runCallback(launch, statusLine.command, JSON.stringify({ cwd: f.work, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }));
-    const identity = `PA:${id}/builder/implement/${ticket} • repo:registered`;
+    const identity = `PA:${id}/builder/implement/${ticket} • repo:registered • todo:0/0`;
     assert.equal(line.trimEnd(), `${f.work} > develop* > Claude Test > think:high > ctx 20%\n${identity}`);
     assert.equal(runCallback(launch, statusLine.command, "not JSON").trimEnd().split("\n")[1], identity);
 
@@ -348,7 +349,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
 
     for (const chosen of ["0", ""]) {
       const env = { ...unset, [CLAUDE_TASK_TOOLS_ENV]: chosen };
-      const launch = { deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
+      const launch = { deploymentId: "d-123456", deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
       mkdirSync(launch.deployDir, { recursive: true });
       const command = claudeTrackedRuntime({ env, hookScriptPath: hookSource }).command(launch as never);
       assert.equal(Object.hasOwn(command.env ?? {}, CLAUDE_TASK_TOOLS_ENV), false, `operator value ${JSON.stringify(chosen)}`);

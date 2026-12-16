@@ -501,12 +501,12 @@ test("Alt+I task rows retain all four lifecycle markers from the shared core map
     active: undefined,
   };
   const taskLines = formatContextLines(snapshot).filter((line) => /^.[ ]#\d+/.test(line));
-  assert.deepEqual(taskLines, statuses.map((status, index) => `${deploymentTaskStatusMarker(status)} #${index + 1} ${status}`));
+  assert.deepEqual(taskLines.map(line => line.split(" · ")[0]), statuses.map((status, index) => `${deploymentTaskStatusMarker(status)} #${index + 1} ${status}`));
   assert.deepEqual(taskLines, [
     "○ #1 pending",
-    "▶ #2 in_progress",
-    "✓ #3 completed",
-    "− #4 cancelled",
+    "▶ #2 in_progress · running unavailable",
+    "✓ #3 completed · actual unavailable",
+    "− #4 cancelled · cancelled · actual unavailable",
   ]);
 });
 
@@ -770,4 +770,18 @@ test("local native readback publishes before notice and an older idle observatio
   assert.equal(trace.filter(line => line.startsWith("status:")).at(-1)?.includes("EX-002"), true);
   await events.get("session_shutdown")?.({}, context);
   assert.equal(trace.at(-1), "status:undefined");
+});
+
+test("compact task timing follows the active child and suppresses stale clocks", () => {
+  const snapshot = managedSnapshot();
+  const active = { id: 3, order: 2, parentId: 1, dependencies: [], status: "in_progress" as const,
+    text: "Check recovery", startedAt: new Date(snapshot.updatedAt - 300_000).toISOString(), estimateSeconds: 480 };
+  snapshot.todo = { total: 2, completed: 0, active, tasks: [
+    { id: 1, order: 1, dependencies: [], text: "Root", status: "pending", estimateSeconds: 1800 }, active,
+  ] };
+  assert.match(formatCompactContext(snapshot), /todo:0\/2 #1 › #3 Check recovery · 5m \/ est 8m/);
+  snapshot.updatedAt += 60000;
+  assert.match(formatCompactContext(snapshot), /6m \/ est 8m/);
+  snapshot.deployment.stale = true;
+  assert.doesNotMatch(formatCompactContext(snapshot), /Check recovery|6m/);
 });

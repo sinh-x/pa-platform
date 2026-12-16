@@ -100,6 +100,10 @@ if [ "$1" = --help ]; then
   printf '%s\\n' --approve-for-me --no-daemon
   exit 0
 fi
+if [ "$1" = -c ] && [ "$5 $6" = "features list" ]; then
+  echo "tui_extensions_statusline stable true"
+  exit 0
+fi
 exec "$NODE" "$HOME/effect.cjs"
 `, { mode: 0o700 });
   writeFileSync(file("effect.cjs"), `

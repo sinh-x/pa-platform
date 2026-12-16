@@ -150,7 +150,7 @@ for variant in "${variant_names[@]}"; do
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", [".ppa-selected-pi", "cpa", "cxpa", "pa-codex-hook", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
+      ["bin", [".ppa-selected-pi", "cpa", "cxpa", "pa-codex-hook", "pa-codex-statusline", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
       ["libexec", ["pa-passive-claude", "pa-platform-node"]],
       ["share/pa-platform/packages", ["claudecode-pa", "codex-pa", "pa-core", "pi-pa"]],
       ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
@@ -166,7 +166,11 @@ for variant in "${variant_names[@]}"; do
     export PA_PLATFORM_HOME="$smoke_root"
     export PATH="$smoke_root/empty-bin"
     "$store_output/bin/pa" run codex --help >/dev/null
-    preview=$("$store_output/bin/pa" run codex --auto --dry-run)
+    preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
+    [[ "$preview" == *"tui.status_line_provider="*"pa-task-status"* ]]
+    [[ "$preview" == *"$store_output/share/pa-platform/packages/codex-pa/dist/statusline.js"* ]]
+    native=$(PA_RUN_CONTEXT=0 "$store_output/bin/pa" run codex --dry-run)
+    [[ "$native" != *"tui.status_line_provider="* ]]
     [[ "$preview" == *"codex --approve-for-me --no-daemon"* ]]
     [[ "$preview" != *"--approve-for-me"*"--approve-for-me"* ]]
     # Probe standalone behavior without inheriting a tracked caller's launch.
@@ -175,6 +179,8 @@ for variant in "${variant_names[@]}"; do
     [[ -z "$hook_reply" ]]
     "$store_output/libexec/pa-platform-node" -e '
       const { hooks } = require(process.argv[1] + "/share/pa-codex/hooks.json");
+      const { mcpServers } = require(process.argv[1] + "/share/pa-codex/plugin/.mcp.json");
+      require("node:assert/strict").equal(mcpServers["pa-task-status"].command, process.argv[1] + "/bin/pa-codex-statusline");
       for (const event of ["SessionStart", "PreToolUse"]) {
         require("node:assert/strict").equal(hooks[event][0].hooks[0].command, process.argv[1] + "/bin/pa-codex-hook");
       }

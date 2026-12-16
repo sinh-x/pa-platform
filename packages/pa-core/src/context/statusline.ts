@@ -110,6 +110,6 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   try {
     const { snapshot, taskSnapshotAvailable } = collectInput();
     snapshot.git = git ?? { available: false, stale: true };
-    return render(snapshot, payload, !snapshot.deployment.available || (tracked && !taskSnapshotAvailable));
+    return render(snapshot, payload, !snapshot.deployment.available || (tracked && !taskSnapshotAvailable && !snapshot.todo.notice));
   } catch { return unavailableStatusLine(); }
 }
