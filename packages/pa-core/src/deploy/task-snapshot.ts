@@ -17,6 +17,11 @@ export interface DeploymentTask {
   status: DeploymentTaskStatus;
   order: number;
   dependencies: number[];
+  parentId?: number;
+  estimateSeconds?: number;
+  createdAt?: string;
+  startedAt?: string;
+  endedAt?: string;
 }
 
 export interface DeploymentTaskSnapshot {
@@ -83,13 +88,20 @@ export function validateDeploymentTaskSnapshot(value: unknown, expectedDeploymen
   if (!isPositiveInteger(value["nextId"])) throw malformed("nextId must be a positive integer");
 
   const tasks = value["tasks"].map((task, index) => validateTask(task, index));
-  const ids = new Set<number>();
+  const ids = new Map<number, DeploymentTask>();
   for (const [index, task] of tasks.entries()) {
     if (ids.has(task.id)) throw malformed(`task #${task.id} is duplicated`);
-    ids.add(task.id);
+    ids.set(task.id, task);
     if (task.order !== index + 1) throw malformed("tasks must be stored in complete order");
   }
   for (const task of tasks) {
+    // A closed parent is valid in a saved list. Admission belongs to the transition.
+    if (task.parentId !== undefined) {
+      const parent = ids.get(task.parentId);
+      if (!parent || parent === task || parent.parentId !== undefined) {
+        throw malformed(`task #${task.id} requires a distinct root parent`);
+      }
+    }
     const dependencies = new Set<number>();
     for (const dependency of task.dependencies) {
       if (dependencies.has(dependency)) throw malformed(`task #${task.id} has duplicate dependencies`);
@@ -139,6 +151,8 @@ export function writeDeploymentTaskSnapshot(
 ): void {
   const validated = validateDeploymentTaskSnapshot(snapshot, snapshot.deploymentId);
   const body = `${JSON.stringify(validated)}\n`;
+  const size = Buffer.byteLength(body, "utf8");
+  if (size > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw oversized(size);
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
   try {
@@ -239,7 +253,21 @@ function validateTask(value: unknown, index: number): DeploymentTask {
   if (!Array.isArray(value["dependencies"]) || !value["dependencies"].every(isPositiveInteger)) {
     throw malformed(`task #${value["id"]} has invalid dependencies`);
   }
+  const metadata: Partial<DeploymentTask> = {};
+  for (const key of ["parentId", "estimateSeconds"] as const) {
+    const field = value[key];
+    if (field === undefined) continue;
+    if (!isPositiveInteger(field) || !Number.isSafeInteger(field)) throw malformed(`invalid ${key}`);
+    metadata[key] = field;
+  }
+  for (const key of ["createdAt", "startedAt", "endedAt"] as const) {
+    const field = value[key];
+    if (field === undefined) continue;
+    if (typeof field !== "string" || !isIsoTimestamp(field)) throw malformed(`invalid ${key}`);
+    metadata[key] = field;
+  }
   return {
+    ...metadata,
     id: value["id"],
     text: value["text"],
     status: value["status"],
@@ -253,9 +281,18 @@ function cloneTask(task: DeploymentTask): DeploymentTask {
 }
 
 export function hasDeploymentTaskDependencyCycle(
-  tasks: readonly Pick<DeploymentTask, "id" | "dependencies">[],
+  tasks: readonly Pick<DeploymentTask, "id" | "dependencies" | "parentId">[],
 ): boolean {
-  const byId = new Map(tasks.map((task) => [task.id, task]));
+  // Positive nodes represent finishes, negative nodes starts. Each edge
+  // points to a prerequisite event. Never persist these synthetic edges.
+  const prerequisites = new Map<number, number[]>();
+  for (const { id, dependencies, parentId } of tasks) {
+    prerequisites.set(id, [-id]);
+    prerequisites.set(-id, parentId === undefined ? dependencies : [...dependencies, -parentId]);
+  }
+  for (const { id, parentId } of tasks) {
+    if (parentId !== undefined) prerequisites.get(parentId)?.push(id);
+  }
   const state = new Map<number, "visiting" | "visited">();
 
   for (const task of tasks) {
@@ -265,7 +302,7 @@ export function hasDeploymentTaskDependencyCycle(
     while (stack.length > 0) {
       const frame = stack[stack.length - 1]!;
       if (state.get(frame.id) === undefined) state.set(frame.id, "visiting");
-      const dependencies = byId.get(frame.id)?.dependencies ?? [];
+      const dependencies = prerequisites.get(frame.id) ?? [];
       if (frame.dependencyIndex >= dependencies.length) {
         state.set(frame.id, "visited");
         stack.pop();
@@ -304,4 +341,110 @@ function malformed(reason: string): Error {
 
 function oversized(size: number): Error {
   return new DeploymentTaskSnapshotError("oversized", `Deployment task snapshot exceeds ${MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES} bytes (${size} bytes)`);
+}
+
+export type DeploymentTaskTransition =
+  | { action: "add"; text: string; dependencies?: number[]; parentId?: number; estimateSeconds?: number }
+  | { action: "update"; id: number; text?: string; dependencies?: number[] }
+  | { action: "start" | "pause" | "complete" | "cancel"; id: number };
+
+export class OpenTaskChildrenError extends Error {
+  constructor(
+    readonly parentId: number,
+    readonly action: "complete" | "cancel",
+    readonly childIds: readonly number[],
+  ) {
+    const shown = childIds.slice(0, 20).map((id) => `#${id}`).join(", ");
+    const more = childIds.length > 20 ? ` and ${childIds.length - 20} more` : "";
+    super(`Cannot ${action} #${parentId}. Complete or cancel open children ${shown}${more} first.`);
+    this.name = "OpenTaskChildrenError";
+  }
+}
+
+function terminal(task: DeploymentTask): boolean {
+  return task.status === "completed" || task.status === "cancelled";
+}
+
+/** Only call for a proven event. Reading or restoring a list supplies no such evidence. */
+export function recordDeploymentTaskEvent(
+  task: DeploymentTask,
+  event: "create" | "start" | "end",
+  observedAt: string,
+): DeploymentTask {
+  if (!isIsoTimestamp(observedAt)) throw malformed("invalid observation time");
+  const key = event === "create" ? "createdAt" : event === "start" ? "startedAt" : "endedAt";
+  return { ...cloneTask(task), [key]: task[key] ?? observedAt };
+}
+
+export function deploymentTaskDurationMs(task: DeploymentTask, asOf?: string): number | undefined {
+  const end = terminal(task) ? task.endedAt : asOf;
+  if (!task.startedAt || !end) return undefined;
+  const elapsed = Date.parse(end) - Date.parse(task.startedAt);
+  return elapsed >= 0 ? elapsed : undefined;
+}
+
+function checkTaskLifecycle(
+  tasks: DeploymentTask[],
+  byId: Map<number, DeploymentTask>,
+  task: DeploymentTask,
+  action: "start" | "complete" | "cancel",
+): void {
+  if (action !== "start") {
+    const children = tasks.filter((child) => child.parentId === task.id);
+    const open = children.filter((child) => !terminal(child));
+    if (open.length) throw new OpenTaskChildrenError(task.id, action, open.map(({ id }) => id));
+    if (action === "complete" && children.length && !task.startedAt) {
+      throw malformed("start the parent before completing it");
+    }
+  }
+  if (action !== "cancel") {
+    const blocked = task.dependencies.find((id) => byId.get(id)?.status !== "completed");
+    if (blocked !== undefined) throw malformed(`dependency #${blocked} is not completed`);
+    if (task.parentId !== undefined) {
+      const parent = byId.get(task.parentId)!;
+      if (!parent.startedAt || terminal(parent)) throw malformed("child work requires a started, open parent");
+    }
+  }
+}
+
+/** Apply one local operation on a private copy. Native observations bypass local admission. */
+export function transitionDeploymentTask(
+  previous: DeploymentTaskSnapshot,
+  expectedDeploymentId: string,
+  change: DeploymentTaskTransition,
+  observedAt: string,
+): DeploymentTaskSnapshot {
+  const next = validateDeploymentTaskSnapshot(previous, expectedDeploymentId);
+  next.updatedAt = observedAt;
+  const { tasks } = next;
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  if (change.action === "add") {
+    const parent = change.parentId === undefined ? undefined : byId.get(change.parentId);
+    if (parent && terminal(parent)) throw malformed("cannot add a child to a closed parent");
+    tasks.push(recordDeploymentTaskEvent({
+      id: next.nextId++, order: tasks.length + 1, status: "pending", text: change.text,
+      dependencies: change.dependencies ?? [], parentId: change.parentId, estimateSeconds: change.estimateSeconds,
+    }, "create", observedAt));
+  } else {
+    const task = byId.get(change.id);
+    if (!task) throw malformed("unknown task");
+    if (terminal(task)) throw malformed("cannot change a closed task");
+    if (change.action === "update") {
+      if (change.text !== undefined) task.text = change.text;
+      if (change.dependencies !== undefined) task.dependencies = change.dependencies;
+    } else if (change.action === "pause") {
+      task.status = "pending";
+    } else {
+      checkTaskLifecycle(tasks, byId, task, change.action);
+      if (change.action === "start" && task.status !== "in_progress") {
+        if (task.parentId !== undefined) byId.get(task.parentId)!.status = "pending";
+        task.status = "in_progress";
+        tasks[task.order - 1] = recordDeploymentTaskEvent(task, "start", observedAt);
+      } else if (change.action === "complete" || change.action === "cancel") {
+        task.status = change.action === "complete" ? "completed" : "cancelled";
+        tasks[task.order - 1] = recordDeploymentTaskEvent(task, "end", observedAt);
+      }
+    }
+  }
+  return validateDeploymentTaskSnapshot(next, expectedDeploymentId);
 }
