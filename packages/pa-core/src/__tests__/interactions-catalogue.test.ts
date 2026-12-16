@@ -724,6 +724,22 @@ test("PAP-386 read foundations introduce no CLI form or installed binding", () =
   assert.equal(dashboard.nativeBinding, null);
 });
 
+test("PAP-434 reads saved facts inside the existing dashboard while offline generation remains a separate write", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8"));
+  for (const path of ["packages/pa-core/src/facts/dashboard-read.ts", "packages/pi-pa/src/project-dashboard-facts.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, path), `untracked Daily Facts source: ${path}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.equal(dashboard.nativeBinding, null);
+  for (const id of ["facts.scan", "facts.dashboard"]) {
+    assert.equal(operation(id).effectClass, "write");
+    assert.equal(operation(id).targetDisposition, "operator-only");
+  }
+});
+
 test("PAP-388 ticket details stay inside the existing local dashboard operation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   for (const name of ["project-dashboard-page", "project-dashboard-data", "project-dashboard-ticket-detail", "session-dashboard-server"])
