@@ -101,7 +101,7 @@ For plain `claude`, you can opt in by setting `statusLine` in your user settings
 }
 ```
 
-The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. Track-only launches do not show managed task counts. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. A tracked launch shows its own task count when a snapshot is available. An empty published list shows `todo:0/0`. Unverified updates suppress live timing. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
