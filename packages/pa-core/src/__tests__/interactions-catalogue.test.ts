@@ -630,6 +630,25 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
   assert.match(operation("sync.apply").reason, /Never replaces or removes an existing entry/);
 });
 
+test("PAP-449 effort forms retain operator-only preview and launch effects", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8"));
+  for (const file of ["tracked-effort.ts", "tracked-native-options.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, `packages/pa-core/src/deploy/${file}`));
+  for (const [id, effect, form] of [["run.preview", "write", "run --dry-run --effort"], ["run.launch", "launch", "run --effort"],
+    ["run.headless", "launch", "run --headless --effort"]] as const) {
+    const row = operation(id);
+    assert.ok(row.cliForms.includes(form));
+    assert.equal(row.effectClass, effect);
+    assert.equal(row.targetDisposition, "operator-only");
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.deepEqual(row.nativeForms, []);
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.delegationBinding, null);
+  }
+  assert.deepEqual(interactionCatalogue.filter(row => row.cliForms.some(form => /--effort\b/.test(form))).map(row => row.operationId),
+    ["run.preview", "run.launch", "run.headless"]);
+});
+
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   const commandDir = "packages/pa-core/src/cli/commands";

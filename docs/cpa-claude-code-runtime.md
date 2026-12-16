@@ -117,6 +117,9 @@ cpa run -- --permission-mode plan # arguments after -- go to the runtime unchang
 
 `pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. For tracked runs, set [`claudecode_model`](api/configuration.md#tracked-run-model-preferences) in PAPC at global, team or mode scope. When PA has no model preference, to default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
 
+[Reasoning effort](tracked-reasoning-effort.md) can be set per team, mode or
+launch without modifying your Claude Code settings.
+
 What it does:
 
 - Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.

@@ -40,6 +40,8 @@ export interface DeployMode {
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
   codex_model?: string;
+  /** Tracked run only. The winning preference is validated at launch. */
+  reasoning_effort?: string;
   /** Mode-level preferred runtime; overrides the team's. */
   runtime?: RuntimeName;
   /** Mode-level Claude Code model; overrides the team's. */
@@ -85,6 +87,8 @@ export interface TeamConfig {
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
   codex_model?: string;
+  /** Tracked run only. The winning preference is validated at launch. */
+  reasoning_effort?: string;
   /** Preferred runtime for a generic `pa deploy`; a direct ppa/cpa launch ignores it. */
   runtime?: RuntimeName;
   /** Model used when this team runs on Claude Code (cpa). */
