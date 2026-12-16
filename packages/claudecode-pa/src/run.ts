@@ -3,8 +3,8 @@
 // Claude Code command line and names the transcript.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
-import { CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
+import { initializeClaudeTasks, runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
 
 /** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
@@ -16,8 +16,10 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
   const env = deps.env ?? process.env;
   return {
     runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
+    sessionHelpers: CLAUDE_TASK_GUIDE,
     helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
+      if (!launch.request.dryRun) initializeClaudeTasks(launch.deployDir, launch.deploymentId, launch.sessionId);
       // Use per-call safety, not the managed sandbox, task gate or MCP replacement.
       const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
         hookScriptPath: deps.hookScriptPath, trackOnly: true, trackStatusLine: env["PA_RUN_CONTEXT"] !== "0" });

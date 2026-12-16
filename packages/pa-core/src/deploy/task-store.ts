@@ -6,7 +6,10 @@
  * validation, one active task, strict terminal states, and monotonic IDs.
  */
 
-import { hasDeploymentTaskDependencyCycle, type DeploymentTask, type DeploymentTaskStatus } from "./task-snapshot.js";
+import {
+  readTaskPublication, recordDeploymentTaskEvent, transitionDeploymentTask, OpenTaskChildrenError,
+  hasDeploymentTaskDependencyCycle, type DeploymentTask, type DeploymentTaskStatus,
+} from "./task-snapshot.js";
 
 export const TODO_ACTIONS = ["list", "add", "update", "start", "complete", "cancel", "reorder"] as const;
 export type TodoAction = (typeof TODO_ACTIONS)[number];
@@ -19,6 +22,8 @@ export interface TodoInput extends Record<string, unknown> {
   id?: number;
   text?: string;
   dependencies?: number[];
+  parentId?: number;
+  estimateSeconds?: number;
   beforeId?: number;
 }
 
@@ -27,9 +32,18 @@ export interface TodoDetails extends Record<string, unknown> {
   tasks: TodoTask[];
   nextId: number;
   error?: string;
+  notice?: string;
+  frozenAt?: string;
+}
+
+export function readPublishedTodo(path: string, id: string): TodoDetails {
+  const { snapshot, notice, frozenAt } = readTaskPublication(path, id);
+  return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt };
 }
 
 export class TodoStore {
+  constructor(private readonly now = () => new Date().toISOString()) {}
+
   private tasks: TodoTask[] = [];
   private nextId = 1;
 
@@ -52,16 +66,37 @@ export class TodoStore {
     this.nextId = details.nextId;
   }
 
-  apply(input: TodoInput, options: { rejectConcurrentStart?: boolean } = {}): TodoDetails {
+  apply(input: TodoInput, options: { rejectConcurrentStart?: boolean; transferParent?: boolean; throwOpenChildren?: boolean } = {}): TodoDetails {
     if (input.action === "list") return this.snapshot("list");
 
     const candidate = this.tasks.map(cloneTask);
-    let candidateNextId = this.nextId;
+    const candidateNextId = this.nextId;
     const reject = (message: string) => this.snapshot(input.action, message);
     const task = input.id === undefined ? undefined : candidate.find((item) => item.id === input.id);
 
     if (input.action !== "add" && input.id === undefined) return reject(`id is required for ${input.action}`);
     if (input.action !== "add" && !task) return reject(`Task #${input.id} not found`);
+
+    if (input.action !== "add" && (input.parentId !== undefined || input.estimateSeconds !== undefined)) {
+      return reject("Set parentId and estimateSeconds only when adding a task.");
+    }
+    const transition = (change: Parameters<typeof transitionDeploymentTask>[2]) => {
+      const updatedAt = this.now();
+      const deploymentId = "local";
+      try {
+        const previous = { schemaVersion: 1 as const, deploymentId, updatedAt, tasks: candidate, nextId: candidateNextId };
+        const next = transitionDeploymentTask(previous, deploymentId, change, updatedAt);
+        this.tasks = next.tasks;
+        this.nextId = next.nextId;
+        return this.snapshot(input.action);
+      } catch (error) {
+        if (error instanceof OpenTaskChildrenError) {
+          if (options.throwOpenChildren) throw error;
+          return reject(openChildrenDiagnostic(error));
+        }
+        return reject("Check the parent, estimate and task prerequisites before retrying.");
+      }
+    };
 
     switch (input.action) {
       case "add": {
@@ -71,9 +106,15 @@ export class TodoStore {
         if (dependencies.includes(candidateNextId)) return reject(`Task #${candidateNextId} cannot depend on itself`);
         const invalid = unknownDependency(dependencies, candidate);
         if (invalid !== undefined) return reject(`Dependency #${invalid} not found`);
-        candidate.push({ id: candidateNextId, text, status: "pending", order: candidate.length + 1, dependencies });
-        candidateNextId++;
-        break;
+        // An unlinked new leaf cannot change the existing dependency graph.
+        if (input.parentId === undefined && input.estimateSeconds === undefined) {
+          const leaf = recordDeploymentTaskEvent({ id: candidateNextId, text, status: "pending",
+            order: candidate.length + 1, dependencies }, "create", this.now());
+          this.tasks.push(leaf);
+          this.nextId++;
+          return this.snapshot(input.action);
+        }
+        return transition({ action: "add", text, dependencies, parentId: input.parentId, estimateSeconds: input.estimateSeconds });
       }
       case "update": {
         if (isTerminal(task!.status)) return reject(`Task #${task!.id} is ${task!.status} and cannot be updated`);
@@ -98,22 +139,21 @@ export class TodoStore {
         const blocked = incompleteDependency(task!, candidate);
         if (blocked !== undefined) return reject(`Dependency #${blocked} is not completed`);
         const active = candidate.find((item) => item.id !== task!.id && item.status === "in_progress");
-        if (active && options.rejectConcurrentStart) return reject(`Task #${active.id} is already in progress. Complete or cancel it first.`);
-        for (const item of candidate) if (item.status === "in_progress") item.status = "pending";
-        task!.status = "in_progress";
-        break;
+        if (active && options.rejectConcurrentStart && !(options.transferParent && task!.parentId === active.id)) return reject(`Task #${active.id} is already in progress. Complete or cancel it first.`);
+        if (active) active.status = "pending";
+        return transition({ action: "start", id: task!.id });
       }
       case "complete": {
         if (isTerminal(task!.status)) return reject(`Task #${task!.id} is ${task!.status} and cannot be completed`);
-        const blocked = incompleteDependency(task!, candidate);
-        if (blocked !== undefined) return reject(`Dependency #${blocked} is not completed`);
-        task!.status = "completed";
-        break;
+        if (!candidate.some(child => child.parentId === task!.id && !isTerminal(child.status))) {
+          const blocked = incompleteDependency(task!, candidate);
+          if (blocked !== undefined) return reject(`Dependency #${blocked} is not completed`);
+        }
+        return transition({ action: "complete", id: task!.id });
       }
       case "cancel": {
         if (isTerminal(task!.status)) return reject(`Task #${task!.id} is ${task!.status} and cannot be cancelled`);
-        task!.status = "cancelled";
-        break;
+        return transition({ action: "cancel", id: task!.id });
       }
       case "reorder": {
         if (isTerminal(task!.status)) return reject(`Task #${task!.id} is ${task!.status} and cannot be reordered`);
@@ -131,7 +171,6 @@ export class TodoStore {
 
     normalizeOrder(candidate);
     this.tasks = candidate;
-    this.nextId = candidateNextId;
     return this.snapshot(input.action);
   }
 }
@@ -211,4 +250,19 @@ function isTerminal(status: TodoStatus): boolean {
 
 function normalizeOrder(tasks: TodoTask[]): void {
   tasks.forEach((task, index) => { task.order = index + 1; });
+}
+
+export function openChildrenDiagnostic(error: OpenTaskChildrenError): string {
+  const ids = error.childIds.slice(0, 20);
+  if (![error.parentId, ...ids].every(id => Number.isSafeInteger(id) && id > 0)) throw Error();
+  const rest = error.childIds.length - ids.length;
+  const children = ids.map(id => `#${id}`).join(", ") + (rest ? ` and ${rest} more` : "");
+  return [
+    `Task #${error.parentId} remains open.`,
+    `Condition: The request to ${error.action} #${error.parentId} did not change any task.`,
+    "Source: Task hierarchy check.",
+    `Reason: Unfinished children block closure (${children}).`,
+    "Correction: Finish the open children or cancel abandoned work. Impact: state-changing. Actor: agent. Approval: none. Prerequisite: task access and known child outcomes.",
+    "Resume Action: Once every child is resolved, retry the parent request. PA will check permissions and task state again.",
+  ].join("\n");
 }

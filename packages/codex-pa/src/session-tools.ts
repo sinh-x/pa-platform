@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getDeploymentDir, getDeploymentEvents, listRepos, queryDeploymentStatus, reportAttachmentService, TicketStore } from "@pa-platform/pa-core";
 import { TodoStore, type TodoInput } from "@pa-platform/pa-core/task-store";
@@ -22,9 +22,18 @@ function owner(env: NodeJS.ProcessEnv) {
 }
 
 function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
+  if (action === "add" && value?.trim() && value.length <= 1024 && !/\p{Cc}/u.test(value)) {
+    const request: TodoInput = { action, text: value };
+    for (let i = 0; i < extra.length; i += 2) {
+      const key = extra[i] === "--parent" ? "parentId" : extra[i] === "--estimate-seconds" ? "estimateSeconds" : undefined;
+      const raw = extra[i + 1];
+      if (!key || request[key] !== undefined || !raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw Error();
+      request[key] = Number(raw);
+    }
+    return request;
+  }
   if (extra.length) throw Error();
   if (action === "list" && value === undefined) return { action };
-  if (action === "add" && value?.trim() && value.length <= 1024 && !/\p{Cc}/u.test(value)) return { action, text: value };
   if ((action === "start" || action === "complete" || action === "cancel") && value && /^[1-9]\d{0,9}$/.test(value)) {
     return { action, id: Number(value) };
   }
@@ -50,11 +59,11 @@ export function sessionTask(args: readonly string[], env = process.env) {
   }
   try {
     const store = new TodoStore();
-    if (existsSync(path)) {
+    if (lstatSync(path, { throwIfNoEntry: false })) {
       if (realpathSync(path) !== path) throw Error();
       store.restore({ action: "list", ...readDeploymentTaskSnapshot(path, id) });
     }
-    const result = store.apply(request, { rejectConcurrentStart: true });
+    const result = store.apply(request, { rejectConcurrentStart: true, transferParent: true, throwOpenChildren: true });
     if (result.error) throw Error();
     if (write) {
       owner(env);

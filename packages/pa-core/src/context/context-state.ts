@@ -75,6 +75,8 @@ export interface RepositoryContext {
 }
 
 export interface TodoContext {
+  notice?: string;
+  frozenAt?: string;
   tasks: TodoTask[];
   total: number;
   completed: number;
@@ -385,9 +387,10 @@ function todoContext(details: TodoDetails | undefined): TodoContext {
   const tasks = details?.tasks.map((task) => ({ ...task, dependencies: [...task.dependencies] })) ?? [];
   return {
     tasks,
+    ...(details?.notice ? { notice: details.notice, frozenAt: details.frozenAt } : {}),
     total: tasks.length,
     completed: tasks.filter((task) => task.status === "completed").length,
-    active: tasks.find((task) => task.status === "in_progress"),
+    active: details?.notice ? undefined : tasks.find((task) => task.status === "in_progress"),
   };
 }
 

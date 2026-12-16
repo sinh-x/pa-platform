@@ -312,7 +312,11 @@ cxpa report resolve reports/session.html
 ```
 
 Use the ID returned by the task list. Finish or cancel the active task
-before starting another. Use `cxpa task cancel <id>` for abandoned work.
+before starting another, except when handing off to its child. For example,
+`cxpa task add "Check reload" --parent 1 --estimate-seconds 90` adds a child
+with a 90-second estimate. Both flags are optional. Start the parent first.
+Starting its child pauses the parent. Resolve each child before starting
+a sibling, then close the parent separately. Use `cxpa task cancel <id>` for abandoned work.
 PA status reads the same deployment task snapshot.
 
 Report lookup requires the registered checkout and associated ticket.

@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 export const DEPLOYMENT_TASK_SNAPSHOT_FILE = "deployment-tasks.json";
 export const DEPLOYMENT_TASK_SNAPSHOT_VERSION = 1;
@@ -153,6 +153,10 @@ export function writeDeploymentTaskSnapshot(
   const body = `${JSON.stringify(validated)}\n`;
   const size = Buffer.byteLength(body, "utf8");
   if (size > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw oversized(size);
+  atomicTaskWrite(path, body, options);
+}
+
+function atomicTaskWrite(path: string, body: string, options: DeploymentTaskSnapshotWriteOptions = {}): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
   try {
@@ -188,9 +192,9 @@ export function sanitizeDeploymentTaskText(text: string): string {
     .trim();
 }
 
-export function formatDeploymentTaskSection(snapshot: DeploymentTaskSnapshot): string {
+export function formatDeploymentTaskSection(snapshot: DeploymentTaskSnapshot, notice?: string): string {
   const completed = snapshot.tasks.filter((task) => task.status === "completed").length;
-  const header = [`Session tasks: ${completed}/${snapshot.tasks.length} completed`, `  Freshness: ${snapshot.updatedAt}`];
+  const header = [`Session tasks: ${completed}/${snapshot.tasks.length} completed`, `  Freshness: ${snapshot.updatedAt}`, ...(notice ? [notice] : [])];
   if (snapshot.tasks.length === 0) return [...header, "  No session tasks"].join("\n");
 
   const rows = [...snapshot.tasks]
@@ -230,7 +234,7 @@ export function deploymentTaskSnapshotUnavailableReason(error: unknown): string 
       case "oversized": return `snapshot exceeds ${MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES} byte read limit`;
     }
   }
-  return "snapshot could not be read";
+  return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "snapshot file is missing" : "snapshot could not be read";
 }
 
 function fitsTaskSection(lines: string[]): boolean {
@@ -447,4 +451,79 @@ export function transitionDeploymentTask(
     }
   }
   return validateDeploymentTaskSnapshot(next, expectedDeploymentId);
+}
+
+export const TASK_TIMING_UNAVAILABLE = "Task timing unavailable · last update unverified";
+type PublicationPhase = "updating" | "conflict" | "current";
+
+export function initializeClaudeTasks(dir: string, deploymentId: string, sessionId: string): void {
+  const path = deploymentTaskSnapshotPath(dir);
+  if (existsSync(path) || existsSync(path + ".publication")) throw Error(TASK_TIMING_UNAVAILABLE);
+  writeFileSync(path + ".launch", JSON.stringify({ deploymentId, sessionId, protocol: 1 }), { flag: "wx", mode: 0o600 });
+  const publish = beginClaudePublication(path, deploymentId);
+  writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId, tasks: [], nextId: 1 }));
+  publish("current");
+}
+
+export function claudeTaskLaunch(path: string, deploymentId: string, sessionId?: string): boolean {
+  if (!existsSync(path + ".launch") && !existsSync(path + ".publication")) return false;
+  const launch = JSON.parse(readFileSync(path + ".launch", "utf8"));
+  if (launch.protocol !== 1 || launch.deploymentId !== deploymentId || !launch.sessionId ||
+      (sessionId !== undefined && launch.sessionId !== sessionId)) throw Error(TASK_TIMING_UNAVAILABLE);
+  return true;
+}
+
+function publicationBytes(path: string, deploymentId: string) {
+  if (statSync(path).size > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw Error();
+  const bytes = readFileSync(path);
+  if (bytes.length > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw Error();
+  const snapshot = parseDeploymentTaskSnapshot(bytes.toString("utf8"), deploymentId);
+  return { snapshot, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+/** Called under the publisher lock or before launch. Never store native task text here. */
+export function beginClaudePublication(path: string, deploymentId: string) {
+  const attemptId = randomBytes(16).toString("hex");
+  const set = (phase: PublicationPhase) => {
+    const sha256 = phase === "current" ? publicationBytes(path, deploymentId).sha256 : undefined;
+    atomicTaskWrite(path + ".publication", JSON.stringify({ deploymentId, attemptId, phase, sha256 }) + "\n");
+  };
+  set("updating");
+  return set;
+}
+
+export interface TaskPublication {
+  snapshot?: DeploymentTaskSnapshot;
+  notice?: string;
+  frozenAt?: string;
+}
+
+/** Only the Pi owner can independently attest the selected branch AND task revision. */
+export function readTaskPublication(path: string, id: string, runtime?: string,
+  confirmsPi?: (snapshot: DeploymentTaskSnapshot) => boolean): TaskPublication {
+  try {
+    if (claudeTaskLaunch(path, id)) {
+      const marker = path + ".publication";
+      const before = readFileSync(marker, "utf8");
+      const proof = JSON.parse(before);
+      const { snapshot, sha256 } = publicationBytes(path, id);
+      if (proof.deploymentId !== id || !/^[a-f0-9]{32}$/.test(proof.attemptId) || proof.phase !== "current" ||
+          proof.sha256 !== sha256 || before !== readFileSync(marker, "utf8")) throw Error();
+      const parents = new Set(snapshot.tasks.filter(t => t.status === "completed" || t.status === "cancelled").map(t => t.id));
+      if (snapshot.tasks.some(t => t.parentId && parents.has(t.parentId) && t.status !== "completed" && t.status !== "cancelled")) {
+        return { snapshot, notice: "Inconsistent progress · open child under a closed parent · total incomplete", frozenAt: snapshot.updatedAt };
+      }
+      return { snapshot };
+    }
+  } catch { return { notice: TASK_TIMING_UNAVAILABLE }; }
+  const snapshot = readDeploymentTaskSnapshot(path, id);
+  const session = (name: string) => existsSync(resolve(dirname(path), `session-id-${name}.txt`));
+  if ((runtime === "claudecode" || session("claudecode")) &&
+      snapshot.tasks.some(t => t.createdAt || t.startedAt || t.endedAt || t.parentId || t.estimateSeconds)) {
+    return { notice: TASK_TIMING_UNAVAILABLE };
+  }
+  if ((runtime === "pi" || session("pi")) && !confirmsPi?.(snapshot)) {
+    return { snapshot, frozenAt: snapshot.updatedAt, notice: `Last published at ${snapshot.updatedAt} · current branch unverified` };
+  }
+  return { snapshot };
 }

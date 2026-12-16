@@ -1,5 +1,6 @@
 import { getDeploymentDir } from "../paths.js";
-import { deploymentTaskSnapshotPath, readDeploymentTaskSnapshot } from "../deploy/task-snapshot.js";
+import { readPublishedTodo } from "../deploy/task-store.js";
+import { deploymentTaskSnapshotPath } from "../deploy/task-snapshot.js";
 import { initialContextSnapshot, type ContextRefreshInput } from "./context-state.js";
 import { CONTEXT_REGISTRY_TTL_MS, CONTEXT_STARTED_AT_ENV, openDisplayCache, type DisplayCacheRecord } from "./display-cache.js";
 
@@ -53,7 +54,7 @@ export function displayContextSnapshot(input: ContextRefreshInput, env: NodeJS.P
   let todo = input.todo;
   const id = resolved.PA_DEPLOYMENT_ID;
   if (!hideTasks && id && /^d-[a-zA-Z0-9_-]{1,120}$/.test(id)) {
-    try { todo = { action: "list", ...readDeploymentTaskSnapshot(deploymentTaskSnapshotPath(getDeploymentDir(id)), id) }; }
+    try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeploymentDir(id)), id); }
     catch { /* no current task snapshot */ }
   }
   const refreshInput = { ...input, todo };
@@ -64,5 +65,5 @@ export function displayContextSnapshot(input: ContextRefreshInput, env: NodeJS.P
       projectionAvailable: !stale, stale, ...(stale ? { lastVerifiedTicket: record.projection.ticket, lastVerifiedNone: record.projection.ticket ? undefined : true } : { ticket: record.projection.ticket }) });
     snapshot.stale = stale;
   }
-  return { snapshot, input: refreshInput, env: resolved, taskSnapshotAvailable: todo !== undefined };
+  return { snapshot, input: refreshInput, env: resolved, taskSnapshotAvailable: !!todo && (!todo.notice || !!todo.frozenAt) };
 }

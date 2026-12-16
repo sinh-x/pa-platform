@@ -2,6 +2,7 @@ import { closeSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync }
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
+  beginClaudePublication, claudeTaskLaunch, readTaskPublication, recordDeploymentTaskEvent, transitionDeploymentTask,
   createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES,
   readDeploymentTaskSnapshot, writeDeploymentTaskSnapshot, type DeploymentTask,
 } from "@pa-platform/pa-core/task-snapshot";
@@ -68,7 +69,7 @@ function readList(dir: string): DeploymentTask[] | undefined {
     const id = taskId(item["id"]);
     const status = item["status"];
     if (`${id}.json` !== name || (status !== "pending" && status !== "in_progress" && status !== "completed")) throw new Error("Invalid native task record");
-    tasks.push({ id, text: subject(item["subject"]), status, dependencies: dependencies(item["blockedBy"]), order: 0 });
+    tasks.push({ ...metadata(item), id, text: subject(item["subject"]), status, dependencies: dependencies(item["blockedBy"]), order: 0 });
   }
   return tasks;
 }
@@ -87,9 +88,55 @@ function withSnapshotLock(path: string, action: () => void): void {
   try { action(); } finally { closeSync(fd); unlinkSync(lock); }
 }
 
+type Metadata = Pick<DeploymentTask, "parentId" | "estimateSeconds">;
+
+function metadata(input: Record<string, unknown>): Metadata {
+  const source = input["metadata"] === undefined ? {} : record(input["metadata"]);
+  const allowed: Metadata = {};
+  for (const key of ["parentId", "estimateSeconds"] as const) {
+    const value = source[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw Error();
+    allowed[key] = value;
+  }
+  return allowed;
+}
+
+function assertMatches(expected: Metadata, supplied: Metadata) {
+  for (const key of ["parentId", "estimateSeconds"] as const) {
+    if (supplied[key] !== undefined && supplied[key] !== expected[key]) throw Error();
+  }
+}
+
+function reconcile(rows: DeploymentTask[], before: ExternalTaskList): ExternalTaskList {
+  const prior = new Map(before.tasks.map(t => [t.id, t]));
+  for (const row of rows) {
+    const old = prior.get(row.id);
+    if (!old) continue;
+    assertMatches(old, row);
+    if ((old.status === "completed" || old.status === "cancelled") && old.status !== row.status) throw Error();
+    Object.assign(row, { ...old, ...row });
+  }
+  const list = fromExternalTaskList(rows, before);
+  for (const task of list.tasks) {
+    // Absence alone is not a new cancellation of completed work.
+    if (task.status === "cancelled" && prior.get(task.id)?.status === "completed") task.status = "completed";
+  }
+  return list;
+}
+
+const invalidMetadata = [
+  "Task change blocked.",
+  "Condition: The managed task request did not start.",
+  "Source: Task metadata check.",
+  "Reason: Parent links and estimates must be valid at creation and cannot change later.",
+  "Correction: Check the original values and choose an open root parent and positive whole seconds when adding a task. Impact: read-only. Actor: agent. Approval: none. Prerequisite: access to the task list.",
+  "Resume Action: Retry with valid creation fields or omit metadata on update. PA checks permissions and task state again.",
+].join("\n");
+
 /** Task evidence is fail-open; only a known lifecycle violation returns a denial. */
 export function handleTaskEvent(event: string, payload: TaskPayload, env: NodeJS.ProcessEnv, observe: Observe): string | undefined {
-  const check = event === "PreToolUse" && payload.tool_name === "TaskUpdate";
+  const check = event === "PreToolUse" && (payload.tool_name === "TaskUpdate" || payload.tool_name === "TaskCreate");
   const persist = event === "PostToolUse" && (payload.tool_name === "TaskCreate" || payload.tool_name === "TaskUpdate");
   if (!check && !persist) return;
   const deploymentId = env["PA_DEPLOYMENT_ID"], deployDir = env["PA_DEPLOYMENT_DIR"], session = env["PA_CPA_SESSION_ID"];
@@ -108,43 +155,143 @@ export function handleTaskEvent(event: string, payload: TaskPayload, env: NodeJS
       catch (error) { if (errno(error) === "ENOENT") return undefined; throw error; }
     };
     const input = payload.tool_input ?? {};
-    if (check) {
-      const before = prior();
-      const live = readList(dir);
-      const current = live ? fromExternalTaskList(live, before) : before;
-      if (!current) return;
-      const result = validateExternalTaskUpdate(current, update(input));
-      if ("error" in result) return result.error;
-      return;
-    }
-    const response = record(payload.tool_response);
     const creating = payload.tool_name === "TaskCreate";
-    if (!creating && response["success"] !== true) return;
-    const created = creating ? record(response["task"]) : undefined;
-    const id = taskId(created?.["id"] ?? response["taskId"]);
-    if (!creating && id !== taskId(input["taskId"])) throw new Error("Task response ID mismatch");
-    withSnapshotLock(path, () => {
-      const before = prior();
+    const protocol = claudeTaskLaunch(path, deploymentId, session);
+    if (check) {
+      const before = protocol ? readTaskPublication(path, deploymentId).snapshot : prior() ?? { tasks: [], nextId: 1 };
+      if (!before) throw Error();
       const live = readList(dir);
-      let list: ExternalTaskList;
-      if (live) list = fromExternalTaskList(live, before);
-      else {
-        report("text", "Native task list is missing; using the accepted tool result to update task status.", "task_snapshot_fallback");
-        const current = before ?? { tasks: [], nextId: 1 };
-        if (created) {
-          list = fromExternalTaskList([...current.tasks.filter(task => task.id !== id), {
-            id, text: subject(created["subject"]), status: "pending", dependencies: [], order: 0,
-          }], current);
-        } else {
-          const result = validateExternalTaskUpdate(current, update(input));
-          if ("error" in result) throw new Error("Task update could not be projected");
-          list = result.list;
+      const current = live ? reconcile(live, before) : before;
+      const preview = createDeploymentTaskSnapshot({ deploymentId, ...current });
+      try {
+        const fields = metadata(input);
+        if (creating) {
+          transitionDeploymentTask(preview, deploymentId,
+            { action: "add", text: "Preview", ...fields }, new Date().toISOString());
+          return;
         }
+        const task = current.tasks.find(t => t.id === taskId(input["taskId"]));
+        if (task) assertMatches(task, fields);
+      } catch { return invalidMetadata; }
+      const result = validateExternalTaskUpdate(current, update(input));
+      return "error" in result ? result.error : undefined;
+    }
+
+    withSnapshotLock(path, () => {
+      const before = protocol ? readTaskPublication(path, deploymentId).snapshot : prior() ?? { tasks: [], nextId: 1 };
+      // A scan of individual files cannot prove coherent membership or clear a conflict.
+      const publish = protocol ? beginClaudePublication(path, deploymentId) : undefined;
+      try {
+        if (!before) throw Error();
+        const response = record(payload.tool_response);
+        const created = creating ? record(response["task"]) : undefined;
+        const id = taskId(created?.["id"] ?? response["taskId"]);
+        if (!creating && (response["success"] !== true || id !== taskId(input["taskId"]))) throw Error();
+        const fields = metadata(input);
+        const old = before.tasks.find(t => t.id === id);
+        const change = creating ? undefined : update(input);
+        const live = readList(dir);
+        if (!live) report("text", "Native task list is missing; using the accepted tool result to update task status.", "task_snapshot_fallback");
+        if (protocol && live) {
+          const seen = new Set(live.map(task => task.id));
+          // Only an accepted deletion proves why a previously open row vanished.
+          if (before.tasks.some(t => !seen.has(t.id) && t.status !== "completed" && t.status !== "cancelled" &&
+            !(t.id === id && change?.status === "cancelled"))) throw Error();
+        }
+        const rows = live ?? before.tasks.map(t => ({ ...t }));
+        let row = rows.find(t => t.id === id);
+        if (created) {
+          if (!live) {
+            row = { id, text: subject(created["subject"]), status: "pending", dependencies: [], order: 0 };
+            rows.push(row);
+          }
+          if (!row || old && (old.createdAt === undefined || old.status !== "pending")) throw Error();
+          if (protocol && row.status !== "pending") throw Error();
+          const supplied = { ...metadata(row), ...metadata(created), ...fields };
+          assertMatches(supplied, metadata(created));
+          assertMatches(supplied, metadata(row));
+          if (old) assertMatches(old, supplied);
+          Object.assign(row, supplied);
+        } else if (change) {
+          if (!old && !row) throw Error();
+          assertMatches(old ?? row!, fields);
+          if (!live && row) {
+            if (change.status) row.status = change.status;
+            if (change.text !== undefined) row.text = change.text;
+            row.dependencies = [...new Set([...row.dependencies, ...change.addBlockedBy ?? []])];
+            for (const target of change.addBlocks ?? []) {
+              const other = rows.find(t => t.id === target);
+              if (!other) throw Error();
+              other.dependencies = [...new Set([...other.dependencies, id])];
+            }
+          }
+          if (live && !row && change.status !== "cancelled") throw Error();
+        }
+        const list = reconcile(rows, before);
+        const target = list.tasks.find(t => t.id === id)!;
+        if (change?.status && target.status !== change.status) throw Error();
+        if (old && (old.status === "completed" || old.status === "cancelled") && old.status !== target.status) throw Error();
+        if (protocol && old && !change?.status && old.status !== target.status) throw Error();
+        const now = new Date().toISOString();
+        const event = creating && !old && target.status === "pending" ? "create"
+          : old && change?.status && old.status !== target.status
+            ? target.status === "in_progress" ? "start" : target.status !== "pending" ? "end" : undefined
+            : undefined;
+        if (event) Object.assign(target, recordDeploymentTaskEvent(target, event, now));
+        const snapshot = createDeploymentTaskSnapshot({ deploymentId, ...list, updatedAt: now });
+        writeDeploymentTaskSnapshot(path, snapshot);
+        publish?.("current");
+        report("text", `${creating ? "Created" : "Updated"} task #${id}.`, "task_snapshot_updated");
+      } catch (error) {
+        publish?.("conflict");
+        throw error;
       }
-      writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId, ...list }));
-      report("text", `${creating ? "Created" : "Updated"} task #${id}.`, "task_snapshot_updated");
     });
   } catch {
     report("error", check ? "Could not check the current native task list. The task rule check did not block the call." : "Could not refresh deployment task status. The tool call was not blocked.", "task_snapshot_persistence");
   }
+}
+
+/** The host must cover membership and every intervening write with a non-repeating
+ * revision. A directory scan has no such guarantee. No installed provider yet. */
+export interface CoherentTaskSource {
+  revision(session: string): string;
+  read(session: string): DeploymentTask[];
+  confirmsIdentity(session: string, prior: DeploymentTask, current: DeploymentTask): boolean;
+}
+
+export function recoverClaudePublication(dir: string, deploymentId: string, session: string, host: CoherentTaskSource): void {
+  const path = deploymentTaskSnapshotPath(dir);
+  withSnapshotLock(path, () => {
+    if (!claudeTaskLaunch(path, deploymentId, session)) throw Error();
+    const before = readDeploymentTaskSnapshot(path, deploymentId);
+    const publish = beginClaudePublication(path, deploymentId);
+    try {
+      const revision = host.revision(session);
+      const rows = host.read(session);
+      const byId = new Map(rows.map(t => [t.id, t]));
+      for (const prior of before.tasks) {
+        const row = byId.get(prior.id);
+        if (!row || !host.confirmsIdentity(session, prior, row)) throw Error();
+        for (const key of ["startedAt", "createdAt", "endedAt", "parentId", "estimateSeconds"] as const) {
+          if (row[key] !== undefined && row[key] !== prior[key]) throw Error();
+        }
+      }
+      if (!revision || revision !== host.revision(session)) throw Error();
+      const list = reconcile(rows, before);
+      const snapshot = createDeploymentTaskSnapshot({ deploymentId, ...list });
+      for (const task of snapshot.tasks) {
+        if (task.parentId === undefined) continue;
+        const parent = byId.get(task.parentId)!;
+        if (task.status !== "cancelled" && task.status !== "pending" && !parent.startedAt) throw Error();
+        if ((parent.status === "completed" || parent.status === "cancelled") &&
+          (task.status === "in_progress" || task.status === "pending")) throw Error();
+      }
+      writeDeploymentTaskSnapshot(path, snapshot);
+      publish("current");
+    } catch (error) {
+      publish("conflict");
+      throw error;
+    }
+  });
 }

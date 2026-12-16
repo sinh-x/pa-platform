@@ -31,7 +31,7 @@ export function formatCompactContext(snapshot: PaContextSnapshot, options: Conte
   }
   if (!options.hideTasks) {
     const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
-    parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
+    parts.push(snapshot.todo.notice ?? `todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
   }
   return normalizeCompactRepositoryValue(parts.join(" • "));
 }
@@ -52,6 +52,9 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
     ? [...snapshot.todo.tasks.slice(0, 256).map((task) => `${deploymentTaskStatusMarker(task.status)} #${task.id} ${contextText(task.text)}`),
         ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
     : ["No session tasks"];
+  const taskSection = snapshot.todo.notice && !snapshot.todo.frozenAt
+    ? [snapshot.todo.notice]
+    : [...(snapshot.todo.notice ? [snapshot.todo.notice] : []), `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines];
   return [
     ...deployment,
     `Provider / model: ${snapshot.model.provider ?? "unavailable"} / ${snapshot.model.model ?? "unavailable"}`,
@@ -59,7 +62,7 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
     `Path: ${snapshot.repository.cwd}`,
     `Git: ${snapshot.git.available ? `${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? " (dirty)" : " (clean)"}` : "unavailable"}${snapshot.git.stale ? " (stale)" : ""}`,
     `Freshness: ${new Date(snapshot.updatedAt).toISOString()}${snapshot.stale ? " (stale)" : ""}`,
-    ...(!hints.hideTasks ? [`Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines] : []),
+    ...(hints.hideTasks ? [] : taskSection),
   ];
 }
 

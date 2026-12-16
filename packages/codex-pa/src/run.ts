@@ -71,7 +71,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
   const binary = env.PA_CXPA_CODEX_BIN || "codex";
   return {
     runtime: "codex", cli: "cxpa", label: "Codex", defaultModel: "codex-default",
-    sessionHelpers: "Use cxpa task list, add <text>, start <id>, complete <id> or cancel <id> in the shell. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
+    sessionHelpers: "Use cxpa task list, add <text> [--parent <id>] [--estimate-seconds <seconds>], start <id>, complete <id> or cancel <id> in the shell. Start the parent before transferring to a child. Finish or cancel each child before starting a sibling and close the parent separately. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
     sessionFileName: "session-id-codex.txt", help, validate,
     background: {
       events: (dir, observe) => new CodexEvents(dir, observe),

@@ -8,7 +8,8 @@ import { formatGitContextLines } from "../../context/render-git.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "../../context/context-text.js";
 import { renderClaudeStatusLine, unavailableStatusLine } from "../../context/statusline.js";
 import { displayContextSnapshot, observeDisplayContext } from "../../context/display-context.js";
-import { deploymentTaskSnapshotPath, readDeploymentTaskSnapshot } from "../../deploy/task-snapshot.js";
+import { readPublishedTodo } from "../../deploy/task-store.js";
+import { deploymentTaskSnapshotPath } from "../../deploy/task-snapshot.js";
 import { getDeployPaths } from "../../deploy/paths.js";
 import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import { parseFlagPairs, type CliIo } from "../utils.js";
@@ -30,11 +31,11 @@ async function loadContext(id: string, view: View): Promise<{ result: ContextRes
   const env = { PA_DEPLOYMENT_ID: id, PA_TEAM: location.team, PA_MODE: location.mode, PA_PROVIDER: location.provider,
     PA_MODEL: location.model, PA_TICKET_ID: location.launchTicket, PA_REPO_KEY: project, PA_REPO_ROOT: location.root, PA_REPO: location.cwd };
   let todo;
-  try { todo = { action: "list" as const, ...readDeploymentTaskSnapshot(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id) }; }
+  try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id); }
   catch { /* no task evidence, not an empty verified task list */ }
   const input = { cwd: location.cwd, todo };
   const snapshot = await collectContext(initialContextSnapshot(input, { env }), input, { env, deadlineMs: 2_000, deploymentLookup: async () => observed.value });
-  const result: ContextResult = { ...snapshot, taskSnapshotAvailable: todo !== undefined };
+  const result: ContextResult = { ...snapshot, taskSnapshotAvailable: !!todo && (!todo.notice || !!todo.frozenAt) };
   let ticketState: ContextTicketState = ticket ? { status: "unavailable" } : { status: "none" };
   if (view === "ticket" && ticket && project) {
     // Use another reader: the first child may still be closing even after delivering its result.
@@ -96,7 +97,7 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       const cwd = record?.projection.location.cwd ?? process.cwd();
       const current = displayContextSnapshot({ cwd }, process.env, record);
       const snapshot = await collectContext(current.snapshot, current.input, { env: current.env, skipRegistry: true });
-      const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable ? ["Task snapshot unavailable; task counts are unverified."] : [])];
+      const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable && !snapshot.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
       return 0;
     }
@@ -107,7 +108,7 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
     else {
       const lines = view === "ticket" ? formatTicketLines(result, ticketState)
         : view === "git" && result.gitComparison ? formatGitContextLines(result.gitComparison, result.repository.cwd)
-          : [...formatContextLines(result), ...(!result.taskSnapshotAvailable ? ["Task snapshot unavailable; task counts are unverified."] : [])];
+          : [...formatContextLines(result), ...(!result.taskSnapshotAvailable && !result.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
     }
     return 0;

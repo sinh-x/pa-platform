@@ -37,11 +37,15 @@ import type { PiExtensionModule, PiToolDefinition } from "./index.js";
 export { TODO_ACTIONS, TodoStore } from "@pa-platform/pa-core";
 export type { TodoAction, TodoDetails, TodoInput, TodoStatus, TodoTask } from "@pa-platform/pa-core";
 
+const childGuidance = "Before switching tasks, finish or cancel the active task unless starting its child. On add, use optional parentId and estimateSeconds. Start the parent first and close it separately after all children.";
+
 export const TodoParams: TSchema = Type.Object({
   action: StringEnum(TODO_ACTIONS),
   id: Type.Optional(Type.Integer({ minimum: 1, description: "Task ID for update, start, complete, cancel, or reorder" })),
   text: Type.Optional(Type.String({ description: "Task text for add or update" })),
   dependencies: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description: "Task IDs that must be completed first" })),
+  parentId: Type.Optional(Type.Integer({ minimum: 1, description: "Open root task ID for add" })),
+  estimateSeconds: Type.Optional(Type.Integer({ minimum: 1, description: "Estimated seconds for add" })),
   beforeId: Type.Optional(Type.Integer({ minimum: 1, description: "For reorder, place the task before this task; omit to move it last" })),
 });
 
@@ -77,7 +81,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
     promptSnippet: "Plan and track session-local work with ordered, dependency-aware tasks",
     promptGuidelines: [
       "For work with two or more steps, initialize tasks after discovery and before the first target-repository mutation.",
-      "At each phase transition, complete or cancel the prior active task before starting the next task.",
+      childGuidance,
       "Before shutdown, complete or cancel any active task.",
       "Use todo list before mutating tasks when task IDs or current state are uncertain.",
     ],
@@ -87,7 +91,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
     async execute(_toolCallId, input) {
       const details = store.apply(input);
       onResult?.(details);
-      const text = details.error ? `Todo error: ${details.error}` : describeMutation(details);
+      const text = details.error ? details.error : describeMutation(details);
       return { content: [{ type: "text", text: boundTodoText(text) }], details };
     },
 
@@ -101,7 +105,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 
     renderResult(result, { expanded }, theme) {
       const details = result.details;
-      if (details.error) return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+      if (details.error) return new Text(theme.fg("error", details.error), 0, 0);
       if (details.tasks.length === 0) return new Text(theme.fg("dim", "No tasks"), 0, 0);
       const completed = details.tasks.filter((task) => task.status === "completed").length;
       let text = theme.fg("success", `✓ ${completed}/${details.tasks.length} completed`);
@@ -115,7 +119,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 
 export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionModule {
   return (pi) => {
-    const store = new TodoStore();
+    const store = new TodoStore(options.now);
     const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined : createTodoSnapshotPublisher(store, options);
     const restore = (rawContext: unknown): void => {
       const context = rawContext as { sessionManager: { getBranch(): unknown[] } };
@@ -126,7 +130,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
     pi.on?.("session_tree", (_event, rawContext) => restore(rawContext));
     const tool = createTodoTool(store, publish);
     pi.registerTool?.(options.sessionLocalOnly
-      ? { ...tool, promptGuidelines: ["Use todo list before changing tasks if their IDs or current state are uncertain."] }
+      ? { ...tool, promptGuidelines: [childGuidance, "Use todo list before changing tasks if their IDs or current state are uncertain."] }
       : tool);
   };
 }
