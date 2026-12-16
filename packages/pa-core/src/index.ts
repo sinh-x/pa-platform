@@ -113,3 +113,4 @@ export * from "./workflows/index.js";
 export { AdvisoryFiles } from "./operations/files.js";
 export type * from "./types.js";
 export type * from "./runtime-api/index.js";
+export { dashboardFactsWorker, validDashboardDay } from "./facts/dashboard-read.js";
