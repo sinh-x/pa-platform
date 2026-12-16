@@ -26,6 +26,11 @@ Apply the standard to messages touched by the task, not as a bulk rewrite. Prese
 
 ## Development Checks
 
+Use `corepack pnpm test:routine --list` to inspect affected files and
+`corepack pnpm test:routine` for routine development feedback. Keep the full
+suite for required review checks and the exact final candidate. See
+[selection and coverage](docs/test-suite.md#routine-development).
+
 ```bash
 corepack pnpm typecheck
 corepack pnpm build

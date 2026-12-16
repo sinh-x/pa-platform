@@ -8,6 +8,12 @@ removed. PAP-293 continues to own hosted CI provisioning and check delivery.
 
 ## Run checks
 
+Use `corepack pnpm test:routine` for routine changes. Preview with `--list`,
+choose the base with `--since <ref>`, or use `--jobs 1` to run selected files
+in inventory order. The runner builds the workspace first. Use a quiet
+checkout and keep the complete suite for final verification. See
+[selection, fallback and coverage](test-suite.md#routine-development).
+
 Use Node >=22.19 and the lockfile-selected pnpm/dependencies. Standard root
 `test`, `test:code`, `test:coverage` and `test:paired-gate`, and workspace `test`
 and `test:code` entrypoints use `scripts/dev/isolated-test-env.mjs`.
