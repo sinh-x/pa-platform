@@ -228,7 +228,6 @@
   "packages/pi-pa/src/__tests__/native-execution-session-log.test.ts": 1037,
   "packages/pi-pa/src/__tests__/nixos-prerequisites.test.ts": 1595,
   "packages/pi-pa/src/__tests__/ordinary-local-development.test.ts": 178446,
-  "packages/pi-pa/src/__tests__/organizer-repair-run.test.ts": 2366,
   "packages/pi-pa/src/__tests__/pap-156-characterization.test.ts": 3313,
   "packages/pi-pa/src/__tests__/pap-167-retry-smoke.test.ts": 488,
   "packages/pi-pa/src/__tests__/pi-adapter.test.ts": 4290,
