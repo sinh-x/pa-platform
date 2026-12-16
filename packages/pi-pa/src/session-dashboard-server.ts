@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
-import { isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
+import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
 import { DASHBOARD_RESPONSE_BYTES } from "./project-dashboard-sessions.js";
@@ -64,7 +64,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const branchDetails = options.branchDetails ?? branchDetailsReader();
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
-  let active = false, worktreesActive = false, branchActive = false;
+  let factsActive = false, active = false, worktreesActive = false, branchActive = false;
   const server = createServer({ maxHeaderSize: DASHBOARD_LIMITS.headerBytes, headersTimeout: headerMs, requestTimeout: headerMs, keepAliveTimeout: 1 });
   server.maxHeadersCount = 0;
   server.maxRequestsPerSocket = 1;
@@ -108,7 +108,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
     const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE;
-    if (!worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    if (path !== "/v2/daily-facts" && !worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(302, "", "text/plain; charset=utf-8", { Location: "/projects" });
@@ -122,6 +122,22 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (!exact("x-ppa-sessions", "1")) { reject(403, "request-header"); return; }
     const query = split === -1 ? undefined : raw.slice(split + 1);
     const current = () => !response.destroyed && !request.socket.destroyed && performance.now() < (expiresAt.get(request.socket) ?? 0);
+    if (path === "/v2/daily-facts") {
+      const date = query?.slice(5);
+      if (query !== undefined && (!query.startsWith("date=") || !date || !validDashboardDay(date))) {
+        reject(400, "filters"); return;
+      }
+      if (factsActive) { reject(503, "busy"); return; }
+      factsActive = true;
+      const remaining = (expiresAt.get(request.socket) ?? 0) - performance.now();
+      void dashboardFactsWorker(date, Math.max(1, remaining - 100)).then(body => {
+        if (!current()) return;
+        if (Buffer.byteLength(body) > 2 * 1024 * 1024) { reject(413, "Summary too large"); return; }
+        const { error } = JSON.parse(body);
+        send(error === "Day missing" ? 404 : error ? 422 : 200, body);
+      }).catch(() => reject(503, "busy")).finally(() => { factsActive = false; });
+      return;
+    }
     if (worktreesRoute) {
       // Empty body and a single canonical key; no path, options or indirect selector.
       if (!exact("origin", origin)) { reject(403, "origin"); return; }
