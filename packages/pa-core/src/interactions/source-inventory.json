@@ -317,7 +317,7 @@
     "packages/codex-pa/src/cli.ts": "4449734e766280af1b370db1642c40c87069059a5bf96cb16c33e75750a47254",
     "packages/codex-pa/src/events.ts": "109528fb3da1ae67df2a4e1929e3eb399f579e22a88c58bc8b33696d9b23d59c",
     "packages/codex-pa/src/session-tools.ts": "f79110dfa89ad30d1b053f053172939f75d7c02e2d804656404858e7405166e3",
-    "packages/codex-pa/src/run.ts": "de0ebc1afe920590ddfcc8b001ab2a91702f74516a8db0c75babdcab8fd51ee3",
+    "packages/codex-pa/src/run.ts": "dbb0b4d18374212f341c486b2322fc0cccde35c9d6b161a9ac135feb31d25203",
     "packages/codex-pa/src/bridge/hook.ts": "0aab7887b55e8200715a4481bc2c41b46b1970415d6ba92074b9e7250e1804d6",
     "packages/codex-pa/src/statusline.ts": "b80d8a0015c89e048b2649dc35aaba3396a8ca78a30f07460b5a9767b587ee53",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",

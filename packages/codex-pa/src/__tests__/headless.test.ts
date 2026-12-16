@@ -86,6 +86,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         runs++;
         assert.equal(path, binary);
         assert.deepEqual(argv, data.args);
+        assert.equal(argv.includes("-c"), false);
         assert.equal(opts.env.PA_HEADLESS_DIGEST, undefined);
         if (scenario === "denied") writeFileSync(join(dir, "codex-denied"), "1");
         const unfinished = scenario === "unfinished" || scenario === "in_progress";

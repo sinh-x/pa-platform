@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { CodexEvents } from "./events.js";
 import { accessSync, constants, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runTrackedSession, type TrackedRunDependencies, type TrackedRunRequest, type TrackedRuntime } from "@pa-platform/pa-core";
 
 const help = `Usage: pa run codex [options] [-- --no-alt-screen]
@@ -10,6 +11,10 @@ Start a tracked Codex session. Auto-review applies to
 the initial conversation with workspace-write and native managed policy.
 PA tracks the session. Review the optional PA bridge in /hooks. Hook
 enforcement is unverified and protected workflows are unavailable.
+
+Interactive sessions use the PA footer when Codex supports it.
+Task progress requires the trusted PA SessionStart hook.
+Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
   --headless          Run in the background with --team or --objective
                       Use pa status with the returned deployment ID
@@ -67,6 +72,23 @@ function backgroundArgs(path: string, model?: string) {
   return ["exec", "--approve-for-me", "--json", ...(model ? ["--model", model] : []), kickoff(path)];
 }
 
+// Supply PA-owned settings for this process only. Do not forward the launch nonce.
+function footerArgs(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean): string[] {
+  if (env.PA_RUN_CONTEXT === "0") return [];
+  const script = fileURLToPath(new URL("../dist/statusline.js", import.meta.url));
+  const paths = ["PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
+  const args = [
+    "-c", `mcp_servers.pa-task-status={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([script])},env_vars=${JSON.stringify(paths)}}`,
+    "-c", 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}',
+  ];
+  if (dryRun) return args;
+  // Older hosts and profiles with providers disabled keep their native footer.
+  const probe = spawnSync(binary, [...args, "features", "list"], {
+    env, encoding: "utf8", timeout: 3000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
+  });
+  return probe.status === 0 && /^tui_extensions_statusline\s+\S+\s+true\s*$/m.test(probe.stdout) ? args : [];
+}
+
 export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
   const binary = env.PA_CXPA_CODEX_BIN || "codex";
   return {
@@ -99,6 +121,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
       const args = ["--approve-for-me", "--no-daemon"];
       if (launch.request.model) args.push("--model", launch.request.model);
       args.push(...launch.request.passthrough);
+      if (!launch.request.headless) args.push(...footerArgs(binary, env, launch.request.dryRun));
       if (launch.prompt) args.push(kickoff(launch.primerPath));
       // This nonce correlates hook calls. Only SessionStart knows the native ID.
       if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),

@@ -336,12 +336,17 @@ adds each direct child's duration, including timed cancellations. Overlapping
 work can make the sum larger than the parent's elapsed time. Check the timed
 count before relying on a subtotal. An interrupted task has no known end.
 
-The optional local plugin is packaged under `share/pa-codex/plugin`.
-It requires a host with status line providers and the authenticated PA
-SessionStart hook. After the operator installs and verifies both, choose
-**PA task progress** in `/statusline`. This replaces the visible footer while
-selected. Select the default status line to return to the native layout.
-PA does not edit the saved layout or enable the plugin on launch.
+Interactive `pa run codex` sessions select **PA task progress** by default
+when Codex supports status line providers and the feature is enabled.
+The launcher supplies the packaged provider for this process only. It leaves
+your saved layout, standalone Codex and headless launches unchanged.
+Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
+A dry run previews the requested settings without checking host support.
+
+To display tasks, the [PA SessionStart hook](#optional-pa-hooks) must be
+installed and trusted. The launcher cannot grant trust. The separate plugin
+under `share/pa-codex/plugin` is optional for manual selection in `/statusline`.
+No plugin installation is required for the launcher.
 
 The provider reads the displayed thread's binding again on each refresh.
 If it cannot verify exactly one running interactive launch, it displays
