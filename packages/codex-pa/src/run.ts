@@ -13,7 +13,7 @@ PA tracks the session. Review the optional PA bridge in /hooks. Hook
 enforcement is unverified and protected workflows are unavailable.
 
 Interactive sessions use the PA footer when Codex supports it.
-Task progress requires the trusted PA SessionStart hook.
+The first task added from Codex links progress to that conversation.
 Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
   --headless          Run in the background with --team or --objective
@@ -76,7 +76,7 @@ function backgroundArgs(path: string, model?: string) {
 function footerArgs(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean): string[] {
   if (env.PA_RUN_CONTEXT === "0") return [];
   const script = fileURLToPath(new URL("../dist/statusline.js", import.meta.url));
-  const paths = ["PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
+  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
   const args = [
     "-c", `mcp_servers.pa-task-status={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([script])},env_vars=${JSON.stringify(paths)}}`,
     "-c", 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}',
@@ -123,7 +123,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
       args.push(...launch.request.passthrough);
       if (!launch.request.headless) args.push(...footerArgs(binary, env, launch.request.dryRun));
       if (launch.prompt) args.push(kickoff(launch.primerPath));
-      // This nonce correlates hook calls. Only SessionStart knows the native ID.
+      // This nonce correlates hook calls. Task display uses a separate binding.
       if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),
         JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless }), { flag: "wx", mode: 0o600 });
       if (launch.request.headless) return {

@@ -1,6 +1,12 @@
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+
+// A display-only association must never authorize a hook or transcript lookup.
+export const taskThreadFile = "codex-task-thread.sha256";
+export function taskThreadDigest(nonce: string, thread: string): string {
+  return createHash("sha256").update(JSON.stringify(["pa-task-thread/v1", nonce, thread])).digest("hex");
+}
 
 // Publish complete bytes without replacing another writer's binding.
 // SessionStart and thread.started may arrive in either order.
