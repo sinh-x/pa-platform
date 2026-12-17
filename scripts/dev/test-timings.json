@@ -43,8 +43,6 @@
   "packages/pa-core/src/__tests__/document-handoff-branch.test.ts": 1963,
   "packages/pa-core/src/__tests__/document-handoff-contract.test.ts": 511,
   "packages/pa-core/src/__tests__/document-handoff-git.test.ts": 38919,
-  "packages/pa-core/src/__tests__/document-handoff-intake.test.ts": 3157,
-  "packages/pa-core/src/__tests__/document-handoff-planning.test.ts": 35238,
   "packages/pa-core/src/__tests__/document-handoff-review.test.ts": 103294,
   "packages/pa-core/src/__tests__/document-package.test.ts": 477,
   "packages/pa-core/src/__tests__/document-reader-planned.test.ts": 2277,

@@ -92,6 +92,19 @@ Use the build, Pi bundle, isolation and cleanup steps in [Local regression feedb
 
 The figures below for `8aedef0` and `c35da4d` predate PAP-448. They are historical observations. The live coverage table uses the current inventory. A repeat on a quiet host is required for a speed comparison. Until the comparison passes, `test` remains serial and the 3, 15 and 25 minute targets for Codex, Core and the complete parallel run remain unverified.
 
+### Retired tests and retained safeguards
+
+| Removed coverage | Retired owner | Historical serial cost on `8aedef0` |
+| --- | --- | ---: |
+| Pi `organizer-repair-run.test.ts` | Native Organizer repair and review budget | 2.366 s |
+| Pi `builder-phase-intake.test.ts` · PAP-353 worker settlement case only | Scoped Organizer workers and their candidate handoff | Skipped in the cold run |
+| Core `document-handoff-intake.test.ts` | Native requirements ticket intake | 3.157 s |
+| Core `document-handoff-planning.test.ts` | Native planning, observation and recovery | 35.238 s |
+
+These file times come from the earlier serial profile. They cannot predict a parallel speedup. The removed case was opt-in. All other intake cases remain.
+
+Keep the original plan identity and ticket digest for branch observation and saved histories. Both review services still construct history for the Pi Planned/Actual tests. The publication and Git suites also check journal integrity, authorization and recovery. Separating those checks belongs to PAP-411. The Pi local-review contract tests still check request parsing and completion behavior.
+
 ### Earlier checkout
 
 The December 16 base was `8aedef0` on a 16-CPU machine with Node 22.23.2 and pnpm 10.28.0. The first cold workspace build started without the four package dist directories. The warm build reused those outputs. The complete command rebuilds Core. Its total excludes the preceding workspace build. First TAP is measured from command start. TAP spans below run from the version header to the duration summary. All figures are seconds.
@@ -475,13 +488,13 @@ Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage 
 <details>
 <summary>Source files and prerequisite stages</summary>
 
-Inventory of 318 entries. Tags overlap.
+Inventory of 316 entries. Tags overlap.
 
-- stage 8, pa-core 179, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 4
-- test:routine — always 6, when affected 302, only when the feature changes 10
-- test:develop-fast — always 19, never 298, portable replacement 1
-- test:code — always 305, never 12, portable replacement 1
-- test — always 318
+- stage 8, pa-core 177, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 4
+- test:routine — always 6, when affected 300, only when the feature changes 10
+- test:develop-fast — always 19, never 296, portable replacement 1
+- test:code — always 303, never 12, portable replacement 1
+- test — always 316
 
 | Entry | Tags | test:routine | test:develop-fast | test:code | test |
 | --- | --- | --- | --- | --- | --- |
@@ -531,8 +544,6 @@ Inventory of 318 entries. Tags overlap.
 | `packages/pa-core/src/__tests__/document-handoff-branch.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-handoff-contract.test.ts` | pa-core | when affected | always | always | always |
 | `packages/pa-core/src/__tests__/document-handoff-git.test.ts` | pa-core | when affected | never | always | always |
-| `packages/pa-core/src/__tests__/document-handoff-intake.test.ts` | pa-core | when affected | never | always | always |
-| `packages/pa-core/src/__tests__/document-handoff-planning.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-handoff-review.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-package.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-reader-planned.test.ts` | pa-core | when affected | never | always | always |
