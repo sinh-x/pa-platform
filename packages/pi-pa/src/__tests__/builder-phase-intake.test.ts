@@ -907,7 +907,8 @@ test("wrong launch identity, changed inputs and fallback Pi cannot cross the pha
   adapter.registerBuilderPhaseDispatch(gate);
   const result = await adapter.spawn({ deployId: gate.deploymentId, mode: "foreground", primerPath: join(f.root, "absent-primer.md") });
   assert.equal(result.exitCode, 1);
-  assert.match(result.errorMessage ?? "", /bundled runtime could not be verified/);
+  assert.match(result.errorMessage ?? "", /^Builder phase worker did not start\.\n/);
+  assert.match(result.errorMessage ?? "", /System Pi cannot provide the private host proof required to start the Manager or its worker/);
   assert.equal(runner, 0);
   assert.equal(read().dispatch, "not-requested");
 }));
