@@ -143,6 +143,13 @@ Fish completes `--model` from this offline catalog. `pa run pi --model deepseek/
 
 To try the contract, point an isolated local config at a PAPC fixture, add `defaults.pi_model` and/or `defaults.claudecode_model` there, and inspect `ppa run --dry-run` and `cpa run --dry-run`. A dry run writes its normal preview files but starts no agent. Remove the fixture selections to restore native fallback; no install, catalog discovery, or profile edit is part of lookup.
 
+### Tracked run reasoning effort
+
+Set `reasoning_effort` on an ordinary team or on a mode in `deploy_modes:`. It is
+independent of the model preference and is not a `config.yaml` global default.
+See [Reasoning effort for tracked runs](../tracked-reasoning-effort.md) for the
+five supported levels, inheritance, one-run overrides, and the strict-profile boundary.
+
 ### config.yaml Example
 
 ```yaml

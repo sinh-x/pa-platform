@@ -65,6 +65,11 @@ Codex chooses. Alias groups use the local configuration first. Qualify an
 ambiguous alias as `group/alias`. Group names disambiguate aliases only.
 No default launcher change or PAPC edit is required.
 
+[Reasoning effort](tracked-reasoning-effort.md) is independent of model selection.
+Use `--effort` for a one-run override; do not pass native `-c`. When PA cannot
+verify that an effort request leaves the native default model unchanged, select
+that model explicitly or omit the effort request.
+
 ## Optional PA hooks
 
 **PA enforcement is unverified. Use this route only for ordinary work within native permissions.**

@@ -351,7 +351,7 @@ function __pa_run_model_query --argument-names query
             switch "$arg"
                 case '--provider=*'
                     set provider (string replace -- '--provider=' '' "$arg")
-                case --provider --team --mode --ticket --objective --model
+                case --provider --team --mode --ticket --objective --model --effort
                     set expecting "$arg"
             end
         end
@@ -397,6 +397,7 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__pa_run_active' -l headless -d 'Start without a terminal and return at once'
     complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
     complete -c "$binary" -n __pa_run_active -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
+    complete -c "$binary" -n __pa_run_active -l effort -x -a 'low medium high xhigh max' -d 'Override reasoning effort for this tracked run'
     complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
     complete -c "$binary" -n __pa_run_active -l help -d 'Show help'
 

@@ -3,20 +3,39 @@
 // Claude Code command line and names the transcript.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { initializeClaudeTasks, runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { initializeClaudeTasks, runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
 import { CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
 
 /** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
 export const CLAUDE_TASK_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 
-export interface ClaudeRunDependencies extends TrackedRunDependencies { binary?: string; hookScriptPath?: string }
+export interface ClaudeRunDependencies extends TrackedRunDependencies {
+  binary?: string; hookScriptPath?: string;
+  effortEvidence?: TrackedEffortEvidenceReader;
+}
+
+// https://code.claude.com/docs/en/model-config#set-the-effort-level
+// Opus/Sonnet 4.6 on the direct API run xhigh as high. Keep this known-build case
+// narrow: do not apply it to aliases, a caller-only executable, or alternate routing.
+const directClaudeEffort: TrackedEffortEvidenceReader = ({ executable, env, model, nativeArgs }) => {
+  if (!/^\/nix\/store\/[0-9a-z]{32}-claude-code-2\.1\.348\/bin\/claude$/.test(executable.path) ||
+      env.ANTHROPIC_BASE_URL !== "https://api.anthropic.com" ||
+      Object.keys(env).some(key => key.startsWith("CLAUDE_CODE_USE_") && env[key])) return;
+  if (nativeArgs.length && !(nativeArgs.length === 2 && nativeArgs[0] === "--model" && nativeArgs[1] === model.model ||
+      nativeArgs.length === 1 && nativeArgs[0] === `--model=${model.model}`)) return;
+  if (model.model && /^claude-(?:opus|sonnet)-4-6(?:\[1m\])?$/.test(model.model) && model.provider === "anthropic") {
+    return { executable, model: { id: model.model, provider: "anthropic", levels: ["low", "medium", "high", "max"] } };
+  }
+};
 
 export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedRuntime {
   const env = deps.env ?? process.env;
+  const binary = deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude";
   return {
     runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
     sessionHelpers: CLAUDE_TASK_GUIDE,
+    effort: { binary, evidence: deps.effortEvidence ?? directClaudeEffort },
     helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
       if (!launch.request.dryRun) initializeClaudeTasks(launch.deployDir, launch.deploymentId, launch.sessionId);
@@ -26,11 +45,12 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
       // Claude's variadic --add-dir must end at the next flag, before any positional prompt.
       const args = ["--add-dir", launch.deployDir, "--session-id", launch.sessionId, "--settings", envelope.settingsPath, "--plugin-dir", envelope.pluginDir,
         "--append-system-prompt-file", launch.primerPath,
-        ...(launch.request.model ? ["--model", launch.request.model] : []), ...launch.request.passthrough,
-        ...(launch.prompt ? ["--", launch.prompt] : [])];
+        ...(launch.request.model ? ["--model", launch.request.model] : []),
+        ...(launch.effort ? ["--effort", launch.effort.level] : []),
+        ...launch.request.passthrough, ...(launch.prompt ? ["--", launch.prompt] : [])];
       // Claude Code hides its Task tools on newer models unless this is set (PAP-423). The operator's own value wins.
       const taskTools: Record<string, string> = env[CLAUDE_TASK_TOOLS_ENV] === undefined ? { [CLAUDE_TASK_TOOLS_ENV]: "1" } : {};
-      return { binary: deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude", args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId, ...taskTools } };
+      return { binary: launch.executable?.path ?? binary, args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId, ...taskTools } };
     },
     transcript(launch) {
       // Written by the bridge hook at session start. The transcript is not copied.
