@@ -371,8 +371,7 @@ test("PAP-298 selected host changes existing launch/resume mechanics, not public
     assert.equal(row.nativeForms.some(form => /pa_selected_pi|pa_hardlink/.test(form)), false);
   }
   const manifest = JSON.parse(readFileSync(resolve(root, "packages/pa-core/src/interactions/source-inventory.json"), "utf8"));
-  for (const path of ["nix/selected-pi-host.nix", "nix/selected-pi-production-fixture.nix",
-    "packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-code-pin.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
+  for (const path of ["packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-code-pin.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
     "packages/pi-pa/src/adapter.ts", "packages/pi-pa/src/native-host.ts", "packages/pi-pa/src/selected-pi-launch.ts", "packages/pi-pa/src/selected-pi-resume.ts",
     "packages/pi-pa/src/pi-extension/read-publication.ts", "packages/pa-core/src/runtime-api/types.ts", "flake.nix"])
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked selected-host authority/contract source: ${path}`);

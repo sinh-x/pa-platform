@@ -15,27 +15,17 @@
 
   outputs = { self, nixpkgs, properPiExtensions, piVimMode }:
     let
-      coordinatorDepsHash = "sha256-wgiyWWVjH03LoHhXXLnir4so1u5wYAShz8awt3iR1qc=";
-      extensionDepsHash = "sha256-iHborBoIZe9LLALxwipBvuolrhvrDnTdzVkpPWJRvfs=";
       supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
 
       pkgsFor = system: nixpkgs.legacyPackages.${system};
       axiToolsFor = system: import ./nix/axi-tools.nix { pkgs = pkgsFor system; };
-      selectedPiHostFor = system: inputs: import ./nix/selected-pi-host.nix (inputs // { inherit system; });
-      selectedPiQualificationFor = system: inputs: import ./nix/selected-pi-qualification.nix {
-        pkgs = pkgsFor system;
-        host = selectedPiHostFor system inputs;
-      };
 
       requireBooleanOption = name: value:
         if builtins.isBool value then value
         else throw "lib.mkPaPlatform: option `${name}` must be a boolean, received ${builtins.typeOf value}.";
 
-      paPlatformFor = system: buildPlatform system false;
-      # Only the integration build compiles extensions. Neither compilation
-      # depends on a Pi executable, so rebinding Pi reuses both build products.
-      buildPlatform = system: withExtensions: {
+      paPlatformFor = system: {
         enablePiVimMode ? true,
         enableProperBase ? false,
         enableGhAxi ? false,
@@ -45,6 +35,7 @@
       }:
         let
           pkgs = pkgsFor system;
+          piNode = pkgs.nodejs_24;
           packageJson = builtins.fromJSON (builtins.readFile ./package.json);
           treehouse = pkgs.callPackage ./nix/treehouse.nix {};
           dashboardTreehouse = pkgs.callPackage ./nix/treehouse-dashboard.nix {};
@@ -82,7 +73,7 @@
           # Git flakes do not materialize gitlink contents. Compose the exact
           # reviewed commits into the build source so validation still checks
           # entrypoints, manifests, licenses, and content digests from scratch.
-          composedSource = if withExtensions then pkgs.runCommand "pa-platform-source-${packageJson.version}" {} ''
+          composedSource = pkgs.runCommand "pa-platform-source-${packageJson.version}" {} ''
             mkdir -p $out
             cp -R ${baseSource}/. $out/
             chmod -R u+w $out
@@ -92,18 +83,6 @@
             cp -R ${piVimMode}/. $out/packages/pi-pa/vendor/pi-vimmode/
             test -f $out/packages/pi-pa/vendor/proper-pi-extensions/proper-base/index.ts
             test -f $out/packages/pi-pa/vendor/pi-vimmode/index.ts
-          '' else pkgs.runCommand "pa-coordinator-source" { nativeBuildInputs = [ pkgs.jq ]; } ''
-            cp -R ${baseSource} "$out"
-            chmod -R u+w "$out"
-            cd "$out"
-            # Remove SDK roots before both fetchPnpmDeps and frozen install.
-            # Keep the remaining locked resolutions identical to development.
-            manifest=packages/pi-pa/package.json
-            jq 'del(.pi, .peerDependencies, .main, .types)
-                | .devDependencies |= with_entries(select(.key | startswith("@earendil-works/pi-") | not))
-                | .scripts = {build: "node scripts/build-coordinator.mjs"}' "$manifest" > manifest.json
-            mv manifest.json "$manifest"
-            sed -i "/^      '@earendil-works\/pi-.*':$/,+2d" pnpm-lock.yaml
           '';
           runtimePath = pkgs.lib.makeBinPath (with pkgs; [
             bash
@@ -157,7 +136,7 @@
 
           pnpmDeps = pkgs.fetchPnpmDeps {
             inherit (finalAttrs) pname src;
-            hash = if withExtensions then extensionDepsHash else coordinatorDepsHash;
+            hash = "sha256-iHborBoIZe9LLALxwipBvuolrhvrDnTdzVkpPWJRvfs=";
             fetcherVersion = 4;
           };
 
@@ -213,21 +192,10 @@
             EOF
             ${pkgs.lib.getBin pkgs.curl}/bin/curl -q --version >/dev/null
             cp -r packages/pa-core/node_modules $share/packages/pa-core/node_modules
-            ${pkgs.lib.optionalString withExtensions ''
-              cp packages/pi-pa/dist/pi-pa-package.json $share/packages/pi-pa/package.json
-              cp packages/pi-pa/dist/THIRD_PARTY_NOTICES.md $share/packages/pi-pa/THIRD_PARTY_NOTICES.md
-              rm packages/pi-pa/dist/pi-pa-package.json packages/pi-pa/dist/THIRD_PARTY_NOTICES.md
-            ''}
-            ${pkgs.lib.optionalString (!withExtensions) ''
-              cp packages/pi-pa/package.json $share/packages/pi-pa/package.json
-            ''}
+            cp packages/pi-pa/dist/pi-pa-package.json $share/packages/pi-pa/package.json
+            cp packages/pi-pa/dist/THIRD_PARTY_NOTICES.md $share/packages/pi-pa/THIRD_PARTY_NOTICES.md
+            rm packages/pi-pa/dist/pi-pa-package.json packages/pi-pa/dist/THIRD_PARTY_NOTICES.md
             cp -r packages/pi-pa/dist $share/packages/pi-pa/dist
-            ${pkgs.lib.optionalString (!withExtensions) ''
-              substituteInPlace "$share/packages/pi-pa/dist/cli.js" \
-                --replace-fail 'const coordinatorOnly = false;' 'const coordinatorOnly = true;'
-            ''}
-            substituteInPlace "$share/packages/pi-pa/dist/selected-pi-launch.js" \
-              --replace-fail 'const bundledPiRequired = false;' 'const bundledPiRequired = true;'
             cp -r packages/pi-pa/node_modules $share/packages/pi-pa/node_modules
             test -f packages/pi-pa/package.json
             rm -f $share/packages/pi-pa/node_modules/@pa-platform/pa-core
@@ -271,14 +239,18 @@
             done
 
             cp -r node_modules $share/node_modules
+            # Extensions import the Pi SDK. Leave its CLI and pnpm shims out.
+            find "$share" \
+              \( -path '*/.bin/pi' -o -path '*/@earendil-works/pi-coding-agent/dist/cli.js' \
+                 -o -path '*/@earendil-works/pi-coding-agent/dist/bundle/cli.js' \) -delete
 
             # Keep dev-shell module lookup out of the PPA coordinator from its
-            # first Node exec. The managed host checks its own environment.
+            # first Node exec.
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/ppa \
               --unset NODE_PATH \
               --add-flags "$share/packages/pi-pa/dist/cli.js" \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
-              ${pkgs.lib.optionalString withExtensions ''--set PA_PI_SQLITE_NATIVE_BINDING "$share/native-addons/pi-node-24/better_sqlite3.node"''} \
+              --set PA_PI_SQLITE_NATIVE_BINDING "$share/native-addons/pi-node-24/better_sqlite3.node" \
               --set PA_REQUIRE_PI_SQLITE_NATIVE_BINDING "1" \
               --set PA_TREEHOUSE_BINARY "${treehouse}/bin/treehouse" \
               --set PA_DASHBOARD_TREEHOUSE_BINARY "${dashboardTreehouse}/bin/treehouse-dashboard" \
@@ -304,11 +276,9 @@
               --unset NODE_PATH \
               --add-flags "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
             test -f "$share/packages/claudecode-pa/dist/bridge/passive-hook.js"
-            ${pkgs.lib.optionalString withExtensions ''
-              test -f "$share/packages/pi-pa/dist/passive-extension.js"
-              test -f "$share/packages/pi-pa/dist/context-extension.js"
-              test -f "$share/packages/pi-pa/dist/session-utilities-extension.js"
-            ''}
+            test -f "$share/packages/pi-pa/dist/passive-extension.js"
+            test -f "$share/packages/pi-pa/dist/context-extension.js"
+            test -f "$share/packages/pi-pa/dist/session-utilities-extension.js"
             test -f "$share/packages/pi-pa/dist/run-data-worker.js"
 
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pa-run-model-candidates \
@@ -335,6 +305,21 @@
               export npm_config_nodedir=${pkgs.nodejs_22}
               ${pkgs.nodejs_22}/bin/node ${pkgs.nodejs_22}/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=${pkgs.nodejs_22} --force_build=1 --openssl-fips=false
               install -Dm755 build/Release/better_sqlite3.node "$share/native-addons/node-22/better_sqlite3.node"
+
+              # Build the extension binding separately to preserve the CLI ABI.
+              mkdir -p "$share/native-addons/pi-node-24"
+              piSqliteSource="$TMPDIR/better-sqlite3-pi-host"
+              sqlitePackageSource="$(readlink -f "$share/node_modules/better-sqlite3")"
+              cp -rL "$sqlitePackageSource" "$piSqliteSource"
+              mkdir -p "$piSqliteSource/node_modules"
+              cp -rL "$(dirname "$sqlitePackageSource")/node-addon-api" "$piSqliteSource/node_modules/node-addon-api"
+              chmod -R u+w "$piSqliteSource"
+              rm -rf "$piSqliteSource/build"
+              cd "$piSqliteSource"
+              patchShebangs .
+              export npm_config_nodedir=${piNode}
+              ${piNode}/bin/node ${piNode}/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=${piNode} --force_build=1 --openssl-fips=false
+              install -Dm755 build/Release/better_sqlite3.node "$share/native-addons/pi-node-24/better_sqlite3.node"
             fi
 
             for nodePty in "$share"/node_modules/.pnpm/node-pty@*/node_modules/node-pty; do
@@ -358,94 +343,6 @@
           };
         }));
 
-      bindPi = system: host: options:
-        let
-          pkgs = pkgsFor system;
-          platform = buildPlatform system true options;
-          selectedPi = host.pi;
-          piNode = host.node;
-          selectedPiEnvironmentNames = builtins.fromJSON (builtins.readFile ./packages/pi-pa/runtime/selected-pi-environment.json);
-        in pkgs.runCommandCC "pa-platform-with-pi-${platform.version}" {
-          nativeBuildInputs = [ pkgs.python3 pkgs.gnumake piNode ];
-          passthru = platform.passthru // {
-            selectedPiHostEnabled = true;
-            selectedPiPayload = selectedPi;
-            inherit (platform) version;
-          };
-        } ''
-          cp -R ${platform} "$out"
-          chmod -R u+w "$out"
-          share="$out/share/pa-platform"
-          # Keep physical paths for the immutable launch and resume checks.
-          for launcher in "$out"/bin/* "$out"/libexec/* "$share"/axi-bin/* \
-              "$out/share/pa-codex/hooks.json" "$out/share/pa-codex/plugin/.mcp.json"; do
-            if [ -f "$launcher" ] && [ ! -L "$launcher" ]; then
-              substituteInPlace "$launcher" --replace-fail "${platform}" "$out"
-            fi
-          done
-          mkdir -p "$share/native-addons/pi-node-24"
-          piSqliteSource="$TMPDIR/better-sqlite3-pi-host"
-          sqlitePackageSource="$(readlink -f "$share/node_modules/better-sqlite3")"
-          cp -rL "$sqlitePackageSource" "$piSqliteSource"
-          mkdir -p "$piSqliteSource/node_modules"
-          cp -rL "$(dirname "$sqlitePackageSource")/node-addon-api" "$piSqliteSource/node_modules/node-addon-api"
-          chmod -R u+w "$piSqliteSource"
-          rm -rf "$piSqliteSource/build"
-          cd "$piSqliteSource"
-          patchShebangs .
-          export npm_config_nodedir=${piNode}
-          ${piNode}/bin/node ${piNode}/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir=${piNode} --force_build=1 --openssl-fips=false
-          install -Dm755 build/Release/better_sqlite3.node "$share/native-addons/pi-node-24/better_sqlite3.node"
-          mkdir -p "$share/selected-pi" "$TMPDIR/pa-selected-host"
-          cp ${./packages/pi-pa/runtime/selected-pi-host.mjs} "$share/selected-pi/host.mjs"
-          cp ${./packages/pi-pa/runtime/selected-code-pin.mjs} "$share/selected-pi/selected-code-pin.mjs"
-          nodeExecutable="$(readlink -f ${piNode}/bin/node)"
-          cat > "$share/selected-pi/selection.mjs" <<EOF
-          export const selection = Object.freeze(${builtins.toJSON {
-            bootstrapFile = "$share/selected-pi/host.mjs";
-            selectionFile = "$share/selected-pi/selection.mjs";
-            codePinModule = "$share/selected-pi/selected-code-pin.mjs";
-            entryFile = "$out/bin/.ppa-selected-pi";
-            packageRoot = "${selectedPi}/lib/node_modules/pi-monorepo";
-            hostModule = "${selectedPi}/lib/node_modules/pi-monorepo/dist/bundle/index.js";
-            nodeFile = "$nodeExecutable";
-            nodeVersion = piNode.version;
-            piVersion = selectedPi.version;
-            piToolsPath = pkgs.lib.makeBinPath (with pkgs; [ ripgrep fd ]);
-            extensionModule = "$share/packages/pi-pa/dist/pi-extension/index.js";
-            sourceModule = "$share/packages/pa-core/dist/local-source-file.js";
-            publicationModule = "$share/packages/pi-pa/dist/pi-extension/read-publication.js";
-            promptModule = "$share/packages/pi-pa/dist/prompt-transport.js";
-            addonFile = "$share/native-addons/pi-node-24/better_sqlite3.node";
-          }});
-          EOF
-          cat > "$share/packages/pi-pa/dist/selected-pi-launch.json" <<EOF
-          ${builtins.toJSON {
-            schemaVersion = 1;
-            entryFile = "$out/bin/.ppa-selected-pi";
-            nodeFile = "$nodeExecutable";
-            nodeVersion = piNode.version;
-            piVersion = selectedPi.version;
-            packageRoot = "${selectedPi}/lib/node_modules/pi-monorepo";
-            addonFile = "$share/native-addons/pi-node-24/better_sqlite3.node";
-            environmentNames = selectedPiEnvironmentNames;
-          }}
-          EOF
-          cd "$TMPDIR/pa-selected-host"
-          cat > selection.h <<EOF
-          #define SELECTED_ENTRY "$out/bin/.ppa-selected-pi"
-          #define SELECTED_NODE "$nodeExecutable"
-          #define SELECTED_BOOTSTRAP "$share/selected-pi/host.mjs"
-          #define SELECTED_SELECTION "$share/selected-pi/selection.mjs"
-          #define SELECTED_RUNTIME_EXTENSION "$share/packages/pi-pa/dist/pi-extension/index.js"
-          #define SELECTED_NATIVE_ADDON "$share/native-addons/pi-node-24/better_sqlite3.node"
-          #define SELECTED_SUPERVISED 1
-          #define SELECTED_PRODUCTION 1
-          EOF
-          printf '%s\n' '#define SELECTED_ENV_NAMES { ${pkgs.lib.concatStringsSep ", " (map builtins.toJSON selectedPiEnvironmentNames)} }' > production-environment.h
-          ${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O2 -static \
-            -I. ${./packages/pi-pa/runtime/selected-host-entry.c} -o "$out/bin/.ppa-selected-pi"
-        '';
     in
     {
       nixosModules.pa-server = import ./nix/pa-server.nix { inherit self; };
@@ -453,27 +350,6 @@
       nixosModules.default = self.nixosModules.pa-server;
 
       lib.mkPaPlatform = paPlatformFor;
-      lib.piExtensionDepsFor = system: (buildPlatform system true {}).pnpmDeps;
-      # Expose package inputs for qualification, not as runtime selectors.
-      lib.selectedPiHostFor = selectedPiHostFor;
-      lib.selectedPiQualificationFor = selectedPiQualificationFor;
-      lib.mkPaPlatformWithPi = system: inputs: bindPi system (selectedPiHostFor system inputs);
-      lib.selectedPiProductionFixtureFor = system: inputs:
-        let
-          host = selectedPiHostFor system inputs;
-          fixturePi = import ./nix/selected-pi-production-fixture.nix { payload = host.pi; };
-          foundation = bindPi system (host // { pi = fixturePi; }) { enablePiVimMode = false; };
-        in foundation.overrideAttrs (old: { passthru = (old.passthru or {}) // { inherit fixturePi; installed = false; }; });
-      lib.selectedPiDocumentMechanicsFixtureFor = system:
-        import ./packages/pa-core/src/__tests__/fixtures/immutable-document.nix { pkgs = pkgsFor system; };
-      # Build-only inert qualification; no production selector or runtime root.
-      lib.selectedPiDocumentQualificationFor = system: inputs: { foundation ? self.lib.mkPaPlatformWithPi system inputs {} }:
-        import ./nix/selected-pi-document-qualification.nix {
-          pkgs = pkgsFor system;
-          host = selectedPiHostFor system inputs;
-          inherit foundation;
-        };
-
       packages = forAllSystems (system:
         let
           defaultPaPlatform = paPlatformFor system {};
@@ -483,89 +359,6 @@
           default = defaultPaPlatform;
         });
 
-      lib.selectedPiReaderFor = system: inputs:
-        let
-          pkgs = pkgsFor system;
-          host = selectedPiHostFor system inputs;
-          foundation = self.lib.mkPaPlatformWithPi system inputs {};
-          ordinary = paPlatformFor system {};
-          fixture = self.lib.selectedPiProductionFixtureFor system inputs;
-          verify = pkgs.writeShellScript "verify-selected-pi-reader" ''
-            set -euo pipefail
-            echo 'Checking selected Pi reader source and native boundaries; no runtime is installed or switched.'
-            export NO_COLOR=1 PI_OFFLINE=1
-            export PATH=${pkgs.lib.makeBinPath [ pkgs.git pkgs.coreutils ]}:$PATH
-            export PA_TEST_ORDINARY_PPA_ROOT=${ordinary}
-            export PA_TEST_SELECTED_PI=${host.pi}
-            export PA_TEST_SELECTED_PPA_ROOT=${foundation}
-            export PA_TEST_SELECTED_PPA_FIXTURE=${fixture}
-            export PA_TEST_SELECTED_PI_FIXTURE=${fixture.fixturePi}
-            export PA_SQLITE_NATIVE_BINDING=${foundation}/share/pa-platform/native-addons/pi-node-24/better_sqlite3.node
-            export PA_PI_SQLITE_NATIVE_BINDING=$PA_SQLITE_NATIVE_BINDING
-            export PA_REQUIRE_PI_SQLITE_NATIVE_BINDING=1
-            ${host.node}/bin/node --test ${./scripts/dev/pi-read-publication-runtime.test.mjs}
-            ${pkgs.nodejs_22}/bin/node --test ${./scripts/dev/pi-primer-input-runtime.test.mjs}
-            ${pkgs.nodejs_22}/bin/node --test ${./scripts/dev/selected-pi-host.test.mjs} ${./scripts/dev/bundled-pi-auxiliary.test.mjs}
-            echo 'Source and native qualification passed. Installation and human acceptance remain separate.'
-          '';
-        in verify;
-
-      lib.selectedPiChecksFor = system: inputs:
-        let
-          pkgs = pkgsFor system;
-          paired = self.lib.mkPaPlatformWithPi system inputs {};
-        in assert paired.selectedPiHostEnabled && paired.selectedPiPayload == inputs.pi;
-        assert paired.drvPath != (paPlatformFor system {}).drvPath;
-        {
-          selected-pi-host-qualification =
-            let
-              host = selectedPiHostFor system inputs;
-              qualification = selectedPiQualificationFor system inputs;
-            in pkgs.runCommand "pa-selected-pi-host-qualification-check" {
-              nativeBuildInputs = [ pkgs.stdenv.cc ];
-            } ''
-              ${pkgs.coreutils}/bin/stat --format='qualification namespace: %n uid=%u mode=%a' /nix /nix/store ${qualification}/lib/qualify.mjs ${host.pi}
-              export PA_TEST_PI_QUALIFICATION=${qualification}
-              export PA_TEST_PI_NODE=${host.node}/bin/node
-              export PA_TEST_PI_WRONG_NODE=${pkgs.nodejs_22}/bin/node
-              ${host.node}/bin/node --test ${./scripts/dev/selected_pi_host_qualification.test.mjs} ${./scripts/dev/selected_pi_host_entry.test.mjs}
-              touch $out
-            '';
-          selected-pi-bash-renderer =
-            let host = selectedPiHostFor system inputs;
-            in pkgs.runCommand "pa-selected-pi-bash-renderer-check" {} ''
-              export NO_COLOR=1 PI_OFFLINE=1
-              export PA_TEST_SELECTED_PI=${host.pi}
-              export PA_TEST_SELECTED_PPA_ROOT=${paired}
-              ${host.node}/bin/node --test ${./scripts/dev/pi-bash-renderer-runtime.test.mjs}
-              touch $out
-            '';
-          # Builder user namespaces can map immutable inputs to overflow UID.
-          # Test that denial plus ordinary publication here; positive production
-          # qualification must run on the actual host via selectedPiReaderFor.
-          selected-pi-reader-boundaries =
-            let
-              host = selectedPiHostFor system inputs;
-              foundation = paired;
-            in pkgs.runCommand "pa-selected-pi-reader-boundaries-check" {} ''
-              export NO_COLOR=1 PI_OFFLINE=1
-              export PA_TEST_SELECTED_PI=${host.pi}
-              export PA_TEST_SELECTED_PPA_ROOT=${foundation}
-              export PA_SQLITE_NATIVE_BINDING=${foundation}/share/pa-platform/native-addons/pi-node-24/better_sqlite3.node
-              export PA_PI_SQLITE_NATIVE_BINDING=$PA_SQLITE_NATIVE_BINDING
-              export PA_REQUIRE_PI_SQLITE_NATIVE_BINDING=1
-              ${host.node}/bin/node --test ${./scripts/dev/pi-read-publication-runtime.test.mjs} ${./scripts/dev/selected-pi-namespace.test.mjs}
-              touch $out
-            '';
-          selected-pi-host-pin =
-            let host = selectedPiHostFor system inputs;
-            in assert host.pi.version == "1.6.0";
-            assert host.node.version == "24.22.2";
-            assert host.enabled == false;
-            pkgs.runCommand "pa-selected-pi-host-pin" {} ''
-              touch $out
-            '';
-        };
 
       checks = forAllSystems (system:
         let
@@ -604,29 +397,27 @@
           unbundled-pi-selection-contract =
             let
               expected = paPlatformFor system {};
-              rejects = inputs: !(builtins.tryEval (self.lib.mkPaPlatformWithPi system inputs {}).drvPath).success;
             in assert !expected.selectedPiHostEnabled && expected.selectedPiPayload == null;
-            assert rejects { pi = pkgs.hello; node = pkgs.nodejs_22; };
             assert builtins.all (name: packagesForSystem.${name}.drvPath == expected.drvPath)
               [ "default" "pa-platform" "ppa" ];
             assert builtins.all (name: overlayPackages.${name}.drvPath == expected.drvPath)
               [ "pa-platform" "ppa" ];
             pkgs.runCommand "ppa-unbundled-pi-selection-contract" {} ''
               dist=${expected}/share/pa-platform/packages/pi-pa/dist
-              test ! -e "$dist/pi-extension/index.js"
+              test -f "$dist/pi-extension/index.js"
+              test -f "$dist/pi-extension/bundled-editor-factories.js"
+              test -f "${expected}/share/pa-platform/native-addons/pi-node-24/better_sqlite3.node"
+              test ! -e "${expected}/bin/pi"
+              test ! -e "$dist/../node_modules/.bin/pi"
+              test ! -e "$dist/../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
               test ! -e "$dist/selected-pi-launch.json"
               test ! -e "${expected}/bin/.ppa-selected-pi"
               export HOME=$TMPDIR NO_COLOR=1
-              ${expected}/bin/ppa --help | grep -F 'requires the Pi integration'
-              for command in 'pi preflight' 'run' 'deploy fixture'; do
-                if ${expected}/bin/ppa $command >stdout 2>stderr; then exit 1; else test $? = 1; fi
-                test ! -s stdout
-                grep -F 'verified host contract' stderr
-                test "$(wc -c <stderr)" -le 2000
-                for label in Condition Source Reason Correction 'Resume Action'; do
-                  test "$(grep -o "$label:" stderr | wc -l)" -eq 1
-                done
-              done
+              ${expected}/bin/ppa --help | grep -F 'PPA uses pi on PATH.'
+              ${pkgs.nodejs_22}/bin/node --input-type=module -e "
+                import { resolveSelectedPiLaunch, usesBundledPi } from '$dist/selected-pi-launch.js';
+                if (usesBundledPi() || resolveSelectedPiLaunch() !== undefined) process.exit(1);
+              "
               touch $out
             '';
           # Phase-1 evaluation assertions, not the installed-output matrix.

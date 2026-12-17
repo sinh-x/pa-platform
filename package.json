@@ -19,7 +19,6 @@
     "test:paired-gate:run": "tsx --test scripts/dev/validate_paired_repository.test.mts scripts/dev/verify_workflow_source_pair.test.mts",
     "test:implement-boundary": "tsx --test scripts/dev/probe-implement-boundary.test.mts",
     "verify:implement-boundary": "tsx scripts/dev/probe-implement-boundary.mts --expect-protected",
-    "verify:selected-pi-reader": "bash scripts/dev/verify-selected-pi-reader.sh",
     "verify:workflow-source-pair": "tsx scripts/dev/verify_workflow_source_pair.mts",
     "verify:paired-config": "tsx scripts/dev/validate_paired_repository.mts",
     "typecheck": "corepack pnpm -r typecheck",
