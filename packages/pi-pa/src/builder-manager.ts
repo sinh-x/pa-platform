@@ -26,6 +26,19 @@ export function managerDiagnostic(reason: ManagerState | "changed" | "launch" = 
     resumeAction: "Request admission only when the registered launch context matches and native status proves the ticket unbound or the original owner stopped. Admission is checked again; worker custody is separate",
   });
 }
+export function protectedPiUnavailable(route: "manager" | "delegate" | "phase"): string {
+  const headline = route === "manager" ? "Builder Manager did not start."
+    : route === "delegate" ? "Delegated Builder phase not started. No new writer hold was created."
+    : "Builder phase worker did not start.";
+  return headline + "\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "Protected Builder Manager launch and phase delegation are unavailable on system Pi",
+    source: "Native Pi launch check",
+    reason: "System Pi cannot provide the private host proof required to start the Manager or its worker",
+    correction: "Ask the runtime maintainer about support for this route. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
+    resumeAction: "Inspect any original attempt first. Retry only when the runtime supports this protected route. Admission is checked again",
+  });
+}
+
 const launchError = () => new Error(managerDiagnostic("launch"));
 const ownershipError = (error: unknown) => new Error(managerDiagnostic(error instanceof ManagerOwnerError ? error.state : "unknown"));
 
@@ -73,16 +86,21 @@ function verifyCanonical(plan: Pick<ExecutionPlan, "repoKey" | "repoRoot" | "rep
 export function prepareBuilderManagerLaunch(request: DeployRequest, supportedAdapter: boolean) {
   // The selected host and genuine operator terminal are not replaceable by a
   // caller-provided mode/env or by an injected test adapter.
+  const missingHost = Symbol("missing-host");
   try {
     if (!supportedAdapter || request.team !== "builder" || (request.mode !== undefined && request.mode !== "manager")
       || request.background || request.resume || request.force || request.ticketWorktree
-      || (request.invocationChannel ?? "cli") !== "cli" || !resolveSelectedPiLaunch()) throw launchError();
+      || (request.invocationChannel ?? "cli") !== "cli") throw launchError();
+    if (!resolveSelectedPiLaunch()) throw missingHost;
     operatorTerminal().assertAvailable();
     const selected = managerTicket(request.repo, request.ticket);
     verifyCanonical({ ...selected, repositoryGitCommonDir: selected.gitCommonDir });
     const owner = new BuilderManagerOwner(selected);
     return { key: selected, owner, expected: request.dryRun ? null : owner.expected() };
-  } catch (err) { throw err instanceof ManagerOwnerError ? ownershipError(err) : launchError(); }
+  } catch (err) {
+    if (err === missingHost) throw new Error(protectedPiUnavailable("manager"));
+    throw err instanceof ManagerOwnerError ? ownershipError(err) : launchError();
+  }
 }
 
 type ManagerLaunch = ReturnType<typeof prepareBuilderManagerLaunch>;

@@ -1,5 +1,10 @@
 # PA capabilities by team, mode and launch route
 
+> **Current availability.** The pinned observations below describe their original builds.
+> Current PA builds use system Pi. The protected native Builder Manager and
+> its phases are unavailable. Interactive Rogue-One and Builder implement
+> sessions omit optional selected-host capability launch records.
+
 Start with the team table, then choose the **actual** launch variant. Team text and tool names are not permissions. This reference covers the Pi adapter. It does not authorize launch, worktree allocation, source effects, attachment, review, merge, release or return.
 
 **Evidence key:** **C** configured by the pinned PAPC source; **E** exposure described by PAP source (subject to settings and current selection); **A** admitted only by the named owner at use; **O** actually observed for the stated build and operation; **?** unverified. “Omitted” is deliberate, “unsupported” has no usable route in this pairing, and “operator” requires a separate operator channel, not an agent substitute.
@@ -51,7 +56,7 @@ Use `ppa deploy <team> --list-modes` to inspect the available selection; `ppa de
 
 | Route | Exposure / preconditions / non-equivalents |
 |---|---|
-| `ordinary-foreground` | Bundled Pi with ordinary/native modules where applicable, plus Pi profile or trusted project extensions under Pi settings. `read`, `bash`, `write`, `edit` and safe PA operations differ by settings and guards. Launch flags and closed PA policy have precedence where they apply; Pi otherwise combines profile and project settings. An external Pi source build is a development comparator, not an installed qualification. |
+| `ordinary-foreground` | System Pi from PATH with ordinary/native modules where applicable, plus Pi profile or trusted project extensions under Pi settings. `read`, `bash`, `write`, `edit` and safe PA operations differ by settings and guards. Launch flags and closed PA policy have precedence where they apply; Pi otherwise combines profile and project settings. |
 | `ordinary-resume` | Original session, deployment, roots, config/selected host and compatibility must agree. No route upgrade. Rogue-One retains the original config; Manager does not have generic resume. |
 | `ticket-worktree-selection` | `ppa deploy <team> --mode <mode> --ticket <ID> --ticket-worktree`, for eligible non-Builder foreground CLI. Selects existing attributed worktree only; preserves distinct canonical/runtime roots and current permissions. Not an allocation, permit or return; authenticated return is a separate owner action. |
 | `ordinary-background` / `agent-api` | Existing supported managed routes only, not an automatic copy of foreground settings. No foreground `question` or native operator decision dialog headlessly. Public profile-free Analyst and Manager/Rogue-One protected variants refuse background/API. See [PPA and Agent API](api/README.md) for existing channel contracts. |

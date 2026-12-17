@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BuilderManagerOwner, ManagerOwnerError, sampleManagerActor } from "../builder-manager-owner.js";
-import { managerDiagnostic } from "../builder-manager.js";
+import { managerDiagnostic, prepareBuilderManagerLaunch, protectedPiUnavailable } from "../builder-manager.js";
 
 const fixture = (t: TestContext) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pa-manager-owner-")));
@@ -73,6 +73,24 @@ test("real same-scope ESRCH permits release, corrupt chain holds and status does
   assert.throws(() => owner.acquire(actor("d-500000"), original.generation, () => assert.fail("corrupt launch")));
   assert.equal(readFileSync(file, "utf8"), "{corrupt}\n");
   assert.equal(readdirSync(dir).length, 2);
+});
+
+test("system Pi refuses protected launch without overriding invalid requests", () => {
+  const request = { team: "builder", mode: "manager", ticket: "PAP-448", objective: "secret".repeat(2001) };
+  assert.throws(() => prepareBuilderManagerLaunch(request, true), { message: protectedPiUnavailable("manager") });
+  assert.throws(() => prepareBuilderManagerLaunch(request, false), { message: managerDiagnostic("launch") });
+  assert.throws(() => prepareBuilderManagerLaunch({ ...request, background: true }, true), { message: managerDiagnostic("launch") });
+  const hostile = { ...request, get mode(): string { throw new Error("secret"); } };
+  assert.throws(() => prepareBuilderManagerLaunch(hostile, true), { message: managerDiagnostic("launch") });
+  for (const route of ["manager", "phase", "delegate"] as const) {
+    const text = protectedPiUnavailable(route);
+    assert.match(text, /unavailable on system Pi/);
+    assert.match(text, /private host proof/);
+    assert.doesNotMatch(text, /secret|PATH|bundled|canonical develop/);
+    assert.ok(text.length <= 2000);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action", "Impact", "Actor", "New approval", "Prerequisite"])
+      assert.equal(text.split(label + ":").length, 2);
+  }
 });
 
 test("Manager diagnostics convey the outcome, owning check and safe next action", () => {

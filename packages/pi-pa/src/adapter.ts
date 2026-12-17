@@ -18,7 +18,7 @@ import { normalizePiRuntimeConfig } from "./runtime-normalization.js";
 import { recordPiReadonlyRoleProcessIdentity } from "./process-identity.js";
 import { createRuntimeStartGate } from "./runtime-start-gate.js";
 import type { BuilderPhaseDispatchGate } from "./builder-phase-attempt.js";
-import { managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
+import { managerDiagnostic, protectedPiUnavailable, selectsBuilderManager } from "./builder-manager.js";
 import { recordCapabilityLaunch, type StartupLaunch } from "./builder-manager-startup.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
@@ -332,12 +332,14 @@ export class PiAdapter implements RuntimeAdapter {
     let selectedHost;
     try {
       selectedHost = resolveSelectedPiLaunch();
-      if (manager && (!managerRegistered || !selectedHost || launchBoundary || !opts.beforeRuntimeStart || !opts.onPid || this.runCommand || this.supervision.spawnPty
+      if (manager && managerRegistered && !selectedHost) return failure(protectedPiUnavailable("manager"));
+      if (manager && (!managerRegistered || launchBoundary || !opts.beforeRuntimeStart || !opts.onPid || this.runCommand || this.supervision.spawnPty
         || resumeId !== undefined || opts.mode !== "foreground" || opts.repositoryLease || opts.repositoryBorrower || phaseDispatch
         || plan?.team !== "builder" || plan.mode !== "manager" || plan.rogue_one || plan.treehouse || plan.reviewCheckout || plan.ticketWorktreeSelection
         || plan.repositoryAdmission.ownershipIntent !== "none" || plan.repositoryKind !== "primary" || !plan.ticket || plan.trustedExtension
         || env.PA_TEAM !== "builder" || env.PA_MODE !== "manager" || env.PA_PI_EXECUTION_MODE !== "foreground")) return failure(managerDiagnostic("launch"));
-      if (phaseDispatch && (!selectedHost || launchBoundary || resumeId !== undefined || opts.mode !== "foreground"
+      if (phaseDispatch && !selectedHost) return failure(protectedPiUnavailable("phase"));
+      if (phaseDispatch && (launchBoundary || resumeId !== undefined || opts.mode !== "foreground"
         || this.runCommand || this.supervision.spawnPty || !opts.beforeRuntimeStart || !opts.onPid || opts.repositoryBorrower
         || plan?.team !== "builder" || plan.mode !== "implement" || plan.repoRoot !== phaseDispatch.repoRoot
         || plan.repositoryCwd !== phaseDispatch.worktreeRoot || plan.worktreeRoot !== phaseDispatch.worktreeRoot || plan.ticket !== phaseDispatch.ticket)) {
