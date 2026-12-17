@@ -5,7 +5,7 @@ Branch: `feature/PAP-405-cpa-restore`
 
 ## 0. Purpose
 
-PA wraps an external coding-agent runtime session. Today Pi (PPA) is the only one.
+PA wraps an external coding-agent runtime session. When this draft was written, Pi (PPA) was the only one. PA now also runs Claude Code (CPA) and, for tracked sessions only, Codex (CXPA).
 "Wrapping" means PA admits it, sets it up from team/mode config, places it in an
 admitted repository or treehouse worktree, observes it, records its session log,
 and registers it in the PA registry. This document defines that wrapper

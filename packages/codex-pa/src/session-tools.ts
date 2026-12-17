@@ -1,3 +1,4 @@
+import { taskThreadDigest, taskThreadFile } from "./events.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ function owner(env: NodeJS.ProcessEnv) {
   const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
   if (starts.length !== 1 || start?.note !== "cxpa-run/v1 track-only" || start.runtime !== "codex" ||
       start.repo !== row.repo || launch.cwd !== row.repo || launch.nonce !== env.PA_CODEX_LAUNCH) throw Error();
-  return { id, dir, row };
+  return { id, dir, row, interactive: launch.interactive === true };
 }
 
 function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
@@ -59,15 +60,26 @@ export function sessionTask(args: readonly string[], env = process.env) {
   }
   try {
     const store = new TodoStore();
-    if (lstatSync(path, { throwIfNoEntry: false })) {
+    const existing = lstatSync(path, { throwIfNoEntry: false });
+    if (existing) {
       if (realpathSync(path) !== path) throw Error();
       store.restore({ action: "list", ...readDeploymentTaskSnapshot(path, id) });
     }
     const result = store.apply(request, { rejectConcurrentStart: true, transferParent: true, throwOpenChildren: true });
     if (result.error) throw Error();
     if (write) {
-      owner(env);
+      const { interactive } = owner(env);
       writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ ...result, deploymentId: id }));
+      // Only the creator of this task list may establish its display association.
+      // Codex supplies the thread ID to shell commands, not to stdio MCP servers.
+      const thread = env.CODEX_THREAD_ID;
+      if (interactive && !existing && thread && /^[\w-]{1,128}$/.test(thread) &&
+          (!env.CODEX_SESSION_ID || env.CODEX_SESSION_ID === thread)) {
+        try {
+          writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, thread),
+            { flag: "wx", mode: 0o600 });
+        } catch { /* The task was saved. Missing or invalid proof leaves the footer unbound. */ }
+      }
     }
     return result;
   } finally { if (write) unlinkSync(lock); }

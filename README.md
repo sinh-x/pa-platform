@@ -1,6 +1,6 @@
 # pa-platform
 
-PA agent-team workflows run on Pi through `ppa`. The internal `packages/pa-core`
+PA agent-team workflows run on Pi (`ppa`) and Claude Code (`cpa`). `pa run` also starts tracked sessions on Codex (`cxpa`). The internal `packages/pa-core`
 library owns shared state, registry, tickets, bulletins, primers and Agent API
 services. `packages/pi-pa` owns deployment and continuation.
 
@@ -13,7 +13,7 @@ services. `packages/pi-pa` owns deployment and continuation.
 
 ## CLI
 
-The Nix package exposes `ppa` as its public CLI:
+The Nix package provides `pa`, `ppa` (Pi), `cpa` (Claude Code) and `cxpa` (Codex). For example:
 
 ```bash
 ppa teams
@@ -26,7 +26,7 @@ ppa status
 
 Ticket lists default to active, non-archived, non-backlog work. `--all` removes only those default exclusions, so explicit project, status, assignee, priority, type, tag, and search filters continue to compose.
 
-Use `ppa deploy` for deployment:
+Use `ppa deploy` for a managed deployment on Pi, or `cpa deploy` on Claude Code:
 
 ```bash
 ppa deploy builder --mode implement
@@ -38,11 +38,13 @@ Unsupported runtime selections reject before allocation or spawn; they are never
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
 
-`pa run pi` and `pa run claude` keep the runtime's own permissions and add one PA check before each tool call: the shared safety policy can block destructive commands, unsafe shell output, and protected paths. Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on either runtime; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
+For all three tracked runtimes, set [reasoning effort](docs/tracked-reasoning-effort.md) in ordinary team or mode YAML, or override it once with `--effort`.
+
+`pa run pi` and `pa run claude` keep the runtime's own permissions and add one PA check before each tool call: the shared safety policy can block destructive commands, unsafe shell output, and protected paths. Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on any of the three runtimes; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
 
 ### Runtime compatibility and paired rollout
 
-Pi is the only selectable deployment runtime. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
+`pa run` starts tracked sessions on Pi, Claude Code and Codex. The managed `deploy` launch supports Pi (`ppa deploy`) and Claude Code (`cpa deploy`), not Codex. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
 
 Qualify the exact PAPC pin before rollout. The companion configuration owner must
 remove references to retired commands from active team instructions and validate

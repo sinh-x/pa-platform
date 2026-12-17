@@ -88,6 +88,7 @@ fi
           assert.match(settings[0]!, /^mcp_servers\.pa-task-status=/);
           assert.ok(settings[0]!.includes(JSON.stringify(process.execPath)));
           assert.match(settings[0]!, /codex-pa\/dist\/statusline\.js/);
+          assert.match(settings[0]!, /"PA_DEPLOYMENT_ID"/);
           assert.doesNotMatch(settings[0]!, /PA_CODEX_LAUNCH|PA_TICKET_ID/);
           assert.equal(settings[1], 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}');
           if (explicit) {
