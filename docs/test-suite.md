@@ -24,6 +24,18 @@ Use `corepack pnpm test:routine --list` to inspect coverage, then `corepack pnpm
 - The default is half the available CPUs rounded down, at least one and at most eight. Set `--jobs 1` for inventory order. With more workers the longest known files start first. Each runs in a disposable environment with a ten-minute limit. File failures allow other files to finish. Failed prerequisite stages leave later work unrun. Interrupts stop admission and trigger cleanup.
 - Use `corepack pnpm --silent test:routine` for JSON lines on stdout. Stage output goes to stderr. File rows carry outcomes and case counts when available. Missing counts mean no complete report arrived. Keep the output to compare runs. A deferred file has no pass result.
 
+### System Pi and editor fixtures
+
+This branch includes the system Pi changes from PAP-448 at `1cb50bc`. PPA discovers the runtime on `PATH`. A source run still builds the two editor fixtures because the extension tests import those generated factories. Restoration checks the extension outputs. It says nothing about which Pi executable is installed.
+
+| Change | Coverage to expect |
+| --- | --- |
+| Pi adapter, launch or resume code | Pi package selection, including system launch, legacy record rejection, original-session checks and the PAP-167 retry harness. Changes to the adapter also select managed deploy tests through their direct import. |
+| Manifest-listed Codex launch code and its refreshed hash | All Codex files and both Core interactions readers. Pi script tests still run with ordinary editor settings. |
+| Flake, lockfile, Nix smoke or root helper | Full fallback, including manual and retiring entries. Run the separate installed checks required by the release process. |
+
+The root driver `system-pi.test.mjs` runs the portable PAP-448 interface and event-counter tests. These use fixtures. Keep the selected-launch grammar and resume tests while the adapter still validates old records. The former private-host qualification is outside this inventory. Use `scripts/nix-store-output-smoke.sh` for installed closure, discovery and ABI evidence.
+
 ### When you need the complete suite
 
 Run `corepack pnpm test` before first review, on the exact final candidate, before release, after fallback and for changes to retiring features. Keep all required review-fix, integration, installed and release checks. The Builder Manager guide requires a complete run after every accepted fix until its owner changes the rule under PAPC-137. The review-fix guide asks for affected checks. A routine result cannot waive the stricter rule.
@@ -32,23 +44,35 @@ Run `corepack pnpm test` before first review, on the exact final candidate, befo
 
 ### Compare a serial reference with a worker run
 
-Use one clean commit in a quiet checkout. Keep logs outside the repository. These Bash commands record each process exit so the comparison can reject partial logs. Stop on any nonzero result. Run the worker command and comparison three times with separate output paths, checking that the commit and working tree stay unchanged. A failure needs investigation and an isolated rerun before changing the serial-only list. Restart the comparison on any candidate change.
+Use one clean commit in a quiet checkout. Keep logs outside the repository. The serial recording shell reports each completed prerequisite and each extension step. The comparison rejects missing, repeated, failed or reordered stages, incomplete file sets and unsuccessful exits. Older logs without stage records cannot qualify a switch. Stop on any nonzero result. Run the worker command and comparison three times with separate output paths, checking that the commit and working tree stay unchanged. A failure needs investigation and an isolated rerun before changing the serial-only list. Restart the comparison on any candidate change.
 
 ```bash
-logs=$(mktemp -d)
+(
+logs=$(mktemp -d) || exit 1
+echo "Trial logs in $logs"
+candidate=$(git rev-parse HEAD) || exit 1
+same_checkout() {
+  test "$(git rev-parse HEAD)" = "$candidate" &&
+    changes=$(git status --porcelain) && test -z "$changes"
+}
 record_run() {
   local log=$1 status=0
   shift
+  local start=$SECONDS
+  same_checkout || return 1
   "$@" >"$log" 2>&1 || status=$?
+  printf '\nHEAD %s\nWALL %s\n' "$candidate" "$((SECONDS-start))" >>"$log"
+  same_checkout || return 1
   printf '\nEXIT %s\n' "$status" >>"$log"
   return "$status"
 }
-corepack pnpm build &&
+same_checkout && corepack pnpm build &&
 record_run "$logs/serial" env npm_config_script_shell="$PWD/scripts/dev/record-serial.sh" corepack pnpm test:serial &&
 for attempt in 1 2 3; do
-  record_run "$logs/pool-$attempt" corepack pnpm test:run:parallel --jobs 8 &&
-  node scripts/dev/compare-test-runs.mjs "$logs/serial" "$logs/pool-$attempt" || break
+  record_run "$logs/pool-$attempt" corepack pnpm test:run:parallel --jobs 8 || exit 1
+  node scripts/dev/compare-test-runs.mjs "$logs/serial" "$logs/pool-$attempt" || exit 1
 done
+)
 ```
 
 ## Choose a lane
@@ -63,6 +87,12 @@ done
 Use the build, Pi bundle, isolation and cleanup steps in [Local regression feedback](local-regression.md). See [CI test lanes](fast-ci-gate.md) for the hosted selection policy. PAP-410 did not change the fast selection, concurrency, or timeouts. The manual-integration inventory no longer names the removed document workspace suite.
 
 ## PAP-444 measurements
+
+### System Pi checkout
+
+The figures below for `8aedef0` and `c35da4d` predate PAP-448. They are historical observations. The live coverage table uses the current inventory. A repeat on a quiet host is required for a speed comparison. Until the comparison passes, `test` remains serial and the 3, 15 and 25 minute targets for Codex, Core and the complete parallel run remain unverified.
+
+### Earlier checkout
 
 The December 16 base was `8aedef0` on a 16-CPU machine with Node 22.23.2 and pnpm 10.28.0. The first cold workspace build started without the four package dist directories. The warm build reused those outputs. The complete command rebuilds Core. Its total excludes the preceding workspace build. First TAP is measured from command start. TAP spans below run from the version header to the duration summary. All figures are seconds.
 
@@ -440,18 +470,18 @@ Removed from the measured set — none.
 
 ### Coverage by command
 
-Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage denotes its role in the chain. The current complete and code lanes build Core, while routine and develop-fast build the workspace. The latter build includes Pi validation and ordinary bundling. The portable replacement is `pi-workflow-code-cases.ts`. No file currently requires serial execution.
+Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage denotes its role in the chain. The current complete and code lanes build Core, while routine and develop-fast build the workspace. The latter build includes Pi validation and ordinary bundling. The portable replacement is `pi-workflow-code-cases.ts`. The serial-only list is empty pending a controlled comparison.
 
 <details>
 <summary>Source files and prerequisite stages</summary>
 
-Inventory of 314 entries. Tags overlap.
+Inventory of 318 entries. Tags overlap.
 
-- stage 8, pa-core 177, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 3, pi-pa 122, PAP-415 4
-- test:routine — always 6, when affected 298, only when the feature changes 10
-- test:develop-fast — always 16, never 297, portable replacement 1
-- test:code — always 301, never 12, portable replacement 1
-- test — always 314
+- stage 8, pa-core 179, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 4
+- test:routine — always 6, when affected 302, only when the feature changes 10
+- test:develop-fast — always 19, never 298, portable replacement 1
+- test:code — always 305, never 12, portable replacement 1
+- test — always 318
 
 | Entry | Tags | test:routine | test:develop-fast | test:code | test |
 | --- | --- | --- | --- | --- | --- |
@@ -489,6 +519,7 @@ Inventory of 314 entries. Tags overlap.
 | `packages/pa-core/src/__tests__/context-display.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/context-local-cli.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/daily-facts.test.ts` | pa-core | when affected | never | always | always |
+| `packages/pa-core/src/__tests__/dashboard-facts.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/dashboard-read.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/delegate.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/deploy-cli-repository.test.ts` | pa-core | when affected | never | always | always |
@@ -617,6 +648,7 @@ Inventory of 314 entries. Tags overlap.
 | `packages/pa-core/src/__tests__/tickets-bulletins.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/tickets-parity.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/time.test.ts` | pa-core | when affected | never | always | always |
+| `packages/pa-core/src/__tests__/tracked-effort.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/tracked-model.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/tracked-run.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/tracked-tool-safety.test.ts` | pa-core | when affected | never | always | always |
@@ -644,9 +676,12 @@ Inventory of 314 entries. Tags overlap.
 | `packages/claudecode-pa/src/__tests__/run.test.ts` | claudecode-pa | when affected | never | never | always |
 | `packages/claudecode-pa/src/__tests__/tasks.test.ts` | claudecode-pa | when affected | never | never | always |
 | `packages/claudecode-pa/src/__tests__/trust.test.ts` | claudecode-pa | when affected | never | never | always |
+| `packages/codex-pa/src/__tests__/effort.test.ts` | codex-pa | when affected | always | always | always |
 | `packages/codex-pa/src/__tests__/events.test.ts` | codex-pa | when affected | always | always | always |
 | `packages/codex-pa/src/__tests__/headless.test.ts` | codex-pa | when affected | always | always | always |
 | `packages/codex-pa/src/__tests__/run.test.ts` | codex-pa | when affected | always | always | always |
+| `packages/codex-pa/src/__tests__/session-tools.test.ts` | codex-pa | when affected | always | always | always |
+| `packages/codex-pa/src/__tests__/statusline.test.ts` | codex-pa | when affected | always | always | always |
 | `packages/pi-pa/src/__tests__/advisory-runtime.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/analyst-identity-adapter.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/analyst-identity-launch.test.ts` | pi-pa | when affected | never | always | always |
@@ -692,7 +727,6 @@ Inventory of 314 entries. Tags overlap.
 | `packages/pi-pa/src/__tests__/native-execution-session-log.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/nixos-prerequisites.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/ordinary-local-development.test.ts` | pi-pa, manual | when affected | never | never | always |
-| `packages/pi-pa/src/__tests__/organizer-repair-run.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pap-156-characterization.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pap-167-retry-smoke.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-adapter.test.ts` | pi-pa | when affected | never | always | always |

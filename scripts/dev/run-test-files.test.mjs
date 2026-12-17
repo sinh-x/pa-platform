@@ -158,7 +158,44 @@ test('trial comparison rejects incomplete logs and qualifies identical paths by 
     JSON.stringify({ event: 'file-end', file: 'src/file.test.ts' })).join('\n');
   assert.throws(() => readRun(logs, expected, true), /exit/);
   assert.throws(() => readRun('partial\nEXIT 0', expected, true), /inventory/);
-  const rows = readRun(logs + '\nEXIT 0', expected, true);
+  const receipt = JSON.stringify({ event: 'stage-end', stage: 'build', outcome: 'completed' });
+  assert.throws(() => readRun(logs + '\nEXIT 0', expected, true), /stage/);
+  assert.throws(() => readRun([logs, receipt, receipt, 'EXIT 0'].join('\n'), expected, true), /stage/);
+  const rows = readRun([logs, receipt, 'EXIT 0'].join('\n'), expected, true);
   assert.deepEqual(rows.slice(0, 2).map(row => row.file), entries.map(e => e.file));
   assert.equal(rows[2].stage, 'build');
+});
+
+test('serial receipts follow the live pnpm chains and stop at a failed prerequisite', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { readFileSync, chmodSync } = await import('node:fs');
+  const bin = mkdtempSync(join(tmpdir(), 'pa-serial-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  for (const name of ['node', 'corepack', 'tsx']) {
+    const path = join(bin, name);
+    writeFileSync(path, '#!/bin/sh\ncase "$*" in *"test:drivers:run"*) exit "$DRIVER_STATUS";; esac\n');
+    chmodSync(path, 0o700);
+  }
+  function record(folder, script, status = 0) {
+    const cwd = join(root, folder);
+    const command = JSON.parse(readFileSync(join(cwd, 'package.json'))).scripts[script];
+    const result = spawnSync(join(root, 'scripts/dev/record-serial.sh'), ['-c', command], {
+      cwd, encoding: 'utf8', env: { PATH: bin + ':' + process.env.PATH, DRIVER_STATUS: String(status) },
+    });
+    assert.equal(result.status, status, result.stderr);
+    return result.stdout.trim().split('\n').map(line => JSON.parse(line).stage);
+  }
+  assert.deepEqual([...record('.', 'test:run'), ...record('packages/pi-pa', 'test:source:run')], stages);
+  assert.deepEqual(record('.', 'test:run', 7), ['build']);
+});
+
+test('the trial rejects an absent, repeated or different candidate stamp', async () => {
+  const { readTrial } = await import('./compare-test-runs.mjs');
+  const head = 'a'.repeat(40);
+  const expected = { entries: [], stages: [] };
+  const log = 'HEAD ' + head + '\nEXIT 0';
+  for (const invalid of ['EXIT 0', 'HEAD ' + head + '\n' + log, log.replace(head, 'b'.repeat(40))]) {
+    assert.throws(() => readTrial(invalid, expected, true, head), /candidate/);
+  }
+  assert.deepEqual(readTrial(log, expected, true, head), []);
 });
