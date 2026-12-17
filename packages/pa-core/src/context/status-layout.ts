@@ -105,28 +105,34 @@ export function statusTasksFromSnapshot(snapshot: PaContextSnapshot, options: { 
 
 export function cleanStatusText(value: unknown, max = MAX_FIELD): string | undefined {
   if (typeof value !== "string") return undefined;
-  const text = sanitizeDeploymentTaskText(value);
+  const text = sanitizeDeploymentTaskText(value, { emojiJoiners: true });
   if (!text) return undefined;
   return cellWidth(text) <= max ? text : clipCells(text, max - 1) + "…";
 }
 
-/** Terminal cells for single-line text (wide East Asian and emoji count two). */
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/** A joined emoji, flag or keycap occupies a single wide terminal glyph. */
+function graphemeWidth(segment: string): number {
+  if (/^[\p{Mn}\p{Me}\p{Cf}]+$/u.test(segment)) return 0;
+  if (/\p{Emoji_Presentation}|\p{Emoji}\uFE0F|\u20E3/u.test(segment)) return 2;
+  return /^[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{20000}-\u{3FFFD}]/u.test(segment) ? 2 : 1;
+}
+
+/** Measure and clip by the same boundaries, including accents and emoji. */
 export function cellWidth(text: string): number {
+  if (/^[ -~]*$/.test(text)) return text.length;
   let width = 0;
-  for (const char of text) {
-    if (/[\p{Mn}\p{Me}​-‏︀-️]/u.test(char)) continue;
-    width += /[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]|[\u{1F300}-\u{1F64F}\u{1F900}-\u{1F9FF}\u{20000}-\u{3FFFD}]/u.test(char) ? 2 : 1;
-  }
+  for (const { segment } of graphemes.segment(text)) width += graphemeWidth(segment);
   return width;
 }
 
 function clipCells(text: string, cells: number): string {
-  let out = "";
-  for (const char of text) {
-    if (cellWidth(out + char) > cells) break;
-    out += char;
+  for (const { segment, index } of graphemes.segment(text)) {
+    cells -= graphemeWidth(segment);
+    if (cells < 0) return text.slice(0, index);
   }
-  return out;
+  return text;
 }
 
 function homePath(cwd: string, home?: string): string {

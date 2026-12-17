@@ -218,7 +218,7 @@
     "packages/pa-core/src/documents/package-contract.ts": "a8b509b5cf174d400986cbcac16b313d056309feeaba63fdaa10f6356d97eac2",
     "packages/pa-core/src/documents/package-tools.ts": "ca31b220a7b9487dd1767d5fa7f8f6859985942921eef53ec39c347bc5a916f9",
     "packages/pi-pa/src/pi-extension/index.ts": "ca8a2f74d8e5351178a0c302daa3c09528fb315e2037a1b8795afff89f935319",
-    "packages/pi-pa/src/pi-extension/context-ui.ts": "19d434a4b3205b31395e73610753e8d2a3ab9f97c38184a84adb222e9bee136a",
+    "packages/pi-pa/src/pi-extension/context-ui.ts": "74c1de6c6203fa6ffb9385a4351f1d36404cfb0984e32e9faa5b7ace936ed414",
     "packages/pi-pa/src/pi-extension/builder-phase-worker.ts": "e8328304612fb5ebb6615a30c5906642705505cf97f7c747c17b941407ef9631",
     "packages/pi-pa/src/builder-phase-attempt.ts": "e1bd18e65266e55626916c4f987a03054f848e99f1536a847a57b22619ec53b1",
     "packages/pi-pa/src/builder-phase-worker.ts": "b144913d04d4ca7b682d5d1de7bdad10789ea9c38d482364c8bb2de18aa4fc2f",
@@ -323,11 +323,11 @@
     "packages/codex-pa/src/bridge/hook.ts": "0aab7887b55e8200715a4481bc2c41b46b1970415d6ba92074b9e7250e1804d6",
     "packages/pa-core/src/facts/dashboard-read.ts": "c206cc461698bf12c8eb2f65a5e4db07aefd8a7f241ffa9ef6a0b7df4f39cc75",
     "packages/pi-pa/src/project-dashboard-facts.ts": "ecd7fa8e8aafffa3d902d046f059f02f582b61eb294bb75aa1697ed708d2c790",
-    "packages/codex-pa/src/statusline.ts": "e93d483667e8cf2bc10260d7784696f550e47e46c27e4dd6d08ec4e114bc8f38",
+    "packages/codex-pa/src/statusline.ts": "71d7f9ffbf5b207834af7ee582de3483c963231f18c20f47705260f750bb4923",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",
     "packages/pa-core/src/deploy/task-store.ts": "0b5cacb9aaefa54b7706f63fa003c2305c7aa977d22013e082633f90f8840c30",
-    "packages/pa-core/src/deploy/task-snapshot.ts": "3b41be7eda37652538e258d5f2e128f1b5ff3575804fc3f92016fa625b25cc46",
+    "packages/pa-core/src/deploy/task-snapshot.ts": "d77a108162691c8b49f95011c20356d6a5389af6f8274d7f4ba7849e35fd69bd",
     "packages/claudecode-pa/src/bridge/tasks.ts": "92b1e0fe3f6b35a3732ac35e6bdf16cc5b1d02c3c2c330f7ca0cc1e6d52f6223"
   }
 }

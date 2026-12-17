@@ -181,13 +181,18 @@ export function deploymentTaskStatusMarker(status: DeploymentTaskStatus): "○" 
   }
 }
 
-export function sanitizeDeploymentTaskText(text: string): string {
+export function sanitizeDeploymentTaskText(text: string, options?: { emojiJoiners?: boolean }): string {
   return text
     .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/gu, "")
     .replace(/\u001b[P^_][\s\S]*?\u001b\\/gu, "")
     .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/gu, "")
     .replace(/\u001b[@-_]/gu, "")
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, (controls, offset: number, source: string) => {
+      if (options?.emojiJoiners && controls === "\u200d" &&
+          /\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]?$/u.test(source.slice(Math.max(0, offset - 4), offset)) &&
+          /^\p{Extended_Pictographic}/u.test(source.slice(offset + 1, offset + 3))) return controls;
+      return " ";
+    })
     .replace(/\s+/gu, " ")
     .trim();
 }

@@ -8,7 +8,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /** One registered repository, as the PA repository registry lists it. */
@@ -219,13 +219,17 @@ async function configuredBase(
   } catch { return { state: "unknown" }; }
   let common: string;
   try { common = realpathSync(commonDir); } catch { return { state: "unknown" }; }
+  let unresolved = false;
   const matches = repos.filter(repo => {
     try {
       const dotGit = join(repo.path, ".git");
-      return existsSync(dotGit) && statSync(dotGit).isDirectory() && realpathSync(dotGit) === common;
-    } catch { return false; }
+      return statSync(dotGit).isDirectory() && realpathSync(dotGit) === common;
+    } catch {
+      unresolved = true;
+      return false;
+    }
   });
-  if (matches.length === 0) return { state: "off" };
+  if (matches.length === 0) return unresolved ? { state: "unknown" } : { state: "off" };
   if (matches.length > 1) return { state: "unknown" };
   const repo = matches[0]!;
   let primary: string;
@@ -247,6 +251,6 @@ async function configuredBase(
 }
 
 async function registeredRepos(): Promise<GitSummaryRepo[]> {
-  const { listRepos } = await import("../repos.js");
-  return listRepos().map(repo => ({ name: repo.name, path: repo.path, developBranch: repo.developBranch }));
+  const { loadReposYaml } = await import("../repos.js");
+  return Object.entries(loadReposYaml(undefined, true)).map(([name, { path, developBranch }]) => ({ name, path, developBranch }));
 }

@@ -229,3 +229,20 @@ test("parsers handle porcelain v2 and numstat -z records", () => {
   assert.deepEqual(lineTotals(["3\t1\ta.txt", "-\t-\tb.bin", "2\t0\t", "old\tname", "new\tname", ""].join("\0")),
     { files: 3, additions: 5, deletions: 1 });
 });
+
+test("absent registry evidence and inaccessible paths are unknown, a declared empty map is off", async () => {
+  const { root, repo, cleanup } = fixture();
+  const previous = process.env;
+  process.env = { ...previous, HOME: root, PA_PLATFORM_CONFIG: root, PA_PLATFORM_HOME: root };
+  try {
+    const read = () => collectGitDisplaySummary(repo, { deadlineMs: 5000 });
+    const missing = await read();
+    assert.equal(missing.comparison.state, "unknown");
+    assert.equal(missing.local?.state, "ok");
+    writeFileSync(join(root, "config.yaml"), "repos: {}\n");
+    assert.equal((await read()).comparison.state, "off");
+    const unavailable = await collectGitDisplaySummary(repo, { repos: registry(join(root, "missing")), deadlineMs: 5000 });
+    assert.equal(unavailable.comparison.state, "unknown");
+    assert.equal(unavailable.local?.state, "ok");
+  } finally { process.env = previous; cleanup(); }
+});

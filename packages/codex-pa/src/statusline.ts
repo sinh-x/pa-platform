@@ -185,7 +185,8 @@ export async function respond(method: string, params: Params, current = () => tr
       const state = params._meta?.["com.openai/codex-statusline-state"] ?? {};
       const layout = await footerLayout(state, current);
       // Every element and property used here is available from UI extensions version 1.
-      const styled = !env.NO_COLOR && (state.app?.ui_extensions_version ?? 1) >= 1;
+      const version = state.app?.ui_extensions_version;
+      const styled = !env.NO_COLOR && typeof version === "number" && Number.isInteger(version) && version >= 1;
       return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(footerTree(layout, styled)) }] };
     }
     default: throw Error();

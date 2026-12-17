@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { GitDisplaySummary } from "../context/git-summary.js";
-import { cellWidth, layoutStatusLine, statusLayoutAnsi, statusLayoutLines, statusTasksFromSnapshot, statusIdentityFromSnapshot,
+import { cellWidth, cleanStatusText, layoutStatusLine, statusLayoutAnsi, statusLayoutLines, statusTasksFromSnapshot, statusIdentityFromSnapshot,
   type StatusDisplayInput } from "../context/status-layout.js";
 import { initialContextSnapshot } from "../context/context-state.js";
 
@@ -158,4 +158,18 @@ test("snapshot mapping keeps empty, unavailable and verified-none distinct", () 
   assert.deepEqual(statusIdentityFromSnapshot(snapshot), { state: "ok", deployment: "d-abc123", team: "builder", mode: "manager", ticket: { state: "unknown" } });
   snapshot.deployment.projectionAvailable = true;
   assert.deepEqual(statusIdentityFromSnapshot(snapshot).state === "ok" && (statusIdentityFromSnapshot(snapshot) as { ticket: unknown }).ticket, { state: "none" });
+});
+
+test("emoji paths wrap at cell boundaries and clipping preserves complete graphemes", () => {
+  for (const emoji of ["🚀", "👨‍👩‍👧", "🧑🏽‍💻", "🇻🇳", "1️⃣"]) {
+    assert.equal(cellWidth(emoji), 2);
+    assert.equal(cleanStatusText("A" + emoji + "BC", 4), "A" + emoji + "…");
+    assert.equal(cleanStatusText("A" + emoji + "BC", 3), "A…");
+  }
+  assert.equal(cleanStatusText("a\u200db\u202ec"), "a b c");
+  const view = { ...active, cwd: "/work/🚀🚀🚀🚀" };
+  const width = cellWidth(lines(view).text[0]!);
+  for (const limit of [width, width - 1, 56]) {
+    for (const line of lines(view, limit).text) assert.ok(cellWidth(line) <= limit, line);
+  }
 });

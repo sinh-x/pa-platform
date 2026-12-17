@@ -145,3 +145,20 @@ test("the footer tree styles fields by role, keeps groups whole and honours NO_C
   assert.match(plain, /No task added yet/);
   assert.match(plain, /"<>"/);
 });
+
+test("resource reads require advertised UI styling and respect NO_COLOR", async t => {
+  const { dir, env } = taskFixture(t)("d-111111", true);
+  Object.assign(process.env, env);
+  bindCodexThread(dir, "native-1");
+  const read = async (version?: number, noColor?: string) => {
+    const state = { thread: { id: "native-1" }, app: { ui_extensions_version: version } };
+    const result = await respond("resources/read", { uri: "ui://pa-task-status/footer",
+      _meta: { "com.openai/codex-statusline-state": state } }, () => true, { NO_COLOR: noColor }) as { contents: { text: string }[] };
+    assert.match(result.contents[0]!.text, /d-111111/);
+    return result.contents[0]!.text;
+  };
+  assert.doesNotMatch(await read(), /"color"/);
+  assert.doesNotMatch(await read(0), /"color"/);
+  assert.doesNotMatch(await read(1, "1"), /"color"/);
+  assert.match(await read(1), /"color":"status-mode"/);
+});

@@ -37,7 +37,7 @@ import {
 } from "@pa-platform/pa-core/session-context";
 
 export const CONTEXT_STATUS_ID = "pa-context";
-/** PAP-456: the near-editor Git row used when the status slot is too narrow. */
+/** The near-editor widget also holds session groups that exceed the status slot. */
 export const CONTEXT_GIT_WIDGET_ID = "pa-context-git";
 /** Pi shares the status line with other extensions; keep this much spare. */
 const PI_STATUS_MARGIN = 2;
@@ -61,21 +61,25 @@ export function piStatusLayout(snapshot: PaContextSnapshot, git: GitDisplaySumma
   };
   const groups = git && git.state !== "not-git" ? gitStatusGroups(input) : [];
   const gitRow: StatusGroup[] = groups.length ? [[{ text: "Git ", kind: "label" }, ...groups[0]!], ...groups.slice(1)] : [];
-  const budget = columns && columns > PI_STATUS_MARGIN ? columns - PI_STATUS_MARGIN : undefined;
+  const budget = columns === undefined ? undefined : Math.max(0, columns - PI_STATUS_MARGIN);
   const full = sessionStatusGroups(input);
   const combined = rowText({ groups: [...full, ...gitRow] });
   if (budget === undefined || cellWidth(combined) <= budget) return { status: combined };
-  for (const detail of [{}, { taskText: false }, { taskText: false, elapsed: false }]) {
-    const session = rowText({ groups: sessionStatusGroups(input, detail) });
-    if (cellWidth(session) <= budget || detail.elapsed === false) return { status: session, ...(gitRow.length ? { git: gitRow } : {}) };
-  }
-  return { status: rowText({ groups: full }) };
+  const groupsInSlot = cellWidth(rowText({ groups: full })) <= budget
+    ? full : sessionStatusGroups(input, { taskText: false });
+  let end = groupsInSlot.length;
+  while (end && cellWidth(rowText({ groups: groupsInSlot.slice(0, end) })) > budget) end--;
+  const extra = [...groupsInSlot.slice(end), ...gitRow];
+  return { status: rowText({ groups: groupsInSlot.slice(0, end) }), ...(extra.length ? { git: extra } : {}) };
 }
 
 /** Whole groups per line, wrapped at the widget width. */
 export function piGitWidgetLines(groups: StatusGroup[], width: number, style: (kind: StatusKind, text: string) => string = (_kind, text) => text): string[] {
   const lines: StatusGroup[][] = [[]];
   for (const group of groups) {
+    if (cellWidth(rowText({ groups: [group] })) > width) {
+      return [width >= 15 ? "Pane too narrow" : width > 0 ? "…" : ""];
+    }
     const line = lines[lines.length - 1]!;
     if (line.length && cellWidth(rowText({ groups: [...line, group] })) > width) lines.push([group]);
     else line.push(group);

@@ -90,7 +90,7 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
   assert.deepEqual(options, { placement: "belowEditor" });
   const component = (factory as (tui: unknown, theme: unknown) => { render(width: number): string[] })(
     { requestRender: () => { renders++; } }, { fg: (_color: string, text: string) => text });
-  assert.deepEqual(component.render(56), ["Git ↑3 ↓1 vs develop · C 8f +126 -34 · L 3f +42 -8 1u"]);
+  assert.deepEqual(component.render(56), ["No task added yet · Git ↑3 ↓1 vs develop · C 8f +126 -34", "L 3f +42 -8 1u"]);
   events.get("turn_end")!({}, context);
   await settle(); await settle();
   assert.equal(widgets.length, 1, "an open widget refreshes in place");
@@ -99,4 +99,23 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
   await shutdown!({}, context);
   assert.equal(statuses.at(-1), undefined);
   assert.deepEqual(widgets.at(-1)?.slice(0, 2), [CONTEXT_GIT_WIDGET_ID, undefined]);
+});
+
+test("a long identity keeps the empty-list group visible even without Git", () => {
+  const value = initialContextSnapshot({ cwd: "/repo", todo: { action: "list", nextId: 1, tasks: [] } },
+    { env: { ...env, PA_TEAM: "rogue-one", PA_MODE: "rogue-one" } });
+  Object.assign(value.deployment, { projectionAvailable: true, ticket: "PAP-456", status: "running" });
+  for (const summary of [undefined, git]) {
+    const view = piStatusLayout(value, summary, false, 56);
+    assert.equal(view.status, "rogue-one/rogue-one · d-456def · PAP-456");
+    assert.ok(view.git);
+    const rows = piGitWidgetLines(view.git, 56);
+    assert.match(rows.join("\n"), /No task added yet/);
+    if (summary) assert.match(rows.join("\n"), /L 3f \+42 -8 1u/);
+    assert.ok(rows.every(row => row.length <= 56));
+    assert.match(piStatusLayout(value, summary, false, 150).status, /No task added yet/);
+  }
+  const tiny = piStatusLayout(value, git, false, 18);
+  assert.ok(tiny.status.length <= 16);
+  assert.deepEqual(piGitWidgetLines(tiny.git!, 18), ["Pane too narrow"]);
 });
