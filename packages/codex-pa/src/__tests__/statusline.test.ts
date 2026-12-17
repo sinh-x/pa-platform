@@ -6,20 +6,21 @@ import test from "node:test";
 import { closeDb, emitTrackedStart, deploymentTaskSnapshotPath, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core";
 import { sessionTask } from "../session-tools.js";
 import { bindCodexThread, taskThreadFile } from "../events.js";
-import { footer, respond } from "../statusline.js";
+import { footer, footerTree, respond } from "../statusline.js";
+import { layoutStatusLine } from "@pa-platform/pa-core/session-context";
 
-test("the PA provider advertises one entry and clears an unassociated thread", () => {
-  const { tools } = respond("tools/list", {}) as { tools: Array<{ _meta: { "openai/ui": { entrypoints: unknown[] } } }> };
+test("the PA provider advertises one entry and clears an unassociated thread", async () => {
+  const { tools } = await respond("tools/list", {}) as { tools: Array<{ _meta: { "openai/ui": { entrypoints: unknown[] } } }> };
   assert.equal(tools.length, 1);
   const uri = "ui://pa-task-status/footer";
   assert.deepEqual(tools[0]!._meta["openai/ui"].entrypoints, [{ type: "statusline", resourceUri: uri }]);
-  const reply = respond("resources/read", { uri }) as { contents: { text: string; mimeType: string }[] };
+  const reply = await respond("resources/read", { uri }) as { contents: { text: string; mimeType: string }[] };
   assert.equal(reply.contents.length, 1);
   assert.equal(reply.contents[0]!.mimeType, "application/json");
   assert.deepEqual(JSON.parse(reply.contents[0]!.text).children, ["PA unavailable"]);
 });
 
-test("manual provider ignores unrelated launches but rejects ambiguous bindings and stale reads", t => {
+test("manual provider ignores unrelated launches but rejects ambiguous bindings and stale reads", async t => {
   const root = mkdtempSync(join(tmpdir(), "cxpa-footer-"));
   const saved = process.env;
   process.env = { HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db") };
@@ -47,15 +48,17 @@ test("manual provider ignores unrelated launches but rejects ambiguous bindings 
   start("d-111aaa", "thread1");
   start("d-222aaa", "thread2");
   start("d-333aaa", "thread1", false);
-  assert.match(read("thread1"), /Model · d-111aaa · 0\/2 #1 › #2 Check d-111aaa · 5m \/ est 8m/);
-  assert.doesNotMatch(read("thread2"), /111aaa/);
-  assert.match(read("thread2"), /222aaa/);
-  assert.equal(read("thread1", false), "PA unavailable");
-  assert.equal(read("other"), "PA unavailable");
+  // PAP-456: model and effort first, then path and Git; identity and tasks on the second row.
+  // This fixture has no PATH, so Git is unavailable and shown as unknown, never clean.
+  assert.match(await read("thread1"), /^Model effort \? · .*\ndemo · d-111aaa · <> · 0\/2 · #1 › #2 Check d-111aaa · 5m \/ est 8m( · L \?)?$/);
+  assert.doesNotMatch(await read("thread2"), /111aaa/);
+  assert.match(await read("thread2"), /222aaa/);
+  assert.equal(await read("thread1", false), "PA unavailable");
+  assert.equal(await read("other"), "PA unavailable");
   const dir = start("d-444aaa");
-  assert.match(read("thread1"), /d-111aaa/);
+  assert.match(await read("thread1"), /d-111aaa/);
   bindCodexThread(dir, "thread1");
-  assert.equal(read("thread1"), "PA unavailable");
+  assert.equal(await read("thread1"), "PA unavailable");
 });
 
 function taskFixture(t: test.TestContext) {
@@ -75,7 +78,7 @@ function taskFixture(t: test.TestContext) {
   };
 }
 
-test("the first authenticated task links a scoped footer without granting hook authority", t => {
+test("the first authenticated task links a scoped footer without granting hook authority", async t => {
   const create = taskFixture(t);
   const { env, dir, launch, proof } = create("d-b309a2", true);
   // Scoped providers do not depend on a complete or small global roster.
@@ -84,7 +87,7 @@ test("the first authenticated task links a scoped footer without granting hook a
   }
   Object.assign(process.env, env);
   const read = (thread = "native-1", current = true) => footer({ thread: { id: thread } }, () => current);
-  assert.equal(read(), "PA · Waiting for first task");
+  assert.equal(await read(), "PA · Waiting for first task");
   sessionTask(["list"]);
   assert.throws(() => sessionTask(["add", "private"], { ...env, PA_CODEX_LAUNCH: "foreign" }));
   assert.equal(existsSync(proof), false);
@@ -94,23 +97,23 @@ test("the first authenticated task links a scoped footer without granting hook a
   assert.equal(statSync(proof).mode & 0o777, 0o600);
   assert.equal(existsSync(join(dir, "session-id-codex.txt")), false);
   sessionTask(["start", "1"]);
-  assert.match(read(), /d-b309a2 · 0\/1 #1 Check progress .*est 1m 30s/);
-  assert.equal(read("native-2"), "PA unavailable");
-  assert.equal(read("native-1", false), "PA unavailable");
-  assert.match(read(), /Check progress/);
+  assert.match(await read(), /d-b309a2 · <> · 0\/1 · #1 Check progress · .*est 1m 30s/);
+  assert.equal(await read("native-2"), "PA unavailable");
+  assert.equal(await read("native-1", false), "PA unavailable");
+  assert.match(await read(), /Check progress/);
   sessionTask(["complete", "1"]);
-  assert.equal(read(), "d-b309a2 · 1/1");
+  assert.match(await read(), /\ndemo · d-b309a2 · <> · 1\/1( · L \?)?$/);
   assert.equal(readFileSync(proof, "utf8"), first);
   const original = readFileSync(launch, "utf8");
   writeFileSync(launch, original.replace("private-launch", "another-launch"));
-  assert.equal(read(), "PA unavailable");
+  assert.equal(await read(), "PA unavailable");
   writeFileSync(launch, original);
   bindCodexThread(dir, "native-2");
-  assert.equal(read("native-2"), "PA unavailable");
-  assert.equal(read(), "PA unavailable");
+  assert.equal(await read("native-2"), "PA unavailable");
+  assert.equal(await read(), "PA unavailable");
 });
 
-test("later writes cannot adopt an existing unbound list, including headless and legacy launches", t => {
+test("later writes cannot adopt an existing unbound list, including headless and legacy launches", async t => {
   const create = taskFixture(t);
   for (const [index, interactive] of [true, false, undefined, true].entries()) {
     const { env, proof } = create("d-aaaaa" + index, interactive);
@@ -119,5 +122,26 @@ test("later writes cannot adopt an existing unbound list, including headless and
     sessionTask(["start", "1"], { ...env, CODEX_THREAD_ID: "other", CODEX_SESSION_ID: "other" });
     assert.equal(existsSync(proof), false);
   }
-  assert.equal(footer({ thread: { id: "other" } }, () => true), "PA unavailable");
+  assert.equal(await footer({ thread: { id: "other" } }, () => true), "PA unavailable");
+});
+
+test("the footer tree styles fields by role, keeps groups whole and honours NO_COLOR", () => {
+  const layout = layoutStatusLine({
+    model: { name: "GPT-6.3-Astra", effort: "xhigh" }, cwd: "/w/pa-platform", git: {
+      state: "ok", branch: "feature/x", comparison: { state: "ok", base: "develop", ahead: 3, behind: 1 },
+      committed: { state: "ok", files: 8, additions: 126, deletions: 34 },
+      local: { state: "ok", files: 3, additions: 42, deletions: 8, untracked: 1, linesKnown: true } },
+    identity: { state: "ok", team: "analyst", mode: "analyze", deployment: "d-ba7503", ticket: { state: "none" } }, tasks: { state: "empty" },
+  });
+  const tree = footerTree(layout) as { type: string; children: { type: string; children: unknown[] }[] };
+  assert.equal(tree.type, "col");
+  assert.equal(tree.children.length, 2);
+  const json = JSON.stringify(tree);
+  for (const color of ["status-model", "status-path", "status-branch", "green", "red", "status-progress"]) assert.ok(json.includes(color), color);
+  // The committed and local groups are pushed right on the identity row.
+  assert.ok(tree.children[1]!.children.some(child => (child as { type?: string }).type === "spacer"));
+  const plain = JSON.stringify(footerTree(layout, false));
+  assert.doesNotMatch(plain, /"color"/);
+  assert.match(plain, /No task added yet/);
+  assert.match(plain, /"<>"/);
 });

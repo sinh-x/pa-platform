@@ -82,7 +82,8 @@ function selectionArgs(model?: string, effort?: ReasoningEffort) {
 function footerArgs(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean): string[] {
   if (env.PA_RUN_CONTEXT === "0") return [];
   const script = fileURLToPath(new URL("../dist/statusline.js", import.meta.url));
-  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
+  // The footer reads the repository registry for the configured base branch.
+  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING", "PA_PLATFORM_CONFIG", "PA_PLATFORM_HOME", "NO_COLOR"];
   const args = [
     "-c", `mcp_servers.pa-task-status={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([script])},env_vars=${JSON.stringify(paths)}}`,
     "-c", 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}',
