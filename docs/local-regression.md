@@ -15,7 +15,7 @@ checkout and keep the complete suite for final verification. See
 [selection, fallback and coverage](test-suite.md#routine-development).
 
 Use Node >=22.19 and the lockfile-selected pnpm/dependencies. Standard root
-`test`, `test:code`, `test:coverage` and `test:paired-gate`, and workspace `test`
+`test:serial`, `test:code`, `test:coverage` and `test:paired-gate`, and workspace `test`
 and `test:code` entrypoints use `scripts/dev/isolated-test-env.mjs`.
 The `:run` scripts are implementation details; do not invoke them directly.
 Installed verifiers and operator-local paired configuration checks retain their
@@ -56,8 +56,13 @@ Run the complete required gate in its supported immutable toolchain:
 corepack pnpm test
 ```
 
+The default runs the complete inventory in isolated workers. Use `--list` to
+preview it or `--jobs 2` to limit the pool to two workers. The [four serial-only
+files](test-suite.md#when-you-need-the-complete-suite) run after the pool.
+Use `corepack pnpm test:serial` for the original serial chain.
+
 Code-only success never substitutes for that gate, installed verification or UAT.
-Root `test` and `test:code` now build core once before driver/workspace tests.
+Root `test:serial` and `test:code` build core once before driver/workspace tests.
 Their internal `test:source` / `test:code:source` entries consume that same-run
 build while retaining fresh workspace fixture environments. Pi source validation,
 bundling, script tests and full/native source discovery are unchanged. Standalone
@@ -65,9 +70,8 @@ workspace `test` still builds its dependency. These internal source entries are
 not independent fresh-build gates and must not be used to claim build/evidence
 reuse across invocations.
 
-Core files remain serial, including the unchanged 500 ms dashboard p95 assertion.
-Do not run timing qualification alongside builds or other test lanes. No parallel
-portable lane is enabled by this change.
+In those two chains Core files remain serial, including the unchanged 500 ms dashboard p95 assertion.
+Do not run timing qualification alongside builds or other test lanes.
 
 ## Develop-integration fast lane (PAP-357 / PAP-360)
 

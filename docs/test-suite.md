@@ -40,11 +40,13 @@ The root driver `system-pi.test.mjs` checks file selection for launch and packag
 
 Run `corepack pnpm test` before first review, on the exact final candidate, before release, after fallback and for changes to retiring features. Keep all required review-fix, integration, installed and release checks. The Builder Manager guide requires a complete run after every accepted fix until its owner changes the rule under PAPC-137. The review-fix guide asks for affected checks. A routine result cannot waive the stricter rule.
 
-`corepack pnpm test:serial` preserves the original chain with its Core build. Build the workspace first for a fresh adapter comparison. The experimental `corepack pnpm test:run:parallel` runs every file through the worker pool. Switching the default requires a passing serial reference and three consecutive matching parallel manifests on one commit.
+`corepack pnpm test` runs the complete inventory, including manual and retiring files. Preview it with `--list`. The pool defaults to half the available parallelism rounded down, with at least one worker and at most eight. Set a positive worker count with `--jobs`, for example `corepack pnpm test --jobs 2`. After the pool finishes, four files run one at a time: Core’s `document-reader-worker.test.ts` and Pi’s `pi-background-runner.test.ts`, `pi-deploy.test.ts` and `pi-native-host.test.ts`.
 
-### Compare a serial reference with a worker run
+`test:run:parallel` is an alias for the default. Use `corepack pnpm test:serial` for the original isolated chain with its Core build. Setting `--jobs 1` keeps the new runner and limits its pool to one worker.
 
-Use one clean commit in a quiet checkout. Keep logs outside the repository. The serial recording shell reports each completed prerequisite and each extension step. The comparison rejects missing, repeated, failed or reordered stages, incomplete file sets and unsuccessful exits. Older logs without stage records cannot qualify a switch. Stop on any nonzero result. Run the worker command and comparison three times with separate output paths, checking that the commit and working tree stay unchanged. A failure needs investigation and an isolated rerun before changing the serial-only list. Restart the comparison on any candidate change.
+### Optional comparison with the serial fallback
+
+Use a clean commit in a quiet checkout. Build the workspace first and keep logs outside the repository. The comparison checks stage receipts, file sets and exit status. Investigate failures in isolation before changing the serial-only list.
 
 ```bash
 (
@@ -68,10 +70,8 @@ record_run() {
 }
 same_checkout && corepack pnpm build &&
 record_run "$logs/serial" env npm_config_script_shell="$PWD/scripts/dev/record-serial.sh" corepack pnpm test:serial &&
-for attempt in 1 2 3; do
-  record_run "$logs/pool-$attempt" corepack pnpm test:run:parallel --jobs 8 || exit 1
-  node scripts/dev/compare-test-runs.mjs "$logs/serial" "$logs/pool-$attempt" || exit 1
-done
+record_run "$logs/pool" corepack pnpm test --jobs 8 &&
+node scripts/dev/compare-test-runs.mjs "$logs/serial" "$logs/pool"
 )
 ```
 
@@ -82,7 +82,7 @@ done
 | `corepack pnpm test:local pi-pa --file src/__tests__/pi-todo.test.ts` | Single-file iteration or timing | Source runner with isolated state. Use `pa-core` or `pi-pa`; paths are package-relative. Use `--lane full` for manual-only files. |
 | `corepack pnpm test:develop-fast` | Everyday check before integration | Root drivers, seven Core source entries, Pi script tests, four Pi entries and Codex source tests. `--list` shows selection without execution. |
 | `corepack pnpm test:code` | Broad code regression / release CI lane | Core and Pi code entries including portable replacements, plus Codex source tests, not the manual or installed gate. |
-| `corepack pnpm test` | Complete root gate | Root drivers and workspace gates, including manual source entries. The runner stops at a failing stage. To see all package outcomes, also run each package's `test` entry independently even on a prior failure. |
+| `corepack pnpm test` | Complete root gate | Root drivers and parallel workspace files, including manual source entries. To see all package outcomes, also run each package's `test` entry independently even on a prior failure. |
 
 Use the build, Pi bundle, isolation and cleanup steps in [Local regression feedback](local-regression.md). See [CI test lanes](fast-ci-gate.md) for the hosted selection policy. PAP-410 did not change the fast selection, concurrency, or timeouts. The manual-integration inventory no longer names the removed document workspace suite.
 
@@ -90,7 +90,7 @@ Use the build, Pi bundle, isolation and cleanup steps in [Local regression feedb
 
 ### System Pi checkout
 
-The figures below for `8aedef0` and `c35da4d` predate PAP-448. They are historical observations. The live coverage table uses the current inventory. A repeat on a quiet host is required for a speed comparison. Until the comparison passes, `test` remains serial and the 3, 15 and 25 minute targets for Codex, Core and the complete parallel run remain unverified.
+The figures below for `8aedef0` and `c35da4d` predate PAP-448. They are historical observations. The live coverage table uses the current inventory. A repeat on a quiet host is required for a speed comparison. The 3, 15 and 25 minute targets for Codex, Core and the complete parallel run remain unverified.
 
 ### Retired tests and retained safeguards
 

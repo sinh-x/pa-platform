@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { load } from 'js-yaml';
 import { codeOnlyEntries, discoverTests, manualIntegration, partitionTests } from './run_code_tests.mjs';
+import { inventory, stages } from './test-inventory.mjs';
 import { fastEntries, runDevelopFast, selectDevelopFast } from './run_develop_fast.mjs';
 
 test('code-only inventory explicitly accounts for manual integration and includes new code tests', () => {
@@ -48,6 +49,25 @@ test('hosted CI checks only this repository and its owned fixtures without exter
   }
   assert.match(commands, /repository-owned fixtures/i);
   assert.match(commands, /operator-local configuration pairing.*separate/i);
+});
+
+test('root test lists the complete parallel inventory and keeps the serial fallback', () => {
+  const cwd = new URL('../../', import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL('package.json', cwd), 'utf8'));
+  assert.equal(scripts.test, 'node scripts/dev/run-test-files.mjs --complete');
+  assert.equal(scripts.test, scripts['test:run:parallel']);
+  assert.equal(scripts['test:serial'], 'node scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:run');
+
+  const args = scripts.test.split(' ').slice(1);
+  const result = spawnSync(process.execPath, [...args, '--list'], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const rows = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows[0].stages, stages);
+  assert.equal(rows.at(-1).event, 'listed');
+  const files = rows.filter(row => row.event === 'inventory');
+  assert.ok(files.every(row => row.state === 'selected'));
+  assert.deepEqual(files.map(row => row.file).sort(), inventory().entries.map(entry => entry.file).sort());
+  for (const flag of ['manual', 'serial', 'ticket']) assert.ok(files.some(row => row[flag]), flag);
 });
 
 test('workspace test gates build core once per invocation without omitting source or native setup', () => {
