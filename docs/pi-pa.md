@@ -1395,10 +1395,16 @@ For the editor-default migration, choose one constructor combination above, rebu
 - If preflight reports an incompatible registry addon, check which Node
   runtime the system Pi wrapper invokes. Restore a compatible Pi and
   Node combination and rerun preflight before retrying.
-- The PA extension still enforces tool and read policy. Features that
-  require evidence from the former private host can refuse a request
-  when system Pi cannot provide it. A successful preflight covers
-  version and registry access only.
+- Launch uses the first `pi` on PATH. A project's `node_modules/.bin/pi`
+  can shadow your installation while native preflight and teardown discovery
+  prefer executables outside `node_modules`. Put the intended system Pi
+  directory first, check `command -v pi`, then run `ppa pi preflight` and
+  launch from the same shell with that PATH.
+- The PA extension still enforces tool and read policy. Preflight checks
+  version and registry access only. System Pi cannot supply private host
+  proof, so the protected native Builder Manager and its direct and delegated
+  phases are unavailable. Interactive Rogue-One and Builder implement sessions
+  no longer write optional selected-host capability launch records.
 - Preserve the original generation, config, deployment records and Pi
   session files before an upgrade. A session tied to a previous private
   host cannot silently switch to a PATH-based host. Restore its original

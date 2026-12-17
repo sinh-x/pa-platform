@@ -1,5 +1,11 @@
 # PAP-448 · Pi packaging and interface baseline
 
+> **Historical baseline.** Operator decision c-20261217110421531 superseded
+> the proposed pi-custom verification and pairing design below. PA now uses
+> system Pi from PATH. See [current recovery guidance](pi-pa.md#system-pi-recovery-and-rollback).
+> The diagnostic scripts and tests referenced below are preserved at commit
+> `ac3c321` under `scripts/dev/pap-448/` and are no longer shipped in the tree.
+
 Source pin `185d42dd58f43c9096220554b1df6584898d2e0f` on pa-platform.
 Sinh’s 17 December 2026 amendment keeps Pi authorization in PA. Shared
 PAPC loading and new Claude Code and Codex enforcement belong to PAPC-138.

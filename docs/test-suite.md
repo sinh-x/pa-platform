@@ -26,7 +26,7 @@ Use `corepack pnpm test:routine --list` to inspect coverage, then `corepack pnpm
 
 ### System Pi and editor fixtures
 
-This branch includes the system Pi changes from PAP-448 at `1cb50bc`. PPA discovers the runtime on `PATH`. A source run still builds the two editor fixtures because the extension tests import those generated factories. Restoration checks the extension outputs. It says nothing about which Pi executable is installed.
+This branch includes the system Pi changes from PAP-448 through `9618a7a`. PPA discovers the runtime on `PATH`. A source run still builds the two editor fixtures because the extension tests import those generated factories. Restoration checks the extension outputs. It says nothing about which Pi executable is installed.
 
 | Change | Coverage to expect |
 | --- | --- |
@@ -34,7 +34,7 @@ This branch includes the system Pi changes from PAP-448 at `1cb50bc`. PPA discov
 | Manifest-listed Codex launch code and its refreshed hash | All Codex files and both Core interactions readers. Pi script tests still run with ordinary editor settings. |
 | Flake, lockfile, Nix smoke or root helper | Full fallback, including manual and retiring entries. Run the separate installed checks required by the release process. |
 
-The root driver `system-pi.test.mjs` runs the portable PAP-448 interface and event-counter tests. These use fixtures. Keep the selected-launch grammar and resume tests while the adapter still validates old records. The former private-host qualification is outside this inventory. Use `scripts/nix-store-output-smoke.sh` for installed closure, discovery and ABI evidence.
+The root driver `system-pi.test.mjs` checks file selection for launch and packaging changes. The former host interface and event-counter prototypes retired in PAP-448. The Manager owner and ordinary suites now cover refusal of protected launches on system Pi, so both stay in routine Pi and Core runs. Only the roster and startup suites remain in the PAP-415 group. Keep the selected-launch grammar and resume tests while the adapter still validates old records. The former private-host qualification is outside this inventory. Use `scripts/nix-store-output-smoke.sh` for installed closure, discovery and ABI evidence.
 
 ### When you need the complete suite
 
@@ -490,8 +490,8 @@ Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage 
 
 Inventory of 316 entries. Tags overlap.
 
-- stage 8, pa-core 177, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 4
-- test:routine — always 6, when affected 300, only when the feature changes 10
+- stage 8, pa-core 177, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
+- test:routine — always 6, when affected 302, only when the feature changes 8
 - test:develop-fast — always 19, never 296, portable replacement 1
 - test:code — always 303, never 12, portable replacement 1
 - test — always 316
@@ -702,8 +702,8 @@ Inventory of 316 entries. Tags overlap.
 | `packages/pi-pa/src/__tests__/axi-browser-routing.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/axi-mcp-observation.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/axi-policy.test.ts` | pi-pa | when affected | never | always | always |
-| `packages/pi-pa/src/__tests__/builder-manager-ordinary.test.ts` | pi-pa, PAP-415 | only when the feature changes | never | always | always |
-| `packages/pi-pa/src/__tests__/builder-manager-owner.test.ts` | pi-pa, PAP-415 | only when the feature changes | never | always | always |
+| `packages/pi-pa/src/__tests__/builder-manager-ordinary.test.ts` | pi-pa | when affected | never | always | always |
+| `packages/pi-pa/src/__tests__/builder-manager-owner.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/builder-manager-roster.test.ts` | pi-pa, PAP-415 | only when the feature changes | never | always | always |
 | `packages/pi-pa/src/__tests__/builder-manager-startup.test.ts` | pi-pa, PAP-415 | only when the feature changes | never | always | always |
 | `packages/pi-pa/src/__tests__/builder-phase-commit.test.ts` | pi-pa | when affected | never | always | always |

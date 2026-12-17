@@ -22,7 +22,8 @@ export const retiringFeatures = [
   },
   {
     ticket: 'PAP-415', feature: 'pi-native-manager',
-    files: files('pi-pa', ['builder-manager-ordinary', 'builder-manager-owner', 'builder-manager-roster', 'builder-manager-startup']),
+    // Ordinary and owner suites also verify the current system Pi refusal path.
+    files: files('pi-pa', ['builder-manager-roster', 'builder-manager-startup']),
     sources: ['builder-manager', 'builder-manager-background', 'builder-manager-cli', 'builder-manager-delegation',
       'builder-manager-lineage', 'builder-manager-ordinary', 'builder-manager-owner', 'builder-manager-phase',
       'builder-manager-report', 'builder-manager-shell', 'builder-manager-startup'].map(name => 'packages/pi-pa/src/' + name + '.ts'),

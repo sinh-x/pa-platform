@@ -73,6 +73,9 @@ tracking and managed extensions, and a native SQLite binding. Check the
 current shell with `command -v pi` and `ppa pi preflight`. Registry and ticket
 commands work without Pi.
 
+When upgrading a Nix consumer, remove `enableSelectedPiHost` from
+`lib.mkPaPlatform` arguments. The constructor no longer accepts this option.
+
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
 ```bash
