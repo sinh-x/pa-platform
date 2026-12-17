@@ -338,7 +338,10 @@ export function layoutStatusLine(input: StatusDisplayInput, options: StatusLayou
   // only collapses padding and shortens paths before moving Git to its own row.
   const attempts: { variant: StatusLayout["variant"]; rows: (detail: Detail) => StatusRow[]; compact: boolean; steps: number }[] = [
     { variant: "wide", rows: d => wideRows(input, d), compact: false, steps: maxRows >= 3 ? 2 : LADDER.length },
-    ...(maxRows >= 3 ? [{ variant: "narrow" as const, rows: (d: Detail) => narrowRows(input, d), compact: false, steps: LADDER.length }] : []),
+    ...(maxRows >= 3 ? [
+      { variant: "narrow" as const, rows: (d: Detail) => narrowRows(input, d), compact: false, steps: LADDER.length },
+      { variant: "compact" as const, rows: (d: Detail) => narrowRows(input, d), compact: true, steps: LADDER.length },
+    ] : []),
     { variant: "compact", rows: d => compactRows(input, d), compact: true, steps: LADDER.length },
   ];
   for (const attempt of attempts) {

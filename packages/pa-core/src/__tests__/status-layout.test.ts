@@ -130,6 +130,14 @@ test("V6: a viewport too small for required groups marks overflow instead of cut
   assert.doesNotMatch(text.join("\n"), /\+12(?!6)|-3(?!4)/, "no number is cut mid-field");
 });
 
+test("three rows at 40 cells compact the groups before overflowing", () => {
+  const { layout, text } = lines(active, 40);
+  assert.equal(layout.overflow, false);
+  assert.equal(text.length, 3);
+  assert.match(text[1]!, /^↑3↓1:develop C8\+126-34 L3\+42-8 1u$/);
+  for (const line of text) assert.ok(cellWidth(line) <= 40, line);
+});
+
 test("unknown width leaves the wide layout for host wrapping", () => {
   const { layout } = lines(active);
   assert.equal(layout.variant, "wide");
