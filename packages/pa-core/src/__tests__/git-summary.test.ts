@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -241,7 +241,13 @@ test("absent registry evidence and inaccessible paths are unknown, a declared em
     assert.equal(missing.local?.state, "ok");
     writeFileSync(join(root, "config.yaml"), "repos: {}\n");
     assert.equal((await read()).comparison.state, "off");
-    const unavailable = await collectGitDisplaySummary(repo, { repos: registry(join(root, "missing")), deadlineMs: 5000 });
+    const stale = await collectGitDisplaySummary(repo, { repos: registry(join(root, "missing")), deadlineMs: 5000 });
+    assert.equal(stale.comparison.state, "off");
+    assert.equal(stale.committed, undefined);
+    assert.equal(stale.local?.state, "ok");
+    const loop = join(root, "loop");
+    symlinkSync(loop, loop);
+    const unavailable = await collectGitDisplaySummary(repo, { repos: registry(loop), deadlineMs: 5000 });
     assert.equal(unavailable.comparison.state, "unknown");
     assert.equal(unavailable.local?.state, "ok");
   } finally { process.env = previous; cleanup(); }

@@ -106,7 +106,7 @@ const validCwd = (value: unknown): value is string => typeof value === "string" 
  * rechecked around the Git read, so a switched or late read never shows
  * another thread's session.
  */
-export async function footerLayout(state: State, current: () => boolean, now = new Date(), git: Pick<GitSummaryOptions, "git" | "repos"> = {}): Promise<StatusLayout | string> {
+export async function footerLayout(state: State, current: () => boolean, now = new Date(), git: Pick<GitSummaryOptions, "git" | "repos" | "signal"> = {}): Promise<StatusLayout | string> {
   try {
     const thread = state.thread?.id;
     if (typeof thread !== "string" || !/^[\w-]{1,128}$/.test(thread)) throw Error();
@@ -118,7 +118,7 @@ export async function footerLayout(state: State, current: () => boolean, now = n
     let summary: GitDisplaySummary;
     try { summary = await collectGitDisplaySummary(cwd, { deadlineMs: GIT_DEADLINE_MS, ...git }); }
     catch { summary = { state: "unavailable", comparison: { state: "unknown" } }; }
-    if (JSON.stringify(resolveThread(thread)) !== JSON.stringify(owner) || !current()) throw Error();
+    if (git.signal?.aborted || !current() || JSON.stringify(resolveThread(thread)) !== JSON.stringify(owner)) throw Error();
     const model = state.thread?.model;
     const percent = state.thread?.usage?.context?.used_percentage;
     const input: StatusDisplayInput = {
@@ -169,7 +169,7 @@ export function footerTree(layout: StatusLayout | string, styled = true): Tree {
 }
 
 type Params = { uri?: string; name?: string; _meta?: Record<string, State> };
-export async function respond(method: string, params: Params, current = () => true, env: NodeJS.ProcessEnv = process.env): Promise<unknown> {
+export async function respond(method: string, params: Params, current = () => true, env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): Promise<unknown> {
   switch (method) {
     case "initialize": return { protocolVersion: "2025-06-18", capabilities: { tools: {}, resources: {} },
       serverInfo: { name: "pa-task-status", version: "1.1.0" } };
@@ -183,7 +183,7 @@ export async function respond(method: string, params: Params, current = () => tr
     case "resources/read": {
       if (params.uri !== uri) throw Error();
       const state = params._meta?.["com.openai/codex-statusline-state"] ?? {};
-      const layout = await footerLayout(state, current);
+      const layout = await footerLayout(state, current, new Date(), { signal });
       // Every element and property used here is available from UI extensions version 1.
       const version = state.app?.ui_extensions_version;
       const styled = !env.NO_COLOR && typeof version === "number" && Number.isInteger(version) && version >= 1;
@@ -194,17 +194,18 @@ export async function respond(method: string, params: Params, current = () => tr
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  let generation = 0;
+  let activeRead: AbortController | undefined;
   createInterface({ input: process.stdin }).on("line", line => {
     let request;
     try { request = JSON.parse(line); } catch { return; }
     if (typeof request?.id !== "number" && typeof request?.id !== "string") return;
     const reply = { jsonrpc: "2.0", id: request.id };
     const read = request.method === "resources/read";
-    const version = read ? ++generation : generation;
+    if (read) activeRead?.abort();
+    const signal = read ? (activeRead = new AbortController()).signal : undefined;
     // Coalesce queued reads. Never send an earlier thread's text after a switch.
     setImmediate(() => {
-      respond(request.method, request.params ?? {}, () => version === generation).then(
+      respond(request.method, request.params ?? {}, () => !signal?.aborted, process.env, signal).then(
         result => console.log(JSON.stringify({ ...reply, result })),
         () => console.log(JSON.stringify({ ...reply, error: { code: -32602, message: "Unsupported request" } })),
       );

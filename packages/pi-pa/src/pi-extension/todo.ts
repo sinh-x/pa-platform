@@ -60,6 +60,7 @@ export interface TodoModuleOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   writeSnapshot?: (path: string, snapshot: DeploymentTaskSnapshot) => void;
+  startPublisher?: typeof startPiTaskPublisher;
   appendActivity?: (event: ActivityEvent, path: string) => void;
 }
 
@@ -139,7 +140,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
         const session = context.sessionManager.getSessionId?.();
         if (peer && session !== peer.sessionId) close();
         if (!peer && session) {
-          try { peer = startPiTaskPublisher(env.PA_DEPLOYMENT_ID, session); }
+          try { peer = (options.startPublisher ?? startPiTaskPublisher)(env.PA_DEPLOYMENT_ID, session); }
           catch { /* No proven listener. Publication still supports saved-time reads. */ }
         }
       }

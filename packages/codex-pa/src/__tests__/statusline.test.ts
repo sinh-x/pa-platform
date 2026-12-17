@@ -7,7 +7,7 @@ import { closeDb, emitTrackedStart, deploymentTaskSnapshotPath, writeDeploymentT
 import { sessionTask } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 import { bindCodexThread, taskThreadFile } from "../events.js";
-import { footer, footerTree, respond } from "../statusline.js";
+import { footer, footerLayout, footerTree, respond } from "../statusline.js";
 import { layoutStatusLine } from "@pa-platform/pa-core/session-context";
 
 test("the PA provider advertises one entry and clears an unassociated thread", async () => {
@@ -78,6 +78,24 @@ function taskFixture(t: test.TestContext) {
     return { env, dir, launch, proof: join(dir, taskThreadFile) };
   };
 }
+
+test("superseding a footer read aborts its Git work and clears the result", async t => {
+  const { dir, env } = taskFixture(t)("d-123abc", true);
+  Object.assign(process.env, env);
+  bindCodexThread(dir, "native-1");
+  const controller = new AbortController();
+  let observed: AbortSignal | undefined;
+  const result = footerLayout({ thread: { id: "native-1" } }, () => true, new Date(), {
+    signal: controller.signal,
+    git: (_args, _cwd, _timeout, signal) => new Promise<string>((_, reject) => {
+      observed = signal;
+      signal?.addEventListener("abort", () => reject(Error("cancelled")), { once: true });
+    }),
+  });
+  controller.abort();
+  assert.equal(observed, controller.signal);
+  assert.equal(await result, "PA unavailable");
+});
 
 test("trusted SessionStart proves emptiness once and never binds the first footer reader", async t => {
   const { dir, env } = taskFixture(t)("d-123abc", true);

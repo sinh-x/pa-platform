@@ -51,6 +51,8 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
   let columns = 200;
   const statuses: Array<string | undefined> = [];
   const widgets: Array<[string, unknown, unknown]> = [];
+  const colors = { ...env, NO_COLOR: "" };
+  let lastGitRead: AbortSignal | undefined;
   let shutdown: ((event: unknown, context: unknown) => unknown) | undefined;
   let renders = 0;
   registerContextUiModuleWithOptions({
@@ -61,11 +63,12 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
     setInterval: (() => ({ unref() {} })) as unknown as typeof setInterval,
     clearInterval: (() => {}) as typeof clearInterval,
     lifecycle: { addShutdownStep(step) { shutdown = step; }, trackRegistryAccess: async access => await access(), shutdown: async () => {} },
-    collector: { env, deploymentLookup: async () => ({ status: "running", ticket: "PAP-456" }) },
-    gitSummary: async () => git,
+    collector: { env: colors, deploymentLookup: async () => ({ status: "running", ticket: "PAP-456" }) },
+    gitSummary: async (_, signal) => { lastGitRead = signal; return git; },
     columns: () => columns,
   });
   const context = { mode: "tui", hasUI: true, cwd: "/repo", sessionManager: { getBranch: () => [] }, ui: {
+    theme: { fg: (color: string, text: string) => color === "toolDiffAdded" ? `<${text}>` : text },
     setStatus: (id: string, value: string | undefined) => { assert.equal(id, CONTEXT_STATUS_ID); statuses.push(value); },
     setWidget: (id: string, content: unknown, options: unknown) => widgets.push([id, content, options]),
     notify() {}, custom: async () => {},
@@ -78,6 +81,10 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
   events.get("session_start")!({}, context);
   await until(() => /Git/.test(statuses.at(-1) ?? ""));
   assert.match(statuses.at(-1)!, /Git ↑3 ↓1 vs develop/);
+  assert.match(statuses.at(-1)!, /< \+126>/);
+  colors.NO_COLOR = "1";
+  events.get("turn_end")!({}, context);
+  await until(() => statuses.at(-1)?.includes("C 8f +126 -34") === true);
   assert.equal(widgets.length, 0);
 
   columns = 56;
@@ -89,14 +96,16 @@ test("the Git widget follows the width, refreshes in place and is removed on shu
   assert.equal(id, CONTEXT_GIT_WIDGET_ID);
   assert.deepEqual(options, { placement: "belowEditor" });
   const component = (factory as (tui: unknown, theme: unknown) => { render(width: number): string[] })(
-    { requestRender: () => { renders++; } }, { fg: (_color: string, text: string) => text });
+    { requestRender: () => { renders++; } }, context.ui.theme);
   assert.deepEqual(component.render(56), ["No task added yet · Git ↑3 ↓1 vs develop · C 8f +126 -34", "L 3f +42 -8 1u"]);
   events.get("turn_end")!({}, context);
   await settle(); await settle();
   assert.equal(widgets.length, 1, "an open widget refreshes in place");
   assert.ok(renders > 0);
 
+  assert.equal(lastGitRead?.aborted, false);
   await shutdown!({}, context);
+  assert.equal(lastGitRead?.aborted, true);
   assert.equal(statuses.at(-1), undefined);
   assert.deepEqual(widgets.at(-1)?.slice(0, 2), [CONTEXT_GIT_WIDGET_ID, undefined]);
 });
@@ -117,5 +126,5 @@ test("a long identity keeps the empty-list group visible even without Git", () =
   }
   const tiny = piStatusLayout(value, git, false, 18);
   assert.ok(tiny.status.length <= 16);
-  assert.deepEqual(piGitWidgetLines(tiny.git!, 18), ["Pane too narrow"]);
+  assert.deepEqual(piGitWidgetLines(tiny.git!, 18), ["Details hidden", "Widen the pane"]);
 });

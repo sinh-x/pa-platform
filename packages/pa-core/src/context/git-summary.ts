@@ -224,8 +224,10 @@ async function configuredBase(
     try {
       const dotGit = join(repo.path, ".git");
       return statSync(dotGit).isDirectory() && realpathSync(dotGit) === common;
-    } catch {
-      unresolved = true;
+    } catch (error) {
+      // A stale path has no common directory to match. Permission and other
+      // lookup failures leave the registration genuinely unresolved.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") unresolved = true;
       return false;
     }
   });

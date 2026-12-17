@@ -49,6 +49,24 @@ function fixture(t: TestContext) {
   return { root, cwd, dir, env, git, cache, read, write, expire, render, builtin };
 }
 
+test("Claude status command keeps signed Git totals inside the host's COLUMNS margin", async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "config.yaml"), `repos:\n  example:\n    path: ${f.cwd}\n    prefix: EX\n    developBranch: develop\n`);
+  f.git("switch", "-c", "feature/x");
+  writeFileSync(join(f.cwd, "edit"), "one\ntwo\n");
+  f.git("add", "edit");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "two lines");
+  writeFileSync(join(f.cwd, "edit"), "one\nthree\n");
+  const payload = JSON.stringify({ cwd: f.cwd, model: { display_name: "Opus" }, effort: { level: "high" } });
+  for (const columns of [120, 56]) {
+    const value = await renderClaudeStatusLine(Readable.from([payload]), { env: { ...f.env, COLUMNS: String(columns) } });
+    assert.ok(value.split("\n").every(row => row.length <= columns - 4), value);
+    assert.match(value, /C 1f \+2 -0|C1\+2-0/);
+    assert.match(value, /L 1f \+1 -1|L1\+1-1/);
+    assert.match(value, /EX-1/);
+  }
+});
+
 test("fresh cache skips the registry import, keeps static identity, and refreshes Git and task counts", async t => {
   const f = fixture(t);
   writeFileSync(join(f.cwd, "dirty"), "fixture");

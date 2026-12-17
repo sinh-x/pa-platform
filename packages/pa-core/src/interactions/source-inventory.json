@@ -218,7 +218,7 @@
     "packages/pa-core/src/documents/package-contract.ts": "a8b509b5cf174d400986cbcac16b313d056309feeaba63fdaa10f6356d97eac2",
     "packages/pa-core/src/documents/package-tools.ts": "ca31b220a7b9487dd1767d5fa7f8f6859985942921eef53ec39c347bc5a916f9",
     "packages/pi-pa/src/pi-extension/index.ts": "ca8a2f74d8e5351178a0c302daa3c09528fb315e2037a1b8795afff89f935319",
-    "packages/pi-pa/src/pi-extension/context-ui.ts": "74c1de6c6203fa6ffb9385a4351f1d36404cfb0984e32e9faa5b7ace936ed414",
+    "packages/pi-pa/src/pi-extension/context-ui.ts": "5f8290b6119427baf5ef9106ac54583dd70341a5ac7ade719c9cab31693a1366",
     "packages/pi-pa/src/pi-extension/builder-phase-worker.ts": "e8328304612fb5ebb6615a30c5906642705505cf97f7c747c17b941407ef9631",
     "packages/pi-pa/src/builder-phase-attempt.ts": "e1bd18e65266e55626916c4f987a03054f848e99f1536a847a57b22619ec53b1",
     "packages/pi-pa/src/builder-phase-worker.ts": "b144913d04d4ca7b682d5d1de7bdad10789ea9c38d482364c8bb2de18aa4fc2f",
@@ -304,7 +304,7 @@
     "packages/pi-pa/src/context-extension.ts": "1c7c933aa3ae90a6f68b498b549d2da08d259423a8228b7408dfd9d34467c366",
     "packages/pi-pa/src/passive-extension.ts": "7ed619bdbf31e01296efc351c37ebb602fed2696393cf961ddfb1953e1eb9b1a",
     "packages/pi-pa/src/pi-extension/git-context-ui.ts": "83005d9fa3113825608223e9ec99ce7474bdd993e53dff62d0294c9612edf5dd",
-    "packages/pi-pa/src/pi-extension/todo.ts": "31c8ee0f707c360e5e21ca6352865a04f280ce33c794fb74e96e258a5dd1d8ed",
+    "packages/pi-pa/src/pi-extension/todo.ts": "70a13cbf2c06507e0303eba88e01c2229a6188e49664c050474388f1e51264bd",
     "packages/pi-pa/src/run.ts": "b8cb6dc27ecdc479782901c3db9fe0efe917a57d87ce766406bccf6523e4d226",
     "packages/pi-pa/src/pi-extension/bundled-editors.ts": "23538fa22665db348528334e92788ca7e236e5fbdf240831c5a833d4db3b2041",
     "packages/pi-pa/src/run-data-tools.ts": "07286f2c1a373bcf2e6576a3c1d304807f4ee47597dc618ac9dc5d1458ddb6fa",
@@ -323,7 +323,7 @@
     "packages/codex-pa/src/bridge/hook.ts": "c6396880f18bd831b8a038f6e55b14fff33f582226fad26d99a8e158d386ac5b",
     "packages/pa-core/src/facts/dashboard-read.ts": "c206cc461698bf12c8eb2f65a5e4db07aefd8a7f241ffa9ef6a0b7df4f39cc75",
     "packages/pi-pa/src/project-dashboard-facts.ts": "ecd7fa8e8aafffa3d902d046f059f02f582b61eb294bb75aa1697ed708d2c790",
-    "packages/codex-pa/src/statusline.ts": "71d7f9ffbf5b207834af7ee582de3483c963231f18c20f47705260f750bb4923",
+    "packages/codex-pa/src/statusline.ts": "e3cabe19b66f690f99becd3f047b5aa3d88277a3f8aec8616405e7ec892d26aa",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",
     "packages/pa-core/src/deploy/task-store.ts": "0b5cacb9aaefa54b7706f63fa003c2305c7aa977d22013e082633f90f8840c30",
@@ -332,7 +332,7 @@
     "packages/pa-core/native/pi-task-peer.c": "ec01de4c2bd08f893d3f45b2020879778e94401473497f59ef65c4480bb98404",
     "packages/pa-core/scripts/build-task-peer.mjs": "ca2b4cfcb413562f3ae48d13b5fa1d1e1fa9b88d2423d0a4024df6717cc2e879",
     "packages/pa-core/src/deploy/pi-task-current.ts": "10ef7afca57a0cee72a2ae39b168f7a5d62f1118c3b1f4bc28971ba7cbb8c59b",
-    "packages/pa-core/src/context/git-summary.ts": "5ac2b16b36128750cd1afbcdd6197f0565abd99d23e3df1499e21a136aa2bb30",
+    "packages/pa-core/src/context/git-summary.ts": "fe8bfeb5d0e559ab77c2571660f0a76b4d686fb75aa9a04fe8561cda3a320f62",
     "packages/pa-core/src/context/status-layout.ts": "3fd2b4e15567d1b3d6c52cf68a3a6c991fbe4d1e61651e12746a48137bc3bea7"
   }
 }
