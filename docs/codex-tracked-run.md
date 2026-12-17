@@ -65,6 +65,11 @@ Codex chooses. Alias groups use the local configuration first. Qualify an
 ambiguous alias as `group/alias`. Group names disambiguate aliases only.
 No default launcher change or PAPC edit is required.
 
+[Reasoning effort](tracked-reasoning-effort.md) is independent of model selection.
+Use `--effort` for a one-run override; do not pass native `-c`. When PA cannot
+verify that an effort request leaves the native default model unchanged, select
+that model explicitly or omit the effort request.
+
 ## Optional PA hooks
 
 **PA enforcement is unverified. Use this route only for ordinary work within native permissions.**
@@ -312,7 +317,11 @@ cxpa report resolve reports/session.html
 ```
 
 Use the ID returned by the task list. Finish or cancel the active task
-before starting another. Use `cxpa task cancel <id>` for abandoned work.
+before starting another, except when handing off to its child. For example,
+`cxpa task add "Check reload" --parent 1 --estimate-seconds 90` adds a child
+with a 90-second estimate. Both flags are optional. Start the parent first.
+Starting its child pauses the parent. Resolve each child before starting
+a sibling, then close the parent separately. Use `cxpa task cancel <id>` for abandoned work.
 PA status reads the same deployment task snapshot.
 
 Report lookup requires the registered checkout and associated ticket.
@@ -322,3 +331,36 @@ link without matching audit evidence. It cannot add a link, replace the
 primary report, publish an analysis package or record a human decision.
 When a required role tool is unavailable, record the gap and leave the
 decision with the role owner.
+
+### Reading task time
+
+Use `pa status <deployment-id>` for the tree or `pa context` in the session.
+Use `pa context --statusline` with empty stdin for a compact preview.
+Parent elapsed time runs from the first start, including waits. Computed time
+adds each direct child's duration, including timed cancellations. Overlapping
+work can make the sum larger than the parent's elapsed time. Check the timed
+count before relying on a subtotal. An interrupted task has no known end.
+
+Interactive `pa run codex` sessions select **PA task progress** by default
+when Codex supports status line providers and the feature is enabled.
+The launcher supplies the packaged provider for this process only. It leaves
+your saved layout, standalone Codex and headless launches unchanged.
+Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
+A dry run previews the requested settings without checking host support.
+
+In a new session the footer shows **PA · Waiting for first task**. When
+Codex first adds a task with `cxpa task add`, PA associates the list with the
+native thread ID from that shell command. The private digest is for display
+only. It grants no hook permissions or access to a transcript. The
+[optional SessionStart hook](#optional-pa-hooks) can also identify the thread.
+If both are present they must agree.
+
+The launcher limits the footer to the current deployment. Switching threads
+hides its tasks until you return. The optional plugin in `share/pa-codex/plugin`
+can be selected manually in `/statusline`. It ignores unrelated legacy launches
+and requires one verified match.
+
+**PA unavailable** means PA could not verify the current thread or read its
+progress. Older sessions cannot adopt an existing list from a later command.
+Use `pa status <deployment-id>` to read it. For new work, start
+`pa run codex` with the updated PA and `cxpa` on your PATH.

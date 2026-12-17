@@ -14,8 +14,7 @@ export interface SelectedPiLaunch {
   readonly environmentNames: readonly string[];
 }
 
-// The Nix packager changes this literal in the bundled build. Only source
-// development and the internal external comparator leave it false.
+// Ordinary builds use PATH Pi. Keep legacy record validation fail-closed.
 const bundledPiRequired: boolean = false;
 export const usesBundledPi = (): boolean => bundledPiRequired;
 

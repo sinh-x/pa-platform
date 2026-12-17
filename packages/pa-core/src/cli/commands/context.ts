@@ -8,7 +8,8 @@ import { formatGitContextLines } from "../../context/render-git.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "../../context/context-text.js";
 import { renderClaudeStatusLine, unavailableStatusLine } from "../../context/statusline.js";
 import { displayContextSnapshot, observeDisplayContext } from "../../context/display-context.js";
-import { deploymentTaskSnapshotPath, readDeploymentTaskSnapshot } from "../../deploy/task-snapshot.js";
+import { readPublishedTodo } from "../../deploy/task-store.js";
+import { deploymentTaskSnapshotPath } from "../../deploy/task-snapshot.js";
 import { getDeployPaths } from "../../deploy/paths.js";
 import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import { parseFlagPairs, type CliIo } from "../utils.js";
@@ -22,6 +23,17 @@ interface ContextResult extends PaContextSnapshot {
   gitComparison?: GitContextState;
 }
 
+// Task timing and publication notices belong to the human display. Preserve
+// the existing JSON task shape for all context views, including the active row.
+function contextJson(result: ContextResult): string {
+  const { tasks, completed, total, active } = result.todo;
+  const project = ({ id, text, status, order, dependencies }: typeof tasks[number]) =>
+    ({ id, text, status, order, dependencies });
+  return JSON.stringify({ ...result, todo: {
+    tasks: tasks.map(project), total, completed, active: active && project(active),
+  } }, null, 2);
+}
+
 async function loadContext(id: string, view: View): Promise<{ result: ContextResult; ticketState: ContextTicketState } | undefined> {
   const reader = new ContextNativeReader({ deadlineMs: 2_000 });
   const observed = await reader.readResult({ kind: "deployment", deploymentId: id, location: true });
@@ -30,11 +42,11 @@ async function loadContext(id: string, view: View): Promise<{ result: ContextRes
   const env = { PA_DEPLOYMENT_ID: id, PA_TEAM: location.team, PA_MODE: location.mode, PA_PROVIDER: location.provider,
     PA_MODEL: location.model, PA_TICKET_ID: location.launchTicket, PA_REPO_KEY: project, PA_REPO_ROOT: location.root, PA_REPO: location.cwd };
   let todo;
-  try { todo = { action: "list" as const, ...readDeploymentTaskSnapshot(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id) }; }
+  try { todo = readPublishedTodo(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id, location.runtime); }
   catch { /* no task evidence, not an empty verified task list */ }
   const input = { cwd: location.cwd, todo };
   const snapshot = await collectContext(initialContextSnapshot(input, { env }), input, { env, deadlineMs: 2_000, deploymentLookup: async () => observed.value });
-  const result: ContextResult = { ...snapshot, taskSnapshotAvailable: todo !== undefined };
+  const result: ContextResult = { ...snapshot, taskSnapshotAvailable: !!todo && (!todo.notice || !!todo.frozenAt) };
   let ticketState: ContextTicketState = ticket ? { status: "unavailable" } : { status: "none" };
   if (view === "ticket" && ticket && project) {
     // Use another reader: the first child may still be closing even after delivering its result.
@@ -96,18 +108,18 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       const cwd = record?.projection.location.cwd ?? process.cwd();
       const current = displayContextSnapshot({ cwd }, process.env, record);
       const snapshot = await collectContext(current.snapshot, current.input, { env: current.env, skipRegistry: true });
-      const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable ? ["Task snapshot unavailable; task counts are unverified."] : [])];
+      const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable && !snapshot.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
       return 0;
     }
     const loaded = await loadContext(id!, view);
     if (!loaded) return unavailable("the deployment could not be verified in the registry. Check its ID and repository registration.");
     const { result, ticketState } = loaded;
-    if (parsed.booleans.has("--json")) io.stdout(JSON.stringify(result, null, 2));
+    if (parsed.booleans.has("--json")) io.stdout(contextJson(result));
     else {
       const lines = view === "ticket" ? formatTicketLines(result, ticketState)
         : view === "git" && result.gitComparison ? formatGitContextLines(result.gitComparison, result.repository.cwd)
-          : [...formatContextLines(result), ...(!result.taskSnapshotAvailable ? ["Task snapshot unavailable; task counts are unverified."] : [])];
+          : [...formatContextLines(result), ...(!result.taskSnapshotAvailable && !result.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
     }
     return 0;

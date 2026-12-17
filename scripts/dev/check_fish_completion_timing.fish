@@ -200,6 +200,19 @@ for prefix in 'pa run' 'pa run claude' 'pa run claudecode' 'cpa run'
     __completion_expect_contains claude-alias "$prefix --model " quick; or set failed 1
     __completion_expect_not_contains claude-provider "$prefix --pro" --provider; or set failed 1
 end
+for prefix in 'pa run' 'pa run pi' 'pa run claude' 'pa run claudecode' 'pa run codex' 'ppa run' 'cpa run'
+    __completion_expect_contains effort-option "$prefix --ef" --effort; or set failed 1
+    __completion_expect_contains effort-equals "$prefix --effort=x" --effort=xhigh; or set failed 1
+    __completion_expect_not_contains effort-native "$prefix -- --ef" --effort; or set failed 1
+    __completion_expect_not_contains effort-native-value "$prefix -- --effort " high; or set failed 1
+    set -l candidates (__completion_candidate_names "$prefix --effort " | sort)
+    if test "$(string join ' ' $candidates)" != 'high low max medium xhigh'
+        printf 'Unexpected effort candidates for %s: %s\n' "$prefix" (string join ', ' $candidates)
+        set failed 1
+    end
+end
+__completion_expect_not_contains effort-unmanaged 'pa deploy builder --ef' --effort; or set failed 1
+__pa_completion_check tracked-effort 'pa run codex --effort ' 1000; or set failed 1
 printf '%s\n' 'defaults: {runtime: pi}' >> "$custom_config_dir/config.yaml"
 __completion_expect_contains implicit-pi 'pa run --model ' openai/fast; or set failed 1
 __pa_completion_check tracked-model 'pa run --model ' 1000; or set failed 1

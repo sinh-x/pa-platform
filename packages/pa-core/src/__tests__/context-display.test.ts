@@ -208,3 +208,27 @@ test("built statusline spawns Git only, and the reader graph excludes broad owne
   assert.match(trace.stderr, /readonly-context\.js/);
   assert.doesNotMatch(trace.stderr, /(?:registry\/index|tickets\/store)\.js/);
 });
+
+test("context JSON keeps the original task fields while plain views show timing", async t => {
+  const f = fixture(t);
+  const row = { id: 1, order: 1, status: "in_progress" as const, text: "Read current Git", dependencies: [] };
+  writeDeploymentTaskSnapshot(deploymentTaskSnapshotPath(f.dir), { schemaVersion: 1, deploymentId: id,
+    updatedAt: start, nextId: 2, tasks: [{ ...row, startedAt: start, estimateSeconds: 90 }] });
+  const out: string[] = [];
+  assert.equal(await runContextCommand(["--json"], { stdout: s => out.push(s), stderr: assert.fail }), 0);
+  assert.deepEqual(JSON.parse(out.join("")).todo, { tasks: [row], total: 1, completed: 0, active: row });
+  assert.match(await f.render(), /Read current Git · .* \/ est 1m 30s/);
+});
+
+test("external Pi context freezes the published interval even without a session pointer", async t => {
+  const f = fixture(t);
+  getDb().prepare("UPDATE deployments SET runtime = 'pi' WHERE deployment_id = ?").run(id);
+  writeDeploymentTaskSnapshot(deploymentTaskSnapshotPath(f.dir), { schemaVersion: 1, deploymentId: id,
+    updatedAt: "2026-12-12T08:02:00.000Z", nextId: 2, tasks: [
+      { id: 1, order: 1, status: "in_progress", text: "Work", dependencies: [], startedAt: start },
+    ] });
+  const out: string[] = [];
+  assert.equal(await runContextCommand(["--deployment", id], { stdout: s => out.push(s), stderr: assert.fail }), 0);
+  assert.match(out.join(""), /current branch unverified[\s\S]*actual 2m/);
+  assert.doesNotMatch(await f.render(), /#1 Work|#1:Work/);
+});

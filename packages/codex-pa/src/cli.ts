@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-import { formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
+import { OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
 import { sessionTask, sessionReport, TaskLockConflict } from "./session-tools.js";
 import { runTrackedCodex } from "./run.js";
 
 if (process.argv[2] === "task" || process.argv[2] === "report") {
   const task = process.argv[2] === "task";
-  const usage = task ? "cxpa task list | add <text> | start <id> | complete <id> | cancel <id>" : "cxpa report list | resolve reports/<name>.html";
+  const usage = task ? "cxpa task list | add <text> [--parent <id>] [--estimate-seconds <seconds>] | start <id> | complete <id> | cancel <id>" : "cxpa report list | resolve reports/<name>.html";
   if (process.argv[3] === "--help") console.log(usage);
   else try {
     const result = (task ? sessionTask : sessionReport)(process.argv.slice(3));
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error instanceof TaskLockConflict) {
+    if (error instanceof OpenTaskChildrenError) console.error(openChildrenDiagnostic(error));
+    else if (error instanceof TaskLockConflict) {
       console.error("Task update blocked.\n" + formatBoundedFiveFieldDiagnostic({
         condition: "This update did not start", source: "Tracked task lock",
         reason: `Deployment ${error.deployment} has a task lock. Another update may still be running`,

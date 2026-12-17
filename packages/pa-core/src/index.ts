@@ -83,6 +83,8 @@ export * from "./registry/documents.js";
 export * from "./tickets/package-publication.js";
 export * from "./primer/index.js";
 export * from "./deploy/tracked-run.js";
+export { bindTrackedExecutable, isReasoningEffort, TRACKED_EFFORT_HELP,
+  type ReasoningEffort, type TrackedEffortContext, type TrackedEffortEvidenceReader } from "./deploy/tracked-effort.js";
 export * from "./codectx/index.js";
 export * from "./trash/index.js";
 export * from "./health/index.js";
@@ -113,3 +115,4 @@ export * from "./workflows/index.js";
 export { AdvisoryFiles } from "./operations/files.js";
 export type * from "./types.js";
 export type * from "./runtime-api/index.js";
+export { dashboardFactsWorker, validDashboardDay } from "./facts/dashboard-read.js";

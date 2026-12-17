@@ -1,6 +1,6 @@
 {
   "name": "pa-platform",
-  "version": "0.1.248",
+  "version": "0.1.255",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,7 +19,6 @@
     "test:paired-gate:run": "tsx --test scripts/dev/validate_paired_repository.test.mts scripts/dev/verify_workflow_source_pair.test.mts",
     "test:implement-boundary": "tsx --test scripts/dev/probe-implement-boundary.test.mts",
     "verify:implement-boundary": "tsx scripts/dev/probe-implement-boundary.mts --expect-protected",
-    "verify:selected-pi-reader": "nix run -L .#verify-selected-pi-reader",
     "verify:workflow-source-pair": "tsx scripts/dev/verify_workflow_source_pair.mts",
     "verify:paired-config": "tsx scripts/dev/validate_paired_repository.mts",
     "typecheck": "corepack pnpm -r typecheck",

@@ -2,7 +2,11 @@ import { spawnSync } from "node:child_process";
 import { CodexEvents } from "./events.js";
 import { accessSync, constants, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { runTrackedSession, type TrackedRunDependencies, type TrackedRunRequest, type TrackedRuntime } from "@pa-platform/pa-core";
+import { fileURLToPath } from "node:url";
+import { bindTrackedExecutable, isReasoningEffort, runTrackedSession, TRACKED_EFFORT_HELP,
+  type ReasoningEffort, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRunRequest, type TrackedRuntime } from "@pa-platform/pa-core";
+
+const defaultModel = "codex-default";
 
 const help = `Usage: pa run codex [options] [-- --no-alt-screen]
 
@@ -10,6 +14,10 @@ Start a tracked Codex session. Auto-review applies to
 the initial conversation with workspace-write and native managed policy.
 PA tracks the session. Review the optional PA bridge in /hooks. Hook
 enforcement is unverified and protected workflows are unavailable.
+
+Interactive sessions use the PA footer when Codex supports it.
+The first task added from Codex links progress to that conversation.
+Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
   --headless          Run in the background with --team or --objective
                       Use pa status with the returned deployment ID
@@ -21,6 +29,8 @@ enforcement is unverified and protected workflows are unavailable.
   --objective <text>  Start work from the private primer
   --model <name>      Native ID or Codex alias. Alternatively use -m or
                       --model after -- for a native ID
+${TRACKED_EFFORT_HELP}
+                      Select the intended model if PA cannot verify that Codex's default stays the same.
   --dry-run           Write the private primer and preview without launching
   --help              Show this help
 
@@ -63,55 +73,102 @@ function kickoff(path: string) {
   return `Read the PA primer at ${JSON.stringify(path)} first. Follow its instructions and begin the assigned work.`;
 }
 
-function backgroundArgs(path: string, model?: string) {
-  return ["exec", "--approve-for-me", "--json", ...(model ? ["--model", model] : []), kickoff(path)];
+function selectionArgs(model?: string, effort?: ReasoningEffort) {
+  // Two argv tokens, not a shell command or a general config passthrough.
+  return [...(model ? ["--model", model] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : [])];
 }
 
-export function codexRuntime(env: NodeJS.ProcessEnv): TrackedRuntime {
+// Supply PA-owned settings for this process only. Do not forward the launch nonce.
+function footerArgs(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean): string[] {
+  if (env.PA_RUN_CONTEXT === "0") return [];
+  const script = fileURLToPath(new URL("../dist/statusline.js", import.meta.url));
+  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
+  const args = [
+    "-c", `mcp_servers.pa-task-status={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([script])},env_vars=${JSON.stringify(paths)}}`,
+    "-c", 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}',
+  ];
+  if (dryRun) return args;
+  // Older hosts and profiles with providers disabled keep their native footer.
+  const probe = spawnSync(binary, [...args, "features", "list"], {
+    env, encoding: "utf8", timeout: 3000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
+  });
+  return probe.status === 0 && /^tui_extensions_statusline\s+\S+\s+true\s*$/m.test(probe.stdout) ? args : [];
+}
+
+function backgroundArgs(path: string, model?: string, effort?: ReasoningEffort) {
+  return ["exec", "--approve-for-me", "--json", ...selectionArgs(model, effort), kickoff(path)];
+}
+
+function validateBackground(binary: string, path: string, args: string[], context: NodeJS.ProcessEnv, selection: unknown): boolean {
+  if (!context.PA_DEPLOYMENT_DIR) return false;
+  const primer = join(context.PA_DEPLOYMENT_DIR, "primer.md");
+  const matches = (model?: string, effort?: ReasoningEffort) => JSON.stringify(args) === JSON.stringify(backgroundArgs(primer, model, effort));
+  if (selection === undefined) {
+    // Retained v1 handoff: only the two old no-effort shapes are possible. The
+    // fallback registry label could also be an explicitly selected model ID.
+    return path === executable(binary, context) && !!context.PA_MODEL &&
+      (matches(context.PA_MODEL) || context.PA_MODEL === defaultModel && matches());
+  }
+  if (!selection || typeof selection !== "object" || Array.isArray(selection) || Object.keys(selection).length !== 3) return false;
+  const { model, effort, executableStamp } = selection as Record<string, unknown>;
+  if (!(model === null || typeof model === "string" && /^[A-Za-z0-9][A-Za-z0-9._/:\[\]-]{0,127}$/.test(model)) ||
+      !(effort === null || isReasoningEffort(effort)) || context.PA_MODEL !== (model ?? defaultModel)) return false;
+  if (effort !== null) {
+    if (!context.PA_REPO) return false;
+    const bound = bindTrackedExecutable(binary, context.PA_REPO, context, false);
+    if (!bound || bound.path !== path || bound.stamp !== executableStamp) return false;
+  } else if (executableStamp !== null || path !== executable(binary, context)) return false;
+  return matches(model ?? undefined, effort ?? undefined);
+}
+
+export interface CodexRunDependencies extends TrackedRunDependencies {
+  /** Optional installation-owner proof for the active policy and model catalog. Never derived from caller config flags. */
+  effortEvidence?: TrackedEffortEvidenceReader;
+}
+
+export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvidenceReader): TrackedRuntime {
   const binary = env.PA_CXPA_CODEX_BIN || "codex";
   return {
-    runtime: "codex", cli: "cxpa", label: "Codex", defaultModel: "codex-default",
-    sessionHelpers: "Use cxpa task list, add <text>, start <id>, complete <id> or cancel <id> in the shell. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
+    runtime: "codex", cli: "cxpa", label: "Codex", defaultModel,
+    effort: { binary, evidence },
+    sessionHelpers: "Use cxpa task list, add <text> [--parent <id>] [--estimate-seconds <seconds>], start <id>, complete <id> or cancel <id> in the shell. Start the parent before transferring to a child. Finish or cancel each child before starting a sibling and close the parent separately. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
     sessionFileName: "session-id-codex.txt", help, validate,
     background: {
       events: (dir, observe) => new CodexEvents(dir, observe),
-      validate(path, args, context) {
-        const expected = backgroundArgs(join(context.PA_DEPLOYMENT_DIR!, "primer.md"), args.length === 6 ? context.PA_MODEL : undefined);
-        return path === executable(binary, context) && JSON.stringify(args) === JSON.stringify(expected);
-      },
+      validate: (path, args, context, selection) => validateBackground(binary, path, args, context, selection),
     },
-    preflight(request) {
-      if (request.headless) {
-        const path = executable(binary, env);
-        const probe = path && spawnSync(path, ["exec", "--help"], { env, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", maxBuffer: 256 * 1024 });
-        if (!probe || probe.status !== 0 || !/^\s*--approve-for-me\s*$/m.test(probe.stdout) || !/^\s*--json\s*$/m.test(probe.stdout)) {
-          return { error: "PA could not verify Codex background support", correction: "Check codex exec --help for --approve-for-me and --json" };
-        }
-        return;
+    preflight(request, effort) {
+      const path = effort ? effort.executable?.path : request.headless ? executable(binary, env) : binary;
+      const probe = path ? spawnSync(path, request.headless ? ["exec", "--help"] : ["--help"], {
+        env, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
+      }) : undefined;
+      if (effort && (probe?.status !== 0 || !/^\s*-c(?:,\s*--config)?\s+<key=value>\s*$/m.test(probe.stdout))) {
+        return { effortIssue: "codex-config" };
       }
-      const probe = spawnSync(binary, ["--help"], { env, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", maxBuffer: 256 * 1024 });
-      if (probe.status !== 0 || !/^\s*--approve-for-me\s*$/m.test(probe.stdout) || !/^\s*--no-daemon\s*$/m.test(probe.stdout)) {
-        return { error: "PA could not verify local Codex with Auto-review and a dedicated process",
+      if (probe?.status === 0 && /^\s*--approve-for-me\s*$/m.test(probe.stdout) &&
+          (request.headless ? /^\s*--json\s*$/m : /^\s*--no-daemon\s*$/m).test(probe.stdout)) return;
+      return request.headless ? { error: "PA could not verify Codex background support", correction: "Check codex exec --help for --approve-for-me and --json" }
+        : { error: "PA could not verify local Codex with Auto-review and a dedicated process",
           correction: "Ask the installation owner to check codex --help for --approve-for-me and --no-daemon" };
-      }
     },
     command(launch) {
-      const args = ["--approve-for-me", "--no-daemon"];
-      if (launch.request.model) args.push("--model", launch.request.model);
-      args.push(...launch.request.passthrough);
+      const effort = launch.effort?.level;
+      const launchBinary = launch.executable?.path ?? binary;
+      const args = ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, effort), ...launch.request.passthrough];
+      if (!launch.request.headless) args.push(...footerArgs(launchBinary, env, launch.request.dryRun));
       if (launch.prompt) args.push(kickoff(launch.primerPath));
-      // This nonce correlates hook calls. Only SessionStart knows the native ID.
+      // This nonce correlates hook calls. Task display uses a separate binding.
       if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),
-        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd }), { flag: "wx", mode: 0o600 });
+        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless }), { flag: "wx", mode: 0o600 });
       if (launch.request.headless) return {
-        binary: launch.request.dryRun ? binary : executable(binary, env)!,
-        args: backgroundArgs(launch.primerPath, launch.request.model), env: { PA_CODEX_LAUNCH: launch.sessionId },
+        binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env)!),
+        args: backgroundArgs(launch.primerPath, launch.request.model, effort), env: { PA_CODEX_LAUNCH: launch.sessionId },
       };
-      return { binary, args, env: { PA_CODEX_LAUNCH: launch.sessionId } };
+      return { binary: launchBinary, args, env: { PA_CODEX_LAUNCH: launch.sessionId } };
     },
   };
 }
 
-export function runTrackedCodex(argv: readonly string[], deps: TrackedRunDependencies = {}) {
-  return runTrackedSession(argv, codexRuntime(deps.env ?? process.env), deps);
+export function runTrackedCodex(argv: readonly string[], deps: CodexRunDependencies = {}) {
+  return runTrackedSession(argv, codexRuntime(deps.env ?? process.env, deps.effortEvidence), deps);
 }

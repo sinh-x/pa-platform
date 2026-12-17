@@ -75,14 +75,11 @@ for system in "${supported_systems[@]}"; do
     in
       assert packages.pa-platform.drvPath == expected;
       assert packages.ppa.drvPath == expected;
-      assert packages.ppa-selected-pi.drvPath == expected;
-      assert packages.ppa.selectedPiHostEnabled;
       assert packages.default.drvPath == expected;
       assert overlay.pa-platform.drvPath == expected;
       assert overlay.ppa.drvPath == expected;
       # Exact public inventories also prove that no extra runtime aliases survive.
-      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "pa-platform" "ppa" "ppa-selected-pi" "quota-axi" "selected-pi-production-payload" ];
-      assert flake.checks.${system}.bundled-pi-selection-contract.drvPath != "";
+      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "pa-platform" "ppa" "quota-axi" ];
       assert builtins.attrNames overlay == [ "pa-platform" "ppa" ];
       true
   ' >/dev/null
@@ -112,9 +109,14 @@ done
 
 # Build all four native outputs. The default uses the supported ppa alias.
 outputs[vim-only]=$(nix build "$flake_ref#ppa" --no-link --print-out-paths)
+# Let the Nix scheduler build the remaining independent variants.
+targets=()
 for variant in neither proper-only both; do
-  expr=$(constructor_expr "$host_system" "${variant_vim[$variant]}" "${variant_proper[$variant]}")
-  outputs[$variant]=$(nix build --impure --expr "$expr" --no-link --print-out-paths)
+  targets+=("${drv_paths[$host_system/$variant]}^out")
+done
+nix build --no-link "${targets[@]}"
+for variant in neither proper-only both; do
+  outputs[$variant]=$(nix-store --query --outputs "${drv_paths[$host_system/$variant]}")
 done
 if [[ $(printf '%s\n' "${outputs[@]}" | sort -u | wc -l) -ne 4 ]]; then
   echo "plugin selections did not produce four distinct store outputs" >&2
@@ -126,11 +128,17 @@ smoke_root=$(mktemp -d)
 export PA_AI_USAGE_HOME="$smoke_root/ai-usage"
 export PA_REGISTRY_DB="$smoke_root/registry.db"
 trap 'printf "nix-smoke temporary-evidence=%s\\n" "$smoke_root" >&2' EXIT
-expected_pi_node=v24.22.2
-selected_output=${outputs[both]}
-actual_pi="$selected_output/bin/.ppa-selected-pi"
+export HOME="$smoke_root/home" PI_CODING_AGENT_DIR="$smoke_root/pi"
+export PA_PLATFORM_CONFIG="$smoke_root/config" PA_PLATFORM_DATA="$smoke_root/data"
+export PI_OFFLINE=1 PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 NO_COLOR=1
+mkdir "$HOME" "$PI_CODING_AGENT_DIR" "$PA_PLATFORM_CONFIG" "$PA_PLATFORM_DATA"
 mkdir "$smoke_root/empty-bin" "$smoke_root/conflicting-bin"
-printf '#!/bin/sh\nprintf "executed\\n" > "%s"\nexit 87\n' "$smoke_root/path-pi-executed" > "$smoke_root/conflicting-bin/pi"
+selected_output=${outputs[both]}
+actual_pi=$(command -v pi) || { echo "The runtime smoke needs pi on PATH." >&2; exit 1; }
+expected_pi_version=$("$actual_pi" --version)
+# Only the system executable should satisfy the version probe. The first
+# executable on PATH must win even when it reports a failure.
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\nexit 87\n' "$smoke_root/path-pi-args" > "$smoke_root/conflicting-bin/pi"
 chmod +x "$smoke_root/conflicting-bin/pi"
 
 for variant in "${variant_names[@]}"; do
@@ -150,12 +158,38 @@ for variant in "${variant_names[@]}"; do
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", [".ppa-selected-pi", "cpa", "cxpa", "pa-codex-hook", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
+      ["bin", ["cpa", "cxpa", "pa-codex-hook", "pa-codex-statusline", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
       ["libexec", ["pa-passive-claude", "pa-platform-node"]],
       ["share/pa-platform/packages", ["claudecode-pa", "codex-pa", "pa-core", "pi-pa"]],
       ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
     ]) assert.deepEqual(readdirSync(join(root, path)).sort(), expected.sort(), path);
   '
+  test ! -e "$store_output/share/pa-platform/selected-pi"
+  test ! -e "$package_root/dist/selected-pi-launch.json"
+  if [[ "$variant" == vim-only ]]; then
+    nix-store --query --requisites "${drv_paths[$host_system/$variant]}" > "$smoke_root/build-inputs"
+    nix path-info -rS "$store_output" > "$smoke_root/closure"
+    if grep -E '/[a-z0-9]{32}-(pa-selected-pi|pi-coding-agent|pi-monorepo)(-|[[:space:]]|$)' \
+        "$smoke_root/build-inputs" "$smoke_root/closure" >&2; then
+      echo "The PA package still depends on a Pi executable." >&2
+      exit 1
+    fi
+    PATH="$smoke_root/empty-bin" "$store_output/bin/ppa" registry list --json > "$smoke_root/registry.json"
+    "$store_output/libexec/pa-platform-node" -e 'require("node:assert/strict").deepEqual(require(process.argv[1]), [])' "$smoke_root/registry.json"
+    for search_path in "$smoke_root/empty-bin" "$smoke_root/conflicting-bin:$PATH"; do
+      if PATH="$search_path" "$store_output/bin/ppa" pi preflight > "$smoke_root/probe.out" 2> "$smoke_root/probe.err"; then
+        echo "PPA ran without a working pi on PATH." >&2
+        exit 1
+      else
+        test "$?" -eq 1
+      fi
+      test ! -s "$smoke_root/probe.out"
+      grep -qi 'pi' "$smoke_root/probe.err"
+    done
+    test "$(cat "$smoke_root/path-pi-args")" = --version
+    preview=$(unset PA_PPA_PI_BIN; "$store_output/bin/pa" run pi --dry-run)
+    [[ "$preview" == *"pi --session-id "*"track-extension.js"* ]]
+  fi
   if [[ "$variant" == neither ]]; then
     "$store_output/libexec/pa-platform-node" scripts/dev/check-ppa-api-boundary.mjs "$store_output/bin/ppa"
   fi
@@ -166,7 +200,11 @@ for variant in "${variant_names[@]}"; do
     export PA_PLATFORM_HOME="$smoke_root"
     export PATH="$smoke_root/empty-bin"
     "$store_output/bin/pa" run codex --help >/dev/null
-    preview=$("$store_output/bin/pa" run codex --auto --dry-run)
+    preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
+    [[ "$preview" == *"tui.status_line_provider="*"pa-task-status"* ]]
+    [[ "$preview" == *"$store_output/share/pa-platform/packages/codex-pa/dist/statusline.js"* ]]
+    native=$(PA_RUN_CONTEXT=0 "$store_output/bin/pa" run codex --dry-run)
+    [[ "$native" != *"tui.status_line_provider="* ]]
     [[ "$preview" == *"codex --approve-for-me --no-daemon"* ]]
     [[ "$preview" != *"--approve-for-me"*"--approve-for-me"* ]]
     # Probe standalone behavior without inheriting a tracked caller's launch.
@@ -175,6 +213,8 @@ for variant in "${variant_names[@]}"; do
     [[ -z "$hook_reply" ]]
     "$store_output/libexec/pa-platform-node" -e '
       const { hooks } = require(process.argv[1] + "/share/pa-codex/hooks.json");
+      const { mcpServers } = require(process.argv[1] + "/share/pa-codex/plugin/.mcp.json");
+      require("node:assert/strict").equal(mcpServers["pa-task-status"].command, process.argv[1] + "/bin/pa-codex-statusline");
       for (const event of ["SessionStart", "PreToolUse"]) {
         require("node:assert/strict").equal(hooks[event][0].hooks[0].command, process.argv[1] + "/bin/pa-codex-hook");
       }
@@ -276,11 +316,10 @@ for variant in "${variant_names[@]}"; do
   node22_smoke=$(PA_REGISTRY_DB="$smoke_root/$variant-node22.db" ADDON_PATH="$node22_addon" \
     "$store_output/libexec/pa-platform-node" --input-type=module --eval \
     "const core = await import('$store_output/share/pa-platform/packages/pa-core/dist/index.js'); const native = core.verifyRegistryNativeAddon(process.env.ADDON_PATH); const statuses = core.queryDeploymentStatuses(); core.closeDb(); process.stdout.write(JSON.stringify({...native, registryQuery: 'queryDeploymentStatuses', queryRows: statuses.length, close: 'explicit'}));")
-  PA_TEST_PPA_ROOT="$store_output" "$store_output/libexec/pa-platform-node" --test scripts/dev/ppa-wrapper-environment.test.mjs >&2
-  preflight=$(PATH="$smoke_root/empty-bin" "$store_output/bin/ppa" pi preflight)
-  # This standalone probe is not part of the caller's foreground session.
-  tool_smoke=$(unset PA_PI_EXECUTION_MODE; PATH="$smoke_root/conflicting-bin" "$store_output/bin/ppa" pi smoke-tools)
-  test ! -e "$smoke_root/path-pi-executed"
+  preflight=$("$store_output/bin/ppa" pi preflight)
+  tool_smoke=$(unset PA_PI_EXECUTION_MODE; "$store_output/bin/ppa" pi smoke-tools)
+  pi_node=$("$store_output/libexec/pa-platform-node" -e 'process.stdout.write(JSON.parse(process.argv[1]).nodePath)' "$preflight")
+  expected_pi_node=$("$pi_node" --version)
 
   NODE22_SMOKE="$node22_smoke" PREFLIGHT="$preflight" TOOL_SMOKE="$tool_smoke" \
   NODE22_ADDON="$node22_addon" PI_ADDON="$pi_addon" HELPER_PATH="$helper_path" \
@@ -295,7 +334,7 @@ for variant in "${variant_names[@]}"; do
       const major = (version) => Number(/^v?(\d+)/.exec(version)?.[1]);
       if (major(node22.node) !== 22 || !node22.modules || node22.addonPath !== process.env.NODE22_ADDON || node22.registryQuery !== "queryDeploymentStatuses" || node22.close !== "explicit") process.exit(1);
       if (pi.node !== process.env.EXPECTED_PI_NODE || major(pi.node) !== 24 || !pi.modules || pi.addonPath !== process.env.PI_ADDON || pi.registryQuery !== "PRAGMA user_version" || pi.close !== "explicit") process.exit(1);
-      if (!existsSync(process.env.HELPER_PATH) || pi.nodePath !== launch.nodeFile || tools.nodePath !== launch.nodeFile || tools.node !== pi.node || launch.addonFile !== pi.addonPath) process.exit(1);
+      if (launch !== undefined || !existsSync(process.env.HELPER_PATH) || !existsSync(pi.nodePath) || tools.nodePath !== pi.nodePath || tools.node !== pi.node) process.exit(1);
       const expectedTools = ["read", "bash", "question", "todo", "pa_ticket", "pa_bulletin", "pa_registry", "pa_status"];
       if (JSON.stringify(tools.tools) !== JSON.stringify(expectedTools.map((name) => ({ name, status: "passed" })))) process.exit(1);
       const expectedFactories = [process.env.EXPECTED_VIM === "true" ? "pi-vimmode@0.9.0" : undefined, process.env.EXPECTED_PROPER === "true" ? "proper-base@0.5.0" : undefined].filter(Boolean);
@@ -323,29 +362,27 @@ done
 # Retain the installed teardown and caller-boundary regressions on the fresh
 # both-enabled candidate, where the complete editor chain is also exercised.
 regression_evidence="$smoke_root/installed-pi-teardown-regression.json"
-PATH="$smoke_root/conflicting-bin" "$selected_output/bin/ppa" pi teardown-smoke \
+"$selected_output/bin/ppa" pi teardown-smoke \
   --regression --runs 20 --operations 250 --evidence "$regression_evidence" \
   >"$smoke_root/installed-pi-teardown-regression.stdout"
 if [[ -n "${PAP176_INSTALLED_EVIDENCE:-}" ]]; then
   install -Dm600 "$regression_evidence" "$PAP176_INSTALLED_EVIDENCE"
 fi
-REGRESSION_EVIDENCE="$regression_evidence" STORE_OUTPUT="$selected_output" ACTUAL_PI="$actual_pi" \
+REGRESSION_EVIDENCE="$regression_evidence" STORE_OUTPUT="$selected_output" ACTUAL_PI="$actual_pi" PI_NODE="$pi_node" PI_VERSION="$expected_pi_version" \
 PI_ADDON="$selected_output/share/pa-platform/native-addons/pi-node-24/better_sqlite3.node" EXPECTED_PI_NODE="$expected_pi_node" \
   "$selected_output/libexec/pa-platform-node" --input-type=module --eval '
     const { readFileSync } = await import("node:fs");
+    const { realpathSync } = await import("node:fs");
     const evidence = JSON.parse(readFileSync(process.env.REGRESSION_EVIDENCE, "utf8"));
     if (evidence.mode !== "regression" || evidence.storeOutput !== process.env.STORE_OUTPUT || evidence.ppa !== `${process.env.STORE_OUTPUT}/bin/ppa` || evidence.invokedByPpa !== true) process.exit(1);
     const launch = (await import(`${process.env.STORE_OUTPUT}/share/pa-platform/packages/pi-pa/dist/selected-pi-launch.js`)).resolveSelectedPiLaunch();
-    if (!evidence.coordinator.node.startsWith("v22.") || evidence.piPath !== process.env.ACTUAL_PI || evidence.piNode !== launch.nodeFile || evidence.piVersion !== launch.piVersion) process.exit(1);
+    if (!evidence.coordinator.node.startsWith("v22.") || launch !== undefined || realpathSync(evidence.piPath) !== realpathSync(process.env.ACTUAL_PI) || evidence.piNode !== process.env.PI_NODE || evidence.piVersion !== process.env.PI_VERSION) process.exit(1);
     if (evidence.addon !== process.env.PI_ADDON || evidence.addonVersion !== "13.0.3" || evidence.runs !== 20 || evidence.workload.operations !== 250 || evidence.cases.length !== 20) process.exit(1);
     for (const item of evidence.cases) {
       if (item.status !== 0 || item.signal !== null || item.processExit.code !== 0 || item.childTimeoutMs !== 30_000 || item.stdoutEvidence.node !== process.env.EXPECTED_PI_NODE || item.stdoutEvidence.addonPath !== process.env.PI_ADDON) process.exit(1);
       if (item.diagnostics.configuredSecretLeaks !== 0 || item.boundedStderr.length > 2_000 || (item.error?.length ?? 0) > 2_000 || Object.values(item.signatures).some(Boolean)) process.exit(1);
     }
   '
-test ! -e "$smoke_root/path-pi-executed"
-# Real bundled supervisor/caller-boundary coverage belongs to verify:selected-pi-reader.
-# The historical delayed PATH mock is an external-source fixture, not a bundled smoke.
 
 printf 'nix-smoke host=%s pi=%s pi-node=%s selections=4/4 evaluations=8/8 alias-systems=2/2 invalid-values=2/2 non-native-dry-runs=4/4 native-builds=4/4 artifacts=4/4 provenance=4/4 native-tools=32/32 teardown=20/20\n' "$host_system" "$actual_pi" "$expected_pi_node" >&2
 for system in "${supported_systems[@]}"; do

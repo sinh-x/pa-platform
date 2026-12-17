@@ -1,5 +1,21 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-449 tracked reasoning effort
+
+`--effort` adds forms to the existing operator-only tracked launch and headless
+launch (launch effects), and preview (still a private primer write). Help still
+reads only. Ordinary team YAML supplies a preference, not authority: managed
+and API routes, strict profile allowlists, registration and audit are unchanged.
+The adapters emit one runtime-owned setting or none. An effort request does not
+expose native config passthrough or change permissions. The Codex supervisor
+checks both model and effort against the same single-use, digest-checked handoff
+before spawning. No native or delegation binding is introduced. The refreshed
+hashes and two newly tracked helpers record source reconciliation only; they do
+not establish what an installed runtime applies. Configured per-runtime effort
+and the optional required-pair check use the same tracked config read, model
+selection and adapter commands. A missing pair denies before allocation. No
+new operations, CLI aliases, effects or delegation paths are introduced.
+
 ## PAP-442 tracked Codex
 
 The explicit Codex selector adds forms to the existing operator CLI help

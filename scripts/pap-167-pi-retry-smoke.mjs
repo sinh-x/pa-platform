@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // PAP-167 isolated retry/session-restart teardown harness.
@@ -90,6 +90,27 @@ export function resolveStoreOutput(storeArg, env = process.env) {
     throw new Error(`could not resolve an installed pa-platform store output from PA_PI_SQLITE_NATIVE_BINDING: no ancestor of ${resolvedAddon} contains bin/ppa`);
   }
   throw new Error("could not resolve an installed pa-platform store output; pass <ppa-store-output> or set PA_PI_SQLITE_NATIVE_BINDING");
+}
+
+function systemPiPath() {
+  // Match native-host's preference for external executables over project shims.
+  const candidates = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
+    .map(directory => resolve(directory, "pi")).filter(path => {
+      try {
+        accessSync(path, constants.X_OK);
+        return statSync(path).isFile();
+      } catch { return false; }
+    });
+  const executable = candidates.find(path => !path.includes("/node_modules/")) ?? candidates[0];
+  assert.ok(executable, [
+    "The Pi teardown test could not start.",
+    "Condition: The teardown workload has not run.",
+    "Source: System Pi lookup.",
+    "Reason: No executable named pi was found on PATH.",
+    "Correction: Check where Pi is installed. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to the launch environment.",
+    "Resume Action: Retry the test once pi is executable on PATH.",
+  ].join("\n"));
+  return executable;
 }
 
 function probePiVersion(piPath, secrets) {
@@ -315,8 +336,12 @@ async function main() {
     piNode = selected.nodeFile;
     assert.equal(addon, selected.addonFile);
     runtimeEnv = host.selectedPiEnvironment(selected, { ...process.env, PA_SQLITE_NATIVE_BINDING: process.env.PA_PI_SQLITE_NATIVE_BINDING });
+  } else if (installedOutput) {
+    piPath = systemPiPath();
+    piVersion = probePiVersion(piPath, secrets);
+    const nativeHost = await import(join(dist, "native-host.js"));
+    piNode = nativeHost.resolvePiNodeHost(process.env);
   } else {
-    assert.ok(!installedOutput, "installed teardown smoke requires bundled Pi");
     // A separately selected historical fixture, not a fallback in installed PPA.
     piPath = process.env.PAP167_REAL_PI;
     assert.ok(piPath && existsSync(piPath), "historical teardown fixture requires an explicit Pi executable");

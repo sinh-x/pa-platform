@@ -22,7 +22,7 @@ import { managerDiagnostic, selectsBuilderManager } from "./builder-manager.js";
 import { recordCapabilityLaunch, type StartupLaunch } from "./builder-manager-startup.js";
 import { cleanupPiPromptArgs, PiPromptCleanupError, piPromptCleanupDiagnostic, piPromptDiagnostic, preparePiPrompt, readPiPrimer } from "./prompt-transport.js";
 import { prepareForegroundHerdrRelay, herdrExitCleanupMessage, type HerdrExitCleanup, type HerdrChildDeathEvidence, type HerdrExitCleanupResult } from "./herdr-exit-cleanup.js";
-import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, usesBundledPi, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
+import { awaitSelectedPiChild, resolveSelectedPiLaunch, selectedPiEnvironment, selectedPiLaunchError, SELECTED_GATE_CLOSED, SELECTED_JOURNAL_ARGUMENT } from "./selected-pi-launch.js";
 import type { PiLaunchLifecycle } from "@pa-platform/pa-core";
 import { assertSelectedPiResumeHost, recordSelectedPiLaunch, selectedPiResumeDiagnostic } from "./selected-pi-resume.js";
 import { PI_REGISTRY_ADDON_ENV, piRegistryEnvironment, probePiNativeRegistryAddon, type PiNativeHostEvidence } from "./native-host.js";
@@ -256,9 +256,7 @@ export class PiAdapter implements RuntimeAdapter {
   }
   installHooks(_targetDir: string, _config: HookConfig): void {}
   describeTools(): ToolReference {
-    const prerequisite = usesBundledPi()
-      ? "Packaged PPA runs its bundled Pi; no system Pi is needed. Pi credentials and profile remain operator-owned."
-      : "This source build needs Pi 0.84.4 or later on PATH.";
+    const prerequisite = "Install Pi and make pi available on PATH before launching a session.";
     return { runtime: "pi", markdown: `Runtime: Pi via \`ppa\`. Use \`ppa\` for PA deployments. ${prerequisite}\n${TEMPLATE_TOOL_REFERENCE}` };
   }
 

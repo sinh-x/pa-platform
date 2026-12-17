@@ -171,3 +171,28 @@ test("branch comparisons use the guarded read transport and never invoke Worktre
   assert.deepEqual(await response.json(), { state: "unavailable", reason: "branch-missing", capture: { startedAt: "before", endedAt: "after" } });
   assert.deepEqual([calls, providerCalls], [1, 0]);
 });
+
+test("daily history uses guarded canonical selectors and a separate worker", async t => {
+  const base = mkdtempSync(join(tmpdir(), "daily-history-"));
+  const previous = process.env.PA_AI_USAGE_HOME;
+  process.env.PA_AI_USAGE_HOME = base;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PA_AI_USAGE_HOME;
+    else process.env.PA_AI_USAGE_HOME = previous;
+    rmSync(base, { recursive: true, force: true });
+  });
+  const server = await startSessionDashboard({ port: 0 });
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = 'http://127.0.0.1:' + address.port + '/v2/daily-facts';
+  const headers = { "X-PPA-Sessions": "1" };
+  assert.equal((await fetch(url)).status, 403);
+  assert.equal((await fetch(url, {headers:{...headers, Cookie:"test=yes"}})).status, 400);
+  assert.equal((await fetch(url, {headers:{...headers, Origin:"https://example.org"}})).status, 403);
+  for(const query of ["?x", "?date=2026-02-29", "?date=2026-01-01&x=y", "?date=..%2Ffoo"]) {
+    assert.equal((await fetch(url+query,{headers})).status,400);
+  }
+  assert.deepEqual((await (await fetch(url,{headers})).json() as {dates:string[]}).dates,[]);
+  assert.equal((await fetch(url+"?date=2026-01-01",{headers})).status,404);
+});

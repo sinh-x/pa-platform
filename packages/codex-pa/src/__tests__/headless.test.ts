@@ -41,7 +41,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     assert.equal(await runTrackedCodex(args, { cwd: root, io, detach: assert.fail, runningSessions: () => { throw Error("private-marker"); } }), 1);
     assert.match(log.at(-1)!, /could not read the registry/);
     assert.doesNotMatch(log.at(-1)!, /private-marker|cxpa status|interactive/);
-    const changes = [{ runtime: "pi" }, { version: 2 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
+    const changes = [{ runtime: "pi" }, { version: 3 }, { binary: "/other" }, { cwd: "/" }, { ticket: "PAP-2" },
       { deploymentId: "d-000000" }, { args: ["exec", "--extra"] }];
     for (const scenario of [...changes, "normal", "unfinished", "in_progress", "malformed", "interrupt", "nonzero", "missing", "success", "denied", "receipt", "lost"]) {
       let env: NodeJS.ProcessEnv = {};
@@ -86,6 +86,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         runs++;
         assert.equal(path, binary);
         assert.deepEqual(argv, data.args);
+        assert.equal(argv.includes("-c"), false);
         assert.equal(opts.env.PA_HEADLESS_DIGEST, undefined);
         if (scenario === "denied") writeFileSync(join(dir, "codex-denied"), "1");
         const unfinished = scenario === "unfinished" || scenario === "in_progress";

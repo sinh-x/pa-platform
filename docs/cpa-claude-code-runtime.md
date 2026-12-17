@@ -42,7 +42,12 @@ The check before replacement detects changes it observes, but Claude Code does n
 with this command. If another session later overwrites a trust flag, verify with `cpa trust --check`.
 
 Keep one task in progress, complete dependencies first, and finish or cancel the current task before
-moving on. Deleted tasks remain visible as cancelled in PA status. Copying the native list is
+moving on except for a child transfer. Supply optional positive integers in
+`TaskCreate` metadata (`parentId` and `estimateSeconds`). Start the root, move
+it to pending with `TaskUpdate`, then start the child. Close the parent separately
+after resolving all children. Native metadata delivery needs host verification.
+An unverified publication withholds timing until the host can prove consistency.
+Deleted tasks remain visible as cancelled in PA status. Copying the native list is
 best-effort: a read or write failure preserves the last good snapshot and is recorded in activity.
 
 ## Choosing the runtime and model
@@ -96,7 +101,7 @@ For plain `claude`, you can opt in by setting `statusLine` in your user settings
 }
 ```
 
-The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. Track-only launches do not show managed task counts. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. A tracked launch shows its own task count when a snapshot is available. An empty published list shows `todo:0/0`. Unverified updates suppress live timing. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
@@ -111,6 +116,9 @@ cpa run -- --permission-mode plan # arguments after -- go to the runtime unchang
 ```
 
 `pa run` without a runtime word uses `defaults.runtime` from the PA configuration, or Claude Code when none is set. For tracked runs, set [`claudecode_model`](api/configuration.md#tracked-run-model-preferences) in PAPC at global, team or mode scope. When PA has no model preference, to default to Opus in Claude Code, add `"model": "opus"` to your Claude Code user settings (`~/.claude/settings.json` by default). `pa run claude --model opus` selects Opus for one launch without changing your settings.
+
+[Reasoning effort](tracked-reasoning-effort.md) can be set per team, mode or
+launch without modifying your Claude Code settings.
 
 What it does:
 

@@ -1,5 +1,6 @@
+import { taskThreadDigest, taskThreadFile } from "./events.js";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getDeploymentDir, getDeploymentEvents, listRepos, queryDeploymentStatus, reportAttachmentService, TicketStore } from "@pa-platform/pa-core";
 import { TodoStore, type TodoInput } from "@pa-platform/pa-core/task-store";
@@ -18,13 +19,22 @@ function owner(env: NodeJS.ProcessEnv) {
   const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
   if (starts.length !== 1 || start?.note !== "cxpa-run/v1 track-only" || start.runtime !== "codex" ||
       start.repo !== row.repo || launch.cwd !== row.repo || launch.nonce !== env.PA_CODEX_LAUNCH) throw Error();
-  return { id, dir, row };
+  return { id, dir, row, interactive: launch.interactive === true };
 }
 
 function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
+  if (action === "add" && value?.trim() && value.length <= 1024 && !/\p{Cc}/u.test(value)) {
+    const request: TodoInput = { action, text: value };
+    for (let i = 0; i < extra.length; i += 2) {
+      const key = extra[i] === "--parent" ? "parentId" : extra[i] === "--estimate-seconds" ? "estimateSeconds" : undefined;
+      const raw = extra[i + 1];
+      if (!key || request[key] !== undefined || !raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw Error();
+      request[key] = Number(raw);
+    }
+    return request;
+  }
   if (extra.length) throw Error();
   if (action === "list" && value === undefined) return { action };
-  if (action === "add" && value?.trim() && value.length <= 1024 && !/\p{Cc}/u.test(value)) return { action, text: value };
   if ((action === "start" || action === "complete" || action === "cancel") && value && /^[1-9]\d{0,9}$/.test(value)) {
     return { action, id: Number(value) };
   }
@@ -50,15 +60,26 @@ export function sessionTask(args: readonly string[], env = process.env) {
   }
   try {
     const store = new TodoStore();
-    if (existsSync(path)) {
+    const existing = lstatSync(path, { throwIfNoEntry: false });
+    if (existing) {
       if (realpathSync(path) !== path) throw Error();
       store.restore({ action: "list", ...readDeploymentTaskSnapshot(path, id) });
     }
-    const result = store.apply(request, { rejectConcurrentStart: true });
+    const result = store.apply(request, { rejectConcurrentStart: true, transferParent: true, throwOpenChildren: true });
     if (result.error) throw Error();
     if (write) {
-      owner(env);
+      const { interactive } = owner(env);
       writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ ...result, deploymentId: id }));
+      // Only the creator of this task list may establish its display association.
+      // Codex supplies the thread ID to shell commands, not to stdio MCP servers.
+      const thread = env.CODEX_THREAD_ID;
+      if (interactive && !existing && thread && /^[\w-]{1,128}$/.test(thread) &&
+          (!env.CODEX_SESSION_ID || env.CODEX_SESSION_ID === thread)) {
+        try {
+          writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, thread),
+            { flag: "wx", mode: 0o600 });
+        } catch { /* The task was saved. Missing or invalid proof leaves the footer unbound. */ }
+      }
     }
     return result;
   } finally { if (write) unlinkSync(lock); }

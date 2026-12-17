@@ -58,10 +58,24 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { cwd: root, io, run: assert.fail }), 0);
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
     assert.match(output.join(" "), /codex --approve-for-me --no-daemon --model mode-model --no-alt-screen/);
+    assert.match(output.join(" "), /tui\.status_line_provider/);
     assert.match(output.join(" "), /Skill missing is unavailable/);
     assert.match(output.join(" "), /Skill #3 is unavailable/);
     assert.doesNotMatch(output.join(" "), /private objective|private-marker|\x1b/);
-    writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --no-daemon\n', { mode: 0o700 });
+    writeFileSync(binary, `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  printf '%s\\n' --approve-for-me --no-daemon
+elif [ "$5 $6" = "features list" ]; then
+  echo "tui_extensions_statusline stable true"
+else
+  exit 1
+fi
+`, { mode: 0o700 });
+    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0" },
+      run: async (_, argv) => {
+        assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
+        return { exitCode: 0 };
+      } }), 0);
     for (const explicit of [false, true]) {
       let id = "";
       const result = await runTrackedCodex(explicit ? [...args, "--", "--no-alt-screen", "-m=chosen"] : [], {
@@ -69,10 +83,18 @@ test("private preview, live kickoff, native hook identity, registry and interrup
           assert.equal(bin, binary);
           assert.equal(opts.cwd, root);
           assert.equal(argv.filter(s => s === "--approve-for-me").length, 1);
+          const settings = argv.filter((_, index) => argv[index - 1] === "-c");
+          assert.equal(settings.length, 2);
+          assert.match(settings[0]!, /^mcp_servers\.pa-task-status=/);
+          assert.ok(settings[0]!.includes(JSON.stringify(process.execPath)));
+          assert.match(settings[0]!, /codex-pa\/dist\/statusline\.js/);
+          assert.match(settings[0]!, /"PA_DEPLOYMENT_ID"/);
+          assert.doesNotMatch(settings[0]!, /PA_CODEX_LAUNCH|PA_TICKET_ID/);
+          assert.equal(settings[1], 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}');
           if (explicit) {
             assert.equal(argv.at(-1)?.startsWith("Read the PA primer"), true);
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
-          } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
+          } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon", "-c", settings[0], "-c", settings[1]]);
           const env = opts.env;
           const lock = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.lock");
           writeFileSync(lock, "another writer");
@@ -257,7 +279,8 @@ test("tracked report reader resolves its own non-primary link and preserves all 
     const ticket = store.create({ title: "Review", project: "fixture", status: "implementing", doc_refs: [primary] } as Parameters<TicketStore["create"]>[0]);
     const io = { stdout: () => {}, stderr: () => {} };
     let session: NodeJS.ProcessEnv = {};
-    assert.equal(await runTrackedCodex(["--ticket", ticket.id], { cwd: root, io, run: async (_, __, { env }) => {
+    assert.equal(await runTrackedCodex(["--ticket", ticket.id], { cwd: root, io, run: async (_, argv, { env }) => {
+      assert.equal(argv.includes("-c"), false, "hosts without statusline support keep native settings");
       session = env;
       const dir = join(env.PA_DEPLOYMENT_DIR!, "artifacts/reports");
       mkdirSync(dir, { recursive: true });

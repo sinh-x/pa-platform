@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import yaml from "js-yaml";
 import { expandHome, getUserConfigPath } from "../paths.js";
 import type { DeployMode, RuntimeName, TrackedRuntimeName, TeamConfig } from "../types.js";
+import { trackedNativeOptions } from "./tracked-native-options.js";
 
 type Mapping = Record<string, unknown>;
 type Intent = { source?: string; provider?: string; model?: string };
@@ -44,6 +45,17 @@ export function trackedModelConfig() {
   return { local, external: root ? read(resolve(expandHome(root), "config.yaml")) : {} };
 }
 type Config = ReturnType<typeof trackedModelConfig>;
+export function trackedPairDefaults(config: Config, runtime: TrackedRuntimeName) {
+  const setting = (key: string) => {
+    const local = field(config.local.defaults, key);
+    return local !== undefined ? local : field(config.external.defaults, key);
+  };
+  const required = setting("require_tracked_pair");
+  if (required !== undefined && typeof required !== "boolean") {
+    throw new ModelChoiceError("the tracked pair policy is invalid", "Set defaults.require_tracked_pair to true or false in config.yaml");
+  }
+  return { required: required === true, effort: setting(`${runtime}_reasoning_effort`) };
+}
 function group(config: Config, section: string, runtime: TrackedRuntimeName) {
   const local = field(config.local[section], runtime);
   return local !== undefined ? local : field(config.external[section], runtime);
@@ -89,18 +101,9 @@ function explicit(config: Config, runtime: TrackedRuntimeName, model: string, pr
   if (runtime === "codex" && !match) return { model };
   return { model: match?.model ?? choice.model, ...(runtime === "pi" ? { provider: match?.provider ?? selected } : {}) };
 }
-const piValueOptions = new Set("--mode --api-key --system-prompt --append-system-prompt --name -n --session --session-id --fork --session-dir --tools -t --exclude-tools -xt --thinking --export --extension -e --skill --prompt-template --theme --use-theme --tui-mode".split(" "));
-const claudeValueOptions = new Set("--system-prompt --append-system-prompt --system-prompt-file --append-system-prompt-file --settings --session-id --name -n --output-format --input-format --permission-mode --agent --agents --json-schema --effort --fallback-model".split(" "));
 function nativeSelector(runtime: RuntimeName, args: readonly string[]) {
-  const values = runtime === "pi" ? piValueOptions : claudeValueOptions;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--") break;
-    const name = runtime === "pi" ? arg : arg.split("=", 1)[0];
-    if (name === "--model" || runtime === "pi" && (name === "--provider" || name === "--models")) return true;
-    if (values.has(arg)) i++;
-  }
-  return false;
+  const options = trackedNativeOptions(runtime, args);
+  return options.has("--model") || runtime === "pi" && (options.has("--provider") || options.has("--models"));
 }
 function scoped(runtime: RuntimeName, scope?: TeamConfig | DeployMode): Intent | undefined {
   if (!scope) return;
