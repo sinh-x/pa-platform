@@ -26,7 +26,7 @@ Use `corepack pnpm test:routine --list` to inspect coverage, then `corepack pnpm
 
 ### System Pi and editor fixtures
 
-This branch includes the system Pi changes from PAP-448 through `9618a7a`. PPA discovers the runtime on `PATH`. A source run still builds the two editor fixtures because the extension tests import those generated factories. Restoration checks the extension outputs. It says nothing about which Pi executable is installed.
+This branch includes the system Pi changes from PAP-448 through `e93e0f5`. PPA discovers the runtime on `PATH`. A source run still builds the two editor fixtures because the extension tests import those generated factories. Restoration checks the extension outputs. It says nothing about which Pi executable is installed.
 
 | Change | Coverage to expect |
 | --- | --- |
@@ -483,14 +483,20 @@ Removed from the measured set — none.
 
 ### Coverage by command
 
-Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage denotes its role in the chain. The current complete and code lanes build Core, while routine and develop-fast build the workspace. The latter build includes Pi validation and ordinary bundling. The portable replacement is `pi-workflow-code-cases.ts`. The serial-only list is empty pending a controlled comparison.
+Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage denotes its role in the chain. The current complete and code lanes build Core, while routine and develop-fast build the workspace. The latter build includes Pi validation and ordinary bundling. The portable replacement is `pi-workflow-code-cases.ts`. The following files run one at a time after the pool. Each passed alone on the same commit after an unsuccessful eight-worker run. No case assertion or deadline was relaxed.
+
+| File | Observation on `8e2d8ec` |
+| --- | --- |
+| `packages/pa-core/src/__tests__/document-reader-worker.test.ts` | case 2 failed with eight workers |
+| `packages/pi-pa/src/__tests__/pi-deploy.test.ts` | reached the 600 s file limit with eight workers |
+| `packages/pi-pa/src/__tests__/pi-native-host.test.ts` | case 14 failed with eight workers |
 
 <details>
 <summary>Source files and prerequisite stages</summary>
 
 Inventory of 316 entries. Tags overlap.
 
-- stage 8, pa-core 177, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
+- stage 8, pa-core 177, serial 3, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
 - test:routine — always 6, when affected 302, only when the feature changes 8
 - test:develop-fast — always 19, never 296, portable replacement 1
 - test:code — always 303, never 12, portable replacement 1
@@ -548,7 +554,7 @@ Inventory of 316 entries. Tags overlap.
 | `packages/pa-core/src/__tests__/document-package.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-reader-planned.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-reader-summary.test.ts` | pa-core | when affected | never | always | always |
-| `packages/pa-core/src/__tests__/document-reader-worker.test.ts` | pa-core | when affected | never | always | always |
+| `packages/pa-core/src/__tests__/document-reader-worker.test.ts` | pa-core, serial | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/document-reader.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/evaluator.test.ts` | pa-core | when affected | never | always | always |
 | `packages/pa-core/src/__tests__/evidence-workspace-config.test.ts` | pa-core | when affected | never | always | always |
@@ -748,12 +754,12 @@ Inventory of 316 entries. Tags overlap.
 | `packages/pi-pa/src/__tests__/pi-context-reader-ui.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-context-ticket.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-context-ui.test.ts` | pi-pa | when affected | never | always | always |
-| `packages/pi-pa/src/__tests__/pi-deploy.test.ts` | pi-pa, manual, PAP-426 | only when the feature changes | never | never | always |
+| `packages/pi-pa/src/__tests__/pi-deploy.test.ts` | pi-pa, manual, PAP-426, serial | only when the feature changes | never | never | always |
 | `packages/pi-pa/src/__tests__/pi-dirty-borrow-approval.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-execution-custody.test.ts` | pi-pa, PAP-426 | only when the feature changes | always | always | always |
 | `packages/pi-pa/src/__tests__/pi-extension-composition.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-git-context.test.ts` | pi-pa | when affected | never | always | always |
-| `packages/pi-pa/src/__tests__/pi-native-host.test.ts` | pi-pa | when affected | never | always | always |
+| `packages/pi-pa/src/__tests__/pi-native-host.test.ts` | pi-pa, serial | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-phase-report.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-phase3.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-planned-actual.test.ts` | pi-pa | when affected | never | always | always |

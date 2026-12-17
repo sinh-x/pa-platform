@@ -29,7 +29,13 @@ export const retiringFeatures = [
       'builder-manager-report', 'builder-manager-shell', 'builder-manager-startup'].map(name => 'packages/pi-pa/src/' + name + '.ts'),
   },
 ];
-export const serialOnly = {};
+// On 8e2d8ec these files failed in the pool and passed alone with the same
+// timeout. Keep them in the inventory and run them after the pool drains.
+export const serialOnly = {
+  'packages/pa-core/src/__tests__/document-reader-worker.test.ts': 'case 2 failed with eight workers',
+  'packages/pi-pa/src/__tests__/pi-deploy.test.ts': 'reached the 600 s file limit with eight workers',
+  'packages/pi-pa/src/__tests__/pi-native-host.test.ts': 'case 14 failed with eight workers',
+};
 export const stages = ['build', 'drivers', 'boundary', 'validation', 'ordinary', 'pi-scripts', 'plugins', 'restore'];
 
 export function inventory(cwd = root, { groups = retiringFeatures, serial = serialOnly } = {}) {
