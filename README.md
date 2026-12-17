@@ -26,7 +26,7 @@ ppa status
 
 Ticket lists default to active, non-archived, non-backlog work. `--all` removes only those default exclusions, so explicit project, status, assignee, priority, type, tag, and search filters continue to compose.
 
-Use `ppa deploy` for a managed deployment on Pi, or `cpa deploy` on Claude Code:
+Use `ppa deploy` with a [paired Pi installation](docs/pi-pa.md#nix-packaging), or `cpa deploy` on Claude Code.
 
 ```bash
 ppa deploy builder --mode implement
@@ -67,7 +67,13 @@ For local release preparation, see [private release JSON in Pi](docs/artifacts/p
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.
 
-The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned.
+The default Nix package builds the PA commands and registry independently of Pi.
+For managed Pi deployments, the installer supplies a pinned `pi-custom` package
+and its matching Node runtime to [`lib.mkPaPlatformWithPi`](docs/pi-pa.md#nix-packaging).
+Check the resulting package with `ppa pi preflight`. Managed deployments use
+the pinned host. Tracked `pa run pi` uses the operator's Pi and the paired
+package's tracking hooks. The base package refuses both routes when those
+components are absent. Credentials and Pi settings remain under operator control.
 
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
@@ -77,7 +83,7 @@ ppa deploy builder --mode implement --background
 ppa deploy builder --mode implement --dry-run
 ```
 
-Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. An external-Pi deployment or a different bundled build is not silently migrated; preserve the original session and deployment records and consult the [rollback guidance](docs/pi-pa.md#bundled-pi-recovery-and-rollback).
+Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. Preserve the original PA, Pi, configuration and session records for [rollback](docs/pi-pa.md#managed-pi-recovery-and-rollback).
 
 The Agent API server is core-owned:
 
@@ -160,7 +166,7 @@ installed. PAPC-040 owns later selected skills; Lavish 0.1.67 remains separately
 owned by PAP-197/PAPC-020. This integration makes no savings or live-provider
 correctness/availability claim.
 
-For example, select only quota (the existing Pi plugin options are independent):
+For example, this selection enables only quota.
 
 ```nix
 pa-platform.lib.mkPaPlatform "x86_64-linux" {

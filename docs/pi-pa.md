@@ -1,10 +1,58 @@
 # Pi Integration
 
-The default Nix PPA output runs PA-patched Pi 1.6.0 with its matching Node 24.22.2 and Pi native addon. The PPA coordinator and PTY use the package's separate Node 22 build. The default aliases, overlay and `lib.mkPaPlatform` select the same packaged host; `ppa-selected-pi` is an alias of that default, not an alternate runtime. No system Pi is needed, no `pi` command is added to PATH, and PPA never falls back to system Pi. PPA does not install credentials or change the operator's Pi profile.
+## Nix packaging
+
+Build PA alone with `nix build .#pa-platform`. The `default` and `ppa` outputs,
+the overlay and `lib.mkPaPlatform system {}` select the same base package.
+It provides the PA commands, Node 22 coordinator, PTY and registry binding.
+You can run `ppa registry list` without installing Pi. The base package
+refuses Pi launches because it has neither a managed host binding nor the
+tracking extension required to check calls in `pa run pi`.
+
+For **managed Pi** the installer owns two inputs in the consumer flake,
+`pa-platform` and `pi-custom`. Pin both in the consumer lock. Use the Node
+from the same nixpkgs revision as `pi-custom`. The current integration targets
+Pi 1.6.0 and Node 24.22.2 on Linux. A matching version string alone cannot
+establish the required read publication, extension filtering and private
+stream interfaces.
+
+```nix
+# Inside the consumer's outputs function with pa-platform and pi-custom in scope.
+let
+  system = "x86_64-linux";
+  host = {
+    pi = pi-custom.packages.${system}.pi-custom;
+    node = pi-custom.inputs.nixpkgs.legacyPackages.${system}.nodejs_24;
+  };
+  withPi = pa-platform.lib.mkPaPlatformWithPi system host;
+in {
+  packages.${system}.ppa = withPi { enablePiVimMode = true; };
+  checks.${system} = pa-platform.lib.selectedPiChecksFor system host;
+  packages.${system}.verify-pi-reader = pa-platform.lib.selectedPiReaderFor system host;
+}
+```
+
+Build the **consumer's** `ppa` output to inspect it before any switch.
+
+```bash
+out=$(nix build --no-link --print-out-paths .#ppa)
+"$out/bin/ppa" pi preflight
+"$out/bin/ppa" pi smoke-tools
+nix flake check
+reader=$(nix build --no-link --print-out-paths .#verify-pi-reader)
+"$reader"
+```
+
+Use that package for PA commands in the managed installation. Installing
+`pi-custom` beside the base PA package on PATH does not bind it to PPA.
+The installer must explicitly supply the host. PA does not fetch a host
+at launch, replace the operator's `pi`, copy credentials or edit Pi settings
+during a build. Use the [recovery procedure](#managed-pi-recovery-and-rollback)
+before changing the pair on an existing deployment.
 
 ## Setup
 
-Register the trusted `pi-pa` extension and the live `pa-platform-config` checkout in Pi's package settings:
+From the paired installation, register the trusted `pi-pa` extension and the live `pa-platform-config` checkout in Pi's package settings:
 
 ```bash
 ppa pi setup                 # user-global: ~/.pi/agent/settings.json
@@ -20,6 +68,9 @@ Both ordinary sessions configured this way and managed deployments load the same
 After editing skills or package metadata in the config checkout, run `/reload` in an active Pi session. New ordinary sessions discover the current files without reinstalling the packages.
 
 ## Tracked sessions: `ppa run` (PAP-419)
+
+The paired package supplies the tracking extension. The tracked route
+chooses its executable independently of the managed host binding.
 
 `ppa run` starts the `pi` on your PATH in the current directory, records the session in the PA registry and shares the selected team instructions and skills. Its tracking extension checks each tool's command and declared paths against PA's shared safety rules. It adds no managed admission, leases or isolation. See [Tracked sessions](cpa-claude-code-runtime.md#tracked-sessions-cpa-run-pap-419) for shared options. Set `PA_PPA_PI_BIN` to use a different Pi executable. To start in a ticket checkout, pass `--ticket <id> --ticket-worktree`; see [Treehouse worktree selection](cpa-claude-code-runtime.md#start-in-a-tickets-worktree).
 
@@ -885,75 +936,20 @@ boundaries. A negative fixture restores a stale operator-prepared-checkout
 prerequisite and must be rejected. This paired evidence does not itself prove
 PAP-189 runtime enforcement or grant post-cap review authority.
 
-## Bundled Editor Selection and Composition
+## Editor selection for managed Pi
 
-The default package and aliases bundle **pi-vimmode**. **proper-base** remains off by default. Selection happens when building the package; a launch cannot enable a plugin missing from that build. `pa run pi` loads Vim when bundled, uses Pi's base editor when not, and loads other bundled editors only with `PA_RUN_EDITORS=1`.
+Select editors in the consumer with the `withPi` function from
+[Nix packaging](#nix-packaging). The managed package enables **pi-vimmode**
+by default. **proper-base** is opt-in. A launch cannot enable a plugin
+missing from that build. `pa run pi` loads Vim when available and loads
+other selected editors only with `PA_RUN_EDITORS=1`.
 
-Use `lib.mkPaPlatform system { ... }` to select a different package. These are the four supported combinations (`pa-platform` is the flake input and `system` is the target Nix system):
-
-```nix
-# Neither plugin.
-ppaPackage = pa-platform.lib.mkPaPlatform system {
-  enablePiVimMode = false;
-};
-```
-
-```nix
-# pi-vimmode only (the default).
-ppaPackage = pa-platform.lib.mkPaPlatform system { };
-```
-
-```nix
-# proper-base only.
-ppaPackage = pa-platform.lib.mkPaPlatform system {
-  enablePiVimMode = false;
-  enableProperBase = true;
-};
-```
-
-```nix
-# Both plugins.
-ppaPackage = pa-platform.lib.mkPaPlatform system {
-  enablePiVimMode = true;
-  enableProperBase = true;
-};
-```
-
-For example, a flake can expose the selected package for inspection and also add it to a NixOS configuration:
-
-```nix
-{
-  inputs.pa-platform.url = "github:sinh-x/pa-platform";
-
-  outputs = inputs@{ self, nixpkgs, pa-platform, ... }:
-    let
-      system = "x86_64-linux"; # or "aarch64-linux"
-      ppaPackage = pa-platform.lib.mkPaPlatform system {
-        enablePiVimMode = true;
-        enableProperBase = true;
-      };
-    in {
-      packages.${system}.ppa = ppaPackage;
-      nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { inherit inputs; };
-        modules = [
-          ({ ... }: { environment.systemPackages = [ ppaPackage ]; })
-        ];
-      };
-    };
-}
-```
-
-Replace `my-host` and the system with the consumer's own values. After changing the input or options, update the lock and rebuild the selected consumer output:
-
-```bash
-nix flake lock --update-input pa-platform
-nix eval --raw '.#ppa.drvPath'
-out=$(nix build --no-link --print-out-paths '.#ppa')
-# NixOS consumers can then apply the same evaluated package:
-sudo nixos-rebuild switch --flake '.#my-host'
-```
+| Editors | Consumer expression |
+| --- | --- |
+| Neither | `withPi { enablePiVimMode = false; }` |
+| Vim only | `withPi {}` |
+| proper-base only | `withPi { enablePiVimMode = false; enableProperBase = true; }` |
+| Both | `withPi { enablePiVimMode = true; enableProperBase = true; }` |
 
 A build with both plugins registers `pi-vimmode` 0.9.0 first and `proper-base` 0.5.0 second. proper-base therefore remains the outer editor wrapper around the Vim editor. A one-plugin build registers only that factory; a build with neither plugin retains Pi's base editor. Startup, resource discovery, `/reload`, new/resumed/forked sessions, and shutdown retain one active selected editor chain; cleanup removes stale handlers, timers, overlays, and cursor state before replacement. The selected upstream sources and defaults are bundled unchanged.
 
@@ -1370,18 +1366,18 @@ Existing `ppa deploy` users can run `ppa pi setup` once at the desired scope. Ex
 
 For the editor-default migration, choose one constructor combination above, rebuild the consumer, and rerun `ppa pi setup` only if the installed package path changed. Selecting neither does not delete editor state; it only removes editor bundles, import mappings, and registrations from that package output. Re-enabling a plugin in a later build reuses its existing user-owned state.
 
-## Bundled Pi recovery and rollback
+## Managed Pi recovery and rollback
 
-- In a Herdr pane, foreground PPA uses its own relay to publish and retire the managed Pi entry. Bundled deployments do not advertise Herdr’s external `pi --session` shortcut. To continue an eligible deployment, use the original verified PPA build with `ppa deploy <team> --resume <deployment-id>` from its supported repository context; the retained launch checks still apply.
-- A missing launch record means the required bundle is incomplete. An invalid selection means PPA could not verify its package record or immutable files. An incompatible host means the probe could not establish the expected runtime or addon. Ask the runtime maintainer to verify or repair the exact PPA package rather than change PATH. PPA excludes inherited `LD_LIBRARY_PATH` from the bundled child environment without changing the parent shell; the build-selected manifest and native entry still forbid that variable in the actual child. Other conflicting startup overrides still block execution; identify those conflicts with the runtime owner rather than broadly stripping overrides or replacing an uncertain deployment.
+- In a Herdr pane, foreground PPA uses its own relay to publish and retire the managed Pi entry. Managed deployments do not advertise Herdr’s external `pi --session` shortcut. To continue an eligible deployment, use the original verified PPA build with `ppa deploy <team> --resume <deployment-id>` from its supported repository context; the retained launch checks still apply.
+- If preflight reports a missing or invalid launch record, verify that the installer selected the paired output. Ask the runtime maintainer to check the immutable host, Node and SQLite binding. Restore the verified pair and rerun preflight. A PATH change cannot repair a missing binding. PPA excludes inherited `LD_LIBRARY_PATH` from the managed child environment without changing the parent shell; the build-selected manifest and native entry still forbid that variable in the actual child. Other conflicting startup overrides still block execution; identify those conflicts with the runtime owner rather than broadly stripping overrides or replacing an uncertain deployment.
 - `ppa pi preflight` verifies the selected host and registry addon without starting a deployment. `ppa --help`, `ppa --version` and `ppa pi status` do not execute Pi. A successful preflight is not a real-provider launch, read qualification or acceptance.
-- Keep the prior verified package **and matching PA config** available before upgrading. Retained sessions from external Pi or a different bundle are not implicitly upgraded or rebound. With separate operator authorization, reselect the exact prior pair to recover eligible sessions under their original admission rules. Preserve both sets of registry/session/host-binding records, including sessions that cannot resume on the rollback pair. Resolve an interrupted launch with its original owner before repeating it.
+- Keep the prior **PA package, pi-custom, matching Node, binding and PA config** available before upgrading. Retain the original Nix generation and deployment records. Sessions remain bound to the original paths. With separate operator authorization, reselect the exact prior pair to recover eligible sessions under their original admission rules. Preserve both sets of registry/session/host-binding records, including sessions that cannot resume on the rollback pair. Resolve an interrupted launch with its original owner before repeating it.
 
 ## Troubleshooting
 
-- A source-development version failure (not packaged PPA) may require Pi 0.84.4 or later on PATH. For bundled PPA use the package recovery guidance above.
+- A source-development version failure (not packaged PPA) may require Pi 0.84.4 or later on PATH. For managed PPA use the package recovery guidance above.
 - `Missing ... entrypoint` or source/license drift: initialize recursively with `git submodule update --init --recursive`, confirm both submodules are clean at the commits above, and rerun the validator. Do not repair the mismatch by editing vendor contents.
-- `Pi PA extension package path is missing`: reinstall/build pa-platform or use the current packaged `ppa`; inspect the path printed by `ppa pi status`.
+- `Pi PA extension package path is missing`: verify the paired package and use its `ppa`; inspect the path printed by `ppa pi status`.
 - `PA config package path is missing`: set `PA_PLATFORM_CONFIG_DIR` to the existing `pa-platform-config` checkout.
 - A selected editor is missing: first inspect the built output with the artifact command above. If its provenance and imports omit the plugin, correct the constructor options and rebuild; runtime settings cannot enable a disabled build. Then confirm `ppa pi status` points at the new store output and run `/reload` or start a new Pi session.
 - Vim behavior is unavailable or misconfigured after its artifact is present: run `/vimmode status`, `/vimmode reload`, or `/vimmode off`. In ordinary sessions inspect duplicate editor extensions; managed sessions intentionally load only pi-pa.
@@ -1390,6 +1386,25 @@ For the editor-default migration, choose one constructor combination above, rebu
 - Skills changed but Pi still shows old content: run `/reload`; managed deployments pick up changes on their next invocation.
 - Setup says `Already configured`: the two owned paths are already present. Use `ppa pi status` (and the matching `--local` scope) to inspect them.
 
-Every Nix output includes the trusted `pi-pa` entrypoint, selected-only provenance and notices, Node 22 and Pi-host Node 24 native addons, runtime-host resources under `$out/share/pa-platform/packages/`, and `ppa.fish` under `$out/share/fish/vendor_completions.d/`. Plugin bundles, import mappings, and MIT license copies exist only for selected plugins; shared dependencies such as `sharp` may remain present when proper-base is disabled.
+## Verify Nix outputs
 
-`bash scripts/nix-store-output-smoke.sh` evaluates all four selections on both `x86_64-linux` and `aarch64-linux`, rejects invalid constructor values, verifies default aliases and the overlay, dry-runs every non-native selection, and builds all four native outputs. It checks exact selected/absent artifacts and reviewed hashes, Node 22 registry load/query/close, Pi Node 24.19.0 addon/helper preflight, eight managed tools for each selection, both-enabled teardown regression, and caller-boundary behavior. It does not include the operator's config checkout or credentials.
+Run `bash scripts/nix-store-output-smoke.sh` to check the base package.
+It evaluates aliases and the overlay on both Linux systems, checks the build
+graph, runtime closure and installed files for Pi payloads, queries an isolated
+registry and probes a managed request with a conflicting `pi` on PATH.
+
+For external integration, supply the flake reference of the exact
+`pi-custom` revision selected by the installer. For example, when the
+local checkout points at that revision, run the following from PA.
+
+```bash
+pi_repo=/absolute/path/to/pi-custom
+PA_TEST_PI_CUSTOM_FLAKE="git+file://$pi_repo?rev=$(git -C "$pi_repo" rev-parse HEAD)" \
+  bash scripts/nix-store-output-smoke.sh
+```
+
+This also checks all four editor selections on both Linux systems, builds
+the native variants, verifies provenance and notices, probes the Pi SQLite
+addon and eight managed tools, and runs teardown with both editors.
+Run the separate selected-reader qualification for the same inputs before
+rollout. A base build alone cannot qualify the external host.
