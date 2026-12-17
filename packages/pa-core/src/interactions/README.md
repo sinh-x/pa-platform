@@ -2,18 +2,20 @@
 
 ## PAP-456 status lines
 
-The Claude status line (`context.statusline`), the Codex footer provider
-(`codex.statusline`) and the Pi context status are still read-only display
-paths. They now add a bounded Git summary (configured-base comparison,
-committed and local totals) read through `--no-optional-locks` Git commands and
-the repository registry, and Pi may show a below-editor widget. Human `status`
-and `context` text name the save time and age of an unconfirmed Pi task list;
-JSON output is unchanged. The Codex launch forwards the registry config
-locations to its provider. No operation, alias, CLI form or effect class
-changes. Nine tracked digests are renewed (core status, context state, render
-and status line, task snapshot and store, Codex run and status line, Pi
-context UI). This is implementer reconciliation, not independent Review or
-installed qualification.
+The three display adapters read the configured Git comparison and separate
+committed and local totals. Missing registry evidence leaves comparison unknown.
+Pi may move whole groups to a widget. Codex styles only when the host reports
+support. Its trusted interactive SessionStart can publish an initial empty list
+under the existing task lock. The read-only provider cannot bind a new thread.
+
+For tracked Pi on Linux, the launcher records a display-only child fingerprint
+and pins it to the PID event. The existing todo publisher can bind one private
+local socket. Only human status detail and context text may ask that exact
+process to confirm a saved digest. The reader checks connected peer credentials
+before sending a challenge. No helper runs. JSON, list mode and other views
+skip confirmation. Unverified, legacy and managed routes keep the saved time
+and age. No new command, admission or authority is granted. The source inventory
+tracks the native module and build as well as the launch and display changes.
 
 ## PAP-449 tracked reasoning effort
 

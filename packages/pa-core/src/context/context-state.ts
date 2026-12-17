@@ -385,7 +385,7 @@ function repositoryContext(cwd: string, env: NodeJS.ProcessEnv): RepositoryConte
   };
 }
 
-function todoContext(details: TodoDetails | undefined): TodoContext {
+export function todoContext(details: TodoDetails | undefined): TodoContext {
   const tasks = details?.tasks.map((task) => ({ ...task, dependencies: [...task.dependencies] })) ?? [];
   return {
     tasks,

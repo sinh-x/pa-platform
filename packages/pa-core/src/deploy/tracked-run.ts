@@ -17,6 +17,7 @@ import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
+import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import { ensureDeployDir, getDeployPaths } from "./paths.js";
 import { ModelChoiceError, resolveTrackedModel } from "./tracked-model.js";
@@ -473,7 +474,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (!parsed.ticketWorktree && !claimTarget(cwd)) return 1;
   const paths = getDeployPaths(deploymentId);
   const deployDir = paths.deployDir;
-  if (codex) {
+  if (codex || runtime.runtime === "pi") {
     // Never reuse or change the permissions of another session's directory.
     mkdirSync(getDeploymentsDir(), { recursive: true });
     mkdirSync(deployDir, { mode: 0o700 });
@@ -772,7 +773,12 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   }
   const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
     if (!recorded) return;
-    try { emitPidEvent({ deploymentId, team: teamName, pid }); } catch { /* the pid is optional evidence */ }
+    let piTaskLaunchDigest;
+    if (runtime.runtime === "pi" && run === runTrackedChild && env.PA_RUN_UTILITIES !== "0" && env.PA_CONTEXT_STARTED_AT) {
+      try { piTaskLaunchDigest = recordTrackedPiChild(deploymentId, pid, env.PA_CONTEXT_STARTED_AT, cwd); }
+      catch { /* Unqualified launches keep saved task timing. */ }
+    }
+    try { emitPidEvent({ deploymentId, team: teamName, pid, piTaskLaunchDigest }); } catch { /* the pid is optional evidence */ }
   } }).catch((error): TrackedChildResult => {
     if (!stream) throw error;
     return { exitCode: 127, errorMessage: "Codex process startup failed" };

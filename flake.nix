@@ -141,6 +141,7 @@
           ];
 
           PI_PA_PLUGIN_SELECTION = builtins.toJSON pluginSelection;
+          PA_NODE_INCLUDE = "${pkgs.nodejs_22}/include/node";
           # Fixed reader workers: exact versions/closure selected by flake.lock.
           # Written to package metadata at build time, not runtime env overrides.
           PA_PUBLIC_WEB_BUILD_RUNTIME = builtins.toJSON {
@@ -206,6 +207,11 @@
             install -Dm755 scripts/pap-167-pi-retry-smoke.mjs $share/scripts/pap-167-pi-retry-smoke.mjs
             cp packages/pa-core/package.json $share/packages/pa-core/package.json
             cp -r packages/pa-core/dist $share/packages/pa-core/dist
+            ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+              for host in ${pkgs.nodejs_22}/bin/node ${piNode}/bin/node; do
+                "$host" -e 'if (typeof require(process.argv[1]) !== "function") process.exit(1)' "$share/packages/pa-core/dist/pi-task-peer.node"
+              done
+            ''}
             test -s $share/packages/pa-core/dist/policies/security-defaults.v1.yaml
             cmp packages/pa-core/src/policies/security-defaults.v1.yaml $share/packages/pa-core/dist/policies/security-defaults.v1.yaml
             test -s $share/packages/pa-core/dist/public-web/runtime.json

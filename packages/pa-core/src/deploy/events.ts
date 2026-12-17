@@ -88,6 +88,7 @@ export interface PidEventOpts {
   deploymentId: string;
   team: string;
   pid: number;
+  piTaskLaunchDigest?: string;
 }
 
 /**
@@ -100,6 +101,8 @@ export function emitPidEvent(opts: PidEventOpts): void {
     event: "pid",
     timestamp: nowUtc(),
     pid: opts.pid,
+    ...(opts.piTaskLaunchDigest && /^[a-f0-9]{64}$/.test(opts.piTaskLaunchDigest)
+      ? { note: "pi-task-display/v1:" + opts.piTaskLaunchDigest } : {}),
   });
 }
 

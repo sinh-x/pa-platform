@@ -45,6 +45,20 @@ export class TaskLockConflict extends Error {
   constructor(readonly deployment: string) { super("Task lock already exists"); }
 }
 
+/** Only the first trusted interactive SessionStart can attest to an empty list.
+ * Never replace a prior publication, even if the footer cannot read it. */
+export function publishInitialTasks(env: NodeJS.ProcessEnv): void {
+  const { id, dir, interactive } = owner(env);
+  if (!interactive || env.PA_RUN_CONTEXT === "0") return;
+  const path = deploymentTaskSnapshotPath(dir);
+  const lock = path + ".lock";
+  writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
+  try {
+    if (lstatSync(path, { throwIfNoEntry: false }) || lstatSync(join(dir, taskThreadFile), { throwIfNoEntry: false })) return;
+    writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId: id, tasks: [], nextId: 1 }));
+  } finally { unlinkSync(lock); }
+}
+
 export function sessionTask(args: readonly string[], env = process.env) {
   const request = taskRequest(args);
   const { id, dir } = owner(env);

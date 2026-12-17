@@ -603,7 +603,7 @@ export function unverifiedSaveNotice(savedAt: string, now: Date): string {
 
 /** Only the Pi owner can independently attest the selected branch AND task revision. */
 export function readTaskPublication(path: string, id: string, runtime?: string,
-  confirmsPi?: (snapshot: DeploymentTaskSnapshot) => boolean, now: Date = new Date()): TaskPublication {
+  confirmsPi?: (snapshot: DeploymentTaskSnapshot, sha256: string) => boolean, now: Date = new Date()): TaskPublication {
   try {
     if (claudeTaskLaunch(path, id)) {
       const marker = path + ".publication";
@@ -619,13 +619,14 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       return { snapshot };
     }
   } catch { return { notice: TASK_TIMING_UNAVAILABLE }; }
-  const snapshot = readDeploymentTaskSnapshot(path, id);
+  const publication = confirmsPi ? publicationBytes(path, id) : undefined;
+  const snapshot = publication?.snapshot ?? readDeploymentTaskSnapshot(path, id);
   const session = (name: string) => existsSync(resolve(dirname(path), `session-id-${name}.txt`));
   if ((runtime === "claudecode" || session("claudecode")) &&
       snapshot.tasks.some(t => t.createdAt || t.startedAt || t.endedAt || t.parentId || t.estimateSeconds)) {
     return { notice: TASK_TIMING_UNAVAILABLE };
   }
-  if ((runtime === "pi" || session("pi")) && !confirmsPi?.(snapshot)) {
+  if ((runtime === "pi" || session("pi")) && !confirmsPi?.(snapshot, publication!.sha256)) {
     return { snapshot, frozenAt: snapshot.updatedAt, unverifiedSave: true, notice: unverifiedSaveNotice(snapshot.updatedAt, now) };
   }
   return { snapshot };

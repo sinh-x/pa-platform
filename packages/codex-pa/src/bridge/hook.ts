@@ -2,6 +2,7 @@
 import { unlinkSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { bindCodexThread } from "../events.js";
+import { publishInitialTasks } from "../session-tools.js";
 import { fileURLToPath } from "node:url";
 import { formatBoundedFiveFieldDiagnostic, getDeploymentDir, loadSensitivePatterns } from "@pa-platform/pa-core";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
@@ -71,8 +72,12 @@ function evaluate(raw: string, env = process.env) {
     const pointer = join(dir, "session-id-codex.txt");
     if (event.hook_event_name === "SessionStart") {
       if (event.cwd !== launch.cwd || !isAbsolute(event.cwd)) return;
-      try { bindCodexThread(dir, session); }
+      let first;
+      try { first = bindCodexThread(dir, session); }
       catch { return; }
+      if (first && launch.interactive === true) {
+        try { publishInitialTasks(env); } catch { /* Absent evidence stays unavailable. */ }
+      }
       return { hookSpecificOutput: { hookEventName: "SessionStart",
         additionalContext: `PA session ${id}. Read ${JSON.stringify(join(dir, "primer.md"))} before working. PA protection is unverified.` } };
     }

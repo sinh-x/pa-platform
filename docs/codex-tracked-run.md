@@ -348,7 +348,9 @@ your saved layout, standalone Codex and headless launches unchanged.
 Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
 A dry run previews the requested settings without checking host support.
 
-In a new session the footer shows **PA · Waiting for first task**. When
+With the trusted SessionStart hook, a fresh interactive session shows its verified
+identity and **No task added yet**. Missing or unreadable task evidence stays
+unavailable. Without the hook, the footer shows **PA · Waiting for first task**. When
 Codex first adds a task with `cxpa task add`, PA associates the list with the
 native thread ID from that shell command. The private digest is for display
 only. It grants no hook permissions or access to a transcript. The

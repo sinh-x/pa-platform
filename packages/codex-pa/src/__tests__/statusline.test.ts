@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { closeDb, emitTrackedStart, deploymentTaskSnapshotPath, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core";
 import { sessionTask } from "../session-tools.js";
+import { handle } from "../bridge/hook.js";
 import { bindCodexThread, taskThreadFile } from "../events.js";
 import { footer, footerTree, respond } from "../statusline.js";
 import { layoutStatusLine } from "@pa-platform/pa-core/session-context";
@@ -77,6 +78,23 @@ function taskFixture(t: test.TestContext) {
     return { env, dir, launch, proof: join(dir, taskThreadFile) };
   };
 }
+
+test("trusted SessionStart proves emptiness once and never binds the first footer reader", async t => {
+  const { dir, env } = taskFixture(t)("d-123abc", true);
+  Object.assign(process.env, env);
+  const read = (id: string) => footer({ thread: { id } }, () => true);
+  const start = () => handle(JSON.stringify({ hook_event_name: "SessionStart", session_id: "native-1", cwd: process.env.HOME }), env);
+  assert.equal(await read("foreign"), "PA · Waiting for first task");
+  assert.ok(start());
+  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.equal(await read("foreign"), "PA unavailable");
+  sessionTask(["add", "Check startup"]);
+  assert.ok(start());
+  assert.match(await read("native-1"), /0\/1/);
+  rmSync(deploymentTaskSnapshotPath(dir));
+  assert.ok(start());
+  assert.match(await read("native-1"), /Tasks unavailable/);
+});
 
 test("the first authenticated task links a scoped footer without granting hook authority", async t => {
   const create = taskFixture(t);

@@ -49,6 +49,9 @@ test("plain local Git context does not require a registered repo or deployment",
 
 test("Claude's opt-in status line shows local Git without inventing PA metadata", async t => {
   const f = fixture(t);
+  const previous = process.env;
+  process.env = { ...previous, HOME: f.cwd, PA_PLATFORM_CONFIG: f.cwd, PA_PLATFORM_HOME: f.cwd };
+  t.after(() => { process.env = previous; });
   const prior = process.env["NO_COLOR"];
   process.env["NO_COLOR"] = "1";
   t.after(() => { if (prior === undefined) delete process.env["NO_COLOR"]; else process.env["NO_COLOR"] = prior; });
@@ -56,7 +59,8 @@ test("Claude's opt-in status line shows local Git without inventing PA metadata"
   assert.equal(result.code, 0);
   assert.equal(result.err, "");
   assert.match(result.out, /^Fixture effort \? · .* · local-main · .*ctx 21%/);
-  assert.match(result.out.split("\n")[1] ?? "", /^PA unavailable · L clean$/);
+  assert.match(result.out, /comparison \?/);
+  assert.match(result.out.split("\n")[1] ?? "", /^PA unavailable · C \? · L clean$/);
   assert.doesNotMatch(result.out, /ticket|Tasks|No task/);
   const invalid = await f.invoke(["--statusline"], '{"cwd":"relative"}');
   assert.equal(invalid.code, 0);

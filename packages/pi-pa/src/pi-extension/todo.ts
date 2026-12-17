@@ -14,6 +14,7 @@ import {
   deploymentTaskStatusMarker,
   taskDisplayRows,
   sanitizeDeploymentTaskText,
+  startPiTaskPublisher,
   TODO_ACTIONS,
   TodoStore,
   type TodoAction,
@@ -75,7 +76,7 @@ export function reconstructTodoState(store: TodoStore, entries: unknown[]): void
   store.restore(latest);
 }
 
-export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetails) => void): PiToolDefinition<TodoInput, TodoDetails> {
+export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetails) => void, beforeApply?: () => void): PiToolDefinition<TodoInput, TodoDetails> {
   return {
     name: "todo",
     label: "Todo",
@@ -91,6 +92,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
     executionMode: "sequential",
 
     async execute(_toolCallId, input) {
+      beforeApply?.();
       const details = store.apply(input);
       onResult?.(details);
       const text = details.error ? details.error : describeMutation(details);
@@ -123,15 +125,34 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionModule {
   return (pi) => {
     const store = new TodoStore(options.now);
-    const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined : createTodoSnapshotPublisher(store, options);
+    let peer: ReturnType<typeof startPiTaskPublisher> | undefined;
+    const invalidate = () => peer?.invalidate();
+    const close = () => { peer?.close(); peer = undefined; };
+    const env = options.env ?? process.env;
+    const tracked = options.sessionLocalOnly && options.publishSnapshot && env.PA_TRACK_ONLY === "1" && !options.writeSnapshot;
+    const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined
+      : createTodoSnapshotPublisher(store, options, snapshot => peer?.published(snapshot));
     const restore = (rawContext: unknown): void => {
-      const context = rawContext as { sessionManager: { getBranch(): unknown[] } };
+      invalidate();
+      const context = rawContext as { sessionManager: { getBranch(): unknown[]; getSessionId?(): string } };
+      if (tracked && env.PA_DEPLOYMENT_ID) {
+        const session = context.sessionManager.getSessionId?.();
+        if (peer && session !== peer.sessionId) close();
+        if (!peer && session) {
+          try { peer = startPiTaskPublisher(env.PA_DEPLOYMENT_ID, session); }
+          catch { /* No proven listener. Publication still supports saved-time reads. */ }
+        }
+      }
       reconstructTodoState(store, context.sessionManager.getBranch());
       publish?.();
     };
+    if (tracked) {
+      for (const event of ["session_before_tree", "session_before_switch", "session_before_fork"]) pi.on?.(event, invalidate);
+      pi.on?.("session_shutdown", close);
+    }
     pi.on?.("session_start", (_event, rawContext) => restore(rawContext));
     pi.on?.("session_tree", (_event, rawContext) => restore(rawContext));
-    const tool = createTodoTool(store, publish);
+    const tool = createTodoTool(store, publish, invalidate);
     pi.registerTool?.(options.sessionLocalOnly
       ? { ...tool, promptGuidelines: [childGuidance, "Use todo list before changing tasks if their IDs or current state are uncertain."] }
       : tool);
@@ -140,7 +161,8 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
 
 export const registerTodoModule: PiExtensionModule = createTodoModule();
 
-export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModuleOptions = {}): () => void {
+export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModuleOptions = {},
+  onPublished?: (snapshot: DeploymentTaskSnapshot) => void): () => void {
   return () => {
     const env = options.env ?? process.env;
     const deploymentDir = env["PA_DEPLOYMENT_DIR"]?.trim();
@@ -155,6 +177,7 @@ export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModul
         nextId: details.nextId,
       });
       (options.writeSnapshot ?? writeDeploymentTaskSnapshot)(deploymentTaskSnapshotPath(deploymentDir), snapshot);
+      onPublished?.(snapshot);
     } catch (error) {
       const diagnostic = boundedSnapshotDiagnostic(error, env);
       try {

@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 import { ContextNativeReader, type ContextTicketSummary } from "../../context/context-reader.js";
-import { collectContext, initialContextSnapshot, type PaContextSnapshot } from "../../context/context-state.js";
+import { collectContext, initialContextSnapshot, todoContext, type PaContextSnapshot } from "../../context/context-state.js";
+import { humanTaskPublication } from "../../deploy/pi-task-current.js";
 import type { ContextTicketState } from "../../context/context-ticket.js";
 import { collectGitContext, type GitContextState } from "../../context/git-context-state.js";
 import { formatContextLines, formatTicketLines } from "../../context/render.js";
@@ -34,7 +35,23 @@ function contextJson(result: ContextResult): string {
   } }, null, 2);
 }
 
-async function loadContext(id: string, view: View): Promise<{ result: ContextResult; ticketState: ContextTicketState } | undefined> {
+// Resolve at the end of context collection, just before the human text render.
+// No JSON, footer, Git or ticket read enters this path.
+async function confirmPiClock(snapshot: PaContextSnapshot, id: string, runtime: string | undefined, deadline: number) {
+  const d = snapshot.deployment;
+  if (runtime !== "pi" || !snapshot.todo.unverifiedSave || !d.projectionAvailable || d.stale ||
+      d.status !== "running" || d.id !== id || performance.now() >= deadline) return;
+  try {
+    const now = new Date();
+    const result = await humanTaskPublication(deploymentTaskSnapshotPath(getDeployPaths(id).deployDir), id, runtime, true, now, deadline);
+    if (result.snapshot && !result.notice) {
+      snapshot.todo = todoContext({ ...result.snapshot, action: "list" });
+      snapshot.updatedAt = now.getTime();
+    }
+  } catch { /* Keep the original saved observation. */ }
+}
+
+async function loadContext(id: string, view: View, humanDeadline?: number): Promise<{ result: ContextResult; ticketState: ContextTicketState } | undefined> {
   const reader = new ContextNativeReader({ deadlineMs: 2_000 });
   const observed = await reader.readResult({ kind: "deployment", deploymentId: id, location: true });
   if (!observed.ok || !observed.value.location) return;
@@ -47,6 +64,7 @@ async function loadContext(id: string, view: View): Promise<{ result: ContextRes
   const input = { cwd: location.cwd, todo };
   const snapshot = await collectContext(initialContextSnapshot(input, { env }), input, { env, deadlineMs: 2_000, deploymentLookup: async () => observed.value });
   const result: ContextResult = { ...snapshot, taskSnapshotAvailable: !!todo && (!todo.notice || !!todo.frozenAt) };
+  if (view === "context" && humanDeadline !== undefined) await confirmPiClock(result, id, location.runtime, humanDeadline);
   let ticketState: ContextTicketState = ticket ? { status: "unavailable" } : { status: "none" };
   if (view === "ticket" && ticket && project) {
     // Use another reader: the first child may still be closing even after delivering its result.
@@ -103,16 +121,18 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       io.stdout(await renderClaudeStatusLine(stdin, { explicitId }));
       return 0;
     }
+    const deadline = performance.now() + 2_000;
     if (view === "context" && !explicitId && !parsed.booleans.has("--json")) {
-      const record = await observeDisplayContext(id!, process.env, performance.now() + 2_000);
+      const record = await observeDisplayContext(id!, process.env, deadline);
       const cwd = record?.projection.location.cwd ?? process.cwd();
       const current = displayContextSnapshot({ cwd }, process.env, record);
       const snapshot = await collectContext(current.snapshot, current.input, { env: current.env, skipRegistry: true });
+      await confirmPiClock(snapshot, id!, record?.projection.location.runtime, deadline);
       const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable && !snapshot.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
       return 0;
     }
-    const loaded = await loadContext(id!, view);
+    const loaded = await loadContext(id!, view, parsed.booleans.has("--json") ? undefined : deadline);
     if (!loaded) return unavailable("the deployment could not be verified in the registry. Check its ID and repository registration.");
     const { result, ticketState } = loaded;
     if (parsed.booleans.has("--json")) io.stdout(contextJson(result));
