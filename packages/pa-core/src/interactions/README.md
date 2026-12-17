@@ -1,5 +1,20 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-456 status lines
+
+The Claude status line (`context.statusline`), the Codex footer provider
+(`codex.statusline`) and the Pi context status are still read-only display
+paths. They now add a bounded Git summary (configured-base comparison,
+committed and local totals) read through `--no-optional-locks` Git commands and
+the repository registry, and Pi may show a below-editor widget. Human `status`
+and `context` text name the save time and age of an unconfirmed Pi task list;
+JSON output is unchanged. The Codex launch forwards the registry config
+locations to its provider. No operation, alias, CLI form or effect class
+changes. Nine tracked digests are renewed (core status, context state, render
+and status line, task snapshot and store, Codex run and status line, Pi
+context UI). This is implementer reconciliation, not independent Review or
+installed qualification.
+
 ## PAP-449 tracked reasoning effort
 
 `--effort` adds forms to the existing operator-only tracked launch and headless
