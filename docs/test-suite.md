@@ -485,9 +485,10 @@ Removed from the measured set — none.
 
 Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage denotes its role in the chain. The current complete and code lanes build Core, while routine and develop-fast build the workspace. The latter build includes Pi validation and ordinary bundling. The portable replacement is `pi-workflow-code-cases.ts`. The following files run one at a time after the pool. Each passed alone on the same commit after an unsuccessful eight-worker run. No case assertion or deadline was relaxed.
 
-| File | Observation on `8e2d8ec` |
+| File | Observation on `8e2d8ec` unless noted |
 | --- | --- |
 | `packages/pa-core/src/__tests__/document-reader-worker.test.ts` | case 2 failed with eight workers |
+| `packages/pi-pa/src/__tests__/pi-background-runner.test.ts` | case 20 failed with eight workers on `c529319`. All 41 cases passed in isolation before and after that run. |
 | `packages/pi-pa/src/__tests__/pi-deploy.test.ts` | reached the 600 s file limit with eight workers |
 | `packages/pi-pa/src/__tests__/pi-native-host.test.ts` | case 14 failed with eight workers |
 
@@ -496,7 +497,7 @@ Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage 
 
 Inventory of 316 entries. Tags overlap.
 
-- stage 8, pa-core 177, serial 3, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
+- stage 8, pa-core 177, serial 4, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
 - test:routine — always 6, when affected 302, only when the feature changes 8
 - test:develop-fast — always 19, never 296, portable replacement 1
 - test:code — always 303, never 12, portable replacement 1
@@ -748,7 +749,7 @@ Inventory of 316 entries. Tags overlap.
 | `packages/pi-pa/src/__tests__/pap-167-retry-smoke.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-adapter.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-agent-context.test.ts` | pi-pa | when affected | never | always | always |
-| `packages/pi-pa/src/__tests__/pi-background-runner.test.ts` | pi-pa | when affected | never | always | always |
+| `packages/pi-pa/src/__tests__/pi-background-runner.test.ts` | pi-pa, serial | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-bare-builder.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-cli-startup.test.ts` | pi-pa | when affected | always | always | always |
 | `packages/pi-pa/src/__tests__/pi-context-reader-ui.test.ts` | pi-pa | when affected | never | always | always |
