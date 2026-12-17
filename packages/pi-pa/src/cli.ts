@@ -6,7 +6,15 @@ import { fileURLToPath } from "node:url";
 // Resolve the selected route only. Read-only commands must not pay for unrelated
 // foreground, deployment and SDK handlers; their native guards still own effects.
 
-if (process.argv[2] === "run") {
+// Fixed by the Nix coordinator build. Always require a selected launch record
+// for managed work, even if the installation has no companion at all.
+const coordinatorOnly: boolean = false;
+if (coordinatorOnly && (["run", "deploy"].includes(process.argv[2] ?? "")
+  || (process.argv[2] === "pi" && ["setup", "preflight", "smoke-tools", "teardown-smoke"].includes(process.argv[3] ?? "")))) {
+  const { selectedPiLaunchError } = await import("./selected-pi-launch.js");
+  process.stderr.write(selectedPiLaunchError("missing").message + "\n");
+  process.exitCode = 1;
+} else if (process.argv[2] === "run") {
   // Thin tracked launch (PAP-419): records the session and shares skills; no admission or tool gates.
   const { runTrackedPi } = await import("./run.js");
   process.exitCode = await runTrackedPi(process.argv.slice(3));
@@ -122,7 +130,9 @@ if (process.argv[2] === "run") {
     const { TERMINAL_RECONCILIATION_USAGE, TERMINAL_SETTLEMENT_USAGE } = await import("./terminal-reconciliation.js");
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
     const { usesBundledPi } = await import("./selected-pi-launch.js");
-    const piRuntime = usesBundledPi() ? "PPA uses its bundled Pi; no system Pi is needed." : "This source build uses Pi on PATH.";
+    const piRuntime = coordinatorOnly ? "Launching Pi requires the Pi integration. Ask the installation owner to pair PPA with pi-custom."
+      : usesBundledPi() ? "Managed launches use the configured pi-custom package. Tracked runs use your ordinary Pi."
+      : "This source build uses Pi on PATH.";
     process.stdout.write(`\n${piRuntime}\n${EVIDENCE_WORKSPACE_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (local ticket status inspection and versioned edits; no approval or launch).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n${BUILDER_MANAGER_USAGE}\n`);
   }
 }

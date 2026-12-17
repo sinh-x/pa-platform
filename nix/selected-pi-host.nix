@@ -1,15 +1,13 @@
-# PAP-356/PAP-358: exact packaging inputs, not a runtime read grant.
-# The caller supplies only the separately pinned host package set from flake.nix;
-# no runtime environment or model argument can select these records.
-{ pkgs }:
-assert pkgs.pi-coding-agent.version == "1.6.0";
-assert pkgs.nodejs_24.version == "24.22.2";
+# Installer-supplied immutable inputs. Runtime validation and independent
+# qualification remain required even for a matching package name and version.
+{ system, pi, node }:
+assert pi.type == "derivation" && node.type == "derivation";
+assert pi.system == system && node.system == system;
+assert pi.pname == "pi-custom" && pi.version == "1.6.0";
+assert node.version == "24.22.2";
 {
-  pi = pkgs.pi-coding-agent;
-  node = pkgs.nodejs_24;
+  inherit pi node;
   enabled = false;
-  # Observed document layout only; CLI payload/lifecycle must be qualified before
-  # a bootstrap is wired. These strings never authorize file access themselves.
   packageRelativeRoot = "lib/node_modules/pi-monorepo";
   documentRelativeRoots = [ "README.md" "docs" "examples" ];
 }

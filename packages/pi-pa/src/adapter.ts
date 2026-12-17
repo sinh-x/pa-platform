@@ -257,7 +257,7 @@ export class PiAdapter implements RuntimeAdapter {
   installHooks(_targetDir: string, _config: HookConfig): void {}
   describeTools(): ToolReference {
     const prerequisite = usesBundledPi()
-      ? "Packaged PPA runs its bundled Pi; no system Pi is needed. Pi credentials and profile remain operator-owned."
+      ? "Managed Pi requires PPA paired with pi-custom by the installation owner. Pi credentials and profile remain operator-owned."
       : "This source build needs Pi 0.84.4 or later on PATH.";
     return { runtime: "pi", markdown: `Runtime: Pi via \`ppa\`. Use \`ppa\` for PA deployments. ${prerequisite}\n${TEMPLATE_TOOL_REFERENCE}` };
   }

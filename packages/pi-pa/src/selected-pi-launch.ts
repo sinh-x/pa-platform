@@ -14,19 +14,28 @@ export interface SelectedPiLaunch {
   readonly environmentNames: readonly string[];
 }
 
-// The Nix packager changes this literal in the bundled build. Only source
-// development and the internal external comparator leave it false.
+// Every Nix build requires a selection. Only source development leaves this false.
 const bundledPiRequired: boolean = false;
 export const usesBundledPi = (): boolean => bundledPiRequired;
 
 const launchCauses = {
-  missing: "the PPA package is missing its required bundled Pi launch record",
+  missing: "the required Pi integration or its launch record is missing",
   invalid: "the bundled Pi launch record or immutable package files could not be verified",
   startup: "the requested startup environment conflicts with the bundled Pi host contract",
   incompatible: "the bundled Pi probe did not establish the expected Pi and Node runtime",
   child: "the stopped native child could not be verified for the selected launch",
 } as const;
 export function selectedPiLaunchError(cause: keyof typeof launchCauses): Error {
+  if (cause === "missing") {
+    const headline = "Pi launch blocked. This PPA installation lacks the Pi integration.\n";
+    return new Error(headline + formatBoundedFiveFieldDiagnostic({
+      condition: "the requested operation has not started through a verified host contract",
+      source: "PPA installation check",
+      reason: launchCauses.missing,
+      correction: "ask the installation owner to check the PPA pairing with pi-custom and Node 24. Impact: read-only. Actor: operator. Approval: none for inspection. Prerequisite: identify the installed PPA package",
+      resumeAction: "retry after the owner restores the integration. Existing sessions require the original verified pairing",
+    }, 1999 - headline.length));
+  }
   const headline = "Pi request blocked: the bundled runtime could not be verified.\n";
   return new Error(headline + formatBoundedFiveFieldDiagnostic({
     condition: "the requested Pi operation was not admitted through the bundled host",

@@ -32,26 +32,26 @@ refresh_pnpm_deps_hash() {
   command -v nix >/dev/null || { echo "ERROR: nix not available, cannot refresh pnpmDeps.hash"; return 1; }
 
   echo "pnpm-lock.yaml changed — refreshing flake.nix pnpmDeps.hash"
-  if nix build '.?submodules=1#pa-platform' --no-link 2>/dev/null; then
-    echo "Hash already correct — no refresh needed"
-    return 0
-  fi
-
-  local tmpfile; tmpfile=$(mktemp)
-  sed -i.bak 's|hash = "sha256-[^"]*"|hash = ""|' flake.nix
-  nix build '.?submodules=1#pa-platform' --no-link 2>&1 | tee "$tmpfile" || true
-  local got; got=$(grep -oP 'got:\s+\Ksha256-\S+' "$tmpfile" | head -1)
-  if [[ -z "$got" ]]; then
-    mv flake.nix.bak flake.nix
-    rm -f "$tmpfile"
-    echo "ERROR: could not extract expected hash from nix build output"
-    return 1
-  fi
-  sed -i "s|hash = \"\"|hash = \"$got\"|" flake.nix
-  rm -f flake.nix.bak "$tmpfile"
-
-  nix build '.?submodules=1#pa-platform' --no-link || { echo "ERROR: build still fails after hash refresh"; return 1; }
-  echo "pnpmDeps.hash refreshed to $got"
+  # Probe each fixed-output store independently. A cached, still valid
+  # coordinator store says nothing about a changed SDK dependency.
+  local name selector expr log got
+  for name in coordinatorDepsHash extensionDepsHash; do
+    selector='pa.packages.${system}.default.pnpmDeps'
+    if [[ "$name" == extensionDepsHash ]]; then selector='pa.lib.piExtensionDepsFor system'; fi
+    expr="let pa = builtins.getFlake (toString ./.); system = builtins.currentSystem; in ($selector)"
+    log=$(mktemp)
+    if nix build --impure --no-link --expr "$expr.overrideAttrs (_: { outputHash = builtins.hashString \"sha256\" \"\"; })" >"$log" 2>&1; then
+      echo "Unexpected success probing $name" >&2
+      return 1
+    fi
+    got=$(grep -oP 'got:\s+\Ksha256-\S+' "$log" | head -1 || true)
+    if [[ -z "$got" ]]; then cat "$log" >&2; rm -f "$log"; return 1; fi
+    rm -f "$log"
+    sed -i "s|$name = \"sha256-[^\"]*\"|$name = \"$got\"|" flake.nix
+    nix build --impure --no-link --expr "$expr" || return 1
+  done
+  nix build '.?submodules=1#pa-platform' --no-link || return 1
+  echo "Both pnpm stores verified"
 }
 
 if [[ "$REFRESH_HASH" == true ]]; then

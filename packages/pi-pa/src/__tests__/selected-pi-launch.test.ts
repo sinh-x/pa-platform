@@ -105,7 +105,7 @@ test("package-required mode cannot opt out when the launch record is absent or i
       .replace('"@pa-platform/pa-core"', JSON.stringify(import.meta.resolve("@pa-platform/pa-core"))));
     const bundled = await import(pathToFileURL(moduleFile).href);
     assert.equal(bundled.usesBundledPi(), true);
-    assert.throws(() => bundled.resolveSelectedPiLaunch(), /missing its required bundled Pi launch record/);
+    assert.throws(() => bundled.resolveSelectedPiLaunch(), /required Pi integration or its launch record is missing/);
     const launchFile = join(root, "selected-pi-launch.json");
     writeFileSync(launchFile, "invalid");
     assert.throws(() => bundled.resolveSelectedPiLaunch(), /immutable package files could not be verified/);
