@@ -9,7 +9,7 @@ export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as co
 export type ReasoningEffort = typeof REASONING_EFFORTS[number];
 export const TRACKED_EFFORT_HELP = [
   "  --effort <level>    Request low, medium, high, xhigh or max for this run.",
-  "                      Otherwise inherit reasoning_effort from the mode or team.",
+  "                      Otherwise use the mode, team, or configured runtime default.",
   "                      Tracked run only; does not change managed deploy.",
 ].join("\n");
 
@@ -17,9 +17,9 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return REASONING_EFFORTS.some(level => level === value);
 }
 
-export interface TrackedEffort { readonly level: ReasoningEffort; readonly source: "launch override" | "mode" | "team" }
+export interface TrackedEffort { readonly level: ReasoningEffort; readonly source: "launch override" | "mode" | "team" | "runtime default" }
 export type TrackedEffortIssue = "missing" | "invalid" | "duplicate" | "mode" | "team" | "native" | "conflict" | "suffix" | "list" |
-  "unstable-model" | "executable" | "unsupported" | "evidence" | "codex-config";
+  "runtime default" | "pair-effort" | "unstable-model" | "executable" | "unsupported" | "evidence" | "codex-config";
 
 type Selection = { effort?: TrackedEffort } | { issue: TrackedEffortIssue };
 interface Model { readonly model?: string; readonly provider?: string }
@@ -33,7 +33,8 @@ function piEffortSuffix(model?: string): boolean {
   return colon > 0 && nativeLevel("pi", model!.slice(colon + 1));
 }
 
-export function resolveTrackedEffort(runtime: TrackedRuntimeName, request: Request, model: Model, team?: TeamConfig, mode?: DeployMode): Selection {
+export function resolveTrackedEffort(runtime: TrackedRuntimeName, request: Request, model: Model, team?: TeamConfig, mode?: DeployMode,
+    defaults?: { required: boolean; effort: unknown }): Selection {
   const native = trackedNativeOptions(runtime, request.passthrough);
   const levels = native.get(runtime === "pi" ? "--thinking" : "--effort") ?? [];
   const nativeModels = native.get("--model") ?? [];
@@ -45,9 +46,10 @@ export function resolveTrackedEffort(runtime: TrackedRuntimeName, request: Reque
   if (request.effort !== undefined && nativeCount) return { issue: "conflict" };
   if (levels.length || nativeSuffixes || paModelSuffix && piEffortSuffix(request.model)) return {};
 
-  const source = request.effort !== undefined ? "launch override" : mode?.reasoning_effort !== undefined ? "mode" : "team";
-  const level = request.effort ?? mode?.reasoning_effort ?? team?.reasoning_effort;
-  if (level === undefined) return {};
+  const source = request.effort !== undefined ? "launch override" : mode?.reasoning_effort !== undefined ? "mode" :
+    team?.reasoning_effort !== undefined ? "team" : "runtime default";
+  const level = request.effort ?? mode?.reasoning_effort ?? team?.reasoning_effort ?? defaults?.effort;
+  if (level === undefined) return defaults?.required && !paModelSuffix ? { issue: "pair-effort" } : {};
   if (!isReasoningEffort(level)) return { issue: source === "launch override" ? "invalid" : source };
   if (paModelSuffix) return { issue: "suffix" };
   if (runtime === "pi" && !nativeModels.length && native.get("--models")?.some(list => list?.split(",").some(item => piEffortSuffix(item.trim())))) {
@@ -146,7 +148,9 @@ export function trackedEffortNotStarted(runtime: TrackedRuntimeName, issue: Trac
     invalid: ["PA --effort is not a supported level", `Check the supported levels: ${levels}`],
     duplicate: ["PA --effort was supplied more than once", "Review the original options and keep one --effort"],
     mode: ["The selected mode's reasoning_effort is invalid", `Review its value against ${levels}; removing the key restores inheritance`],
-    team: ["The team's reasoning_effort is invalid", `Review its value against ${levels}; removing the key restores the native default`],
+    team: ["The team's reasoning_effort is invalid", `Review its value against ${levels}; removing the key restores inheritance`],
+    "runtime default": ["The configured default effort is invalid", `Set defaults.${runtime}_reasoning_effort to one of: ${levels}`],
+    "pair-effort": ["The tracked launch requires a reasoning level, but none was selected", `Set defaults.${runtime}_reasoning_effort or supply --effort for this launch`],
     native: ["The native effort option has a missing or invalid value", `Check the runtime's help for ${runtime === "pi" ? "--thinking" : "--effort"}`],
     conflict: [`More than one effort selector is present (${native}, or PA --effort)`, "Review the original options and keep one effort selector"],
     suffix: ["The resolved Pi model suffix and the PA setting both select effort", "Review the Pi model setting and use either a suffix or a PA effort setting, not both"],

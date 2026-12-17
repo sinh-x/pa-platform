@@ -75,6 +75,39 @@ test("ordinary YAML retains all five values only for the tracked reader; deletin
   } finally { f.cleanup(); }
 });
 
+test("configured pairs resolve model and effort independently on all tracked routes before allocation", async () => {
+  const f = builderFixture();
+  try {
+    const external = join(f.dir, "home/config.yaml"), local = join(f.dir, "config/config.yaml");
+    for (const runtime of runtimes) {
+      const model = runtime === "pi" ? "openai-codex/chosen" : "chosen";
+      const prefs = `defaults:\n  require_tracked_pair: true\n  ${runtime}_model: ${model}\n`;
+      const io = { stdout: (_: string) => {}, stderr: (line: string) => errors.push(line) };
+      const errors: string[] = [], observed: unknown[] = [];
+      const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "unused", sessionFileName: "id",
+        effort: { binary: process.execPath }, command(launch) {
+          observed.push([launch.request.model, launch.effort?.level, launch.effort?.source]);
+          return { binary: process.execPath, args: [] };
+        } };
+      const run = (...args: string[]) => runTrackedSession(["--dry-run", ...args], adapter, { io, cwd: f.repo, run: assert.fail });
+      writeFileSync(local, "{}\n");
+      writeFileSync(external, prefs);
+      assert.equal(await run(), 1); assert.match(errors.pop()!, new RegExp(`defaults.${runtime}_reasoning_effort`));
+      writeFileSync(external, prefs + `  ${runtime}_reasoning_effort: medium\n`);
+      assert.equal(await run(), 0); assert.deepEqual(observed.pop(), ["chosen", "medium", "runtime default"]);
+      writeFileSync(local, `defaults: {${runtime}_reasoning_effort: high}`);
+      assert.equal(await run(), 0); assert.deepEqual(observed.pop(), ["chosen", "high", "runtime default"]);
+      assert.equal(await run("--model", "other"), 0); assert.deepEqual(observed.pop(), ["other", "high", "runtime default"]);
+      assert.equal(await run("--effort", "low"), 0); assert.deepEqual(observed.pop(), ["chosen", "low", "launch override"]);
+      writeFileSync(local, `defaults: {${runtime}_reasoning_effort: null}`);
+      assert.equal(await run(), 1); assertDenial(errors, /configured default effort is invalid/);
+      writeFileSync(external, "defaults: {require_tracked_pair: true}\n");
+      assert.equal(await run("--effort", "low"), 1); assert.match(errors.pop()!, new RegExp(`defaults.${runtime}_model`));
+      assert.deepEqual(errors, []); assert.deepEqual(observed, []);
+    }
+  } finally { f.cleanup(); }
+});
+
 test("strict document profiles keep rejecting unlisted keys at both scopes", () => {
   const strict = `name: analysis-lab
 agents: []
