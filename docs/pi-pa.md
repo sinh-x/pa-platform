@@ -130,7 +130,7 @@ PPA explicitly supplies exactly one `--extension` naming its trusted `pi-pa` ent
 
 Protected review launches remain explicit-only: `--no-extensions --no-skills` disables ordinary discovery while the trusted PA entrypoint and selected resources remain enabled. Native host binding, source-output protection, safety interception, and review/admission owners are unchanged.
 
-Pi provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. Pi is the only PA deployment runtime.
+Pi provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. These fields are meant for Pi. Claude Code prefers `claudecode_model` and uses this pair only when its provider is `anthropic`. Codex, which runs only through `pa run`, uses `codex_model`.
 
 Print, JSON, and RPC execution loads the same extension and commands but does not install an editor, open an overlay, or wait for terminal input. `question` returns a typed `ui_unavailable` result outside TUI mode. PA tools, output bounds, tool-call guards, and terminal result handling remain active.
 
