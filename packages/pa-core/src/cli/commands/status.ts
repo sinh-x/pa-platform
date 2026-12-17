@@ -593,12 +593,12 @@ function localDate(timestamp: string): string {
   return parseTimestamp(timestamp).toLocaleDateString("en-CA");
 }
 
-function formatDeploymentTaskEvidence(deployId: string, asOf: string | undefined, runtime?: string): string {
+function formatDeploymentTaskEvidence(deployId: string, asOf: string | undefined, runtime: string | undefined, now: Date): string {
   const path = deploymentTaskSnapshotPath(getDeploymentDir(deployId));
   try {
-    const { snapshot, notice, frozenAt } = readTaskPublication(path, deployId, runtime);
+    const { snapshot, notice, frozenAt, unverifiedSave } = readTaskPublication(path, deployId, runtime, undefined, now);
     return snapshot ? formatDeploymentTaskSection(snapshot, notice, {
-      asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt,
+      asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt, saved: !!unverifiedSave,
     }) : notice!;
   } catch (error) {
     return formatDeploymentTasksUnavailable(deploymentTaskSnapshotUnavailableReason(error));
@@ -629,7 +629,7 @@ export async function runStatusCommand(argv: string[], io: Required<CliIo>, now:
     const launchTicketId = events.find((event) => event.event === "started")?.ticket_id ?? null;
     const detail = formatRegistryShow(deployment, events.length, launchTicketId);
     const transcript = codexTranscript(deployment);
-    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id, deployment.status === "running" ? now.toISOString() : undefined, deployment.runtime ?? undefined)}`);
+    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${formatDeploymentTaskEvidence(deployment.deploy_id, deployment.status === "running" ? now.toISOString() : undefined, deployment.runtime ?? undefined, now)}`);
     return 0;
   }
 

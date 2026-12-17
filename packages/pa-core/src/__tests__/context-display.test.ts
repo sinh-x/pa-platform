@@ -229,6 +229,7 @@ test("external Pi context freezes the published interval even without a session 
     ] });
   const out: string[] = [];
   assert.equal(await runContextCommand(["--deployment", id], { stdout: s => out.push(s), stderr: assert.fail }), 0);
-  assert.match(out.join(""), /current branch unverified[\s\S]*actual 2m/);
+  assert.match(out.join(""), /Last saved 2026-12-12 08:02 UTC · age \S.* · session branch unverified[\s\S]*saved 2m/);
+  assert.doesNotMatch(out.join(""), /· running|actual 2m/);
   assert.doesNotMatch(await f.render(), /#1 Work|#1:Work/);
 });

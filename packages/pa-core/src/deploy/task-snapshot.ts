@@ -211,6 +211,8 @@ export interface TaskClock {
   asOf?: string;
   interrupted?: boolean;
   frozen?: boolean;
+  /** Frozen at an unconfirmed save: label open intervals as saved, not actual. */
+  saved?: boolean;
 }
 
 function taskTiming(task: DeploymentTask, children: DeploymentTask[], clock: TaskClock): string {
@@ -223,7 +225,8 @@ function taskTiming(task: DeploymentTask, children: DeploymentTask[], clock: Tas
   } else if (task.startedAt || task.status === "in_progress") {
     if (clock.interrupted) fields.push("interrupted", "end unknown");
     else {
-      const label = tracking || task.status === "pending" || clock.frozen ? "actual" : "running";
+      const label = clock.frozen && clock.saved && task.status === "in_progress" ? "saved"
+        : tracking || task.status === "pending" || clock.frozen ? "actual" : "running";
       fields.push(label + " " + durationLabel(deploymentTaskDurationMs(task, clock.asOf)));
     }
   }
@@ -577,11 +580,25 @@ export interface TaskPublication {
   snapshot?: DeploymentTaskSnapshot;
   notice?: string;
   frozenAt?: string;
+  /** A Pi list whose session branch was not confirmed current: frozen at its save. */
+  unverifiedSave?: true;
+}
+
+/**
+ * PAP-456 R9 fallback. Names the save time and its age so a stopped timer is
+ * never read as current. An invalid or future save time has an unknown age.
+ */
+export function unverifiedSaveNotice(savedAt: string, now: Date): string {
+  const saved = Date.parse(savedAt);
+  const valid = Number.isFinite(saved) && Number.isFinite(now.getTime()) && saved <= now.getTime();
+  const at = Number.isFinite(saved) ? new Date(saved).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "unknown time";
+  const age = valid ? formatTaskSeconds(Math.floor((now.getTime() - saved) / 1000)) : "unknown";
+  return `Last saved ${at} · age ${age} · session branch unverified · timer stopped at save`;
 }
 
 /** Only the Pi owner can independently attest the selected branch AND task revision. */
 export function readTaskPublication(path: string, id: string, runtime?: string,
-  confirmsPi?: (snapshot: DeploymentTaskSnapshot) => boolean): TaskPublication {
+  confirmsPi?: (snapshot: DeploymentTaskSnapshot) => boolean, now: Date = new Date()): TaskPublication {
   try {
     if (claudeTaskLaunch(path, id)) {
       const marker = path + ".publication";
@@ -604,7 +621,7 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
     return { notice: TASK_TIMING_UNAVAILABLE };
   }
   if ((runtime === "pi" || session("pi")) && !confirmsPi?.(snapshot)) {
-    return { snapshot, frozenAt: snapshot.updatedAt, notice: `Last published at ${snapshot.updatedAt} · current branch unverified` };
+    return { snapshot, frozenAt: snapshot.updatedAt, unverifiedSave: true, notice: unverifiedSaveNotice(snapshot.updatedAt, now) };
   }
   return { snapshot };
 }

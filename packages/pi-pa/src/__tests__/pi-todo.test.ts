@@ -403,7 +403,8 @@ test("V3/V10 Pi branch details survive failed rename and early parent closure", 
   assert.deepEqual(readFileSync(path), before);
   const stale = readTaskPublication(path, id, "pi");
   assert.equal(stale.frozenAt, stale.snapshot?.updatedAt);
-  assert.match(stale.notice!, /current branch unverified/);
+  assert.match(stale.notice!, /session branch unverified/);
+  assert.equal(stale.unverifiedSave, true);
   assert.deepEqual(stale.snapshot?.tasks, a.tasks);
   fail = false;
   restore(b);
