@@ -15,6 +15,7 @@
 - `packages/pi-pa` owns the `ppa` CLI and Pi deployment lifecycle.
 - `teams/`, `skills/`, and `completions/` are packaged into the Nix output.
 - `docs/` contains repository standards, explanatory material, and examples; it is not active runtime configuration.
+- The runtime tool matrix (what works on Pi, Claude Code and Codex, and which ticket covers each gap) is kept outside this repository, in `~/Documents/ai-usage/projects/pa-platform/runtime-tool-matrix.md`. Update it there; do not copy it here.
 
 ## Human-Facing CLI Messages
 

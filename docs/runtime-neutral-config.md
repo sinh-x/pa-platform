@@ -281,7 +281,7 @@ dry-run output, and registry metadata.
 until PAP-147 removes it. Warnings identify incompatible pairs and the
 command-facing fallback, and pass the existing diagnostic redaction checks.
 
-Pi is the only PA deployment runtime. A missing pair uses the PPA default, not
+Managed deployments run on Pi or Claude Code; Codex runs only through `pa run`. This section covers the Pi model pair. A missing pair uses the PPA default, not
 the operator's Pi-local model. Use `ppa serve` for shared Agent API services;
 start or continue an eligible deployment from the CLI, not the API.
 
