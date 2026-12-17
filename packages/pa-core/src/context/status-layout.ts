@@ -231,7 +231,8 @@ function contextGroup(input: StatusDisplayInput, detail: Detail): StatusGroup | 
 
 function identityGroups(input: StatusDisplayInput, detail: Detail): StatusGroup[] {
   const id = input.identity;
-  if (id.state === "unavailable") return [[f("PA unavailable", "warning")]];
+  // An ordinary session can still have its own local task list.
+  if (id.state === "unavailable") return [[f("PA unavailable", "warning")], ...taskGroups(input.tasks, detail)];
   const groups: StatusGroup[] = [];
   const role = [cleanStatusText(id.team, 40), cleanStatusText(id.mode, 40)].filter(Boolean).join("/");
   if (role) groups.push([f(role, "identity")]);
@@ -301,6 +302,20 @@ const LADDER: Omit<Detail, "compact">[] = [
   { shorten: 1, taskText: false, context: false, elapsed: true },
   { shorten: 1, taskText: false, context: false, elapsed: false },
 ];
+
+/**
+ * Session groups (identity, ticket and tasks) for hosts that compose their own
+ * rows around native fields, such as Pi.
+ */
+export function sessionStatusGroups(input: StatusDisplayInput, options: { taskText?: boolean; elapsed?: boolean } = {}): StatusGroup[] {
+  return identityGroups(input, { ...LADDER[0]!, compact: false, taskText: options.taskText ?? true, elapsed: options.elapsed ?? true });
+}
+
+/** Comparison, committed and local groups, whole or compact. */
+export function gitStatusGroups(input: StatusDisplayInput, options: { compact?: boolean } = {}): StatusGroup[] {
+  const detail: Detail = { ...LADDER[0]!, compact: !!options.compact };
+  return compactGroups([comparisonGroup(input, detail), committedGroup(input, detail), localGroup(input, detail)]);
+}
 
 export function rowText(row: StatusRow, width?: number, separator = STATUS_SEPARATOR): string {
   return fragmentsOfRow(row, width, separator).map(fragment => fragment.text).join("");

@@ -347,8 +347,8 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
     ui: { setStatus: (_: string, s?: string) => status.push(s), notify: (msg: string) => notices.push(msg), input: () => assert.fail("read-only view") } };
   try {
     for (const start of events.get("session_start")!) start({}, ctx);
-    assert.match(status[0]!, /PA:unavailable.*demo\/test/);
-    assert.doesNotMatch(status[0]!, /todo:/);
+    assert.match(status[0]!, /^PA unavailable/);
+    assert.doesNotMatch(status[0]!, /todo:|Tasks|No task|demo\/test/);
     await commands.get("pa-context")!.handler("ticket PAP-419", ctx);
     assert.match(notices[0]!, /^No ticket changed/);
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
@@ -402,7 +402,7 @@ test("session utilities add only todo, question and read-only panels; a tracked 
   branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
   try {
     for (const handler of events.get("session_start") ?? []) await handler({}, interactive);
-    assert.match(status[0]!, /todo:0\/1/);
+    assert.match(status[0]!, /^PA unavailable · 0\/1/);
   } finally {
     for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
   }
