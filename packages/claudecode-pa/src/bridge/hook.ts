@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
 import { evaluateRepositoryWriteGuardFromEnvironment, selectionChangesGitWorkspace } from "@pa-platform/pa-core/repository-write-guard";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
 import { handleTaskEvent } from "./tasks.js";
 
@@ -115,7 +116,8 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
   }
   if (event === "SessionStart") {
     const deployDir = env["PA_DEPLOYMENT_DIR"];
-    if (deployDir && payload.transcript_path) {
+    const start = !trackOnly || trackedSessionStart(env, { runtime: SOURCE, sessionId: payload.session_id, cwd: payload.cwd });
+    if (start && deployDir && payload.transcript_path) {
       // The wrapper reads this after exit to copy the transcript into the deploy dir.
       const pointer = resolve(deployDir, "claudecode", "transcript-path.txt");
       mkdirSync(dirname(pointer), { recursive: true });

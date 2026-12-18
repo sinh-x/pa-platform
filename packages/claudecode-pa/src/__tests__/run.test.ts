@@ -192,6 +192,8 @@ test("cpa run records activity and keeps a private pointer to the original Claud
       handle("PostToolUse", { tool_name: "Read", tool_response: "ok" }, launch.env, true);
       handle("SessionEnd", { reason: "exit" }, launch.env, true);
       const pointer = join(envelope, "transcript-path.txt");
+      handle("SessionStart", { session_id: "foreign", transcript_path: "/wrong" }, launch.env, true);
+      handle("SessionStart", { session_id: session, cwd: "/wrong", transcript_path: "/wrong" }, launch.env, true);
       assert.equal(readFileSync(pointer, "utf8"), `${transcript}\n`);
       assert.equal(statSync(pointer).mode & 0o777, 0o600);
       return { exitCode: 0 };

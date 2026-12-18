@@ -6,6 +6,7 @@ import test from "node:test";
 import { closeDb, emitTrackedStart, deploymentTaskSnapshotPath, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core";
 import { sessionTask } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
+import { observeStatusStart } from "../bridge/status-start.js";
 import { bindCodexThread, taskThreadFile } from "../events.js";
 import { footer, footerLayout, footerTree, respond } from "../statusline.js";
 import { layoutStatusLine } from "@pa-platform/pa-core/session-context";
@@ -112,6 +113,54 @@ test("trusted SessionStart proves emptiness once and never binds the first foote
   rmSync(deploymentTaskSnapshotPath(dir));
   assert.ok(start());
   assert.match(await read("native-1"), /Tasks unavailable/);
+});
+
+test("launch-only startup links one empty footer without a tool or transcript binding", async t => {
+  const { dir, env, launch, proof } = taskFixture(t)("d-123abc", true);
+  const cwd = process.env.HOME!;
+  const context = { ...env, PA_REPO: cwd };
+  Object.assign(process.env, context);
+  const event = { hook_event_name: "SessionStart", source: "startup", session_id: "native-1", cwd };
+  const raw = JSON.stringify(event);
+  const path = deploymentTaskSnapshotPath(dir);
+  const pointer = join(dir, "session-id-codex.txt");
+  const read = (id: string) => footer({ thread: { id } }, () => true);
+  observeStatusStart(raw, context);
+  assert.equal(existsSync(proof), false);
+  const register = (interactive: boolean) => writeFileSync(launch, JSON.stringify({ nonce: env.PA_CODEX_LAUNCH, cwd, interactive, statusStart: true }));
+  register(false);
+  observeStatusStart(raw, context);
+  assert.equal(existsSync(proof), false);
+  register(true);
+  for (const patch of [{ source: "resume" }, { hook_event_name: "PreToolUse" }, { session_id: "../invalid" }, { cwd: "/foreign" }]) {
+    observeStatusStart(JSON.stringify({ ...event, ...patch }), context);
+  }
+  for (const patch of [{ PA_CODEX_LAUNCH: "other" }, { PA_TEAM: "other" }, { PA_RUN_CONTEXT: "0" }, { PA_TRACK_ONLY: "0" }]) {
+    observeStatusStart(raw, { ...context, ...patch });
+  }
+  observeStatusStart("{", context);
+  observeStatusStart(raw.padEnd(65537), context);
+  for (const file of [pointer, path + ".lock", path]) {
+    writeFileSync(file, "foreign", { mode: 0o600 });
+    observeStatusStart(raw, context);
+    assert.equal(readFileSync(file, "utf8"), "foreign");
+    rmSync(file);
+  }
+  assert.equal(existsSync(proof), false);
+  assert.equal(await read("other"), "PA · Waiting for first task");
+  observeStatusStart(raw, context);
+  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.equal(statSync(proof).mode & 0o777, 0o600);
+  assert.equal(existsSync(pointer), false);
+  sessionTask(["add", "Do work"]);
+  observeStatusStart(raw, context);
+  observeStatusStart(JSON.stringify({ ...event, session_id: "other" }), context);
+  assert.match(await read("native-1"), /0\/1/);
+  assert.equal(await read("other"), "PA unavailable");
+  rmSync(path);
+  observeStatusStart(raw, context);
+  assert.match(await read("native-1"), /Tasks unavailable/);
+  assert.equal(existsSync(pointer), false);
 });
 
 test("the first authenticated task links a scoped footer without granting hook authority", async t => {

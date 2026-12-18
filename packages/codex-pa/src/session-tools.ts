@@ -47,7 +47,7 @@ export class TaskLockConflict extends Error {
 
 /** Only the first trusted interactive SessionStart can attest to an empty list.
  * Never replace a prior publication, even if the footer cannot read it. */
-export function publishInitialTasks(env: NodeJS.ProcessEnv): void {
+export function publishInitialTasks(env: NodeJS.ProcessEnv, displayThread?: string): void {
   const { id, dir, interactive } = owner(env);
   if (!interactive || env.PA_RUN_CONTEXT === "0") return;
   const path = deploymentTaskSnapshotPath(dir);
@@ -55,6 +55,13 @@ export function publishInitialTasks(env: NodeJS.ProcessEnv): void {
   writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
   try {
     if (lstatSync(path, { throwIfNoEntry: false }) || lstatSync(join(dir, taskThreadFile), { throwIfNoEntry: false })) return;
+    if (displayThread !== undefined) {
+      // The full bridge owns its own pointer and initial publication. Never
+      // turn a display subscription into authority over tools or transcripts.
+      if (lstatSync(join(dir, "session-id-codex.txt"), { throwIfNoEntry: false })) return;
+      writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, displayThread),
+        { flag: "wx", mode: 0o600 });
+    }
     writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId: id, tasks: [], nextId: 1 }));
   } finally { unlinkSync(lock); }
 }

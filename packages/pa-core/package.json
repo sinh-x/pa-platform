@@ -46,6 +46,10 @@
       "types": "./dist/deploy/task-snapshot.d.ts",
       "import": "./dist/deploy/task-snapshot.js"
     },
+    "./tracked-session-start": {
+      "types": "./dist/tracked-session-start.d.ts",
+      "default": "./dist/tracked-session-start.js"
+    },
     "./tracked-tool-safety": {
       "types": "./dist/tracked-tool-safety.d.ts",
       "default": "./dist/tracked-tool-safety.js"
