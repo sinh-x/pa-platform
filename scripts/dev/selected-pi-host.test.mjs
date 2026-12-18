@@ -518,7 +518,7 @@ test("production bootstrap and full PPA reader deliver qualified hard links thro
         const old = new Set(readdirSync(deployRoot));
         const unsupported = await execute(join(fixture, "bin", "ppa"), [args[0], "rogue-one", ...args.slice(2), "--background"], env);
         assert.equal(unsupported.code, 1);
-        assert.match(unsupported.stdout + unsupported.stderr, /Only foreground PPA CLI is supported/);
+        assert.match(unsupported.stdout + unsupported.stderr, /General sessions require a supported foreground CLI route\. Background and Agent API launch are unavailable\./);
         assert.equal(requests.length, 0, "configured Rogue-One background denial precedes provider access");
         assert.deepEqual(readdirSync(deployRoot).sort(), [...old].sort());
         providerBarrier = new Promise(resolve => { releaseProvider = resolve; });

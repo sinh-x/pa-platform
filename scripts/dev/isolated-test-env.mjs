@@ -24,8 +24,28 @@ export function createTestEnvironment(root, source = process.env) {
   return env;
 }
 
-export async function runIsolated(command, args, { env = process.env, cwd = process.cwd(), timeoutMs = 0, stdio = 'inherit' } = {}) {
+export async function runIsolated(command, args, { env = process.env, cwd = process.cwd(), timeoutMs = 0, stdio = 'inherit', inside = {}, onLine, limit = 1024 * 1024 } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) throw new Error('Invalid test timeout');
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid output limit');
+  let remaining = limit, dropped = false;
+  function capture(stream, name) {
+    let pending = '';
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => {
+      // Keep draining after the cap, including unterminated lines.
+      if (Buffer.byteLength(chunk) > remaining) {
+        dropped = true;
+        remaining = 0;
+        pending = '';
+        return;
+      }
+      remaining -= Buffer.byteLength(chunk);
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) onLine(line, name);
+    });
+    stream.on('end', () => { if (pending) onLine(pending, name); });
+  }
   // Allocation failure is fatal; never run with the original environment as fallback.
   const root = mkdtempSync(join(tmpdir(), 'pa-regression-'));
   let child, timer, timedOut = false, receivedSignal = null, escalation;
@@ -43,14 +63,18 @@ export async function runIsolated(command, args, { env = process.env, cwd = proc
   try {
     const isolated = createTestEnvironment(root, env);
     for (const key of ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'PA_PLATFORM_CONFIG', 'PA_PLATFORM_DATA', 'PA_AI_USAGE_HOME', 'PI_CODING_AGENT_DIR']) mkdirSync(isolated[key], { recursive: true });
-    child = spawn(command, args, { cwd, env: isolated, stdio, detached: grouped });
+    child = spawn(command, args, { cwd, env: { ...isolated, ...inside }, stdio: onLine ? ['ignore', 'pipe', 'pipe'] : stdio, detached: grouped });
+    if (onLine) {
+      capture(child.stdout, 'stdout');
+      capture(child.stderr, 'stderr');
+    }
     process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
     if (timeoutMs > 0) timer = setTimeout(() => { timedOut = true; interrupt('SIGTERM'); }, timeoutMs);
     const result = await new Promise((resolveResult, reject) => {
       child.once('error', reject);
       child.once('close', (code, signal) => resolveResult({ code, signal }));
     });
-    return { ...result, timedOut, interrupted: timedOut ? null : receivedSignal };
+    return { ...result, ...(onLine && { dropped }), timedOut, interrupted: timedOut ? null : receivedSignal };
   } finally {
     clearTimeout(timer); clearTimeout(escalation);
     process.off('SIGINT', onInt); process.off('SIGTERM', onTerm);

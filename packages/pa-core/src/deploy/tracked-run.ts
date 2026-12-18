@@ -20,7 +20,7 @@ import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, T
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import { ensureDeployDir, getDeployPaths } from "./paths.js";
-import { ModelChoiceError, resolveTrackedModel } from "./tracked-model.js";
+import { ModelChoiceError, resolveTrackedModel, trackedModelConfig, trackedPairDefaults } from "./tracked-model.js";
 import { bindTrackedExecutable, checkTrackedEffort, effortModel, isReasoningEffort, requestedEffortText, resolveTrackedEffort,
   TRACKED_EFFORT_HELP, trackedEffortNotStarted, type ReasoningEffort, type TrackedEffort, type TrackedEffortEvidenceReader,
   type TrackedEffortIssue, type TrackedExecutable } from "./tracked-effort.js";
@@ -369,13 +369,21 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   let intent: ReturnType<typeof resolveTrackedModel>;
-  try { intent = resolveTrackedModel(runtime.runtime, parsed, team, mode); }
-  catch (error) {
+  let defaults: ReturnType<typeof trackedPairDefaults>;
+  try {
+    const config = trackedModelConfig();
+    intent = resolveTrackedModel(runtime.runtime, parsed, team, mode, config);
+    defaults = trackedPairDefaults(config, runtime.runtime);
+    if (defaults.required && !intent.model && !effortModel(runtime.runtime, parsed.passthrough, intent).model) {
+      throw new ModelChoiceError("the tracked launch requires a model, but none was selected",
+        `Set defaults.${runtime.runtime}_model in config.yaml or select a model with --model`);
+    }
+  } catch (error) {
     const issue = error instanceof ModelChoiceError ? error : new ModelChoiceError("the model preference could not be read", "Check the selected PA configuration");
     io.stderr(notStarted(runtime, issue.message, issue.correction, `${cli} run model selection`));
     return 1;
   }
-  const effortSelection = resolveTrackedEffort(runtime.runtime, parsed, intent, team, mode);
+  const effortSelection = resolveTrackedEffort(runtime.runtime, parsed, intent, team, mode, defaults);
   if ("issue" in effortSelection) return denyEffort(effortSelection.issue);
   const effort = effortSelection.effort;
   let executable: TrackedExecutable | undefined;

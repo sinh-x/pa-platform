@@ -109,12 +109,15 @@ provider_defaults: # optional
 | `skills_dir` | `<platformHome>/skills/global` (or `<config_dir>/skills/global`) | Overridable by `PA_PLATFORM_SKILLS` |
 | `defaults.runtime` | (unset) | Generic `pa run` uses this local runtime preference (`pi` or `claudecode`), or Claude Code when unset |
 | `defaults.pi_model` | (unset) | Native `provider/model` for tracked Pi runs |
+| `defaults.{pi,claudecode,codex}_reasoning_effort` | (unset) | Default effort for the named tracked runtime, below CLI, mode and team |
+| `defaults.require_tracked_pair` | `false` | Require both a resolved model and a reasoning level for tracked runs; see [configured pairs](../tracked-reasoning-effort.md#always-start-tracked-sessions-with-a-model-and-reasoning-level) |
 | `defaults.claudecode_model` | (unset) | Anthropic model for tracked Claude Code runs |
+| `defaults.codex_model` | (unset) | Native model ID for tracked Codex runs; Codex chooses when unset unless PA requires a pair. See [Tracked Codex sessions](../codex-tracked-run.md) |
 | `defaults.pi` | (unset) | Legacy Pi group for routing preview; tracked runs need both fields when using it |
 
 ### Tracked run model preferences
 
-Use the same two optional fields under PAPC `defaults:`, at team level, or on an individual `deploy_modes:` entry. For example, this mode needs no separate `provider:` or `model:` for tracked runs:
+Use the optional fields `pi_model`, `claudecode_model` and `codex_model` under PAPC `defaults:`, at team level, or on an individual `deploy_modes:` entry. For example, this mode needs no separate `provider:` or `model:` for tracked runs:
 
 ```yaml
 deploy_modes:
@@ -124,7 +127,7 @@ deploy_modes:
     claudecode_model: claude-fable-5-2
 ```
 
-`pa run`, `ppa run` and `cpa run` use the explicit PA flag first, then the selected mode (including the team's default mode), the team, and finally the selected runtime's global preference. If absent throughout, the agent uses its native settings. Each new invocation reads the selected PAPC `config.yaml` (`config_dir` or `PA_PLATFORM_HOME`) and the local user config. A local global choice replaces that runtime's entire PAPC choice; fields never mix across files. Model preferences don't select the runtime.
+`pa run`, `ppa run`, `cpa run` and `cxpa run` use the explicit PA flag first, then the selected mode (including the team's default mode), the team, and finally the selected runtime's global preference. If absent throughout, the agent uses its native settings unless `require_tracked_pair` is enabled. Each new invocation reads the selected PAPC `config.yaml` (`config_dir` or `PA_PLATFORM_HOME`) and the local user config. A local model preference replaces the entire external model selection (provider and model are not combined across files). Effort is independent: a local model can use a PAPC effort default, and vice versa. Model preferences don't select the runtime.
 
 For compatibility, a tracked Pi mode can still use a complete `provider`/`model` pair; legacy `openai` selects `openai-codex`. New `pi_model` provider IDs are literal (`openai` and `openai-codex` are different). Legacy `defaults.pi.{provider,model}` and `defaults.claudecode.model` also work. At each level the dedicated field wins. Keep any legacy fields still needed by **managed deploy**; this contract changes tracked runs only.
 
@@ -141,12 +144,14 @@ model_aliases:
 
 Fish completes `--model` from this offline catalog. `pa run pi --model deepseek/fast` and `ppa run --provider deepseek --model=fast` select the same pair. An unqualified collision stops before checkout or session creation. `cpa run --model quick` selects `sonnet`; CPA has no `--provider` option. Native IDs remain usable. To bypass PA aliases and defaults, put native selectors after `--` (e.g. `ppa run -- --model fast`); do not also supply a PA model/provider. Neither completion nor preview verifies account access or changes future runs.
 
-To try the contract, point an isolated local config at a PAPC fixture, add `defaults.pi_model` and/or `defaults.claudecode_model` there, and inspect `ppa run --dry-run` and `cpa run --dry-run`. A dry run writes its normal preview files but starts no agent. Remove the fixture selections to restore native fallback; no install, catalog discovery, or profile edit is part of lookup.
+To try the contract, point an isolated local config at a PAPC fixture, add `defaults.pi_model`, `defaults.claudecode_model` or `defaults.codex_model` there, and inspect `ppa run --dry-run`, `cpa run --dry-run` or `cxpa run --dry-run`. A dry run writes its normal preview files but starts no agent. Remove the fixture selections to restore native fallback; no install, catalog discovery, or profile edit is part of lookup.
 
 ### Tracked run reasoning effort
 
 Set `reasoning_effort` on an ordinary team or on a mode in `deploy_modes:`. It is
-independent of the model preference and is not a `config.yaml` global default.
+independent of the model preference. For a lower-priority global default, set
+`defaults.pi_reasoning_effort`, `defaults.claudecode_reasoning_effort`, or
+`defaults.codex_reasoning_effort` in `config.yaml`.
 See [Reasoning effort for tracked runs](../tracked-reasoning-effort.md) for the
 five supported levels, inheritance, one-run overrides, and the strict-profile boundary.
 

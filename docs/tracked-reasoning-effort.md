@@ -26,9 +26,33 @@ deploy_modes:
 
 PA uses the first applicable value: `--effort`, the selected mode (including the
 team's default mode), then the team. Delete a mode's key to inherit the team
-setting. Delete both keys and leave out the flag to let the runtime choose;
-PA will not pass an effort argument. A present but invalid value, including
+setting. With neither key nor flag, PA uses the selected runtime's configured
+effort default. If none exists and a pair is not required, PA leaves effort unset. A present but invalid value, including
 `null` or an empty string, is not the same as an absent key.
+
+### Always start tracked sessions with a model and reasoning level
+
+Set concrete defaults in PAPC `config.yaml` (or the PA user config):
+
+```yaml
+defaults:
+  require_tracked_pair: true
+  pi_model: openai-codex/gpt-6.2-astra
+  pi_reasoning_effort: medium
+  claudecode_model: opus
+  claudecode_reasoning_effort: medium
+  codex_model: gpt-6.3-astra
+  codex_reasoning_effort: medium
+```
+
+Use native model IDs supported by that installation. Short PA model aliases
+are runtime-specific and expand on the PA CLI, not in `defaults.*_model`.
+Each field resolves independently. A CLI, mode or team choice beats its
+global default; local PA defaults override PAPC defaults for the same field.
+If `require_tracked_pair` is true and a selection is missing, the launch stops
+before starting a session. With the policy absent, installations that do not
+configure a pair retain their previous native-default behavior. None of these
+settings changes managed deployment or writes to the native client profile.
 
 **Do not add the key to a strict read-only document profile.** Those profiles
 validate the entire file against an allowlist. Leave them unchanged; the

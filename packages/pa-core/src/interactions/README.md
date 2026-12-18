@@ -35,7 +35,10 @@ expose native config passthrough or change permissions. The Codex supervisor
 checks both model and effort against the same single-use, digest-checked handoff
 before spawning. No native or delegation binding is introduced. The refreshed
 hashes and two newly tracked helpers record source reconciliation only; they do
-not establish what an installed runtime applies.
+not establish what an installed runtime applies. Configured per-runtime effort
+and the optional required-pair check use the same tracked config read, model
+selection and adapter commands. A missing pair denies before allocation. No
+new operations, CLI aliases, effects or delegation paths are introduced.
 
 ## PAP-442 tracked Codex
 
