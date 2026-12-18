@@ -1,6 +1,23 @@
 # Pi Integration
 
-The default Nix PPA output runs PA-patched Pi 1.6.0 with its matching Node 24.22.2 and Pi native addon. The PPA coordinator and PTY use the package's separate Node 22 build. The default aliases, overlay and `lib.mkPaPlatform` select the same packaged host; `ppa-selected-pi` is an alias of that default, not an alternate runtime. No system Pi is needed, no `pi` command is added to PATH, and PPA never falls back to system Pi. PPA does not install credentials or change the operator's Pi profile.
+The Nix package installs `ppa` and the PA extensions. Install Pi separately.
+For both managed and tracked sessions, PA starts `pi` from the launch
+environment’s `PATH` by default. The `default`, `pa-platform`, and `ppa`
+outputs, the overlay and `lib.mkPaPlatform` use the same launch path.
+There is no private Pi executable or special Pi package input.
+
+```bash
+command -v pi
+pi --version
+ppa pi preflight
+```
+
+Run these commands in the shell or service environment that starts PA.
+The adapter accepts Pi 0.84.4 or later. The packaged SQLite binding for
+Pi requires a compatible Node 24 runtime. Preflight checks the executable
+and the binding without starting a session. PA's coordinator and PTY
+use their own Node 22 runtime. You can still use `ppa registry list` and
+`ppa --help` without Pi.
 
 ## Setup
 
@@ -13,7 +30,7 @@ ppa pi status
 ppa pi remove                # remove only the two PA package entries
 ```
 
-Setup validates the packaged runtime and native addon before offering to change settings. It is confirmation-gated and idempotent; a failed check or declined prompt leaves settings unchanged. `status` and `remove` inspect or update the registration without starting Pi. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
+Setup checks the system Pi version before offering to change settings. Use `ppa pi preflight` to check the native binding. It is confirmation-gated and idempotent; a failed check or declined prompt leaves settings unchanged. `status` and `remove` inspect or update the registration without starting Pi. `--local` changes only the current project's settings. It owns exactly two package entries: the installed `pi-pa` package and the resolved PA config package. Enabled editor plugins are bundled inside `pi-pa`; they are not separate package entries. Existing unrelated settings and packages are preserved, and `ppa pi remove` removes only the two PA-owned entries. The configured package sources are shown by `ppa pi status`; the extension source is the installed `pi-pa` package and the config source is `PA_PLATFORM_CONFIG_DIR`, `PA_PLATFORM_HOME`, or the current directory.
 
 Both ordinary sessions configured this way and managed deployments load the same trusted `pi-pa` entrypoint, so both receive the PA modules and the editors selected in the installed build. Ordinary Pi sessions can still discover other packages and extensions according to Pi's normal rules.
 
@@ -1370,16 +1387,32 @@ Existing `ppa deploy` users can run `ppa pi setup` once at the desired scope. Ex
 
 For the editor-default migration, choose one constructor combination above, rebuild the consumer, and rerun `ppa pi setup` only if the installed package path changed. Selecting neither does not delete editor state; it only removes editor bundles, import mappings, and registrations from that package output. Re-enabling a plugin in a later build reuses its existing user-owned state.
 
-## Bundled Pi recovery and rollback
+## System Pi recovery and rollback
 
-- In a Herdr pane, foreground PPA uses its own relay to publish and retire the managed Pi entry. Bundled deployments do not advertise Herdr’s external `pi --session` shortcut. To continue an eligible deployment, use the original verified PPA build with `ppa deploy <team> --resume <deployment-id>` from its supported repository context; the retained launch checks still apply.
-- A missing launch record means the required bundle is incomplete. An invalid selection means PPA could not verify its package record or immutable files. An incompatible host means the probe could not establish the expected runtime or addon. Ask the runtime maintainer to verify or repair the exact PPA package rather than change PATH. PPA excludes inherited `LD_LIBRARY_PATH` from the bundled child environment without changing the parent shell; the build-selected manifest and native entry still forbid that variable in the actual child. Other conflicting startup overrides still block execution; identify those conflicts with the runtime owner rather than broadly stripping overrides or replacing an uncertain deployment.
-- `ppa pi preflight` verifies the selected host and registry addon without starting a deployment. `ppa --help`, `ppa --version` and `ppa pi status` do not execute Pi. A successful preflight is not a real-provider launch, read qualification or acceptance.
-- Keep the prior verified package **and matching PA config** available before upgrading. Retained sessions from external Pi or a different bundle are not implicitly upgraded or rebound. With separate operator authorization, reselect the exact prior pair to recover eligible sessions under their original admission rules. Preserve both sets of registry/session/host-binding records, including sessions that cannot resume on the rollback pair. Resolve an interrupted launch with its original owner before repeating it.
+- If Pi is missing, make the installed `pi` available on the launching
+  process's PATH. Run `command -v pi`, `pi --version` and `ppa pi preflight`
+  in that environment. PA does not download or switch to another host.
+- If preflight reports an incompatible registry addon, check which Node
+  runtime the system Pi wrapper invokes. Restore a compatible Pi and
+  Node combination and rerun preflight before retrying.
+- Launch uses the first `pi` on PATH. A project's `node_modules/.bin/pi`
+  can shadow your installation while native preflight and teardown discovery
+  prefer executables outside `node_modules`. Put the intended system Pi
+  directory first, check `command -v pi`, then run `ppa pi preflight` and
+  launch from the same shell with that PATH.
+- The PA extension still enforces tool and read policy. Preflight checks
+  version and registry access only. System Pi cannot supply private host
+  proof, so the protected native Builder Manager and its direct and delegated
+  phases are unavailable. Interactive Rogue-One and Builder implement sessions
+  no longer write optional selected-host capability launch records.
+- Preserve the original generation, config, deployment records and Pi
+  session files before an upgrade. A session tied to a previous private
+  host cannot silently switch to a PATH-based host. Restore its original
+  generation for eligible resumes. Never edit the recorded host binding.
+  Reconcile an interrupted deployment before repeating a launch.
 
 ## Troubleshooting
 
-- A source-development version failure (not packaged PPA) may require Pi 0.84.4 or later on PATH. For bundled PPA use the package recovery guidance above.
 - `Missing ... entrypoint` or source/license drift: initialize recursively with `git submodule update --init --recursive`, confirm both submodules are clean at the commits above, and rerun the validator. Do not repair the mismatch by editing vendor contents.
 - `Pi PA extension package path is missing`: reinstall/build pa-platform or use the current packaged `ppa`; inspect the path printed by `ppa pi status`.
 - `PA config package path is missing`: set `PA_PLATFORM_CONFIG_DIR` to the existing `pa-platform-config` checkout.
@@ -1390,6 +1423,6 @@ For the editor-default migration, choose one constructor combination above, rebu
 - Skills changed but Pi still shows old content: run `/reload`; managed deployments pick up changes on their next invocation.
 - Setup says `Already configured`: the two owned paths are already present. Use `ppa pi status` (and the matching `--local` scope) to inspect them.
 
-Every Nix output includes the trusted `pi-pa` entrypoint, selected-only provenance and notices, Node 22 and Pi-host Node 24 native addons, runtime-host resources under `$out/share/pa-platform/packages/`, and `ppa.fish` under `$out/share/fish/vendor_completions.d/`. Plugin bundles, import mappings, and MIT license copies exist only for selected plugins; shared dependencies such as `sharp` may remain present when proper-base is disabled.
+Every Nix output includes the trusted `pi-pa` entrypoint, selected-only provenance and notices, Node 22 and system Pi Node 24 native addons, runtime-host resources under `$out/share/pa-platform/packages/`, and `ppa.fish` under `$out/share/fish/vendor_completions.d/`. Plugin bundles, import mappings, and MIT license copies exist only for selected plugins; shared dependencies such as `sharp` may remain present when proper-base is disabled.
 
-`bash scripts/nix-store-output-smoke.sh` evaluates all four selections on both `x86_64-linux` and `aarch64-linux`, rejects invalid constructor values, verifies default aliases and the overlay, dry-runs every non-native selection, and builds all four native outputs. It checks exact selected/absent artifacts and reviewed hashes, Node 22 registry load/query/close, Pi Node 24.19.0 addon/helper preflight, eight managed tools for each selection, both-enabled teardown regression, and caller-boundary behavior. It does not include the operator's config checkout or credentials.
+`bash scripts/nix-store-output-smoke.sh` evaluates all four selections on both `x86_64-linux` and `aarch64-linux`, rejects invalid constructor values, verifies default aliases and the overlay, dry-runs every non-native selection, and builds all four native outputs. It checks exact selected/absent artifacts and reviewed hashes, Node 22 registry load/query/close, system Pi discovery on PATH, missing-host refusal, Node 24 addon/helper preflight, eight managed tools for each selection, both-enabled teardown regression, and the API boundary. Run this smoke with a compatible system Pi available on PATH. It does not include the operator's config checkout or credentials.

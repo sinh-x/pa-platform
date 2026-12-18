@@ -1,5 +1,12 @@
 # Native Pi Builder Manager coordination
 
+> **Unavailable on system Pi.** Current PA builds cannot start the protected
+> native Builder Manager or its direct or delegated phases. The required
+> private host proof is absent. The launch procedure and qualification
+> checklist below describe the legacy host only. System Pi also omits the
+> optional selected-host startup records for interactive Rogue-One and
+> Builder implement sessions. Existing records retain their original meaning.
+
 PAP-392 adds ticket-scoped coordination and the direct sequential phase lane to PPA. This is a source contract for PAPC-118/PAPC-120 and a qualification checklist, not a rollout or a record of installed acceptance.
 
 ## Launch and status

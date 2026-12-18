@@ -67,7 +67,14 @@ For local release preparation, see [private release JSON in Pi](docs/artifacts/p
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.
 
-The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned.
+PA launches the system `pi` from `PATH`, just as it launches `claude` and
+`codex`. Install Pi separately. The PA package supplies the `ppa` adapter,
+tracking and managed extensions, and a native SQLite binding. Check the
+current shell with `command -v pi` and `ppa pi preflight`. Registry and ticket
+commands work without Pi.
+
+When upgrading a Nix consumer, remove `enableSelectedPiHost` from
+`lib.mkPaPlatform` arguments. The constructor no longer accepts this option.
 
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
@@ -77,7 +84,7 @@ ppa deploy builder --mode implement --background
 ppa deploy builder --mode implement --dry-run
 ```
 
-Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. An external-Pi deployment or a different bundled build is not silently migrated; preserve the original session and deployment records and consult the [rollback guidance](docs/pi-pa.md#bundled-pi-recovery-and-rollback).
+Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. Keep the original session and deployment records. For sessions started with a bundled host, see [rollback guidance](docs/pi-pa.md#system-pi-recovery-and-rollback).
 
 The Agent API server is core-owned:
 

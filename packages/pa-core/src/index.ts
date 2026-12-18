@@ -62,7 +62,6 @@ export * from "./tickets/index.js";
 export * from "./bulletins/index.js";
 export * from "./documents/index.js";
 export * from "./documents/handoff-contract.js";
-export * from "./documents/handoff-intake.js";
 export * from "./documents/handoff-planning.js";
 export * from "./deploy/repository-ref-error.js";
 export { TicketHandoffError } from "./tickets/handoff-intent.js";
