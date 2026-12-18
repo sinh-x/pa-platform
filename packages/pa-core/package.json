@@ -1,6 +1,6 @@
 {
   "name": "@pa-platform/pa-core",
-  "version": "0.1.256",
+  "version": "0.1.257",
   "type": "module",
   "description": "Runtime-agnostic core library for PA platform adapters",
   "bin": {
