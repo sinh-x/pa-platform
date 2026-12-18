@@ -46,6 +46,10 @@
       "types": "./dist/deploy/task-snapshot.d.ts",
       "import": "./dist/deploy/task-snapshot.js"
     },
+    "./tracked-session-start": {
+      "types": "./dist/tracked-session-start.d.ts",
+      "default": "./dist/tracked-session-start.js"
+    },
     "./tracked-tool-safety": {
       "types": "./dist/tracked-tool-safety.d.ts",
       "default": "./dist/tracked-tool-safety.js"
@@ -68,7 +72,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-security-policy.mjs && node scripts/build-public-web.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-task-peer.mjs && node scripts/build-security-policy.mjs && node scripts/build-public-web.mjs",
     "test": "node ../../scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:run",
     "test:run": "node scripts/build-public-web.mjs && tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "test:source": "node ../../scripts/dev/isolated-test-env.mjs -- tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",

@@ -348,7 +348,19 @@ your saved layout, standalone Codex and headless launches unchanged.
 Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
 A dry run previews the requested settings without checking host support.
 
-In a new session the footer shows **PA · Waiting for first task**. When
+For an early footer, run `PA_RUN_SESSION_START=1 pa run codex` on a host with
+both hooks and status line providers enabled. PA registers one startup command
+for this launch through Codex session flags. Review the Node command ending in
+`codex-pa/dist/bridge/status-start.js` in `/hooks`. Codex controls trust and
+may save your choice. PA never edits your profile or grants trust. If you
+want no saved trust decision, leave the hook untrusted and use the first task
+instead. A trust decision after startup may require another opted-in launch.
+Omit the variable to stop registering the command. This display hook does
+not enable the optional tool bridge or record a transcript pointer.
+
+With a trusted SessionStart hook, a fresh interactive session shows its verified
+identity and **No task added yet**. Missing or unreadable task evidence stays
+unavailable. Without the hook, the footer shows **PA · Waiting for first task**. When
 Codex first adds a task with `cxpa task add`, PA associates the list with the
 native thread ID from that shell command. The private digest is for display
 only. It grants no hook permissions or access to a transcript. The

@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
   const cwd = join(root, "repo"), dir = join(root, "deployments", id);
   const env = { PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_PLATFORM_CONFIG: root,
     PA_DEPLOYMENT_ID: id, PA_DEPLOYMENT_DIR: dir, PA_CONTEXT_STARTED_AT: start, PA_TEAM: "analyst", PA_MODE: "analyze",
-    PA_REPO_ROOT: cwd, PA_WORKTREE_ROOT: cwd, PA_PROVIDER: "deepseek", PA_MODEL: "deepseek-flash", PA_THINKING: "max", PA_TRACK_ONLY: "" };
+    PA_REPO_ROOT: cwd, PA_WORKTREE_ROOT: cwd, PA_PROVIDER: "deepseek", PA_MODEL: "deepseek-flash", PA_THINKING: "max", PA_TRACK_ONLY: "", NO_COLOR: "1" };
   for (const [key, value] of Object.entries(env)) {
     const prior = process.env[key];
     process.env[key] = value;
@@ -49,11 +49,30 @@ function fixture(t: TestContext) {
   return { root, cwd, dir, env, git, cache, read, write, expire, render, builtin };
 }
 
+test("Claude status command keeps signed Git totals inside the host's COLUMNS margin", async t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "config.yaml"), `repos:\n  example:\n    path: ${f.cwd}\n    prefix: EX\n    developBranch: develop\n`);
+  f.git("switch", "-c", "feature/x");
+  writeFileSync(join(f.cwd, "edit"), "one\ntwo\n");
+  f.git("add", "edit");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "two lines");
+  writeFileSync(join(f.cwd, "edit"), "one\nthree\n");
+  const payload = JSON.stringify({ cwd: f.cwd, model: { display_name: "Opus" }, effort: { level: "high" } });
+  for (const columns of [120, 56]) {
+    const value = await renderClaudeStatusLine(Readable.from([payload]), { env: { ...f.env, COLUMNS: String(columns) } });
+    assert.ok(value.split("\n").every(row => row.length <= columns - 4), value);
+    assert.match(value, /C 1f \+2 -0|C1\+2-0/);
+    assert.match(value, /L 1f \+1 -1|L1\+1-1/);
+    assert.match(value, /EX-1/);
+  }
+});
+
 test("fresh cache skips the registry import, keeps static identity, and refreshes Git and task counts", async t => {
   const f = fixture(t);
   writeFileSync(join(f.cwd, "dirty"), "fixture");
+  // PAP-456: no configured base, so comparison is off; a missing task file is unavailable, never 0/0.
   assert.equal(await f.render({ model: { display_name: "Opus" }, effort: { level: "high" } }),
-    `${f.cwd} > develop* > Opus > think:high > ctx 20%\nPA:${id}/analyst/analyze/EX-1 • repo:example • todo:0/0`);
+    `Opus high · ${f.cwd} · develop · comparison off · ctx 20%\nanalyst/analyze · ${id} · EX-1 · Tasks unavailable · L 1u`);
   assert.equal(statSync(f.cache).mode & 0o777, 0o600);
   const saved = f.read();
   assert.equal(saved.projection.startedAt, start);
@@ -72,16 +91,16 @@ test("fresh cache skips the registry import, keeps static identity, and refreshe
   f.git("switch", "-c", "feature/x");
   writeDeploymentTaskSnapshot(deploymentTaskSnapshotPath(f.dir), { schemaVersion: 1, deploymentId: id,
     updatedAt: start, nextId: 2, tasks: [{ id: 1, order: 1, status: "in_progress", text: "Read current Git", dependencies: [] }] });
-  assert.match(await f.render(), /feature\/x\* > deepseek\/deepseek-flash > think:max > ctx 20%\n.*todo:0\/1 #1:Read current Git$/);
-  assert.match(await f.render({ effort: { level: "medium" } }), /think:medium/);
+  // A launch default is not proof of the live model or effort (PAP-456 R7).
+  assert.match(await f.render(), /^model \? effort \? · .* · feature\/x · comparison off · ctx 20%\n.* · 0\/1 · #1 Read current Git · L 1u$/);
+  assert.match(await f.render({ effort: { level: "medium" } }), /^model \? medium · /);
   assert.deepEqual(f.read(), saved);
-  f.env.PA_THINKING = "";
-  assert.doesNotMatch(await f.render(), /think:/);
+  assert.doesNotMatch(await f.render(), /deepseek|max/);
 });
 
 test("TTL failure keeps the last verified ticket and timestamp, retries once per TTL, and recovers", async t => {
   const f = fixture(t);
-  assert.match(await f.render(), /\/EX-1 •/);
+  assert.match(await f.render(), / · EX-1 · /);
   f.expire();
   const expired = f.read();
   let imports = 0;
@@ -90,15 +109,15 @@ test("TTL failure keeps the last verified ticket and timestamp, retries once per
   const result = await observe();
   assert.equal(result?.readAt, expired.readAt);
   assert.ok(result!.attemptedAt > expired.attemptedAt);
-  assert.match(await f.render(), /\/EX-1~ •/);
+  assert.match(await f.render(), / · EX-1~ · /);
   assert.equal((await observe())?.readAt, expired.readAt);
   assert.equal(imports, 1);
   getDb().prepare("UPDATE deployments SET ticket_id = NULL WHERE deployment_id = ?").run(id);
   f.expire();
-  assert.match(await f.render(), /\/ticket:none •/);
+  assert.match(await f.render(), / · <> · /);
   f.expire();
   await observe();
-  assert.match(await f.render(), /\/ticket:none~ •/);
+  assert.match(await f.render(), / · <>~ · /);
 });
 
 test("rejects wrong deployment/start, public, corrupt and oversized cache files; dead writers are reaped", async t => {
@@ -115,7 +134,7 @@ test("rejects wrong deployment/start, public, corrupt and oversized cache files;
   ]) {
     damaged();
     assert.equal(openDisplayCache(id, f.env)?.read(Date.now()), undefined);
-    assert.match(await f.render(), /\/EX-1 •/);
+    assert.match(await f.render(), / · EX-1 · /);
     assert.equal(f.read().id, id);
     assert.equal(f.read().projection.startedAt, start);
     assert.equal(statSync(f.cache).mode & 0o777, 0o600);
@@ -133,7 +152,7 @@ test("rejects wrong deployment/start, public, corrupt and oversized cache files;
   await closed;
   writeFileSync(live, "retained", { mode: 0o600 });
   assert.deepEqual(f.read().projection, valid.projection);
-  assert.match(await f.render(), /\/EX-1 •/);
+  assert.match(await f.render(), / · EX-1 · /);
   assert.equal(existsSync(name(child.pid!)), false);
   assert.equal(existsSync(live), true);
 });
@@ -144,7 +163,7 @@ test("a first read without registry evidence still renders launch identity and e
   const result = f.builtin({ model: { display_name: "Opus" } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trimEnd().split("\n").length, 2);
-  assert.equal(result.stdout.split("\n")[1]?.split(" • ")[0], `PA:${id}/analyst/analyze?`);
+  assert.match(result.stdout.split("\n")[1] ?? "", new RegExp(`^analyst/analyze · ${id} · ticket \\? · `));
   assert.equal(existsSync(f.cache), false);
 });
 
@@ -169,7 +188,7 @@ test("an exclusive SQLite writer leaves the status line readable and the cached 
     const result = f.builtin();
     const elapsed = performance.now() - started;
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /\/EX-1~ •/);
+    assert.match(result.stdout, / · EX-1~ · /);
     assert.equal(f.read().readAt, readAt);
     t.diagnostic(`exclusive SQLite writer render: ${Math.round(elapsed)} ms (includes Node startup)`);
   } finally { writer.kill("SIGKILL"); await closed; }
@@ -182,7 +201,7 @@ test("ticket view re-verifies live rather than treating a display projection as 
   const out: string[] = [];
   assert.equal(await runContextCommand(["--view", "ticket"], { stdout: s => out.push(s), stderr: assert.fail }), 0);
   assert.match(out.join("\n"), /No associated ticket/);
-  assert.match(await f.render(), /\/EX-1 •/);
+  assert.match(await f.render(), / · EX-1 · /);
 });
 
 test("built statusline spawns Git only, and the reader graph excludes broad owners", t => {
@@ -198,8 +217,10 @@ test("built statusline spawns Git only, and the reader graph excludes broad owne
   for (let i = 0; i < 2; i++) {
     const result = f.builtin({}, spy);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /\/EX-1 •/);
-    assert.equal(result.stderr.trim(), "git call");
+    assert.match(result.stdout, / · EX-1 · /);
+    // PAP-456 replaces the single Git command with bounded read-only Git reads.
+    const calls = result.stderr.trim().split("\n");
+    assert.ok(calls.length >= 1 && calls.every(line => line === "git call"), result.stderr);
   }
   const url = new URL("../../dist/context-reader.js", import.meta.url).href;
   const trace = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`],
@@ -229,6 +250,7 @@ test("external Pi context freezes the published interval even without a session 
     ] });
   const out: string[] = [];
   assert.equal(await runContextCommand(["--deployment", id], { stdout: s => out.push(s), stderr: assert.fail }), 0);
-  assert.match(out.join(""), /current branch unverified[\s\S]*actual 2m/);
+  assert.match(out.join(""), /Last saved 2026-12-12 08:02 UTC · age \S.* · session branch unverified[\s\S]*saved 2m/);
+  assert.doesNotMatch(out.join(""), /· running|actual 2m/);
   assert.doesNotMatch(await f.render(), /#1 Work|#1:Work/);
 });

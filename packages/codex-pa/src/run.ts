@@ -3,6 +3,7 @@ import { CodexEvents } from "./events.js";
 import { accessSync, constants, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerStatusStart } from "@pa-platform/pa-core/tracked-session-start";
 import { bindTrackedExecutable, isReasoningEffort, runTrackedSession, TRACKED_EFFORT_HELP,
   type ReasoningEffort, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRunRequest, type TrackedRuntime } from "@pa-platform/pa-core";
 
@@ -16,7 +17,9 @@ PA tracks the session. Review the optional PA bridge in /hooks. Hook
 enforcement is unverified and protected workflows are unavailable.
 
 Interactive sessions use the PA footer when Codex supports it.
-The first task added from Codex links progress to that conversation.
+To show progress before the first task, launch with PA_RUN_SESSION_START=1
+and review the startup command in /hooks. Otherwise, adding the first
+task from Codex links progress to that conversation.
 Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
   --headless          Run in the background with --team or --objective
@@ -79,20 +82,27 @@ function selectionArgs(model?: string, effort?: ReasoningEffort) {
 }
 
 // Supply PA-owned settings for this process only. Do not forward the launch nonce.
-function footerArgs(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean): string[] {
-  if (env.PA_RUN_CONTEXT === "0") return [];
+function footerSettings(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean) {
+  if (env.PA_RUN_CONTEXT === "0") return;
   const script = fileURLToPath(new URL("../dist/statusline.js", import.meta.url));
-  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING"];
+  // The footer reads the repository registry for the configured base branch.
+  const paths = ["PA_DEPLOYMENT_ID", "PA_AI_USAGE_HOME", "PA_REGISTRY_DB", "PA_SQLITE_NATIVE_BINDING", "PA_PLATFORM_CONFIG", "PA_PLATFORM_HOME", "NO_COLOR"];
   const args = [
     "-c", `mcp_servers.pa-task-status={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([script])},env_vars=${JSON.stringify(paths)}}`,
     "-c", 'tui.status_line_provider={server="pa-task-status",tool="pa_task_status"}',
   ];
-  if (dryRun) return args;
   // Older hosts and profiles with providers disabled keep their native footer.
-  const probe = spawnSync(binary, [...args, "features", "list"], {
+  const probe = dryRun ? undefined : spawnSync(binary, [...args, "features", "list"], {
     env, encoding: "utf8", timeout: 3000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
   });
-  return probe.status === 0 && /^tui_extensions_statusline\s+\S+\s+true\s*$/m.test(probe.stdout) ? args : [];
+  if (probe && (probe.status !== 0 || !/^tui_extensions_statusline\s+\S+\s+true\s*$/m.test(probe.stdout))) return;
+  const start = registerStatusStart(env, fileURLToPath(new URL("../dist/bridge/status-start.js", import.meta.url)));
+  if (start && (!probe || /^hooks\s+\S+\s+true\s*$/m.test(probe.stdout))) {
+    const command = start.argv.map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
+    args.push("-c", `hooks.${start.event}=[{matcher="${start.source}",hooks=[{type="command",command=${JSON.stringify(command)},timeout=5}]}]`);
+    return { args, statusStart: true };
+  }
+  return { args, statusStart: false };
 }
 
 function backgroundArgs(path: string, model?: string, effort?: ReasoningEffort) {
@@ -155,11 +165,13 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
       const effort = launch.effort?.level;
       const launchBinary = launch.executable?.path ?? binary;
       const args = ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, effort), ...launch.request.passthrough];
-      if (!launch.request.headless) args.push(...footerArgs(launchBinary, env, launch.request.dryRun));
+      const footer = launch.request.headless ? undefined : footerSettings(launchBinary, env, launch.request.dryRun);
+      if (footer) args.push(...footer.args);
       if (launch.prompt) args.push(kickoff(launch.primerPath));
       // This nonce correlates hook calls. Task display uses a separate binding.
       if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),
-        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless }), { flag: "wx", mode: 0o600 });
+        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless,
+          statusStart: footer?.statusStart }), { flag: "wx", mode: 0o600 });
       if (launch.request.headless) return {
         binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env)!),
         args: backgroundArgs(launch.primerPath, launch.request.model, effort), env: { PA_CODEX_LAUNCH: launch.sessionId },

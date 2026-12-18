@@ -7,12 +7,12 @@ import { contextText } from "./context-text.js";
 interface ContextViewOptions { hideTasks?: boolean; paOnly?: boolean }
 interface ContextTextHints extends ContextViewOptions { autoRetry?: string; loading?: string; retry?: string }
 
-function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot): TaskClock {
+export function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot): TaskClock {
   // Ordinary Pi sessions have a branch-local list and no registry projection.
   const local = !deployment.available && !deployment.id;
   const verified = deployment.projectionAvailable && !deployment.stale;
   if (verified && deployment.status && deployment.status !== "running") return { interrupted: true };
-  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true };
+  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}) };
   if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString() };
   return {};
 }

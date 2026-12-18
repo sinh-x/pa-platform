@@ -146,9 +146,11 @@ test("cpa run supplies verified context and the configured Claude status callbac
     const { statusLine } = readSettings(launch);
     assert.ok(statusLine);
     const line = runCallback(launch, statusLine.command, JSON.stringify({ cwd: f.work, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }));
-    const identity = `PA:${id}/builder/implement/${ticket} • repo:registered • todo:0/0`;
-    assert.equal(line.trimEnd(), `${f.work} > develop* > Claude Test > think:high > ctx 20%\n${identity}`);
-    assert.equal(runCallback(launch, statusLine.command, "not JSON").trimEnd().split("\n")[1], identity);
+    const plain = (text: string) => text.replace(/\u001b\[\d+m/g, "").trimEnd();
+    const [first, identity] = plain(line).split("\n");
+    assert.match(first!, /^Claude Test high · .* · develop · .*ctx 20%$/);
+    assert.match(identity!, new RegExp(`^builder/implement · ${id} · ${ticket} · No task added yet`));
+    assert.equal(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1], identity);
 
     // The wrong origin exists but its root is not registered. An explicit read
     // must not fall back to the current session's valid context.
@@ -190,6 +192,8 @@ test("cpa run records activity and keeps a private pointer to the original Claud
       handle("PostToolUse", { tool_name: "Read", tool_response: "ok" }, launch.env, true);
       handle("SessionEnd", { reason: "exit" }, launch.env, true);
       const pointer = join(envelope, "transcript-path.txt");
+      handle("SessionStart", { session_id: "foreign", transcript_path: "/wrong" }, launch.env, true);
+      handle("SessionStart", { session_id: session, cwd: "/wrong", transcript_path: "/wrong" }, launch.env, true);
       assert.equal(readFileSync(pointer, "utf8"), `${transcript}\n`);
       assert.equal(statSync(pointer).mode & 0o777, 0o600);
       return { exitCode: 0 };

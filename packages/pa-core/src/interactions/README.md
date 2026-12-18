@@ -1,5 +1,29 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-456 status lines
+
+The three display adapters read the configured Git comparison and separate
+committed and local totals. Missing registry evidence leaves comparison unknown.
+Pi may move whole groups to a widget. Codex styles only when the host reports
+support. Its trusted interactive SessionStart can publish an initial empty list
+under the existing task lock. The read-only provider cannot bind a new thread.
+
+The shared tracked-session-start entry checks native IDs and private launch
+evidence for the Pi and Claude transcript pointers and the opt-in Codex
+display hook. With PA_RUN_SESSION_START=1, interactive Codex can register
+the packaged startup observer through session flags. It writes only the
+display digest and initial task snapshot. Existing tool gates, managed
+admission, transcript authority and the first-task fallback stay separate.
+
+For tracked Pi on Linux, the launcher records a display-only child fingerprint
+and pins it to the PID event. The existing todo publisher can bind one private
+local socket. Only human status detail and context text may ask that exact
+process to confirm a saved digest. The reader checks connected peer credentials
+before sending a challenge. No helper runs. JSON, list mode and other views
+skip confirmation. Unverified, legacy and managed routes keep the saved time
+and age. No new command, admission or authority is granted. The source inventory
+tracks the native module and build as well as the launch and display changes.
+
 ## PAP-449 tracked reasoning effort
 
 `--effort` adds forms to the existing operator-only tracked launch and headless

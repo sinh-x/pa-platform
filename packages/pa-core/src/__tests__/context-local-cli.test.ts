@@ -49,29 +49,40 @@ test("plain local Git context does not require a registered repo or deployment",
 
 test("Claude's opt-in status line shows local Git without inventing PA metadata", async t => {
   const f = fixture(t);
+  const previous = process.env;
+  process.env = { ...previous, HOME: f.cwd, PA_PLATFORM_CONFIG: f.cwd, PA_PLATFORM_HOME: f.cwd };
+  t.after(() => { process.env = previous; });
+  const prior = process.env["NO_COLOR"];
+  process.env["NO_COLOR"] = "1";
+  t.after(() => { if (prior === undefined) delete process.env["NO_COLOR"]; else process.env["NO_COLOR"] = prior; });
   const result = await f.invoke(["--statusline"], JSON.stringify({ workspace: { current_dir: f.cwd }, model: { display_name: "Fixture" }, context_window: { used_percentage: 21 } }));
   assert.equal(result.code, 0);
   assert.equal(result.err, "");
-  assert.match(result.out, /local-main > Fixture > ctx 21%/);
-  assert.equal(result.out.split("\n")[1], "PA:unavailable");
-  assert.doesNotMatch(result.out, /ticket:|todo:/);
+  assert.match(result.out, /^Fixture effort \? · .* · local-main · .*ctx 21%/);
+  assert.match(result.out, /comparison \?/);
+  assert.match(result.out.split("\n")[1] ?? "", /^PA unavailable · C \? · L clean$/);
+  assert.doesNotMatch(result.out, /ticket|Tasks|No task/);
   const invalid = await f.invoke(["--statusline"], '{"cwd":"relative"}');
   assert.equal(invalid.code, 0);
   assert.equal(invalid.err, "");
-  assert.equal(invalid.out.split("\n")[1], "PA:unavailable");
+  assert.match(invalid.out.split("\n")[1] ?? "", /^PA unavailable( · |$)/);
 });
 
 test("tracked Claude has a local status line even without a verified deployment location", async t => {
   const f = fixture(t);
   process.env["PA_DEPLOYMENT_ID"] = "d-00a91e";
   process.env["PA_TRACK_ONLY"] = "1";
+  const prior = process.env["NO_COLOR"];
+  process.env["NO_COLOR"] = "1";
+  t.after(() => { if (prior === undefined) delete process.env["NO_COLOR"]; else process.env["NO_COLOR"] = prior; });
   const input = JSON.stringify({ cwd: f.cwd, model: { display_name: "Fixture" } });
   const automatic = await f.invoke(["--statusline"], input);
-  assert.match(automatic.out, /local-main > Fixture/);
-  assert.equal(automatic.out.split("\n")[1]?.split(" • ")[0], "PA:d-00a91e?");
-  assert.doesNotMatch(automatic.out, /todo:|ticket:/);
+  assert.match(automatic.out, /^Fixture effort \? · .* · local-main/);
+  // Launch identity shows; the unverified ticket is unknown, not none, and a tracked launch without tasks hides them.
+  assert.match(automatic.out.split("\n")[1] ?? "", /^d-00a91e · ticket \?/);
+  assert.doesNotMatch(automatic.out, /<>|Tasks|No task/);
   const explicit = await f.invoke(["--statusline", "--deployment", "d-00a91e"], input);
   assert.equal(explicit.code, 0);
   assert.equal(explicit.err, "");
-  assert.equal(explicit.out.split("\n")[1], "PA:unavailable");
+  assert.match(explicit.out.split("\n")[1] ?? "", /^PA unavailable( · L \?)?$/);
 });

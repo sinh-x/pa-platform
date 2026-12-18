@@ -306,7 +306,7 @@ test("default detail advances verified tasks and freezes external Pi publication
       const result = capture();
       assert.equal(await runCoreCommand(["status", deploymentId], { io: result.io, now: new Date("2026-08-29T12:25:00Z") }), 0);
       assert.deepEqual(result.stderr, []);
-      assert.match(result.stdout.join("\n"), runtime === "pi" ? /current branch unverified[\s\S]*actual 6m · estimate 8m/ : /running 11m · estimate 8m/);
+      assert.match(result.stdout.join("\n"), runtime === "pi" ? /Last saved 2026-08-29 12:20 UTC · age 5m · session branch unverified · timer stopped at save[\s\S]*saved 6m · estimate 8m/ : /running 11m · estimate 8m/);
     }
   });
 });

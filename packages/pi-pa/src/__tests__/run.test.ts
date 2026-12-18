@@ -347,8 +347,8 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
     ui: { setStatus: (_: string, s?: string) => status.push(s), notify: (msg: string) => notices.push(msg), input: () => assert.fail("read-only view") } };
   try {
     for (const start of events.get("session_start")!) start({}, ctx);
-    assert.match(status[0]!, /PA:unavailable.*demo\/test/);
-    assert.doesNotMatch(status[0]!, /todo:/);
+    assert.match(status[0]!, /^PA unavailable/);
+    assert.doesNotMatch(status[0]!, /todo:|Tasks|No task|demo\/test/);
     await commands.get("pa-context")!.handler("ticket PAP-419", ctx);
     assert.match(notices[0]!, /^No ticket changed/);
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
@@ -402,7 +402,7 @@ test("session utilities add only todo, question and read-only panels; a tracked 
   branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
   try {
     for (const handler of events.get("session_start") ?? []) await handler({}, interactive);
-    assert.match(status[0]!, /todo:0\/1/);
+    assert.match(status[0]!, /^PA unavailable · 0\/1/);
   } finally {
     for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
   }
@@ -534,14 +534,18 @@ test("tracked data worker uses the ordinary local ticket owner without managed a
   });
 });
 
-test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", () => {
-  const root = mkdtempSync(join(tmpdir(), "ppa-run-ext-"));
-  try {
-    const log = join(root, "activity.jsonl");
+test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedPi([], h.deps), 0);
+    const { env, args } = h.launches[0]!;
+    const root = env.PA_DEPLOYMENT_DIR!;
+    const session = args[args.indexOf("--session-id") + 1]!;
+    const log = join(root, "extension-activity.jsonl");
     const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
     const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
-    registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_DEPLOYMENT_DIR: root });
-    const ctx = { sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => "one" } };
+    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log });
+    const ctx = { cwd: f.work, sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => session } };
     const results = [
       handlers.get("session_start")!({ reason: "startup" }, ctx),
       handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
@@ -566,9 +570,11 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
     assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
+    handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => "/wrong", getSessionId: () => "foreign" } });
+    assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
     assert.equal(lines[1].body, "use [REDACTED] please");
     assert.equal(lines[2].body, "bash: pwd");
-    assert.ok(lines.every(line => line.deployId === "d-abc123" && line.source === "pi"));
+    assert.ok(lines.every(line => line.deployId === env.PA_DEPLOYMENT_ID && line.source === "pi"));
 
     // Logging is independent: both missing and unwritable logs retain the gate.
     for (const logPath of [undefined, root]) {
@@ -580,7 +586,7 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const idle = new Map<string, unknown>();
     registerPaTrackExtension({ on: (event: string, handler: unknown) => { idle.set(event, handler); } } as never, {});
     assert.equal(idle.size, 0);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 test("tracked Pi session attaches only its own saved report and package to its worked ticket (PAP-435)", async () => {

@@ -1,3 +1,4 @@
+export { startPiTaskPublisher } from "./pi-task-current.js";
 export * from "./paths.js";
 export * from "./events.js";
 export * from "./correlation.js";

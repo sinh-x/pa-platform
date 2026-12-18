@@ -16,6 +16,7 @@ import type { TodoDetails } from "./todo.js";
 import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
 import {
+  CONTEXT_LOOKUP_DEADLINE_MS,
   CONTEXT_REFRESH_INTERVAL_MS,
   CONTEXT_REGISTRY_TTL_MS,
   ContextRefreshLimiter,
@@ -29,9 +30,69 @@ import {
   type PaContextSnapshot,
 } from "./context-state.js";
 
-import { describeVerificationFailure, formatCompactContext, formatContextLines as formatSessionContextLines, formatTicketLines as formatSessionTicketLines } from "@pa-platform/pa-core/session-context";
+import {
+  cellWidth, collectGitDisplaySummary, describeVerificationFailure, formatContextLines as formatSessionContextLines, formatTicketLines as formatSessionTicketLines, fragmentsOfRow,
+  gitStatusGroups, rowText, sessionStatusGroups, statusIdentityFromSnapshot, statusTasksFromSnapshot,
+  type GitDisplaySummary, type StatusDisplayInput, type StatusGroup, type StatusKind,
+} from "@pa-platform/pa-core/session-context";
 
 export const CONTEXT_STATUS_ID = "pa-context";
+/** The near-editor widget also holds session groups that exceed the status slot. */
+export const CONTEXT_GIT_WIDGET_ID = "pa-context-git";
+/** Pi shares the status line with other extensions; keep this much spare. */
+const PI_STATUS_MARGIN = 2;
+
+const PI_THEME: Partial<Record<StatusKind, ThemeColorName>> = {
+  git: "accent", branch: "accent", add: "toolDiffAdded", del: "toolDiffRemoved", label: "dim", separator: "dim",
+  untracked: "muted", warning: "warning", ticket: "accent", progress: "accent",
+};
+type ThemeColorName = Parameters<Theme["fg"]>[0];
+type StatusStyle = (kind: StatusKind, text: string) => string;
+
+function styledGroups(groups: StatusGroup[], style?: StatusStyle): string {
+  return fragmentsOfRow({ groups }).map(({ kind, text }) => style ? style(kind, text) : text).join("");
+}
+
+/**
+ * Pi already shows path, branch, usage, model and thinking level. PA adds its
+ * session row and, when it fits, a labelled Git comparison; otherwise the Git
+ * row moves to a near-editor widget. Values are never cut.
+ */
+export function piStatusLayout(snapshot: PaContextSnapshot, git: GitDisplaySummary | undefined, hideTasks: boolean | undefined, columns?: number, style?: StatusStyle): { status: string; git?: StatusGroup[] } {
+  const input: StatusDisplayInput = {
+    identity: statusIdentityFromSnapshot(snapshot),
+    tasks: statusTasksFromSnapshot(snapshot, { hidden: !!hideTasks, available: true }),
+    ...(git ? { git } : {}),
+  };
+  const groups = git && git.state !== "not-git" ? gitStatusGroups(input) : [];
+  const gitRow: StatusGroup[] = groups.length ? [[{ text: "Git ", kind: "label" }, ...groups[0]!], ...groups.slice(1)] : [];
+  const budget = columns === undefined ? undefined : Math.max(0, columns - PI_STATUS_MARGIN);
+  const full = sessionStatusGroups(input);
+  const combined = [...full, ...gitRow];
+  if (budget === undefined || cellWidth(rowText({ groups: combined })) <= budget) return { status: styledGroups(combined, style) };
+  const groupsInSlot = cellWidth(rowText({ groups: full })) <= budget
+    ? full : sessionStatusGroups(input, { taskText: false });
+  let end = groupsInSlot.length;
+  while (end && cellWidth(rowText({ groups: groupsInSlot.slice(0, end) })) > budget) end--;
+  const extra = [...groupsInSlot.slice(end), ...gitRow];
+  return { status: styledGroups(groupsInSlot.slice(0, end), style), ...(extra.length ? { git: extra } : {}) };
+}
+
+/** Whole groups per line, wrapped at the widget width. */
+export function piGitWidgetLines(groups: StatusGroup[], width: number, style?: StatusStyle): string[] {
+  const lines: StatusGroup[][] = [[]];
+  for (const group of groups) {
+    if (cellWidth(rowText({ groups: [group] })) > width) {
+      if (width >= 25) return ["Widen pane to see details"];
+      if (width >= 14) return ["Details hidden", "Widen the pane"];
+      return [width >= 10 ? "Widen pane" : width >= 5 ? "Widen" : width > 0 ? "…" : ""];
+    }
+    const line = lines[lines.length - 1]!;
+    if (line.length && cellWidth(rowText({ groups: [...line, group] })) > width) lines.push([group]);
+    else line.push(group);
+  }
+  return lines.filter(line => line.length).map(line => styledGroups(line, style));
+}
 
 export interface ContextUiModuleOptions {
   collector?: ContextCollectorDependencies;
@@ -48,11 +109,29 @@ export interface ContextUiModuleOptions {
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
   ticketLookup?: (binding: ContextTicketBinding) => Promise<ContextTicketSummary | undefined>;
+  /** Read-only Git summary for the PA row. Defaults to the shared collector unless a Git lookup is injected. */
+  gitSummary?: (cwd: string, signal: AbortSignal) => Promise<GitDisplaySummary | undefined>;
+  /** Terminal width; defaults to the TUI output's columns. */
+  columns?: () => number | undefined;
 }
 
 export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionModule>[0], options: ContextUiModuleOptions = {}): void {
   const hideTasks = options.hideTasks ?? options.readOnly;
   let currentContext: ExtensionContext | undefined;
+  let gitSummary: GitDisplaySummary | undefined;
+  let gitWidgetGroups: StatusGroup[] | undefined;
+  let gitWidgetShown = false;
+  let gitWidgetTui: { requestRender(): void } | undefined;
+  const readGitSummary = options.gitSummary ?? (options.collector?.gitLookup ? undefined
+    : (cwd: string, signal: AbortSignal) => collectGitDisplaySummary(cwd, { signal, deadlineMs: CONTEXT_LOOKUP_DEADLINE_MS }));
+  let gitController: AbortController | undefined;
+  const statusStyle = (theme?: Theme): StatusStyle | undefined => {
+    if (!theme?.fg || (options.collector?.env ?? process.env).NO_COLOR) return;
+    return (kind, text) => PI_THEME[kind] && text.trim() ? theme.fg(PI_THEME[kind]!, text) : text;
+  };
+  const columns = options.columns ?? (() => process.stdout.columns);
+  const onResize = () => publish();
+  let resizeListening = false;
   let refreshInput: ContextRefreshInput = { cwd: process.cwd() };
   let snapshot = initialContextSnapshot(refreshInput, options.collector);
   let sidebar: ContextSidebarComponent | undefined;
@@ -82,11 +161,30 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     return result.ok ? result.value : undefined;
   }), () => sidebar?.requestRender());
 
+  const setGitWidget = (groups: StatusGroup[] | undefined) => {
+    gitWidgetGroups = groups;
+    const ui = currentContext?.ui;
+    if (!ui?.setWidget) return;
+    if (groups && !gitWidgetShown) {
+      gitWidgetShown = true;
+      ui.setWidget(CONTEXT_GIT_WIDGET_ID, (tui, theme) => {
+        gitWidgetTui = tui;
+        return { render: (width: number) => gitWidgetGroups ? piGitWidgetLines(gitWidgetGroups, width, statusStyle(theme)) : [], invalidate() {} };
+      }, { placement: "belowEditor" });
+    } else if (!groups && gitWidgetShown) {
+      gitWidgetShown = false;
+      gitWidgetTui = undefined;
+      ui.setWidget(CONTEXT_GIT_WIDGET_ID, undefined);
+    } else gitWidgetTui?.requestRender();
+  };
+
   const publish = () => {
     if (disposed) return;
     ticketReader.observe(detailSnapshot());
     if (!currentContext?.hasUI) return;
-    currentContext.ui.setStatus(CONTEXT_STATUS_ID, formatCompactContext(snapshot, { hideTasks }));
+    const view = piStatusLayout(snapshot, gitSummary, hideTasks, currentContext.mode === "tui" ? columns() : undefined, statusStyle(currentContext.ui.theme));
+    currentContext.ui.setStatus(CONTEXT_STATUS_ID, view.status);
+    setGitWidget(view.git);
     sidebar?.requestRender();
   };
 
@@ -107,10 +205,15 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
         if (due) lastRegistryAttempt = started;
         registryInFlight = due;
         const input = { ...refreshInput, thinking: pi.getThinkingLevel?.() ?? refreshInput.thinking };
-        const next = await collectContext(snapshot, input, { ...collector, skipRegistry: !due })
-          .finally(() => { registryInFlight = false; });
+        gitController = new AbortController();
+        const [next, git] = await Promise.all([
+          collectContext(snapshot, input, { ...collector, skipRegistry: !due }).finally(() => { registryInFlight = false; }),
+          readGitSummary?.(input.cwd, gitController.signal).catch(() => undefined),
+        ]);
         if (!disposed && generation === observationGeneration) {
           snapshot = next;
+          // A summary for another directory is never shown; an absent read is unknown.
+          gitSummary = readGitSummary && refreshInput.cwd === input.cwd ? git ?? { state: "unavailable", comparison: { state: "unknown" } } : undefined;
           publish();
         }
       }
@@ -349,6 +452,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
   pi.on?.("session_start", (_event, rawContext) => {
     disposed = false;
+    gitController?.abort();
     observationGeneration++;
     detailRefreshing = false;
     currentContext = rawContext as ExtensionContext;
@@ -360,6 +464,8 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     };
     refreshInput.thinking = pi.getThinkingLevel?.();
     snapshot = initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
+    gitSummary = undefined;
+    if (context.mode === "tui" && !resizeListening && process.stdout.isTTY) { process.stdout.on("resize", onResize); resizeListening = true; }
     forceRegistry = true;
     lastRegistryAttempt = undefined;
     publish();
@@ -397,6 +503,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const cleanup = async () => {
     if (disposed) return;
     disposed = true;
+    gitController?.abort();
     observationGeneration++;
     refreshPending = false;
     ticketReader.setOpen(false);
@@ -404,8 +511,13 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     detailNativeReader.abort();
     stopPeriodicRefresh();
     const settlement = limiter.dispose();
+    if (resizeListening) { process.stdout.off("resize", onResize); resizeListening = false; }
     try {
       currentContext?.ui.setStatus(CONTEXT_STATUS_ID, undefined);
+      if (gitWidgetShown) currentContext?.ui.setWidget?.(CONTEXT_GIT_WIDGET_ID, undefined);
+      gitWidgetShown = false;
+      gitWidgetGroups = undefined;
+      gitWidgetTui = undefined;
       overlayDone?.();
     } finally {
       overlayHandle = undefined;

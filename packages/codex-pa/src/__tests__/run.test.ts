@@ -67,15 +67,33 @@ if [ "$1" = "--help" ]; then
   printf '%s\\n' --approve-for-me --no-daemon
 elif [ "$5 $6" = "features list" ]; then
   echo "tui_extensions_statusline stable true"
+  echo "hooks stable $HOOKS_ENABLED"
 else
   exit 1
 fi
 `, { mode: 0o700 });
-    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0" },
+    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
       run: async (_, argv) => {
         assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
         return { exitCode: 0 };
       } }), 0);
+    for (const enabled of ["true", "false"]) {
+      assert.equal(await runTrackedCodex([], { cwd: root, io,
+        env: { ...process.env, PA_RUN_SESSION_START: "1", HOOKS_ENABLED: enabled },
+        run: async (_, argv, { env }) => {
+          const hook = argv.filter(arg => arg.startsWith("hooks."));
+          assert.equal(hook.length, enabled === "true" ? 1 : 0);
+          const launch = JSON.parse(readFileSync(join(env.PA_DEPLOYMENT_DIR!, "codex-launch.json"), "utf8"));
+          assert.equal(launch.statusStart, enabled === "true");
+          assert.ok(!argv.join(" ").includes(launch.nonce));
+          if (hook.length) {
+            assert.match(hook[0]!, /^hooks\.SessionStart=.*matcher="startup".*\/dist\/bridge\/status-start\.js/);
+            assert.doesNotMatch(hook[0]!, /PreToolUse|bypass|PA_CODEX_LAUNCH/);
+          }
+          assert.equal(existsSync(join(root, ".codex")), false);
+          return { exitCode: 0 };
+        } }), 0);
+    }
     for (const explicit of [false, true]) {
       let id = "";
       const result = await runTrackedCodex(explicit ? [...args, "--", "--no-alt-screen", "-m=chosen"] : [], {

@@ -10,15 +10,17 @@ export function taskThreadDigest(nonce: string, thread: string): string {
 
 // Publish complete bytes without replacing another writer's binding.
 // SessionStart and thread.started may arrive in either order.
-export function bindCodexThread(directory: string, id: string): void {
+export function bindCodexThread(directory: string, id: string): boolean {
   if (!/^[\w-]{1,128}$/.test(id)) throw Error("Invalid thread ID");
   const pointer = join(directory, "session-id-codex.txt");
   const temporary = join(directory, ".thread-" + randomUUID());
   writeFileSync(temporary, id + "\n", { flag: "wx", mode: 0o600 });
   try {
     linkSync(temporary, pointer);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(pointer, "utf8").trim() !== id) throw error;
+    return false;
   } finally {
     unlinkSync(temporary);
   }

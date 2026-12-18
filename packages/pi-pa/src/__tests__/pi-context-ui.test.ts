@@ -423,13 +423,13 @@ test("Pi polls Git every 2 s, rechecks the registry on TTL/detail, and cleans up
   assert.equal(intervalDelay, CONTEXT_REFRESH_INTERVAL_MS);
   assert.equal(intervalCreates, 1);
   assert.equal(intervalUnrefs, 1);
-  assert.match(statuses.at(-1)!, /deepseek\/deepseek-flash • think:high/);
+  // PAP-456: Pi shows its own model, thinking level, path and branch; PA does not repeat them.
+  assert.doesNotMatch(statuses.at(-1)!, /deepseek|think:|git:/);
   projectedTicket = "PAP-EXTERNAL";
   for (let i = 1; i < 30; i++) {
     now = i * CONTEXT_REFRESH_INTERVAL_MS;
     periodicCallback?.();
     await new Promise(resolve => setImmediate(resolve));
-    assert.match(statuses.at(-1)!, new RegExp(`git:branch-${now}\\b`));
     assert.match(statuses.at(-1)!, i < 15 ? /PAP-OLD/ : /PAP-EXTERNAL/);
   }
   assert.equal(gitCalls, 30);
@@ -437,7 +437,7 @@ test("Pi polls Git every 2 s, rechecks the registry on TTL/detail, and cleans up
   thinking = "low";
   events.get("thinking_level_select")?.({ level: "low" }, context);
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(statuses.at(-1)!, /think:low/);
+  assert.doesNotMatch(statuses.at(-1)!, /think:/);
   assert.equal(lookupCalls, 2);
 
   events.get("session_start")?.({ reason: "reload" }, context);
@@ -586,7 +586,7 @@ test("fixed-ticket Context publishes a footer and does not offer reassociation",
   } };
   try {
     hooks.get("session_start")!({}, context);
-    assert.match(status[0]!, /^PA:d-abc123\/builder\/manager/);
+    assert.match(status[0]!, /^builder\/manager · d-abc123/);
     await command?.("ticket PAP-2", context);
     assert.match(notices[0]!, /keeps the ticket selected at launch/);
   } finally { await hooks.get("session_shutdown")!({}, context); }
@@ -708,7 +708,7 @@ test("command and Alt+I toggle the same initially hidden responsive right overla
 
   events.get("session_start")?.({}, context);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(statuses.at(-1)?.includes("PA:unavailable"));
+  assert.ok(statuses.at(-1)?.startsWith("PA unavailable"));
   assert.equal(hidden.length, 0); // initially hidden: overlay has not been created
 
   command?.("", context);
@@ -721,7 +721,7 @@ test("command and Alt+I toggle the same initially hidden responsive right overla
   assert.deepEqual(overlayOptions?.margin, { right: 1 });
   for (const width of [40, 80, 99]) assert.equal(overlayOptions?.visible?.(width, 40), false);
   for (const width of [100, 119, 120, 160]) assert.equal(overlayOptions?.visible?.(width, 40), true);
-  assert.ok(statuses.at(-1)?.includes("PA:unavailable"), "narrow terminals retain the compact status fallback");
+  assert.ok(statuses.at(-1)?.startsWith("PA unavailable"), "narrow terminals retain the compact status fallback");
   assert.equal(focused, 1);
 
   shortcut?.(context);

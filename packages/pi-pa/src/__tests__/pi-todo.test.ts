@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -403,7 +403,8 @@ test("V3/V10 Pi branch details survive failed rename and early parent closure", 
   assert.deepEqual(readFileSync(path), before);
   const stale = readTaskPublication(path, id, "pi");
   assert.equal(stale.frozenAt, stale.snapshot?.updatedAt);
-  assert.match(stale.notice!, /current branch unverified/);
+  assert.match(stale.notice!, /session branch unverified/);
+  assert.equal(stale.unverifiedSave, true);
   assert.deepEqual(stale.snapshot?.tasks, a.tasks);
   fail = false;
   restore(b);
@@ -417,6 +418,69 @@ test("V3/V10 Pi branch details survive failed rename and early parent closure", 
   assert.match(text, /3 more/);
   assert.ok(text.length <= 2000);
   for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(text.split(label + ":").length, 2);
+});
+
+test("tracked Pi confirms only successful publications from its active session", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pi-confirm-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "deployment");
+  mkdirSync(dir);
+  const path = deploymentTaskSnapshotPath(dir);
+  const env = { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_DIR: dir, PA_DEPLOYMENT_ID: "d-123abc" };
+  const trace: string[] = [];
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+  let tool!: PiToolDefinition<TodoInput, TodoDetails>;
+  const pi = {
+    on(name: string, fn: (event: unknown, ctx: unknown) => void) { handlers.set(name, fn); },
+    registerTool(value: typeof tool) { tool = value; },
+  } as unknown as PiRuntime;
+  const options = {
+    env, sessionLocalOnly: true, publishSnapshot: true,
+    startPublisher(id: string, sessionId: string) {
+      trace.push("open " + id + " " + sessionId);
+      return {
+        sessionId,
+        invalidate() { trace.push("invalidate"); },
+        published(snapshot: DeploymentTaskSnapshot) {
+          trace.push(readFileSync(path, "utf8") === JSON.stringify(snapshot) + "\n" ? "published" : "wrong bytes");
+        },
+        close() { trace.push("close " + sessionId); },
+      };
+    },
+  };
+  const event = (name: string, sessionId = "a") => handlers.get(name)!({}, {
+    sessionManager: { getBranch: () => [], getSessionId: () => sessionId },
+  });
+  for (const override of [{ publishSnapshot: false }, { sessionLocalOnly: false }, { env: { ...env, PA_TRACK_ONLY: "0" } }]) {
+    createTodoModule({ ...options, ...override })(pi);
+    event("session_start");
+    assert.deepEqual(trace.splice(0), []);
+    assert.equal(handlers.has("session_before_tree"), false);
+  }
+  createTodoModule(options)(pi);
+  event("session_start");
+  assert.deepEqual(trace.splice(0), ["open d-123abc a", "published"]);
+  for (const name of ["session_before_tree", "session_before_switch", "session_before_fork"]) {
+    event(name);
+    assert.deepEqual(trace.splice(0), ["invalidate"], "cancelled transition must stay invalid");
+    await tool.execute("list", { action: "list" }, undefined, undefined, undefined);
+    assert.deepEqual(trace.splice(0), ["invalidate", "published"]);
+  }
+  const previous = readFileSync(path);
+  renameSync(dir, join(root, "saved"));
+  writeFileSync(dir, "unwritable deployment path");
+  event("session_tree");
+  await tool.execute("add", { action: "add", text: "new task" }, undefined, undefined, undefined);
+  assert.deepEqual(trace.splice(0), ["invalidate", "invalidate"]);
+  rmSync(dir);
+  renameSync(join(root, "saved"), dir);
+  assert.deepEqual(readFileSync(path), previous);
+  event("session_tree");
+  assert.deepEqual(trace.splice(0), ["invalidate", "published"]);
+  event("session_start", "b");
+  assert.deepEqual(trace.splice(0), ["invalidate", "close a", "open d-123abc b", "published"]);
+  event("session_shutdown", "b");
+  assert.deepEqual(trace.splice(0), ["close b"]);
 });
 
 test("V3 disabled tracked utilities omit the task extension", () => {
