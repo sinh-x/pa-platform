@@ -2031,6 +2031,17 @@ test("PAP-469 descriptions and general context keep their headings inside Team",
   });
 });
 
+test("PAP-469 ignores literal examples but still rejects a second authoritative heading", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const teamConfig = parseTeamYamlContent(JSON.stringify({ ...markerTeam(), instruction: identityPath }));
+    teamConfig.agents[0]!.role = "Worker\n\n## Additional Instructions\n\nOther instructions";
+    for (const runtime of ["pi", "claudecode"] as const) {
+      assert.throws(() => generatePrimer({ runtime, teamConfig, mode: "a" }), /exactly one authoritative/);
+    }
+  });
+});
+
 test("PAP-469 full Markdown bodies stay inside Team and preserve the following section", () => {
   withPrimerPathEnv((_, root) => {
     writeMarkers(root);
@@ -2039,6 +2050,8 @@ test("PAP-469 full Markdown bodies stay inside Team and preserve the following s
     for (const [source, expected] of [
       ["# Reviewer identity\n## Detail\n   #### Deep\nTitle\n===\nDetail\n---", "#### Reviewer identity\n##### Detail\n   ###### Deep\n#### Title\n##### Detail"],
       ["## Additional Instructions\n# Team", "##### Additional Instructions\n#### Team"],
+      ["Example\n\n    ## Additional Instructions", "Example\n\n    ## Additional Instructions"],
+      ["<!--\n## Additional Instructions\n-->", "<!--\n## Additional Instructions\n-->"],
       ["Long title\r\ncontinued\r\n===\r\nBody", "#### Long title continued\r\nBody"],
       ["- item\n\n  ## Additional Instructions\n- > ## Purpose", "- item\n\n  ##### Additional Instructions\n- > ##### Purpose"],
       ["> First\n> second\n> ---\n\n> ~~~\n> ## Example\n> ~~~", "> ##### First second\n\n> ~~~\n> ## Example\n> ~~~"],

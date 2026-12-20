@@ -23,20 +23,21 @@ export function teamSection(body: string, vars: Record<string, string>, adapter:
   return "### Team instruction\n" + nested + closure + "\n";
 }
 
-export function checkTeamBoundary(primer: string, section: string): void {
+export function checkTeamBoundary(primer: string, section: string): Token[] | undefined {
   if (!section) return;
   primer = primer.replace(/\r\n?/g, "\n");
   section = section.replace(/\r\n?/g, "\n");
   const start = primer.lastIndexOf(section);
   let offset = 0, inside = false, team = false;
-  for (const block of lexer(primer)) {
+  const blocks = lexer(primer);
+  for (const block of blocks) {
     const position = primer.indexOf(block.raw, offset);
     if (position < 0) continue;
     offset = position;
     if (block.type === "heading" && block.depth <= 2) team = block.depth === 2 && block.text === "Team";
     if (team && offset === start && block.type === "heading" && block.depth === 3) inside = true;
     if (inside && block.type === "heading" && block.depth <= 2) {
-      if (offset >= start + section.length && block.depth === 2 && block.text === "Agents") return;
+      if (offset >= start + section.length && block.depth === 2 && block.text === "Agents") return blocks;
       break;
     }
     offset += block.raw.length;

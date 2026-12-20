@@ -364,6 +364,7 @@ test("PAP-469 Codex preserves guide position, conflicts, aliases and broken boun
     const adapter: TrackedRuntime = { runtime: "codex", cli: "pa", label: "pa", defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
     for (const [team, task, reason] of [
       [{ ...base, global_docs: ["docs/guide.md", "docs/role.md", "docs/PRIVATE.md"] }, "PRIVATE", /Required workflow guide #3 could not be read/],
+      [{ ...base, global_docs: [identityPath, "docs/PRIVATE.md"] }, "PRIVATE", /Required workflow guide #2 could not be read/],
       [{ ...base, global_docs: ["docs/alias.md"] }, "PRIVATE", /alias/],
       [{ ...base, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, objective: identityPath })) }, "PRIVATE", /Conflicting/],
       [{ ...base, instruction: skill, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "shared", "inject-as": "global-skill" }] })) }, "PRIVATE", /Conflicting/],
@@ -434,11 +435,58 @@ test("PAP-469 late refusal preserves the selected ticket branch without another 
   }
 });
 
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const)
+test(`PAP-469 ${runtime} warns without promising startup and detects silent short writes`, async () => {
+  const f = builderFixture(), write = fs.writeFileSync;
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    const base = markerTeam();
+    write(join(home, "teams/markers.yaml"), JSON.stringify({ ...base, instruction: identityPath,
+      deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "optional", "inject-as": "reference" }] })) }));
+    const errors: string[] = [];
+    let dispatches = 0;
+    const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+      command: launch => {
+        assert.match(readFileSync(launch.primerPath, "utf8"), /RULE-469-LAST/);
+        return { binary: "fake", args: [] };
+      } };
+    const run = async (flags: string[]) => {
+      errors.length = 0;
+      const code = await runTrackedSession(["--team", "markers", ...flags], adapter, {
+        cwd: f.repo, env: {}, io: { stdout() {}, stderr: text => errors.push(text) },
+        run: async () => { dispatches++; return { exitCode: 0 }; },
+      });
+      assert.match(errors[0]!, /Skill optional is unavailable/);
+      assert.doesNotMatch(errors.join("\n"), /starts without|SKILL\.md/);
+      return code;
+    };
+    fs.writeFileSync = (file, data, options) => {
+      if (String(file).endsWith("/primer.md")) return write(file, String(data).split("RULE-469-LAST")[0]!, options);
+      write(file, data, options);
+    };
+    syncBuiltinESMExports();
+    for (const flags of [[], ["--dry-run"], ["--headless"]]) {
+      assert.equal(await run(flags), 1);
+      assert.equal(errors.length, 2);
+      assert.match(errors[1]!, /primer save/);
+      assert.equal(dispatches, 0);
+    }
+    fs.writeFileSync = write; syncBuiltinESMExports();
+    assert.equal(await run(["--dry-run"]), 0);
+    assert.equal(dispatches, 0);
+    assert.equal(await run([]), 0);
+    assert.equal(dispatches, 1);
+  } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
 test("PAP-469 saved agentless sections keep a repeated task marker separate and default to B", async () => {
   const f = builderFixture();
   try {
     const home = join(f.dir, "home");
     writeMarkers(home);
+    const examples = "Example\n\n    ## Additional Instructions\n\n<!--\n## Additional Instructions\n-->";
+    fs.appendFileSync(join(home, identityPath), "\n\n" + examples);
     for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
       const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
         command: () => ({ binary: "fake", args: [] }) };
@@ -454,6 +502,7 @@ test("PAP-469 saved agentless sections keep a repeated task marker separate and 
         assert.doesNotMatch(text, /SELECTED-469|INACTIVE-469|OBJECTIVE-469-a/);
         const block = text.split("\n## Team\n")[1]!.split("\n## Agents")[0]!;
         assert.equal(block.split("DESCRIPTION-469").length, 2);
+        assert.ok(block.includes(examples));
         assert.ok(block.includes(`RULE-469-FIRST\nGIT_PAGER=cat git status --short\n${cli} status\n${cli} ticket show {{TICKET_ID}}\nRULE-469-LAST`));
       }
     }

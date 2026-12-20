@@ -502,12 +502,12 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } else ensureDeployDir(deploymentId);
   const identity: Identity = { deploymentId, team: teamName, mode: mode?.id, ticket, cwd, objective: parsed.objective };
 
-  // Shared instructions and skills. A missing skill or an unreadable team file is reported, not fatal.
+  // Optional skills may be absent even when a required team file blocks launch.
   const skills: Array<{ name: string; path: string }> = [];
   for (const [index, skill] of (mode?.skills ?? []).entries()) {
     const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
     if (existsSync(path)) skills.push({ name: skill.name, path });
-    else if (codex) {
+    else if (codex || teamInstruction) {
       const label = /^[a-z][a-z0-9-]{0,63}$/.test(skill.name) && !skill.name.startsWith("sk-")
         ? skill.name : `#${index + 1}`;
       io.stderr(`Skill ${label} is unavailable. The primer omits it. Check the selected mode's skill list.`);

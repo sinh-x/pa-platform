@@ -608,7 +608,7 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
 });
 
-for (const fault of ["instruction", "role", "save"]) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
+for (const fault of ["instruction", "role", "save", "short write"] as const) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
   await withFixture(async fixture => {
     const builder = builderFixture(fixture);
     const { adapter, launches } = fakeClaude(assert.fail);
@@ -618,16 +618,20 @@ for (const fault of ["instruction", "role", "save"]) test(`PAP-469 Claude releas
     if (fault !== "role") writeFileSync(join(fixture.root, "teams/role.md"), "Role instructions");
     const write = fs.writeFileSync;
     try {
-      if (fault === "save") {
+      if (fault === "save" || fault === "short write") {
         fs.writeFileSync = (file, data, options) => {
-          if (String(file).endsWith("/primer.md")) throw new Error("primer save fixture");
+          if (String(file).endsWith("/primer.md")) {
+            if (fault === "save") throw new Error("primer save fixture");
+            return write(file, String(data).split("Team identity")[0]!, options);
+          }
           write(file, data, options);
         };
         syncBuiltinESMExports();
       }
       const result = await deploy(adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
       assert.equal(result.code, 1);
-      assert.match(result.stderr.join("\n"), fault === "save" ? /primer save fixture/ : fault === "role" ? /role/i : /instruction/i);
+      const reasons = { save: /primer save fixture/, "short write": /saved intact/, role: /role/i, instruction: /instruction/i };
+      assert.match(result.stderr.join("\n"), reasons[fault]);
       assert.equal(launches.length, 0);
       assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
     } finally { fs.writeFileSync = write; syncBuiltinESMExports(); }

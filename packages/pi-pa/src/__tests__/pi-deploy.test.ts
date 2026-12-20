@@ -5314,7 +5314,7 @@ test("PAP-469 general resume retains A1 and a fresh launch reads A2", async () =
   });
 });
 
-for (const failSave of [false, true]) test(`PAP-469 repeated Pi writes retain the captured body, save failure=${failSave}`, async () => {
+for (const failSave of [false, "throw", "short write"]) test(`PAP-469 repeated Pi writes retain the captured body, save failure=${failSave}`, async () => {
   await withPiEnv(async root => {
     const path = join(root, "teams/builder.yaml"), identity = join(root, "teams/identity.md"), repo = join(root, "repo");
     writeFileSync(path, readFileSync(path, "utf8") + "instruction: teams/identity.md\n");
@@ -5328,13 +5328,15 @@ for (const failSave of [false, true]) test(`PAP-469 repeated Pi writes retain th
           if (attempts.length === 1) {
             original(join(repo, "after-first.txt"), "drift");
             original(identity, "TEAM-SECOND");
-          } else if (failSave) throw new Error("save fixture");
+          } else if (failSave === "throw") throw new Error("save fixture");
+          else if (failSave === "short write") return original(file, String(data).split("TEAM-FIRST")[0]!, options);
         }
         original(file, data, options);
       };
       syncBuiltinESMExports();
       const result = await deployWithPi({ team: "builder", mode: "implement" }, stubAdapter({ onSpawn: () => { dispatch++; } }));
       assert.equal(result.status, failSave ? "failed" : "success", result.reason);
+      if (failSave === "short write") assert.match(result.reason ?? "", /saved intact/);
       assert.equal(attempts.length, 2);
       for (const text of attempts) {
         assert.equal(text.split("TEAM-FIRST").length, 2);

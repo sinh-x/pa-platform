@@ -128,7 +128,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     context: options.rogueOne && options.teamConfig.context ? adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime) : "",
     agents: agents => renderAgents(agents, options, options.runtime, emitted),
     procedures: skills => renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
-    guides: docs => renderProjectAgentGuides(docs, options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted),
+    guides: docs => renderProjectAgentGuides(docs.map(doc => doc.file), options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted),
     beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), "## Skills"],
     skills: skills => renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
   });
@@ -186,9 +186,14 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     renderCapturedReferences(options, mode, budget !== undefined),
     ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli", options.runtime)] : []),
   ].filter((part) => part !== "").join("\n");
-  checkTeamBoundary(body, content.section);
+  const blocks = checkTeamBoundary(body, content.section);
   if (content.section) options.onTeamSection?.(content.section);
-  if (countAuthoritativeAdditionalInstructionsHeadings(body) !== 1) {
+  // On the shared Markdown path, only outer headings carry authority. Literal
+  // examples in comments and indented code must survive without being counted.
+  const authoritative = blocks
+    ? blocks.filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
+    : countAuthoritativeAdditionalInstructionsHeadings(body);
+  if (authoritative !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
   }
   return `${body}\n${renderSizeSignal(body, mode?.id, budget)}`;
@@ -419,7 +424,7 @@ interface TeamRenderer {
   context?: string;
   agents(selected: TeamConfig["agents"]): string;
   procedures?(skills: SkillEntry[]): string;
-  guides(paths: string[]): string;
+  guides(docs: { file: string; position: number }[]): string;
   beforeSkills?(): string[];
   skills(selected: SkillEntry[]): string;
 }
@@ -442,7 +447,9 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
   }
   const agents = selectAgents(team, mode).map(agent =>
     agent.instruction && duplicate(agent.instruction) ? { ...agent, instruction: undefined } : agent);
-  const guides = collectGlobalDocs(team, mode, repoKey).filter(file => !duplicate(file));
+  const guides = collectGlobalDocs(team, mode, repoKey)
+    .map((file, index) => ({ file, position: index + 1 }))
+    .filter(guide => !duplicate(guide.file));
   const skills = collectSkills(team, mode);
   if (identity) {
     const source = mode?.objective ?? team.objective;
@@ -502,9 +509,9 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
       if (!guides.length) return "";
       const lines = ["## Workflow guides",
         "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
-      for (const [index, guide] of guides.entries()) {
-        try { lines.push(include(guide, "Workflow guide")); }
-        catch { throw new CodexGuideError(index + 1); }
+      for (const { file, position } of guides) {
+        try { lines.push(include(file, "Workflow guide")); }
+        catch { throw new CodexGuideError(position); }
       }
       return lines.filter(Boolean).join("\n\n");
     },
