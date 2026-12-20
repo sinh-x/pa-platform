@@ -1,4 +1,5 @@
-import { teamSection, checkTeamBoundary } from "./team-markdown.js";
+import { TeamCompositionError } from "./team-errors.js";
+import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -407,7 +408,7 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
 
 /** Tracked Codex uses the same team selection and resources, without managed
  * deployment instructions or claims about another adapter's tools. */
-export class CodexGuideError extends Error {}
+export class CodexGuideError extends TeamCompositionError {}
 
 type TeamInput = Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "teamInstruction" | "resolveFile" | "modeResources" | "rogueOneConfig" | "configResourceRoot" | "skillsDir" | "workflow">;
 
@@ -436,7 +437,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
     if (!identity || !home) return false;
     const path = resolve(home, file);
     if (identity === path) return true;
-    if (!retained && existsSync(path) && realpathSync(path) === identity) throw new Error("Team instruction alias");
+    if (!retained && existsSync(path) && realpathSync(path) === identity) throw new TeamCompositionError("alias");
     return false;
   }
   const agents = selectAgents(team, mode).map(agent =>
@@ -448,15 +449,22 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
     if ((source.endsWith(".md") && duplicate(source))
       || skills.some(skill => skill["inject-as"] !== "reference" && duplicate(resolve(input.skillsDir ?? (root ? resolve(root, "skills/global") : getSkillsDir()), skill.name, "SKILL.md")))
       || (input.rogueOneConfig && agents.some(agent => agent.skill && duplicate(agentSkillResource(agent.skill)))))
-      throw new Error("Conflicting team instruction source");
+      throw new TeamCompositionError("conflict");
   }
   const objective = render.objective(resolveConfiguredObjective(input, mode));
   const section = captured ? teamSection(captured.body, render.instructionVars ?? templateVars, adapter, PA_CLI_SUBCOMMANDS) : "";
-  const description = team.description?.trim() ? render.description(team.description) : "";
+  const nest = (text: string) => section && text ? nestTeamHeadings(text, 2) : text;
+  const description = team.description?.trim() ? render.description(nest(team.description)) : "";
+  let roles: string;
+  try { roles = render.agents(agents); }
+  catch (error) {
+    if (!section || retained) throw error;
+    throw new TeamCompositionError("role");
+  }
   const sections = [
-    ...(adapter !== "pa" || description || section ? ["## Team", description, render.context ?? "", section] : []),
+    ...(adapter !== "pa" || description || section ? ["## Team", description, nest(render.context ?? ""), section] : []),
     ...(adapter !== "pa" || section ? ["## Agents"] : []),
-    render.agents(agents), render.procedures?.(skills) ?? "", render.guides(guides),
+    roles, render.procedures?.(skills) ?? "", render.guides(guides),
     ...(render.beforeSkills?.() ?? []), render.skills(skills),
   ].filter(Boolean);
   return { objective, sections, section };
@@ -496,7 +504,7 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
         "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
       for (const [index, guide] of guides.entries()) {
         try { lines.push(include(guide, "Workflow guide")); }
-        catch { throw new CodexGuideError(`Required workflow guide #${index + 1} could not be read`); }
+        catch { throw new CodexGuideError(index + 1); }
       }
       return lines.filter(Boolean).join("\n\n");
     },

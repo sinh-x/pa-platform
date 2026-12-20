@@ -313,6 +313,7 @@ test(`PAP-469 ${runtime} blocks late role and save failures, then reads the repa
         assert.equal(await run(flags), 1);
         assert.equal(errors.length, 1);
         assert.match(errors[0]!, new RegExp("primer " + stage));
+        if (stage === "composition") assert.match(errors[0]!, /selected role/i);
         assert.match(errors[0]!, /checkout changes may remain/);
         assert.doesNotMatch(errors[0]!, /PRIVATE-TASK|basic primer|\x1b/);
         assert.ok(errors[0]!.length <= 2000);
@@ -331,6 +332,7 @@ test(`PAP-469 ${runtime} blocks late role and save failures, then reads the repa
         assert.equal(await run(flags), 1);
         assert.equal(errors.length, 1);
         assert.match(errors[0]!, /primer composition/);
+        assert.match(errors[0]!, /after expansion/);
         assert.equal(commands, 0);
       }
     } finally { Date.prototype.toISOString = iso; }
@@ -347,6 +349,37 @@ test(`PAP-469 ${runtime} blocks late role and save failures, then reads the repa
       assert.equal(text.split("PROJECT-ONLY").length, runtime === "codex" && key === "fixture" ? 2 : 1);
     }
   } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
+test("PAP-469 Codex preserves guide position, conflicts, aliases and broken boundaries without exposing inputs", async () => {
+  const f = builderFixture();
+  try {
+    const root = join(f.dir, "home");
+    writeMarkers(root);
+    fs.symlinkSync("identity.md", join(root, "docs/alias.md"));
+    const skill = "skills/global/shared/SKILL.md";
+    mkdirSync(join(root, "skills/global/shared"), { recursive: true });
+    writeFileSync(join(root, skill), "Team rules");
+    const base = { ...markerTeam(), instruction: identityPath };
+    const adapter: TrackedRuntime = { runtime: "codex", cli: "pa", label: "pa", defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+    for (const [team, task, reason] of [
+      [{ ...base, global_docs: ["docs/guide.md", "docs/role.md", "docs/PRIVATE.md"] }, "PRIVATE", /Required workflow guide #3 could not be read/],
+      [{ ...base, global_docs: ["docs/alias.md"] }, "PRIVATE", /alias/],
+      [{ ...base, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, objective: identityPath })) }, "PRIVATE", /Conflicting/],
+      [{ ...base, instruction: skill, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "shared", "inject-as": "global-skill" }] })) }, "PRIVATE", /Conflicting/],
+      [base, "```PRIVATE", /Markdown.*task/],
+      [base, "<!-- PRIVATE", /Markdown.*task/],
+    ] as const) {
+      writeFileSync(join(root, "teams/markers.yaml"), JSON.stringify(team));
+      const errors: string[] = [];
+      assert.equal(await runTrackedSession(["--team", "markers", "--objective", task], adapter,
+        { cwd: f.repo, env: {}, io: { stdout: assert.fail, stderr: line => errors.push(line) }, run: assert.fail }), 1);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!, reason);
+      assert.match(errors[0]!, /checkout changes may remain/);
+      assert.doesNotMatch(errors[0]!, /PRIVATE|\/docs\/|ENOENT/);
+    }
+  } finally { f.cleanup(); }
 });
 
 import { TeamInstructionError } from "../teams/team-instruction.js";

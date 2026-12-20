@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -605,6 +606,32 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeProfile["BB-DELEGATE-HEADLESS"]!.tier, "unsupported");
   assert.equal(claudeCodeBuilderCapabilities.headlessSupported(), false);
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
+});
+
+for (const fault of ["instruction", "role", "save"]) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
+  await withFixture(async fixture => {
+    const builder = builderFixture(fixture);
+    const { adapter, launches } = fakeClaude(assert.fail);
+    writeFileSync(join(fixture.root, "teams/builder.yaml"), JSON.stringify({ ...managerTeam, instruction: "teams/identity.md",
+      agents: [{ name: "worker", role: "Worker", instruction: "teams/role.md" }] }));
+    if (fault !== "instruction") writeFileSync(join(fixture.root, "teams/identity.md"), "Team identity");
+    if (fault !== "role") writeFileSync(join(fixture.root, "teams/role.md"), "Role instructions");
+    const write = fs.writeFileSync;
+    try {
+      if (fault === "save") {
+        fs.writeFileSync = (file, data, options) => {
+          if (String(file).endsWith("/primer.md")) throw new Error("primer save fixture");
+          write(file, data, options);
+        };
+        syncBuiltinESMExports();
+      }
+      const result = await deploy(adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr.join("\n"), fault === "save" ? /primer save fixture/ : fault === "role" ? /role/i : /instruction/i);
+      assert.equal(launches.length, 0);
+      assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
+    } finally { fs.writeFileSync = write; syncBuiltinESMExports(); }
+  });
 });
 
 for (const project of ["registered", "mismatch"]) test(`PAP-469 Claude preview and spawn both save the configured team instruction for ${project}`, async () => {

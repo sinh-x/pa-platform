@@ -1,3 +1,4 @@
+import { TeamInstructionError } from "../../teams/team-instruction.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -128,7 +129,8 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
     if (!team || !mode) return { error: `Invalid team:mode syntax '${spec}'. Expected <team>:<mode>.` };
     try {
       loadTeamConfig(team);
-    } catch {
+    } catch (error) {
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic(true) };
       return { error: `Team not found: ${team}` };
     }
     unitName = `pa-${team}-${mode}`;
@@ -137,7 +139,8 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
   } else {
     try {
       loadTeamConfig(spec);
-    } catch {
+    } catch (error) {
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic(true) };
       return { error: `Team not found: ${spec}` };
     }
     unitName = `pa-${spec}`;

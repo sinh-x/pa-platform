@@ -100,7 +100,7 @@
     "packages/pa-core/src/agent-api/routes/deploy-control.ts": "671c936f6f424bf4bc5c0f8bd2e2ba5437485caf96daeed7dac1d520a8a4407c",
     "pnpm-lock.yaml": "ddbd1a17705fb059b44fb8580af23bf3852a5cea033e6c440e0a524cfd7b5301",
     "packages/pa-core/src/interactions/tickets.ts": "0294e72623b1127fa4f49842bd141470b01e7e3580f6cb037d43ef1785b572f0",
-    "packages/pa-core/src/primer/index.ts": "6ee3b3e753a9d1667027f244c927d639731f1c1b0c8077bec9c4bba34886e569",
+    "packages/pa-core/src/primer/index.ts": "6690c49f321d2eff7b2a6acc1de4f00984f039e685947c72c2cbafb79fc22caa",
     "packages/pa-core/src/repos.ts": "a1bc26d320b57f8c23b50e1ffc6b7f562c06224ad868eba9de6cbe5d02063cf8",
     "packages/pa-core/src/sensitive-patterns.ts": "5ca79dff41d355f81f1131a2f890e9a317e415ae0e3670706621f502d0943ec9",
     "packages/pa-core/src/tickets/validate.ts": "76c2434d10a59cb99aba558947be5b4364b1f7d45d3e5d27bfe7f1440e464af5",
@@ -124,7 +124,7 @@
     "packages/pa-core/src/cli/commands/repo-setup.ts": "e335d182bb02aef3fe79be301ebf2c0585106d5020a048251fbe5474d300941b",
     "packages/pa-core/src/cli/commands/repos.ts": "37c47de87ee9eb9f3d9b8ef2b0a1a9e95a04d44c6c169a4ee2938ca456ed8889",
     "packages/pa-core/src/cli/commands/repository.ts": "c10f609ee8f28761f082f19072e3607ab865974f2bafabad9604388a96001844",
-    "packages/pa-core/src/cli/commands/schedule.ts": "b7b73a27eb7ffa48c8c993ebd0a2a0c19b2f6d4473455c88dae2fb554b97c79e",
+    "packages/pa-core/src/cli/commands/schedule.ts": "96af6abf5763239b04a4a6c42572ac9663e059fa1366d06f03d20d427e6ea6be",
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
@@ -287,7 +287,7 @@
     "packages/pa-core/src/operations/delegate.ts": "58efc971a5b1a56faab1c99bd7ec47fe7b53a631d26981e0bf54389a628b7507",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "ea21a55e889335e6a1dfe96340ec21fa00e3bf65bf847e2995f2c74f818328a7",
-    "packages/pa-core/src/deploy/tracked-run.ts": "86af83310c2e632b6ca2d9396c26c7a53c8a071ef580ebfe6d6f040b321134b0",
+    "packages/pa-core/src/deploy/tracked-run.ts": "5ae418ae1be20d38052398ac92db49946c08b5c8f82b2735a37e6cc511b04f3f",
     "packages/pa-core/src/deploy/tracked-effort.ts": "a1e3fd913d4a1a519ae1e85e16173408e8099fbbe55e8a3ace26555e814389da",
     "packages/pa-core/src/deploy/tracked-native-options.ts": "ea2316aa61834a76392d06c517ef4c1d7d5668302b4478693cc2f2aaf691850f",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "000dac8854d22b6243dfcb169d5c9ec33f36a730b1ef52cb24425619076bb311",
@@ -328,6 +328,9 @@
     "packages/pa-core/scripts/build-task-peer.mjs": "ca2b4cfcb413562f3ae48d13b5fa1d1e1fa9b88d2423d0a4024df6717cc2e879",
     "packages/pa-core/src/deploy/pi-task-current.ts": "10ef7afca57a0cee72a2ae39b168f7a5d62f1118c3b1f4bc28971ba7cbb8c59b",
     "packages/pa-core/src/context/git-summary.ts": "fe8bfeb5d0e559ab77c2571660f0a76b4d686fb75aa9a04fe8561cda3a320f62",
-    "packages/pa-core/src/context/status-layout.ts": "3fd2b4e15567d1b3d6c52cf68a3a6c991fbe4d1e61651e12746a48137bc3bea7"
+    "packages/pa-core/src/context/status-layout.ts": "3fd2b4e15567d1b3d6c52cf68a3a6c991fbe4d1e61651e12746a48137bc3bea7",
+    "packages/pa-core/src/primer/team-markdown.ts": "275d310ffe5983445c3072c2b3d7b1619047118ea94a3b64260835c3a6be17c3",
+    "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
+    "packages/pa-core/src/teams/team-instruction.ts": "80bc6628a4f3f891dbe8a6fad636c9f0813662421c12032d5c1e8616febc57a6"
   }
 }

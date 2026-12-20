@@ -1,3 +1,4 @@
+import { TeamCompositionError } from "../primer/team-errors.js";
 // Thin tracked launch (PAP-419), shared by every runtime. `cpa run` and `ppa run`
 // record a session and share team instructions and skills with it. Nothing here
 // decides managed admission, custody, isolation or tool permissions. A problem with
@@ -512,11 +513,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       io.stderr(`Skill ${label} is unavailable. The primer omits it. Check the selected mode's skill list.`);
     } else io.stderr(`Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
   }
-  const blockedPrimer = (stage: "composition" | "save"): number => {
+  const blockedPrimer = (stage: "composition" | "save", error?: unknown): number => {
     io.stderr((parsed.dryRun ? "The tracked preview failed." : "The tracked session did not start.") + "\n" + formatBoundedFiveFieldDiagnostic({
       condition: "PA stopped before dispatch. The deployment directory and any checkout changes may remain",
       source: "Required team instruction and primer " + stage,
-      reason: stage === "save" ? "PA could not save the complete primer" : "PA could not compose the complete team instructions",
+      reason: stage === "save" ? "PA could not save the complete primer" : TeamCompositionError.reason(error),
       correction: "Ask the configuration and checkout owners to inspect the original selection and reconcile retained work. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: preserve the directory and checkout",
       resumeAction: "After the owners reconcile prior effects and correct the problem, retry the original request. PA checks admission again",
     }, 1900));
@@ -530,7 +531,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
-      if (teamInstruction) return blockedPrimer("composition");
+      if (teamInstruction) return blockedPrimer("composition", error);
       const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
       io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
       return 1;
@@ -544,7 +545,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         extraInstructions: contextBlock(identity),
       });
     } catch (error) {
-      if (teamInstruction) return blockedPrimer("composition");
+      if (teamInstruction) return blockedPrimer("composition", error);
       io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
       primer = plainPrimer(runtime, identity);
     }

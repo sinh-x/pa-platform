@@ -5250,10 +5250,14 @@ for (const project of ["pa-platform", "mismatch"]) test(`PAP-469 Pi preview and 
     writeFileSync(path, readFileSync(path, "utf8").replace("    label: Consult",
       `    label: Consult\n    project_guides: {${project}: [teams/identity.md, teams/project.md], other: [teams/missing.md]}`) + "instruction: teams/identity.md\n");
     writeFileSync(join(root, "teams/project.md"), "PROJECT-ONLY");
-    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
     const launches: SpawnOpts[] = [];
     const adapter = stubAdapter({ onSpawn: opts => launches.push(opts) });
     const request = { team: "requirements", mode: "consult", repo: "pa-platform", ticket: "PAP-198" };
+    const missing = await deployWithPi({ ...request, dryRun: true }, adapter);
+    assert.equal(missing.status, "failed");
+    assert.match(missing.reason ?? "", /instruction.*missing/i);
+    assert.equal(launches.length, 0);
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
     const preview = await deployWithPi({ ...request, dryRun: true }, adapter);
     assert.equal(preview.status, "pending", preview.reason);
     assert.equal(launches.length, 0);

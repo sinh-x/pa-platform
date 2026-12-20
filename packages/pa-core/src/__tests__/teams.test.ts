@@ -11,6 +11,7 @@ import { getPlatformHomeDir } from "../paths.js";
 import { getTeamModel, listAgentTeamWorkspaces, listTeamConfigs, loadTeamConfig, validateTeamSkillReferences } from "../teams/index.js";
 import { parseTeamYamlContent } from "../yaml-parser.js";
 import { directBuilderProfile } from "./builder-instruction-contract.js";
+import { runScheduleCommand } from "../cli/commands/schedule.js";
 
 const configRoot = process.env["PA_PHASE5_CONFIG_ROOT"];
 
@@ -283,6 +284,24 @@ test("external operator managed team skill references resolve", (t) => {
   const missing = validateTeamSkillReferences(join(configRoot, "teams"), configRoot, join(configRoot, "skills", "global"))
     .filter((reference) => !isAbsolute(reference.reference));
   assert.deepEqual(missing, []);
+});
+
+test("PAP-469 schedule distinguishes invalid team instructions from missing teams", () => {
+  withConfigEnv((_, root) => {
+    mkdirSync(join(root, "teams"), { recursive: true });
+    writeFileSync(join(root, "teams/sample.yaml"), "name: sample\ninstruction: /PRIVATE-INPUT\nagents: []\n");
+    for (const spec of ["sample", "sample:b", "absent"]) {
+      const errors: string[] = [];
+      assert.equal(runScheduleCommand([spec, "--dry-run"], { stdout: assert.fail, stderr: line => errors.push(line) }), 1);
+      assert.equal(errors.length, 1);
+      if (spec === "absent") assert.equal(errors[0], "Team not found: absent");
+      else {
+        assert.match(errors[0]!, /Source: Team sample, instruction/);
+        assert.match(errors[0]!, /Reason: .*relative Markdown path/);
+        assert.doesNotMatch(errors[0]!, /not found|PRIVATE-INPUT/);
+      }
+    }
+  });
 });
 
 test("PAP-469 team instruction is independent of agent references", () => {

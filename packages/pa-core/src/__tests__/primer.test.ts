@@ -2013,6 +2013,24 @@ import { lexer } from "marked";
 import { symlinkSync } from "node:fs";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 
+test("PAP-469 descriptions and general context keep their headings inside Team", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const team = { ...markerTeam(), instruction: identityPath, description: "# Overview\n\n## Purpose\nDetails" };
+    for (const text of Object.values(markerPrimers(root, team))) {
+      assert.match(text, /## Team\n+### Overview\n\n#### Purpose\nDetails\n+### Team instruction/);
+    }
+    for (const text of Object.values(markerPrimers(root, { ...team, instruction: undefined }))) {
+      assert.ok(text.includes(team.description));
+      assert.doesNotMatch(text, /### Team instruction/);
+    }
+    const teamConfig = parseTeamYamlContent(JSON.stringify(team));
+    teamConfig.context = { notes: "General notes\n===\n\n## Background" };
+    const text = generatePrimer({ runtime: "pi", teamConfig, mode: "a", rogueOne: true });
+    assert.match(text, /### General notes\n\n#### Background\n+### Team instruction/);
+  });
+});
+
 test("PAP-469 full Markdown bodies stay inside Team and preserve the following section", () => {
   withPrimerPathEnv((_, root) => {
     writeMarkers(root);
@@ -2021,6 +2039,9 @@ test("PAP-469 full Markdown bodies stay inside Team and preserve the following s
     for (const [source, expected] of [
       ["# Reviewer identity\n## Detail\n   #### Deep\nTitle\n===\nDetail\n---", "#### Reviewer identity\n##### Detail\n   ###### Deep\n#### Title\n##### Detail"],
       ["## Additional Instructions\n# Team", "##### Additional Instructions\n#### Team"],
+      ["Long title\r\ncontinued\r\n===\r\nBody", "#### Long title continued\r\nBody"],
+      ["- item\n\n  ## Additional Instructions\n- > ## Purpose", "- item\n\n  ##### Additional Instructions\n- > ##### Purpose"],
+      ["> First\n> second\n> ---\n\n> ~~~\n> ## Example\n> ~~~", "> ##### First second\n\n> ~~~\n> ## Example\n> ~~~"],
       ["[ref]: /one\r\n[ref]: /two\r\n# After\r\n\t", "[ref]: /one\r\n[ref]: /two\r\n#### After\r\n\t"],
       ["pa status-extra\npa status.json\npa ticket/show\npa status: prose", "pa status-extra\npa status.json\npa ticket/show\npa status: prose"],
       ["<!-- open", "<!-- open\n-->"],
