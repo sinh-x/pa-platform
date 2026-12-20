@@ -293,8 +293,9 @@ Team configs live in the teams directory (resolved via `getTeamsDir()`; see [Pat
 
 ```yaml
 name: string                # required, team name
-description: string         # required
-objective: string           # required, default objective
+description: string         # optional, defaults to ""
+instruction: docs/team.md   # optional, required at launch if present
+objective: string           # team fallback, defaults to ""
 model: string               # optional, default model for the team
 default_mode: string        # optional, default deploy mode id
 timeout: number             # optional, legacy planning budget (not deployment lifetime)
@@ -304,7 +305,7 @@ variables: {string: string} # optional, template variables
 context:                    # optional
   organization: string
   notes: string
-agents:                     # required, list of agents
+agents:                     # optional, defaults to []
   - name: string            # required
     role: string            # required
     instruction: string     # optional
@@ -338,6 +339,65 @@ select the chosen adapter's documented default. Team-level or mode-level
 `deploy_modes[].project_guides` maps canonical repository keys from `repos.yaml`
 to guide paths. Only the list matching the execution plan's resolved key is
 injected.
+
+### Shared team instructions
+
+In the active configuration home, save this ordinary team as `teams/sample.yaml`.
+
+```yaml
+name: sample
+description: Review changes against the source.
+instruction: docs/team.md
+objective: Check the request.
+default_mode: a
+deploy_modes:
+  - id: a
+    label: Plan
+    objective: Check the plan.
+  - id: b
+    label: Implementation
+    objective: Check the implementation.
+    agents: []
+```
+
+Save the following Markdown as `docs/team.md` under the same home.
+
+```markdown
+Read the source before drawing conclusions.
+pa status
+Run `pa status` to inspect progress.
+Use `{{RUNTIME_ADAPTER}} status` for this session.
+GIT_PAGER=cat git status --short
+Record the evidence for {{TICKET_ID}}.
+```
+
+Mode `b` overrides the default `a`. Only the selected objective appears,
+falling back to the team objective when the mode omits it. The caller's
+task stays separate. A nonblank description appears once in Team, followed
+by the shared instruction before roles and guides. Omitting `instruction`
+disables lookup. Existing guide-only teams such as Reviewer need no migration.
+
+Both modes here are agentless. With team agents defined, omitting mode
+`agents` selects all, a list selects those names and `[]` selects none.
+An agent's own `instruction` supplies only its selected role. Reusing the
+team file there preserves the role label and emits the body once at team
+scope. The same rule covers matching normalized guide paths. Equal text in
+another file remains distinct. Avoid symlink aliases and sharing this path
+with a file objective or inline skill, which can block composition.
+
+Use a relative `.md` path under `teams`, `skills`, `docs`, `primers`, `policies`,
+`contracts`, `scripts` or `workflows`. Use ASCII letters, digits, underscores,
+dots and hyphens in up to 16 slash-separated components (1,024 characters
+total). Empty, `.`, `..` and `.git` components, absolute paths, null and blank
+values are invalid. Use the physical home path, with no symlink in the home
+or file path. Choose a nonsensitive regular file with one hard link, at most
+1,048,576 bytes inclusive.
+
+`deploy --validate` and the authorized configuration API check the reference
+and file metadata. Launch additionally needs a stable, readable, nonblank
+UTF-8 body that remains nonempty after rendering. See the
+[tracked example and recovery steps](../tracked-run-capabilities.md#check-the-sample-team)
+and [deployment selection rules](../runtime-neutral-config.md#team-content).
 
 Repository execution always uses the exact root selected from `repos.yaml`.
 Admission class is derived from the team for every configured mode:

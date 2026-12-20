@@ -192,3 +192,12 @@ check vacancy. CPA retains the selected configuration for inspection, but cannot
 | `PA_CPA_CLAUDE_BIN` | Claude Code binary (default `claude` on `PATH`) |
 | `PA_CPA_DEFAULT_MODEL` | Model when neither `--model` nor the mode selects an Anthropic model |
 | `PA_CPA_PERMISSION_MODE` | Passed as `--permission-mode` |
+
+## Shared team instructions
+
+For the [two-mode sample](api/configuration.md#shared-team-instructions),
+Claude Code renders a line starting with `pa status` as `cpa status`.
+The team file preserves “Run `pa status`” inline, while a workflow guide
+can rewrite it to “Run `cpa status`”. Use `{{RUNTIME_ADAPTER}}` for an
+explicit inline substitution. Check the [tracked preview](tracked-run-capabilities.md#check-the-sample-team)
+or inspect the primer from `cpa deploy sample --mode b --dry-run` where admitted.

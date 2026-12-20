@@ -2149,3 +2149,40 @@ test("PAP-469 checks nonblank content after expansion while preserving unset tok
     }
   });
 });
+
+test("PAP-469 documented sample renders both objectives and the default across adapters", () => {
+  const guide = readFileSync(new URL("../../../../docs/api/configuration.md", import.meta.url), "utf8");
+  const example = guide.split("### Shared team instructions")[1]!;
+  const yaml = example.match(/```yaml\n([\s\S]*?)\n```/)![1]!;
+  const body = example.match(/```markdown\n([\s\S]*?)\n```/)![1]!;
+  const teamConfig = parseTeamYamlContent(yaml);
+  assert.deepEqual(teamConfig.agents, []);
+  assert.equal(teamConfig.instruction, "docs/team.md");
+  withPrimerPathEnv((_, root) => {
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs/team.md"), body);
+    for (const mode of ["b", "a", undefined]) {
+      const selected = teamConfig.deploy_modes!.find(entry => entry.id === (mode ?? teamConfig.default_mode));
+      const render = (runtime: "pi" | "claudecode") => generatePrimer({ runtime, teamConfig, mode });
+      const primers = { ppa: render("pi"), cpa: render("claudecode"), pa: codexTeamInstructions(teamConfig, selected, {}, root) };
+      for (const [cli, text] of Object.entries(primers)) {
+        const expected = [
+          "Read the source before drawing conclusions.",
+          cli + " status",
+          "Run `pa status` to inspect progress.",
+          "Use `" + cli + " status` for this session.",
+          "GIT_PAGER=cat git status --short",
+          "Record the evidence for {{TICKET_ID}}.",
+        ].join("\n");
+        assert.equal(text.split(expected).length, 2, cli);
+        assert.equal(text.split("Review changes against the source.").length, 2);
+        assert.deepEqual(text.match(/Check the (?:implementation|plan|request)\./g),
+          [mode === "b" ? "Check the implementation." : "Check the plan."]);
+      }
+    }
+    writeFileSync(join(root, "docs/control.md"), "Run `pa status` to inspect progress.");
+    const control = generatePrimer({ runtime: "claudecode", teamConfig: { ...teamConfig, global_docs: ["docs/control.md"] },
+      resolveFile: path => join(root, path) });
+    assert.ok(control.includes("Run `cpa status` to inspect progress."));
+  });
+});
