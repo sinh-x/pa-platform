@@ -281,3 +281,148 @@ for (const runtime of ["pi", "claudecode", "codex"] as const) test(`PAP-469 ${ru
     }
   } finally { f.cleanup(); }
 });
+
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { markerTeam, identityPath } from "./team-instruction-fixture.js";
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const)
+test(`PAP-469 ${runtime} blocks late role and save failures, then reads the repaired selection`, async () => {
+  const f = builderFixture(), write = fs.writeFileSync;
+  try {
+    const root = join(f.dir, "home");
+    writeMarkers(root);
+    const errors: string[] = [], output: string[] = [];
+    let commands = 0;
+    const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+      command: () => { commands++; return { binary: "fake", args: [] }; } };
+    const run = (flags: string[]) => runTrackedSession(["--team", "markers", "--objective", "PRIVATE-TASK", ...flags], adapter,
+      { cwd: f.repo, env: {}, io: { stdout: s => output.push(s), stderr: s => errors.push(s) }, run: assert.fail });
+    rmSync(join(root, "docs/role.md"));
+    for (const stage of ["composition", "save"]) {
+      if (stage === "save") {
+        writeMarkers(root);
+        fs.writeFileSync = (file, data, options) => {
+          if (String(file).endsWith("/primer.md")) throw new Error("Condition: PRIVATE-TASK\x1b" + "x".repeat(2001));
+          write(file, data, options);
+        };
+        syncBuiltinESMExports();
+      }
+      for (const flags of [["--dry-run"], [], ["--headless"]]) {
+        errors.length = 0;
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, new RegExp("primer " + stage));
+        assert.match(errors[0]!, /checkout changes may remain/);
+        assert.doesNotMatch(errors[0]!, /PRIVATE-TASK|basic primer|\x1b/);
+        assert.ok(errors[0]!.length <= 2000);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+        assert.equal(commands, 0);
+      }
+    }
+    fs.writeFileSync = write; syncBuiltinESMExports();
+    // Inject a blank launch value after a successful, nonblank capture.
+    write(join(root, identityPath), "{{TODAY}}");
+    const iso = Date.prototype.toISOString;
+    try {
+      Date.prototype.toISOString = () => "          ";
+      for (const flags of [["--dry-run"], [], ["--headless"]]) {
+        errors.length = 0;
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, /primer composition/);
+        assert.equal(commands, 0);
+      }
+    } finally { Date.prototype.toISOString = iso; }
+    write(join(root, identityPath), "{{TICKET_ID}}");
+    write(join(root, "docs/project.md"), "PROJECT-ONLY");
+    for (const key of ["fixture", "mismatch"]) {
+      const base = markerTeam();
+      write(join(root, "teams/markers.yaml"), JSON.stringify({ ...base, instruction: identityPath,
+        deploy_modes: base.deploy_modes.map(mode => ({ ...mode, project_guides: { [key]: [identityPath, "docs/project.md"] } })) }));
+      output.length = 0;
+      assert.equal(await run(["--dry-run"]), 0, errors.join("\n"));
+      const text = readFileSync(/^Primer: (.+)$/m.exec(output.join("\n"))![1]!, "utf8");
+      assert.equal(text.split("{{TICKET_ID}}").length, 2);
+      assert.equal(text.split("PROJECT-ONLY").length, runtime === "codex" && key === "fixture" ? 2 : 1);
+    }
+  } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
+import { TeamInstructionError } from "../teams/team-instruction.js";
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
+
+test("PAP-469 formatting uses only captured labels and bounds UTF-16 output without further file access", () => {
+  const cause = new TeamInstructionError("home", "sample", "docs/team.md");
+  const { readFileSync, lstatSync, writeFileSync } = fs;
+  try {
+    Object.assign(fs, { readFileSync: assert.fail, lstatSync: assert.fail, writeFileSync: assert.fail });
+    syncBuiltinESMExports();
+    for (const validation of [false, true]) {
+      const message = cause.diagnostic(validation);
+      assert.match(message, /physical configuration folder/);
+      assert.match(message, /configuration owner/);
+    }
+    for (const length of [2000, 2001]) {
+      const full = "🙂".repeat(1100);
+      const fields = { condition: full, source: full, reason: full, correction: full, resumeAction: full };
+      const boundary = formatBoundedFiveFieldDiagnostic(fields, length);
+      assert.equal(boundary.length, length);
+      assert.equal(formatBoundedFiveFieldDiagnostic(fields, 2000).length, 2000);
+    }
+  } finally { Object.assign(fs, { readFileSync, lstatSync, writeFileSync }); syncBuiltinESMExports(); }
+});
+
+import { git, TICKET } from "./builder-session-fixture.js";
+import type { Ticket } from "../tickets/types.js";
+
+test("PAP-469 late refusal preserves the selected ticket branch without another switch or dispatch", async () => {
+  for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+    const f = builderFixture();
+    try {
+      const branch = "feature/PAP-1-test";
+      git(["branch", branch], f.repo);
+      const home = join(f.dir, "home");
+      writeMarkers(home);
+      rmSync(join(home, "docs/role.md"));
+      const errors: string[] = [], out: string[] = [];
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+      const code = await runTrackedSession(["--team", "markers", "--ticket-worktree", "--ticket", TICKET], adapter, {
+        cwd: f.repo, env: { PATH: process.env.PATH }, run: assert.fail,
+        io: { stdout: line => out.push(line), stderr: line => errors.push(line) },
+        worktree: { treehouse: f.treehouse, ticket: () => ({ id: TICKET, linkedBranches: [{ repo: "fixture", branch }] } as Ticket) },
+      });
+      assert.equal(code, 1);
+      assert.equal(errors.length, 1, errors.join("\n"));
+      assert.match(errors[0]!, /primer composition/);
+      assert.equal(git(["branch", "--show-current"], f.checkout), branch);
+      assert.ok(out.some(line => line.includes(f.checkout)));
+    } finally { f.cleanup(); }
+  }
+});
+
+test("PAP-469 saved agentless sections keep a repeated task marker separate and default to B", async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      for (const agents of ["empty", "omitted", "selected"] as const) {
+        const base = markerTeam(agents);
+        writeFileSync(join(home, "teams/markers.yaml"), JSON.stringify({ ...base, default_mode: "b", instruction: identityPath,
+          deploy_modes: base.deploy_modes.map(mode => ({ ...mode, agents: agents === "selected" ? [] : undefined })) }));
+        const lines: string[] = [];
+        assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "Task DESCRIPTION-469"], adapter,
+          { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => lines.push(line), stderr: assert.fail } }), 0);
+        const text = readFileSync(/^Primer: (.+)$/m.exec(lines.join("\n"))![1]!, "utf8");
+        assert.match(text, /Mode: b[\s\S]+Task DESCRIPTION-469[\s\S]+OBJECTIVE-469-b/);
+        assert.doesNotMatch(text, /SELECTED-469|INACTIVE-469|OBJECTIVE-469-a/);
+        const block = text.split("\n## Team\n")[1]!.split("\n## Agents")[0]!;
+        assert.equal(block.split("DESCRIPTION-469").length, 2);
+        assert.ok(block.includes(`RULE-469-FIRST\nGIT_PAGER=cat git status --short\n${cli} status\n${cli} ticket show {{TICKET_ID}}\nRULE-469-LAST`));
+      }
+    }
+  } finally { f.cleanup(); }
+});

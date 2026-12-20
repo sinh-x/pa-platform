@@ -11,7 +11,7 @@ import { closeSync, constants, fstatSync, readSync, realpathSync, lstatSync, mkd
 import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
-import { CodexGuideError, codexTeamInstructions, generatePrimer } from "../primer/index.js";
+import { CodexGuideError, appendCodexTeam, generatePrimer } from "../primer/index.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
@@ -484,7 +484,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     if (worktree.kind === "would-acquire") io.stdout("Worktree: would acquire a free worktree. The preview uses the primary repository because the path is not assigned yet.");
     else {
       io.stdout(`Worktree: ${worktree.cwd} (branch ${worktree.branch}, ${parsed.dryRun ? "would reuse; no branch switched" : worktree.kind})`);
-      if (worktree.warning) io.stderr(`${worktree.warning} The session still starts on ${worktree.branch}. Check the branch before editing.`);
+      if (worktree.warning) io.stderr(teamInstruction
+        ? `${worktree.warning} The selected branch is ${worktree.branch}. Check it before editing.`
+        : `${worktree.warning} The session still starts on ${worktree.branch}. Check the branch before editing.`);
     }
   }
   const selected = worktree?.kind === "would-acquire" ? undefined : worktree;
@@ -510,14 +512,25 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       io.stderr(`Skill ${label} is unavailable. The primer omits it. Check the selected mode's skill list.`);
     } else io.stderr(`Skill not shared: ${skill.name} was not found at ${path}. The session starts without it.`);
   }
+  const blockedPrimer = (stage: "composition" | "save"): number => {
+    io.stderr((parsed.dryRun ? "The tracked preview failed." : "The tracked session did not start.") + "\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "PA stopped before dispatch. The deployment directory and any checkout changes may remain",
+      source: "Required team instruction and primer " + stage,
+      reason: stage === "save" ? "PA could not save the complete primer" : "PA could not compose the complete team instructions",
+      correction: "Ask the configuration and checkout owners to inspect the original selection and reconcile retained work. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: preserve the directory and checkout",
+      resumeAction: "After the owners reconcile prior effects and correct the problem, retry the original request. PA checks admission again",
+    }, 1900));
+    return 1;
+  };
   let primer: string;
   if (codex) {
     try {
       primer = plainPrimer(runtime, identity);
-      if (team) primer += "\n" + codexTeamInstructions(team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
+      if (team) primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
         TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
+      if (teamInstruction) return blockedPrimer("composition");
       const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
       io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
       return 1;
@@ -531,6 +544,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         extraInstructions: contextBlock(identity),
       });
     } catch (error) {
+      if (teamInstruction) return blockedPrimer("composition");
       io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
       primer = plainPrimer(runtime, identity);
     }
@@ -545,7 +559,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     codex ? "CLI: pa status and pa ticket show. Team selection grants no additional permissions." : `CLI: ${cli} (ticket show, ticket update, ticket comment, ticket attach; bulletin list; registry list, registry complete; delegate).`, ""].join("\n");
   if (effort) primer += `\n${requestedEffortText(effort)}\n`;
   const primerPath = resolve(deployDir, "primer.md");
-  writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
+  try {
+    writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
+    if (teamInstruction && readFileSync(primerPath, "utf8") !== primer) return blockedPrimer("save");
+  } catch (error) {
+    if (teamInstruction) return blockedPrimer("save");
+    throw error;
+  }
 
   const sessionId = randomUUID();
   const launch: TrackedLaunch = { deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,

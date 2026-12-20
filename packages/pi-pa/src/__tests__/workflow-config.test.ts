@@ -19,10 +19,15 @@ import { createPaTemplateTool } from "../pi-extension/template-tool.js";
 import { recordPiProcessIdentity } from "../process-identity.js";
 import { assertPiWorkflowCoordinatorInactive } from "../workflow-native.js";
 
-function fixture(legacy = false, native = false) {
+function fixture(legacy = false, native = false, identity = false) {
   const env = process.env, cwd = process.cwd();
   process.env = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(PA_|PI_|GIT_)/.test(key) || key === "PA_SQLITE_NATIVE_BINDING"));
   const f = workflowRuntimeFixture(), config = committedConfigFixture(), repo = join(f.root, "repo"); mkdirSync(repo);
+  if (identity) {
+    config.write("docs/team.md", "RETAINED-469");
+    config.write("teams/requirements.yaml", config.git("show", "HEAD:teams/requirements.yaml") + "\ninstruction: docs/team.md\n");
+    config.commit();
+  }
   mkdirSync(join(config.root, "operator-config"));
   writeFileSync(join(config.root, "operator-config/config.yaml"), JSON.stringify({ repos: { example: { path: repo, prefix: "EX" } } }));
   Object.assign(process.env, { PA_AI_USAGE_HOME: f.root, PA_REGISTRY_DB: join(f.root, "registry.db"), PA_TEAM: "requirements", PA_MODE: "analyze", PA_TICKET_ID: "EX-1" });
@@ -371,5 +376,23 @@ test("legacy native continuation is readable but cannot acquire current template
     const result = await createPaTemplateTool().execute("legacy", { request: '{"action":"list"}' }, undefined, undefined, {});
     assert.equal(result.isError, true); assert.equal(JSON.parse(result.content[0]!.text).code, "TEMPLATE_PAIR");
     assert.equal(f.service.status(f.state.runId).resources, undefined);
+  } finally { f.close(); }
+});
+
+test("PAP-469 pinned workflow projects the captured team instruction and refuses absent retained data", () => {
+  const f = fixture(false, false, true);
+  try {
+    f.config.write("docs/team.md", "CURRENT-469");
+    f.config.commit();
+    const pinned = pinnedPiWorkflowConfig({ team: "requirements", mode: "analyze", ticket: "EX-1" })!;
+    const directory = join(f.root, "new-deployment"); mkdirSync(directory);
+    const root = pinned.materialize(directory);
+    assert.equal(readFileSync(join(root, "docs/team.md"), "utf8"), "RETAINED-469");
+    const render = (configResourceRoot: string) => generatePrimer({ runtime: "pi", teamConfig: pinned.team,
+      mode: "analyze", configResourceRoot, resolveFile: relative => join(configResourceRoot, relative) });
+    const text = render(root);
+    assert.equal(text.split("RETAINED-469").length, 2);
+    assert.doesNotMatch(text, /CURRENT-469/);
+    assert.throws(() => render(directory), /instruction.*missing/i);
   } finally { f.close(); }
 });

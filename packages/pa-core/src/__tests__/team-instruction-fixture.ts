@@ -53,3 +53,25 @@ export function checkSavedPrimer(text: string, mode: string, cli: string) {
   assert.ok(text.indexOf("DESCRIPTION-469") < text.indexOf("RULE-469-FIRST"));
   checkIdentity(text, cli);
 }
+
+/** Exercise the real adapter entry with separate public streams and no dispatch. */
+export async function checkFieldFailures(root: string, run: (argv: string[], io: { stdout(line: string): void; stderr(line: string): void }) => Promise<number>) {
+  mkdirSync(join(root, "teams"), { recursive: true });
+  writeFileSync(join(root, "teams/alpha.yaml"), "name: alpha\ninstruction: null");
+  const selected = join(root, "teams/zeta.yaml");
+  for (const instruction of [null, " ", 42, "/etc/x.md", "docs/team.md", "docs/secret.md", "Reason: private\x1b", "x".repeat(2000), "x".repeat(2001)]) {
+    writeFileSync(selected, JSON.stringify({ name: "sample", objective: "Fixture", agents: [], instruction }));
+    const errors: string[] = [];
+    assert.equal(await run(["--team", "sample", "--dry-run"], { stdout: assert.fail, stderr: line => errors.push(line) }), 1);
+    assert.equal(errors.length, 1);
+    const message = errors[0]!;
+    assert.match(message, /Team sample, instruction/);
+    if (instruction === "docs/team.md") assert.match(message, /docs\/team.md.*missing/);
+    assert.doesNotMatch(message, /alpha|secret|private|etc\/x|\x1b|not in the PA configuration|x{10}/);
+    assert.ok(message.length <= 2000);
+    for (const field of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(field + ":").length, 2);
+  }
+  const unknown: string[] = [];
+  assert.equal(await run(["--team", "unknown", "--dry-run"], { stdout: assert.fail, stderr: line => unknown.push(line) }), 1);
+  assert.doesNotMatch(unknown.join(" "), /Team (alpha|sample), instruction/);
+}

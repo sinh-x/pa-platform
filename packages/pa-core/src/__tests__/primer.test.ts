@@ -2008,3 +2008,144 @@ test("PAP-469 top-level instruction reaches every runtime independently of agent
     }
   });
 });
+
+import { lexer } from "marked";
+import { symlinkSync } from "node:fs";
+import { captureTeamInstruction } from "../teams/team-instruction.js";
+
+test("PAP-469 full Markdown bodies stay inside Team and preserve the following section", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const team = { ...markerTeam(), instruction: identityPath };
+    const literal = 'echo "pa status"\nUse pa status here.\nGIT_PAGER=cat git status --short\n{{UNKNOWN}}\n`<!--`\n<!-- ok -->';
+    for (const [source, expected] of [
+      ["# Reviewer identity\n## Detail\n   #### Deep\nTitle\n===\nDetail\n---", "#### Reviewer identity\n##### Detail\n   ###### Deep\n#### Title\n##### Detail"],
+      ["## Additional Instructions\n# Team", "##### Additional Instructions\n#### Team"],
+      ["[ref]: /one\r\n[ref]: /two\r\n# After\r\n\t", "[ref]: /one\r\n[ref]: /two\r\n#### After\r\n\t"],
+      ["pa status-extra\npa status.json\npa ticket/show\npa status: prose", "pa status-extra\npa status.json\npa ticket/show\npa status: prose"],
+      ["<!-- open", "<!-- open\n-->"],
+      ...["```", "~~~~"].flatMap(fence => [true, false].map(closed => {
+        const example = fence + "md\n# Team\n<!--";
+        return [example + (closed ? "\n" + fence : ""), example + "\n" + fence];
+      })),
+    ]) {
+      writeFileSync(join(root, identityPath), "pa status\npa status to check progress.\n" + literal + "\n{{RUNTIME_ADAPTER}} {{TICKET_ID}}\n\n" + source);
+      for (const [cli, text] of Object.entries(markerPrimers(root, team))) {
+        const body = cli + " status\n" + cli + " status to check progress.\n" + literal + "\n" + cli + " PAP-469\n\n" + expected;
+        assert.ok(text.includes("### Team instruction\n" + body + "\n"), cli + " " + source);
+        const headings = lexer(text).filter(t => t.type === "heading");
+        const start = headings.findIndex(t => t.text === "Team" && t.depth === 2);
+        assert.ok(start >= 0);
+        assert.equal(headings[start + 1]?.depth, 3);
+        assert.equal(headings.slice(start + 1).find(t => t.depth <= 2)?.text, "Agents");
+        if (source?.startsWith("# Reviewer")) assert.deepEqual(headings.slice(start + 2, start + 7).map(t => t.depth), [4,5,6,4,5]);
+      }
+    }
+  });
+});
+
+test("PAP-469 deduplicates by selected path, rejects aliases and conflicts, and binds captured bytes", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const base = markerTeam();
+    const team = { ...base, instruction: identityPath, global_docs: [identityPath, "docs/equal.md"],
+      agents: [{ name: "chosen", role: "ROLE-469", instruction: "docs/./identity.md" }],
+      deploy_modes: base.deploy_modes.map(mode => ({ ...mode, global_docs: [identityPath] })) };
+    writeFileSync(join(root, "docs/equal.md"), "SAME");
+    writeFileSync(join(root, identityPath), "SAME");
+    for (const text of Object.values(markerPrimers(root, team))) {
+      assert.equal(text.split("SAME").length, 3);
+      assert.match(text, /Agent: chosen[\s\S]+ROLE-469/);
+    }
+    symlinkSync(join(root, identityPath), join(root, "docs/alias.md"));
+    const config = parseTeamYamlContent(JSON.stringify(team));
+    const captured = captureTeamInstruction(config);
+    writeFileSync(join(root, identityPath), "NEW");
+    for (const runtime of ["pi", "claudecode", "codex"] as const) {
+      const render = (teamConfig: TeamConfig, teamInstruction = captured) => runtime === "codex"
+        ? codexTeamInstructions(teamConfig, teamConfig.deploy_modes![0], {}, root, teamInstruction)
+        : generatePrimer({ runtime, teamConfig, teamInstruction });
+      assert.doesNotMatch(render(config), /NEW/);
+      assert.match(render(config, captureTeamInstruction(config)), /NEW/);
+      assert.throws(() => render({ ...config, global_docs: ["docs/alias.md"] }), /alias/);
+      assert.throws(() => render({ ...config, deploy_modes: [{ ...config.deploy_modes![0]!, objective: identityPath }] }), /Conflicting/);
+      assert.throws(() => render(config, { path: identityPath, body: " " }), /Empty/);
+    }
+  });
+});
+
+test("PAP-469 inline skill conflicts are rejected, reference-only skills keep their labels", () => {
+  withPrimerPathEnv((_, root) => {
+    const path = "skills/global/shared/SKILL.md";
+    mkdirSync(join(root, "skills/global/shared"), { recursive: true });
+    writeFileSync(join(root, path), "TEAM-SKILL-469");
+    for (const injection of ["reference", "global-skill"]) {
+      const teamConfig = parseTeamYamlContent(JSON.stringify({ name: "sample", objective: "Fallback objective", instruction: path,
+        agents: [], deploy_modes: [{ id: "b", label: "B", skills: [{ name: "shared", "inject-as": injection }] }] }));
+      for (const runtime of ["pi", "claudecode", "codex"] as const) {
+        const render = () => runtime === "codex" ? codexTeamInstructions(teamConfig, teamConfig.deploy_modes![0], {}, root)
+          : generatePrimer({ runtime, teamConfig, mode: "b" });
+        if (injection === "reference") {
+          const text = render();
+          assert.match(text, /Fallback objective/);
+          assert.equal(text.split("TEAM-SKILL-469").length, 2);
+          assert.match(text, /shared/);
+        } else assert.throws(render, /Conflicting/);
+      }
+    }
+  });
+});
+
+import { committedConfigFixture } from "./committed-config-fixture.js";
+import { CommittedConfigSource } from "../selected-config-source.js";
+import { selectModeCapabilities } from "../mode-capability-selection.js";
+import { READONLY_DOCUMENT_PROFILE } from "../mode-capabilities.js";
+
+test("PAP-469 Pi document selection renders the pinned instruction once and enforces the selected input budget", () => {
+  const f = committedConfigFixture();
+  try {
+    const raw = JSON.stringify({ name: "analyst", description: "Team", instruction: "docs/team.md", agents: [],
+      default_mode: "analyze", global_docs: ["docs/team.md"], deploy_modes: [{ id: "analyze", label: "Analyze",
+        objective: "docs/analyze.md", document_profile: READONLY_DOCUMENT_PROFILE,
+        capability_policy: { version: "pa-mode-capabilities/v1", allow: ["ticket.report-read", "ticket.branch-observe"] } }] });
+    f.write("teams/analyst.yaml", raw);
+    f.write("docs/analyze.md", "Analyze");
+    f.write("docs/team.md", "DOCUMENT-469");
+    f.write("primers/budgets.yaml", JSON.stringify({ $schema: "contracts/schemas/primer-budgets.schema.json",
+      kind: "pa-primer-budgets", contractVersion: "1.0.0", unit: "lines", defaultMax: 1200,
+      modes: [{ team: "analyst", mode: "analyze", max: 1 }] }));
+    f.commit();
+    const team = parseTeamYamlContent(raw);
+    const select = () => selectModeCapabilities(team.deploy_modes![0]!.capability_policy!, CommittedConfigSource.at(f.root),
+      { team, mode: "analyze", repoKey: "example" });
+    const resources = select().resources!;
+    f.write("docs/team.md", "x".repeat(1_048_577));
+    f.commit();
+    assert.throws(select);
+    const render = (modeResources: typeof resources) => generatePrimer({ runtime: "pi", teamConfig: team, mode: "analyze",
+      requirementsDocument: true, repository: { repoKey: "example", repoRoot: "/tmp/product" }, modeResources,
+      resolveFile: assert.fail });
+    const text = render(resources);
+    assert.equal(text.split("DOCUMENT-469").length, 2);
+    assert.match(text, /over=true/);
+    assert.throws(() => render({ ...resources, read: path => path === "primers/budgets.yaml" ? "changed" : resources.read(path) }));
+    assert.throws(() => render({ ...resources, read: path => path === "docs/team.md" ? "" : resources.read(path) }));
+  } finally { f.close(); }
+});
+
+test("PAP-469 checks nonblank content after expansion while preserving unset tokens", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const teamConfig = parseTeamYamlContent(JSON.stringify({ ...markerTeam(), instruction: identityPath }));
+    writeFileSync(join(root, identityPath), "{{TEAM_NAME}}");
+    const teamInstruction = captureTeamInstruction(teamConfig);
+    for (const runtime of ["pi", "claudecode", "codex"] as const) {
+      const render = (templateVars: Record<string, string>) => runtime === "codex"
+        ? codexTeamInstructions(teamConfig, teamConfig.deploy_modes![0], templateVars, root, teamInstruction)
+        : generatePrimer({ runtime, teamConfig, templateVars, teamInstruction });
+      assert.throws(() => render({ TEAM_NAME: "  " }), /Empty team instruction/);
+      assert.ok(render({}).includes("{{TEAM_NAME}}"));
+      assert.ok(render({ TEAM_NAME: "$&{{TODAY}}", TODAY: "unused" }).includes("$&{{TODAY}}"));
+    }
+  });
+});

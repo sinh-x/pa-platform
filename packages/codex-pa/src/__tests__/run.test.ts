@@ -1,4 +1,4 @@
-import { checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
+import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -329,6 +329,16 @@ test("PAP-469 Codex preview saves selected team content without dispatch", async
     process.env = { HOME: root, PATH: saved.PATH, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
       PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
     writeFileSync(binary, "#!/bin/sh\necho --approve-for-me\necho --no-daemon\n", { mode: 0o700 });
+    await checkFieldFailures(root, (argv, io) => runTrackedCodex(argv, { cwd: root, io, run: assert.fail }));
+    writeFileSync(binary, '#!/bin/sh\necho "$*" >> "$HOME/probes"\necho --approve-for-me\necho --no-daemon\necho --json\n', { mode: 0o700 });
+    writeFileSync(join(root, "teams/sample.yaml"), "name: sample\nobjective: Fixture\ninstruction: docs/team.md");
+    for (const flags of [["--dry-run"], [], ["--headless"]]) {
+      const errors: string[] = [];
+      assert.equal(await runTrackedCodex(["--team", "sample", ...flags], { cwd: root, run: assert.fail,
+        io: { stdout: assert.fail, stderr: line => errors.push(line) } }), 1);
+      assert.match(errors[0]!, /docs\/team.md.*missing/);
+    }
+    assert.equal(readFileSync(join(root, "probes"), "utf8"), "--help\nexec --help\n");
     writeMarkers(root);
     for (const mode of ["b", "a", undefined]) {
       const output: string[] = [];

@@ -1122,7 +1122,7 @@ async function launchPiBackgroundRunner(input: BackgroundLaunchInput): Promise<P
   };
 }
 
-export function redactPiProtectedReviewPrimer(primer: string, authorizationId: string): string {
+export function redactPiProtectedReviewPrimer(primer: string, authorizationId: string, requiredSection?: string): string {
   // A v1 objective may spell any ASCII token character with a JSON Unicode
   // escape. Redact equivalent spellings too, without changing stored authority.
   const spelling = [...authorizationId].map((character) => {
@@ -1133,6 +1133,8 @@ export function redactPiProtectedReviewPrimer(primer: string, authorizationId: s
   if (!pattern.test(primer)) throw new Error("protected reviewer primer does not contain the admitted authorization to redact");
   pattern.lastIndex = 0;
   const redacted = primer.replace(pattern, "[protected-review-authorization]");
+  if (requiredSection && !redacted.includes(requiredSection))
+    throw new Error("Protected review redaction conflicts with required team instructions");
   if (pattern.test(redacted)) throw new Error("protected reviewer primer authorization redaction could not be proven exact");
   return redacted;
 }

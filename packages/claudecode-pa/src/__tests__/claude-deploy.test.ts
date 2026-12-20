@@ -81,7 +81,7 @@ function writeGeneralTeam(root: string, name: string, declaration: Record<string
   writeFileSync(join(root, "docs/general.md"), "Selected PAPC guide fixture\n");
   writeFileSync(join(root, `teams/${name}.yaml`), JSON.stringify({
     name, description: "General task team", objective: "Configured PAPC objective", agents: [], default_mode: "direct",
-    global_docs: ["docs/general.md"],
+    instruction: "docs/general.md", global_docs: ["docs/general.md"],
     deploy_modes: [{ id: "direct", label: "Direct", mode_type: "interactive", claudecode_model: "claude-general-fixture", ...declaration }],
   }));
 }
@@ -356,6 +356,8 @@ test("general CPA dry-runs use PAPC content and audit; only the compatibility se
       const dir = join(aiUsage, "deployments", id!);
       const primer = readFileSync(join(dir, "primer.md"), "utf8");
       for (const marker of ["Configured PAPC objective", "Extra task", "Selected PAPC guide fixture", "## Evidence Routes", "GENERAL SESSION ACTIVE", "Invocation channel: cli", "PA_ROGUE_ONE: 1"]) assert.ok(primer.includes(marker), marker);
+      assert.equal(primer.split("Selected PAPC guide fixture").length, 2);
+      assert.match(primer, /### Team instruction\nSelected PAPC guide fixture/);
       assert.match(primer, /gate checks worktree changes and session identity\. It does not apply general command or file-path blocking/);
       assert.ok(existsSync(join(dir, "rogue-one-config.json")));
       assert.equal(readFileSync(join(dir, "rogue-one-config/docs/general.md"), "utf8"), "Selected PAPC guide fixture\n");
@@ -605,23 +607,26 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
 });
 
-test("PAP-469 Claude preview and spawn both save the configured team instruction", async () => {
+for (const project of ["registered", "mismatch"]) test(`PAP-469 Claude preview and spawn both save the configured team instruction for ${project}`, async () => {
   await withFixture(async ({ root, aiUsage }) => {
-    writeFileSync(join(root, "teams/coordinator.yaml"), JSON.stringify({ ...coordinator, instruction: "teams/identity.md" }));
+    writeFileSync(join(root, "teams/coordinator.yaml"), JSON.stringify({ ...coordinator, instruction: "teams/identity.md",
+      deploy_modes: coordinator.deploy_modes.map(mode => ({ ...mode, project_guides: { [project]: ["teams/identity.md", "teams/project.md"], other: ["teams/missing.md"] } })) }));
+    writeFileSync(join(root, "teams/project.md"), "PROJECT-ONLY");
     writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
     const { adapter, launches } = fakeClaude(launch => {
       writePiForegroundCompletion(launch.env.PA_DEPLOYMENT_DIR!, { type: "registry_complete",
         deploymentId: launch.env.PA_DEPLOYMENT_ID!, status: "success", timestamp: new Date().toISOString(), summary: "fixture" });
       return { exitCode: 0 };
     });
-    const preview = await deploy(adapter, ["coordinator", "--dry-run"]);
+    const preview = await deploy(adapter, ["coordinator", "--repo", "registered", "--dry-run"]);
     assert.equal(preview.code, 0, preview.stderr.join("\n"));
     assert.equal(launches.length, 0);
     const [id] = readdirSync(join(aiUsage, "deployments"));
-    const result = await deploy(adapter, ["coordinator"]);
+    const result = await deploy(adapter, ["coordinator", "--repo", "registered"]);
     assert.equal(result.code, 0, result.stderr.join("\n"));
     assert.equal(launches.length, 1);
     for (const dir of [join(aiUsage, "deployments", id!), launches[0]!.env.PA_DEPLOYMENT_DIR!]) {
+      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("PROJECT-ONLY").length, project === "registered" ? 2 : 1);
       assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("DEPLOY-IDENTITY-469").length, 2);
     }
   });

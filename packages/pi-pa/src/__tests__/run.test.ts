@@ -1,4 +1,4 @@
-import { checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
+import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -688,5 +688,14 @@ test("PAP-469 saved team primer follows explicit and default modes", async () =>
       const path = join(h.launches[0]!.env.PA_DEPLOYMENT_DIR!, "primer.md");
       checkSavedPrimer(readFileSync(path, "utf8"), mode ?? "a", "ppa");
     }
+  });
+});
+
+
+test("PAP-469 selected field failures stay bounded at the tracked CLI", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    await checkFieldFailures(f.root, (argv, io) => runTrackedPi(argv, { ...h.deps, io }));
+    assert.deepEqual(h.launches, []);
   });
 });
