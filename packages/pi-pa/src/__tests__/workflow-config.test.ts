@@ -49,6 +49,7 @@ function fixture(legacy = false, native = false) {
 
 test("default native template host and planner retain the exact run config after compatible selected changes", async () => {
   const f = fixture(); try {
+    f.config.write("docs/identity.md", "UNSELECTED-TEAM-469");
     f.config.write("skills/requirements/analyst.md", "# New current analyst\nCURRENT ONLY\n");
     const current = f.config.commit(); assert.notEqual(current, f.state.configRevision);
     const host = piRetainedTemplateHost(); assert.equal(host.selection!.configRevision, f.state.configRevision);
@@ -59,6 +60,8 @@ test("default native template host and planner retain the exact run config after
     assert.equal(result.ok, true); assert.equal(result.registry.configRevision, f.state.configRevision);
     const pinned = pinnedPiWorkflowConfig({ team: "requirements", mode: "analyze", ticket: "EX-1" })!;
     const directory = join(f.root, "new-deployment"); mkdirSync(directory); const root = pinned.materialize(directory);
+    assert.equal(Reflect.get(pinned.team, "instruction"), undefined);
+    assert.ok(!existsSync(join(root, "docs/identity.md")));
     const primer = generatePrimer({ runtime: "pi", teamConfig: pinned.team, mode: "analyze", configResourceRoot: root, skillsDir: join(root, "skills/global"), resolveFile: relative => join(root, relative) });
     assert.ok(primer.includes("Read [the shared guide]")); assert.ok(!primer.includes("CURRENT ONLY"));
     assert.match(readFileSync(join(root, "skills/global/pa-startup/SKILL.md"), "utf8"), /Inspect current bulletins/);

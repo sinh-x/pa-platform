@@ -105,3 +105,11 @@ for (const kind of ["dirty", "missing", "symlink", "hardlink", "drift"]) test(`P
   else { rmSync(path); if (kind === "symlink") symlinkSync(join(root, "docs/common.md"), path); if (kind === "hardlink") linkSync(join(root, "docs/common.md"), path); }
   assert.throws(() => selected ? selected.assertCurrent() : select());
 }));
+
+test("PAP-469 readonly profile admits a team resource without widening allowed keys", () => {
+  const raw = { ...config(), instruction: "docs/team.md" };
+  const team = parseTeamYamlContent(JSON.stringify(raw));
+  assert.equal(Reflect.get(team, "instruction"), raw.instruction);
+  assert.throws(() => parseTeamYamlContent(JSON.stringify({ ...raw, instruction: "../outside.md" })));
+  assert.throws(() => parseTeamYamlContent(JSON.stringify({ ...raw, actor: "builder/implement" })));
+});

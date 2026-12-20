@@ -1948,3 +1948,63 @@ test("clean, background, dry-run, and non-builder evidence do not inject the for
     assert.doesNotMatch(primer, /Mandatory Dirty Repository Intent Contract/);
   }
 });
+
+import { codexTeamInstructions } from "../primer/index.js";
+import { checkIdentity, checkSelection, identityPath, markerTeam, writeMarkers } from "./team-instruction-fixture.js";
+
+function markerPrimers(root: string, raw: object, mode?: string) {
+  const teamConfig = parseTeamYamlContent(JSON.stringify(raw));
+  const selected = teamConfig.deploy_modes!.find(entry => entry.id === (mode ?? teamConfig.default_mode));
+  const templateVars = { TICKET_ID: "PAP-469" };
+  const compose = (runtime: "pi" | "claudecode") => generatePrimer({
+    runtime, teamConfig, mode, templateVars, objective: "TASK-469", resolveFile: path => join(root, path),
+  });
+  return { ppa: compose("pi"), cpa: compose("claudecode"), pa: codexTeamInstructions(teamConfig, selected, templateVars, root) };
+}
+
+test("PAP-469 no-field controls preserve mode selection, roles, guides and optional descriptions", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root, false);
+    for (const agents of ["omitted", "empty", "selected"] as const) {
+      for (const mode of ["b", "a", undefined]) {
+        for (const description of [undefined, "", "  ", "DESCRIPTION-469"]) {
+          const primers = markerPrimers(root, { ...markerTeam(agents), description }, mode);
+          for (const [cli, text] of Object.entries(primers)) {
+            checkSelection(text, mode ?? "a", agents === "selected");
+            assert.doesNotMatch(text, /RULE-469/);
+            if (cli !== "pa") {
+              assert.ok(text.includes("TASK-469"));
+              assert.equal(text.split("DESCRIPTION-469").length - 1, description?.trim() ? 1 : 0);
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
+test("PAP-469 Codex includes the selected team description once", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root, false);
+    const { pa } = markerPrimers(root, markerTeam(), "b");
+    checkSelection(pa, "b", true);
+    assert.equal(pa.split("DESCRIPTION-469").length - 1, 1, "Codex DESCRIPTION-469");
+  });
+});
+
+test("PAP-469 top-level instruction reaches every runtime independently of agents", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    for (const agents of ["omitted", "empty", "selected"] as const) {
+      for (const mode of ["b", "a", undefined]) {
+        const primers = markerPrimers(root, { ...markerTeam(agents), instruction: identityPath }, mode);
+        const counts = Object.values(primers).map(text => text.split("RULE-469-FIRST").length - 1);
+        assert.deepEqual(counts, [1, 1, 1], "team instruction counts for Pi, Claude Code, Codex");
+        for (const [cli, text] of Object.entries(primers)) {
+          checkSelection(text, mode ?? "a", agents === "selected");
+          checkIdentity(text, cli);
+        }
+      }
+    }
+  });
+});

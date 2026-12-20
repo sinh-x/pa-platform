@@ -278,6 +278,7 @@ test("cpa deploy: staged completion publishes started, pid and one completed suc
     assert.equal(completed!.status, "success"); assert.equal(completed!.summary, "analysis done"); assert.equal(completed!.log_file, "sessions/x-session.md");
     const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!;
     const primer = readFileSync(join(deployDir, "primer.md"), "utf8");
+    assert.equal(primer.split("## Team\nCoordinator\n").length, 2);
     assert.match(primer, /Runtime: claudecode/); assert.match(primer, /Check the thing/); assert.match(primer, /cpa bulletin list/); assert.ok(!/\bppa\b/.test(primer), "the CPA primer must not send the agent to ppa");
     assert.equal(readFileSync(join(deployDir, CLAUDE_SESSION_FILE), "utf8").trim(), flag(launch.args, "--session-id"));
     assert.ok(existsSync(join(deployDir, CLAUDE_TRANSCRIPT_FILE)));
@@ -333,7 +334,8 @@ test("cpa deploy --dry-run writes the primer and plan without a registry start o
     assert.equal(result.code, 0, result.stderr.join("\n"));
     assert.equal(launches.length, 0); assert.equal(events().length, 0);
     const [deployment] = readdirSync(join(fixture.aiUsage, "deployments"));
-    assert.ok(existsSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md")));
+    const primer = readFileSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md"), "utf8");
+    assert.equal(primer.split("## Team\nCoordinator\n").length, 2);
   });
 });
 
@@ -601,4 +603,26 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeProfile["BB-DELEGATE-HEADLESS"]!.tier, "unsupported");
   assert.equal(claudeCodeBuilderCapabilities.headlessSupported(), false);
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
+});
+
+test("PAP-469 Claude preview and spawn both save the configured team instruction", async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    writeFileSync(join(root, "teams/coordinator.yaml"), JSON.stringify({ ...coordinator, instruction: "teams/identity.md" }));
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
+    const { adapter, launches } = fakeClaude(launch => {
+      writePiForegroundCompletion(launch.env.PA_DEPLOYMENT_DIR!, { type: "registry_complete",
+        deploymentId: launch.env.PA_DEPLOYMENT_ID!, status: "success", timestamp: new Date().toISOString(), summary: "fixture" });
+      return { exitCode: 0 };
+    });
+    const preview = await deploy(adapter, ["coordinator", "--dry-run"]);
+    assert.equal(preview.code, 0, preview.stderr.join("\n"));
+    assert.equal(launches.length, 0);
+    const [id] = readdirSync(join(aiUsage, "deployments"));
+    const result = await deploy(adapter, ["coordinator"]);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    for (const dir of [join(aiUsage, "deployments", id!), launches[0]!.env.PA_DEPLOYMENT_DIR!]) {
+      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("DEPLOY-IDENTITY-469").length, 2);
+    }
+  });
 });

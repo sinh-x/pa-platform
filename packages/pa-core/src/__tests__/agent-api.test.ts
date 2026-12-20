@@ -1628,3 +1628,22 @@ test("GET /api/sessions/:id/stream returns 404 with distinct message for deploy 
     }
   });
 });
+
+test("PAP-469 API validates the selected team instruction without a session", async () => {
+  await withApiEnv(async root => {
+    const api = createAgentApiApp();
+    try {
+      writeFileSync(join(root, "teams/sample.yaml"), "name: sample\ninstruction: docs/missing.md\nagents: []\n");
+      for (const team of ["builder", "sample"]) {
+        const response = await api.app.request("/api/deploy", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ team, runtime: "pi", validate: true }),
+        });
+        const body = await response.json() as { status: string; reason?: string };
+        assert.equal(body.status, team === "sample" ? "failed" : "success");
+        if (team === "sample") assert.match(body.reason ?? "", /sample/);
+      }
+      assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
+    } finally { api.cleanup(); }
+  });
+});

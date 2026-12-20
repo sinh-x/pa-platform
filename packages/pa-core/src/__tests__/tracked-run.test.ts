@@ -1,8 +1,9 @@
+import { checkSelection, writeMarkers } from "./team-instruction-fixture.js";
 import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
@@ -223,5 +224,25 @@ test("targeted recovery fences active and late supervisors and never guesses an 
     assert.equal(fix("private-marker"), 1);
     assert.doesNotMatch(log.at(-1)!, /private-marker/);
     for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(log.at(-1)!.split(label + ":").length, 2);
+  } finally { f.cleanup(); }
+});
+
+test("PAP-469 no-field preview ignores the conventional file and preserves the task", async () => {
+  const f = builderFixture();
+  try {
+    writeMarkers(join(f.dir, "home"), false);
+    const adapter: TrackedRuntime = { runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "fixture",
+      sessionFileName: "id", command: () => ({ binary: "fake", args: [] }) };
+    const output: string[] = [];
+    const io = { stdout: (s: string) => output.push(s), stderr: assert.fail };
+    assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "TASK-469"],
+      adapter, { cwd: f.repo, env: {}, io, run: assert.fail }), 0);
+    const path = /^Primer: (.+)$/m.exec(output.join("\n"))?.[1];
+    assert.ok(path);
+    const text = readFileSync(path, "utf8");
+    checkSelection(text, "a", true);
+    assert.match(text, /TASK-469/);
+    assert.match(text, /DESCRIPTION-469/);
+    assert.doesNotMatch(text, /RULE-469/);
   } finally { f.cleanup(); }
 });

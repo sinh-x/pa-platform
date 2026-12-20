@@ -3083,6 +3083,7 @@ test("explicit ticket selection projects foreground/background/dry-run roots wit
       assert.equal(plan.treehouse, undefined); assert.equal(plan.repositoryAdmission.ownershipIntent, "none");
       for (const key of ["PA_TREEHOUSE_LEASE_ID", "PA_TREEHOUSE_LEASE_HOLDER", "PA_TICKET_SLOT", "PA_REPOSITORY_PERMIT"] as const) assert.equal(plan.environment[key], "");
       const primer = readFileSync(opts.primerPath, "utf8");
+      assert.equal(primer.split("## Team\nRequirements\n").length, 2);
       assert.match(primer, /Immutable Ticket Worktree Selection Evidence/);
       assert.match(primer, new RegExp(`^repo_root: ${escapeRegExp(canonical)}$`, "m"));
       for (const field of ["cwd", "repo", "worktree_root"]) assert.match(primer, new RegExp(`^${field}: ${escapeRegExp(selected)}$`, "m"));
@@ -3095,6 +3096,7 @@ test("explicit ticket selection projects foreground/background/dry-run roots wit
     const dry = await deployWithPi({ team: "requirements", mode: "analyze", ticket: "PAP-234", ticketWorktree: true, dryRun: true }, adapter, undefined, { treehouse, observeOperation: (op) => operations.push(op) });
     assert.equal(dry.status, "pending", dry.reason);
     const preview = readFileSync(join(getDeployPaths(dry.deploymentId!).deployDir, "primer.md"), "utf8");
+    assert.equal(preview.split("## Team\nRequirements\n").length, 2);
     assert.match(preview, /Immutable Ticket Worktree Selection Evidence/);
     assert.match(preview, new RegExp(`^cwd: ${escapeRegExp(selected)}$`, "m"));
     assert.equal(preflights, 2); assert.equal(spawned.length, 2);
@@ -5235,6 +5237,26 @@ test("PPA rejects partial and mismatched CLI pairs before Pi preflight or spawn"
       const marker = readPiTerminalStatus(getDeployPaths(result.deploymentId!).deployDir);
       assert.equal(marker?.stopReason, "error");
       assert.match(marker?.error ?? "", item.reason);
+    }
+  });
+});
+
+test("PAP-469 Pi preview and spawn both save the configured team instruction", async () => {
+  await withPiEnv(async root => {
+    const path = join(root, "teams/requirements.yaml");
+    writeFileSync(path, readFileSync(path, "utf8") + "instruction: teams/identity.md\n");
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
+    const launches: SpawnOpts[] = [];
+    const adapter = stubAdapter({ onSpawn: opts => launches.push(opts) });
+    const request = { team: "requirements", mode: "consult", repo: "pa-platform", ticket: "PAP-198" };
+    const preview = await deployWithPi({ ...request, dryRun: true }, adapter);
+    assert.equal(preview.status, "pending", preview.reason);
+    assert.equal(launches.length, 0);
+    const result = await deployWithPi(request, adapter);
+    assert.equal(result.status, "success", result.reason);
+    assert.equal(launches.length, 1);
+    for (const file of [join(getDeployPaths(preview.deploymentId!).deployDir, "primer.md"), launches[0]!.primerPath]) {
+      assert.equal(readFileSync(file, "utf8").split("DEPLOY-IDENTITY-469").length, 2);
     }
   });
 });

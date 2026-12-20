@@ -1,3 +1,4 @@
+import { checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -468,4 +469,19 @@ test("the tracked hook applies per-call safety, not session or checkout gates", 
     const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
     assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call", "tool_denied", "tool_denied", "tool_denied", "tool_denied"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("PAP-469 saved team primer follows explicit and default modes", async () => {
+  await withFixture(async f => {
+    writeMarkers(f.root);
+    for (const mode of ["b", "a", undefined]) {
+      const h = harness(f);
+      const args = ["--team", "markers", "--objective", "TASK-469", "--ticket", "PAP-469"];
+      if (mode) args.push("--mode", mode);
+      assert.equal(await runTrackedClaude(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const path = join(h.launches[0]!.env.PA_DEPLOYMENT_DIR!, "primer.md");
+      checkSavedPrimer(readFileSync(path, "utf8"), mode ?? "a", "cpa");
+    }
+  });
 });

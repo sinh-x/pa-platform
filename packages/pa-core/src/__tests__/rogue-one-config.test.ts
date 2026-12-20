@@ -342,3 +342,12 @@ test("P1 diagnostics are bounded, plain and schema-owned", () => {
   for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(error.message.split(label).length - 1, 1);
   assert.doesNotMatch(error.message, /\u001b/);
 });
+
+test("PAP-469 captured team instruction stays pinned while a fresh capture reads the update", () => fixture(f => {
+  f.file("teams/rogue-one.yaml", yaml + "instruction: docs/team.md\n");
+  f.file("docs/team.md", "Identity A1");
+  const original = f.capture();
+  f.file("docs/team.md", "Identity A2");
+  assert.equal(original.read("docs/team.md"), "Identity A1");
+  assert.equal(f.capture().read("docs/team.md"), "Identity A2");
+}));

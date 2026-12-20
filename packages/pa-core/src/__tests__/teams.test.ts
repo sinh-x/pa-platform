@@ -280,3 +280,15 @@ test("external operator managed team skill references resolve", (t) => {
     .filter((reference) => !isAbsolute(reference.reference));
   assert.deepEqual(missing, []);
 });
+
+test("PAP-469 team instruction is independent of agent references", () => {
+  withConfigEnv((_, root) => {
+    mkdirSync(join(root, "teams"), { recursive: true });
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "teams/sample.yaml"), "name: sample\ninstruction: docs/team.md\nagents: []\n");
+    const missing = validateTeamSkillReferences();
+    assert.deepEqual(missing.map(({ team, kind, reference }) => [team, kind, reference]), [["sample", "instruction", "docs/team.md"]]);
+    writeFileSync(join(root, "docs/team.md"), "Team rules");
+    assert.deepEqual(validateTeamSkillReferences(), []);
+  });
+});
