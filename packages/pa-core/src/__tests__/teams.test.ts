@@ -1,3 +1,7 @@
+import fs, { linkSync, renameSync, symlinkSync, unlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { captureTeamInstruction, TeamInstructionError } from "../teams/team-instruction.js";
+import { buildSkillRegistryReport } from "../skills/index.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -290,5 +294,94 @@ test("PAP-469 team instruction is independent of agent references", () => {
     assert.deepEqual(missing.map(({ team, kind, reference }) => [team, kind, reference]), [["sample", "instruction", "docs/team.md"]]);
     writeFileSync(join(root, "docs/team.md"), "Team rules");
     assert.deepEqual(validateTeamSkillReferences(), []);
+  });
+});
+
+test("PAP-469 only the winning filename or declared alias owns a field error", () => {
+  withConfigEnv((_, root) => {
+    const dir = join(root, "teams");
+    mkdirSync(dir, { recursive: true });
+    const write = (file: string, name: string, instruction: unknown) => writeFileSync(join(dir, file + ".yaml"),
+      JSON.stringify({ name, instruction, deploy_modes: [{ id: "a", agents: [] }] }));
+    write("alpha", "alpha", null);
+    write("zeta", "sample", "docs/team.md");
+    assert.equal(loadTeamConfig("sample").instruction, "docs/team.md");
+    assert.deepEqual(loadTeamConfig("sample").deploy_modes![0]!.agents, []);
+    assert.throws(() => loadTeamConfig("alpha"), TeamInstructionError);
+    assert.throws(() => loadTeamConfig("unknown"), /Team not found/);
+    write("beta", "sample", 9);
+    assert.throws(() => loadTeamConfig("sample"), TeamInstructionError);
+    write("sample", "sample", "docs/direct.md");
+    assert.equal(loadTeamConfig("sample").instruction, "docs/direct.md");
+    write("sample", "sample", " ");
+    assert.throws(() => loadTeamConfig("sample"), TeamInstructionError);
+    assert.deepEqual(validateTeamSkillReferences().map(row => row.teamConfigPath),
+      ["alpha", "beta", "sample", "zeta"].map(name => join(dir, name + ".yaml")));
+    assert.deepEqual(listTeamConfigs().map(row => row.name), ["sample"]);
+    writeFileSync(join(dir, "alpha.yaml"), "name: alpha\ninstruction: null\ndeploy_modes:\n - id: a\n   skills: [{name: missing, inject-as: reference}]\n");
+    assert.deepEqual(buildSkillRegistryReport().issues.map(issue => issue.skillName), ["missing"]);
+  });
+});
+
+test("PAP-469 parser accepts omission only and rejects unsafe paths without echoing values", () => {
+  assert.ok(!Object.hasOwn(parseTeamYamlContent("name: sample"), "instruction"));
+  for (const instruction of [null, "", " ", 42, false, [], {}, "/outside.md", "docs/../outside.md", "docs/./team.md",
+    "docs//team.md", "other/team.md", "docs/team.txt", "docs/.git/team.md", "docs/team.md\n"]) {
+    assert.throws(() => parseTeamYamlContent(JSON.stringify({ name: "sample", instruction })),
+      (e: unknown) => e instanceof TeamInstructionError && e.kind === "field" && !e.message.includes("outside"));
+  }
+});
+
+test("PAP-469 bounded physical reads reject aliases before body access and reload after repair", () => {
+  withConfigEnv((base, root) => {
+    const team = parseTeamYamlContent("name: sample\ninstruction: docs/team.md");
+    const file = join(root, "docs/team.md"), outside = join(base, "outside.md");
+    const read = () => captureTeamInstruction(team)!;
+    const rejects = (kind: string) => assert.throws(read, (e: unknown) => e instanceof TeamInstructionError && e.kind === kind);
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(outside, "Outside");
+    const original = fs.readSync;
+    let reads = 0, action = "";
+    try {
+      fs.readSync = ((...args: Parameters<typeof original>) => {
+        if (action === "deny") throw Object.assign(new Error("private"), { code: "EACCES" });
+        const count = original(...args);
+        if (count) reads++;
+        if (action === "replace") {
+          action = "";
+          renameSync(outside, file);
+        }
+        return count;
+      }) as typeof original;
+      syncBuiltinESMExports();
+      rejects("missing");
+      mkdirSync(file); rejects("unsafe"); rmSync(file, { recursive: true });
+      writeFileSync(join(root, "inside.md"), "Inside");
+      for (const target of [outside, join(root, "inside.md")]) {
+        symlinkSync(target, file); rejects("unsafe"); unlinkSync(file);
+        linkSync(target, file); rejects("unsafe"); unlinkSync(file);
+      }
+      const alias = join(base, "alias");
+      symlinkSync(root, alias);
+      writeFileSync(file, "Valid");
+      process.env.PA_PLATFORM_HOME = alias;
+      rejects("home");
+      process.env.PA_PLATFORM_HOME = root;
+      writeFileSync(file, "x".repeat(1_048_577)); rejects("size");
+      assert.equal(reads, 0);
+      writeFileSync(file, "x".repeat(1_048_576));
+      const first = read();
+      assert.equal(reads, 1);
+      writeFileSync(file, "Repair");
+      assert.equal(first.body.length, 1_048_576);
+      assert.equal(read().body, "Repair");
+      assert.equal(reads, 2);
+      for (const empty of ["", " \t\n"]) { writeFileSync(file, empty); rejects("blank"); }
+      writeFileSync(file, Buffer.from([255])); rejects("encoding");
+      writeFileSync(file, "Stable");
+      action = "deny"; rejects("read");
+      action = "replace"; rejects("read");
+      assert.equal(read().body, "Outside");
+    } finally { fs.readSync = original; syncBuiltinESMExports(); }
   });
 });

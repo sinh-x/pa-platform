@@ -15,6 +15,7 @@ import { CodexGuideError, codexTeamInstructions, generatePrimer } from "../prime
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
+import { captureTeamInstruction, TeamInstructionError } from "../teams/team-instruction.js";
 import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
@@ -343,7 +344,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   let team: TeamConfig | undefined, mode: DeployMode | undefined;
   if (parsed.team) {
     try { team = loadTeamConfig(parsed.team, undefined, "tracked"); }
-    catch {
+    catch (error) {
+      if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
       io.stderr(codex ? notStarted(runtime, "PA could not load the selected team", "Check the team name and configuration")
         : notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`));
       return 1;
@@ -412,6 +414,19 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       return 1;
     }
   }
+  const ticketIssue = worktreeTicketError(parsed);
+  if (ticketIssue) {
+    io.stderr(notStarted(runtime, ticketIssue.error, ticketIssue.correction));
+    return 1;
+  }
+  let teamInstruction;
+  try { teamInstruction = team && captureTeamInstruction(team); }
+  catch (error) {
+    if (!(error instanceof TeamInstructionError)) throw error;
+    io.stderr(error.diagnostic());
+    return 1;
+  }
+
   const deploymentId = `d-${randomBytes(3).toString("hex")}`;
   // All tracked adapters share the same short-lived claim. Release on
   // every return, including failed worktree selection and primer generation.
@@ -458,11 +473,6 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   };
   let worktree: TrackedWorktree | undefined;
   if (parsed.ticketWorktree) {
-    const issue = worktreeTicketError(parsed);
-    if (issue) {
-      io.stderr(notStarted(runtime, issue.error, issue.correction));
-      return 1;
-    }
     const blocked = new Error("Worktree start blocked");
     try {
       worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
@@ -505,7 +515,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     try {
       primer = plainPrimer(runtime, identity);
       if (team) primer += "\n" + codexTeamInstructions(team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
-        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd);
+        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
       const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
@@ -515,7 +525,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } else if (team) {
     try {
       primer = generatePrimer({
-        runtime: runtime.runtime, teamConfig: team, mode: mode?.id, objective: parsed.objective,
+        runtime: runtime.runtime, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
         templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
         extraInstructions: contextBlock(identity),

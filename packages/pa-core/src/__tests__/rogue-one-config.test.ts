@@ -351,3 +351,12 @@ test("PAP-469 captured team instruction stays pinned while a fresh capture reads
   assert.equal(original.read("docs/team.md"), "Identity A1");
   assert.equal(f.capture().read("docs/team.md"), "Identity A2");
 }));
+
+test("PAP-469 resumed general session reads the retained instruction after live deletion", () => fixture(f => {
+  f.file("teams/rogue-one.yaml", yaml + "instruction: docs/team.md\n");
+  f.file("docs/team.md", "Retained A");
+  f.start(f.capture());
+  rmSync(join(f.config, "docs/team.md"));
+  assert.equal(RogueOneConfig.resume(f.context.deploymentId, { team: "rogue-one" }, f.context).read("docs/team.md"), "Retained A");
+  rejected(f.capture);
+}));

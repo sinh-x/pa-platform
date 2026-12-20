@@ -140,3 +140,21 @@ test("legacy runs remain readable/revocable and may settle proven intent, but ca
     assert.deepEqual(settled.decisions, revoked.decisions);
   } finally { f.close(); }
 });
+
+test("PAP-469 workflow restart requires its retained team file", () => {
+  const f = setup();
+  try {
+    const path = "teams/builder.yaml";
+    f.config.write(path, readFileSync(join(f.config.root, path), "utf8") + "\ninstruction: docs/identity.md\n");
+    f.config.write("docs/identity.md", "Captured A");
+    f.config.commit(); f.selection = loadSelectedWorkflows();
+    const run = f.service.admitProduced(f.selection, f.request(), {});
+    f.config.write("docs/identity.md", "Live B");
+    const restarted = f.service.status(run.runId);
+    const retained = retainedTemplateHost(f.journal, restarted);
+    assert.equal(Buffer.from(retained.resources!.get("docs/identity.md")!).toString(), "Captured A");
+    const incomplete = structuredClone(restarted);
+    incomplete.resources!.files = incomplete.resources!.files.filter(file => file.path !== "docs/identity.md");
+    assert.throws(() => retainedTemplateHost(f.journal, incomplete));
+  } finally { f.close(); }
+});

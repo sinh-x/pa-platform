@@ -24,7 +24,7 @@ function timeout(value: unknown): void { if (value !== undefined && (typeof valu
 /** Strict opt-in configuration tree. No role, root, actor, grant or outcome fields.
  * Agents' role text is prompt content; the profile alone determines native semantics. */
 export function validateReadonlyDocumentConfig(value: unknown): void {
-  const team = object(value, ["name", "description", "objective", "agents", "default_mode", "deploy_modes", "global_docs", "variables", "context", "model", "timeout", "terse_mode"]);
+  const team = object(value, ["name", "description", "instruction", "objective", "agents", "default_mode", "deploy_modes", "global_docs", "variables", "context", "model", "timeout", "terse_mode"]);
   modePublicName(team.name); optionalText(team.description); optionalText(team.objective); optionalText(team.model); timeout(team.timeout); boolean(team.terse_mode);
   optionalList(team.global_docs, modeResourcePath);
   if (team.context !== undefined) { const context = object(team.context, ["organization", "notes"]); optionalText(context.organization); optionalText(context.notes); }

@@ -4,7 +4,7 @@ import yaml from "js-yaml";
 import { getPlatformHomeDir, getSkillsDir, getTeamsDir } from "../paths.js";
 import { loadConfig } from "../config.js";
 import { listTeamConfigFiles, validateTeamSkillReferences } from "../teams/index.js";
-import { parseTeamYaml } from "../yaml-parser.js";
+import { readTeamCandidate } from "../yaml-parser.js";
 
 export type SkillSourceType = "packaged" | "configured";
 
@@ -256,7 +256,7 @@ function collectSkillUsageByTeam(teamsDir: string): Map<string, { teams: Set<str
   for (const teamPath of listTeamConfigFiles(teamsDir)) {
     let config;
     try {
-      config = parseTeamYaml(teamPath);
+      config = readTeamCandidate(teamPath).config;
     } catch {
       continue;
     }

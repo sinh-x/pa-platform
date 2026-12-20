@@ -3,7 +3,7 @@ import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
@@ -244,5 +244,40 @@ test("PAP-469 no-field preview ignores the conventional file and preserves the t
     assert.match(text, /TASK-469/);
     assert.match(text, /DESCRIPTION-469/);
     assert.doesNotMatch(text, /RULE-469/);
+  } finally { f.cleanup(); }
+});
+
+for (const runtime of ["pi", "claudecode", "codex"] as const) test(`PAP-469 ${runtime} refuses invalid instruction before launch effects`, async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    const file = join(home, "docs/identity.md");
+    const adapter: TrackedRuntime = { runtime, cli: runtime === "pi" ? "ppa" : runtime === "codex" ? "pa" : "cpa",
+      label: runtime, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+    const worktree = { treehouse: f.treehouse, git: assert.fail, ticket: assert.fail };
+    const ticketErrors: string[] = [];
+    rmSync(file);
+    assert.equal(await runTrackedSession(["--team", "markers", "--ticket-worktree"], adapter,
+      { cwd: f.repo, env: {}, io: { stdout: assert.fail, stderr: s => ticketErrors.push(s) }, worktree, run: assert.fail }), 1);
+    assert.match(ticketErrors[0]!, /explicit ticket/);
+    for (const value of [undefined, " ", Buffer.from([255]), "x".repeat(1_048_577), null]) {
+      if (value === undefined) rmSync(file, { force: true });
+      else if (value === null) writeFileSync(join(home, "teams/markers.yaml"), "name: markers\ninstruction: null");
+      else writeFileSync(file, value);
+      for (const flags of [[], ["--dry-run"], ["--ticket-worktree", "--ticket", "PAP-469"], ["--headless"]]) {
+        const errors: string[] = [];
+        const io = { stdout: assert.fail, stderr: (line: string) => errors.push(line) };
+        assert.equal(await runTrackedSession([...flags, "--team", "markers", "--objective", "PRIVATE-TASK"],
+          adapter, { cwd: f.repo, env: {}, io, worktree, runningSessions: assert.fail, run: assert.fail }), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, /Team markers, instruction/);
+        assert.doesNotMatch(errors[0]!, /PRIVATE-TASK|\x1b|basic primer/);
+        assert.ok(errors[0]!.length <= 2000);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+        assert.equal(existsSync(join(f.dir, "ai-usage/deployments")), false);
+        assert.deepEqual(f.treehouseCalls, []);
+      }
+    }
   } finally { f.cleanup(); }
 });

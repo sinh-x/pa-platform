@@ -88,6 +88,7 @@ export * from "./codectx/index.js";
 export * from "./trash/index.js";
 export * from "./health/index.js";
 export * from "./teams/index.js";
+export { captureTeamInstruction, TeamInstructionError, type TeamInstruction } from "./teams/team-instruction.js";
 export * from "./activity/index.js";
 export * from "./signal/index.js";
 export { SecurityPolicyError } from "./security-policy.js";

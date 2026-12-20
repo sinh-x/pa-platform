@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { runDeployCommand } from "../cli/commands/deploy.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -1645,5 +1648,64 @@ test("PAP-469 API validates the selected team instruction without a session", as
       }
       assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
     } finally { api.cleanup(); }
+  });
+});
+
+test("PAP-469 validation selects one candidate on both CLIs and the authorized API", async () => {
+  await withApiEnv(async root => {
+    process.env.PA_PLATFORM_HOME = root;
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "docs/team.md"), "Verified");
+    writeFileSync(join(root, "teams/alpha.yaml"), "name: alpha\ninstruction: null");
+    writeFileSync(join(root, "teams/foreign.yaml"), "name: foreign\ninstruction: docs/foreign.md");
+    const api = createAgentApiApp({ ticketMutationAuth: { operatorCredential: "operator-credential" } });
+    const request = (team: string, listModes = false, authorized = true) => api.app.request("/api/deploy", {
+      method: "POST", headers: { "content-type": "application/json", ...(authorized ? { Authorization: fixtureBearer("operator-credential") } : {}) },
+      body: JSON.stringify({ team, runtime: "pi", listModes, validate: !listModes }),
+    });
+    const probes: string[] = [];
+    const original = fs.lstatSync;
+    try {
+      fs.lstatSync = ((...args: Parameters<typeof original>) => {
+        const path = String(args[0]);
+        if (path.startsWith(root) && path.endsWith(".md")) probes.push(path);
+        return original(...args);
+      }) as typeof original;
+      syncBuiltinESMExports();
+      for (const instruction of [undefined, "docs/team.md", "docs/missing.md", null, " ", 13, "/outside.md", "docs/../outside.md"]) {
+        const selected = JSON.stringify({ name: "sample", instruction, agents: [] });
+        writeFileSync(join(root, "teams/zeta.yaml"), selected);
+        if (instruction === null) writeFileSync(join(root, "teams/sample.yaml"), selected);
+        probes.length = 0;
+        const valid = instruction === undefined || instruction === "docs/team.md";
+        const reason = instruction === "docs/missing.md" ? /docs\/missing.md.*missing/s : /relative Markdown path/;
+        for (const binary of ["ppa", "cpa"]) {
+          const out: string[] = [], errors: string[] = [];
+          const io = { stdout: (s: string) => out.push(s), stderr: (s: string) => errors.push(s) };
+          const hooks = { deploy: assert.fail, deployPreflight: assert.fail };
+          assert.equal(await runDeployCommand(["sample", "--validate"], io, hooks, binary), valid ? 0 : 1);
+          if (!valid) {
+            assert.deepEqual(out, []); assert.equal(errors.length, 1);
+            assert.match(errors[0]!, reason); assert.doesNotMatch(errors[0]!, /outside|\x1b/);
+            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+            assert.ok(errors[0]!.length <= 2000);
+          } else { assert.deepEqual(errors, []); assert.match(out.join(" "), /Valid team config/); }
+          if (instruction === "docs/missing.md") assert.equal(await runDeployCommand(["sample", "--list-modes"], io, hooks, binary), 0);
+        }
+        const response = await request("sample");
+        assert.equal(response.status, 202);
+        const body = await response.json() as { reason: string; status: string };
+        assert.equal(body.status, valid ? "success" : "failed");
+        assert.deepEqual(Object.keys(body).sort(), ["mode", valid ? "validation" : "reason", "status", "team"].sort());
+        if (!valid) { assert.match(body.reason, reason); assert.doesNotMatch(body.reason, /outside/); }
+        if (instruction === null) rmSync(join(root, "teams/sample.yaml"));
+        assert.deepEqual(probes, typeof instruction === "string" && ["docs/team.md", "docs/missing.md"].includes(instruction)
+          ? Array(3).fill(join(root, instruction)) : []);
+        if (instruction === "docs/missing.md") assert.deepEqual(await (await request("sample", true)).json(), { team: "sample", mode: null, status: "success", modes: [] });
+      }
+      writeFileSync(join(root, "teams/rogue-one.yaml"), "name: rogue-one\ninstruction: null\ndefault_mode: direct\ndeploy_modes:\n - id: direct\n   mode_type: interactive\n");
+      assert.equal((await request("rogue-one", false, false)).status, 403);
+      assert.deepEqual(await (await api.app.request("/api/sessions")).json(), []);
+    } finally { fs.lstatSync = original; syncBuiltinESMExports(); api.cleanup(); }
   });
 });

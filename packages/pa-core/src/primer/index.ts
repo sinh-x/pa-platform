@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseTeamYamlContent } from "../yaml-parser.js";
+import type { TeamInstruction } from "../teams/team-instruction.js";
 import { agentSkillResource } from "../teams/index.js";
 import { digest } from "../workflows/contracts.js";
 import { resolve } from "node:path";
@@ -30,6 +31,7 @@ export interface PrimerRepositoryContext {
 export interface GeneratePrimerOptions {
   runtime: RuntimeName;
   teamConfig: TeamConfig;
+  teamInstruction?: TeamInstruction;
   mode?: string;
   objective?: string;
   resolveFile?: (relativePath: string) => string | undefined;
@@ -408,7 +410,7 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
  * deployment instructions or claims about another adapter's tools. */
 export class CodexGuideError extends Error {}
 
-export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd = process.cwd()): string {
+export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd = process.cwd(), _teamInstruction?: TeamInstruction): string {
   const agents = selectAgents(teamConfig, mode);
   if (mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new Error("Missing selected agent");
   const objective = resolveConfiguredObjective({ teamConfig, templateVars }, mode);
@@ -534,7 +536,7 @@ function renderSkills(skills: SkillEntry[], skillsDir: string, runtime: RuntimeN
 function renderCapturedReferences(options: GeneratePrimerOptions, mode: DeployMode | undefined, lean = false): string {
   const resources = options.modeResources;
   if (!resources) return "";
-  const active = new Set([resources.binding.resourcePath, ...(lean ? [SELECTED_PRIMER_BUDGET_PATH] : []), mode?.objective,
+  const active = new Set([resources.binding.resourcePath, options.teamConfig.instruction, ...(lean ? [SELECTED_PRIMER_BUDGET_PATH] : []), mode?.objective,
     ...selectAgents(options.teamConfig, mode).map(agent => agent.instruction),
     ...collectGlobalDocs(options.teamConfig, mode, resources.binding.repoKey),
     ...collectSkills(options.teamConfig, mode).filter(skill => skill["inject-as"] !== "reference").map(skill => `skills/global/${skill.name}/SKILL.md`)]);

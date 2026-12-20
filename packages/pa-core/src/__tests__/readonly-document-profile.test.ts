@@ -113,3 +113,16 @@ test("PAP-469 readonly profile admits a team resource without widening allowed k
   assert.throws(() => parseTeamYamlContent(JSON.stringify({ ...raw, instruction: "../outside.md" })));
   assert.throws(() => parseTeamYamlContent(JSON.stringify({ ...raw, actor: "builder/implement" })));
 });
+
+test("PAP-469 selected document snapshot binds the team file and rejects blank text", () => fixture((root, commit) => {
+  const raw = JSON.stringify({ ...config(), instruction: "docs/team.md" });
+  writeFileSync(join(root, "teams/analyst.yaml"), raw);
+  const team = parseTeamYamlContent(raw);
+  const select = () => selectModeCapabilities(team.deploy_modes![0]!.capability_policy!, CommittedConfigSource.at(root),
+    { team, mode: "analyze", repoKey: "example" });
+  writeFileSync(join(root, "docs/team.md"), "Team A"); commit();
+  const captured = select();
+  writeFileSync(join(root, "docs/team.md"), " "); commit();
+  assert.equal(captured.resources!.read("docs/team.md"), "Team A");
+  assert.throws(select);
+}));
