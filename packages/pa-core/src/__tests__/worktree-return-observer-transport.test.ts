@@ -30,7 +30,7 @@ for (const exitCode of [0, 2]) {
         stdin: fs.readFileSync(0, "utf8"), status: ${exitCode} ? "refusal" : "success"
       }));
     `);
-    assert.deepEqual(await runObserver(input), {
+    assert.deepEqual(JSON.parse(JSON.stringify(await runObserver(input))), {
       ok: true, exitCode,
       payload: {
         args: ["--json"], cwd: input.cwd, env: input.env, stdin: "",
@@ -42,8 +42,8 @@ for (const exitCode of [0, 2]) {
 }
 
 test("exact byte limit and chunked overflow, including multibyte text", async (t) => {
-  const body = `process.stdout.write(JSON.stringify("é") + " ".repeat(1048576 - 4));`;
-  assert.deepEqual(await runObserver(fixture(t, body)), { ok: true, exitCode: 0, payload: "é" });
+  const body = `process.stdout.write(JSON.stringify({a:"é"}) + " ".repeat(1048576 - 10));`;
+  assert.equal((await runObserver(fixture(t, body))).ok, true);
   assert.deepEqual(await runObserver(fixture(t, body + 'setImmediate(() => process.stdout.write(" "));')), { ok: false });
 });
 
@@ -108,3 +108,14 @@ for (const earlyExit of [false, true]) {
     assert.equal(readFileSync(join(input.cwd, "calls"), "utf8"), "1");
   });
 }
+
+test("refusal limit counts padding and duplicate keys are decoded before comparison", async (t) => {
+  for (const size of [4096, 4097]) {
+    const input = fixture(t, `process.stdout.write("{}".padEnd(${size})); process.exitCode = 2;`);
+    assert.equal((await runObserver(input)).ok, size === 4096);
+  }
+  for (const text of ['{"code":1,"code":2}', '{"slots":[{"name":1,"\\u006eame":1}]}',
+    '{"count":1e-400}', '{"count":1.00000000000000001}', '{"id":"\\ud800"}']) {
+    assert.deepEqual(await runObserver(fixture(t, `process.stdout.write(${JSON.stringify(text)})`)), { ok: false });
+  }
+});

@@ -1,3 +1,4 @@
+import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -83,8 +84,15 @@ export async function runObserver(
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ESRCH") return fail();
           }
-          const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-          const payload: unknown = JSON.parse(decoder.decode(Buffer.concat(chunks, bytes)));
+          const limit = code === 2 ? 4096 : MAX_TREEHOUSE_JSON_BYTES;
+          if (bytes > limit) return fail();
+          const raw = Buffer.concat(chunks, bytes);
+          const payload = parseReviewEvidenceJson(raw, "observer", limit);
+          // Go emits unsigned decimal integers here. Reject fractional and
+          // exponent tokens before a rounded JS number can stand for zero.
+          for (const [token] of raw.toString("utf8").matchAll(/"(?:[^"\\]|\\.)*"|[-+0-9.eE]+/g)) {
+            if (/^[-0-9]/.test(token) && !/^\d+$/.test(token)) return fail();
+          }
           if (performance.now() >= deadline) return fail();
           settled = true;
           clearTimeout(timer);
