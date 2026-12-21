@@ -6,13 +6,22 @@
 // launching shell, so no operator pool, lease or repository is observed.
 // The fixture never passes --force, --all, prune or destroy to Treehouse.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, deriveTreehouseLeaseHolder, type TreehouseLeaseEvidence, type TreehouseStatusEntry } from "../deploy/treehouse.js";
 
+import { createHash } from "node:crypto";
+import { basename, dirname } from "node:path";
+import { checkRepository } from "../worktree-return/preview.js";
+import { treehouseObserverEnv } from "../worktree-return/read-env.js";
+import type { PoolSlotObservation } from "../worktree-return/eligibility.js";
+import type { ObserverInputs } from "../worktree-return/observer-protocol.js";
+
 export const POOL_REPO_KEY = "fixture";
 export const POOL_SUBMODULES = ["mods/alpha", "mods/beta"] as const;
+/** With `grandchild: true`, mods/alpha itself carries this submodule (superproject -> module -> submodule). */
+export const POOL_GRANDCHILD = "mods/alpha/deep/gamma";
 
 export interface TreehousePoolFixture {
   readonly dir: string;
@@ -42,6 +51,8 @@ export interface TreehousePoolFixtureOptions {
   readonly binary?: string;
   /** Existing temp parent owned by the calling test. */
   readonly tempParent?: string;
+  /** Add a nested submodule `deep/gamma` inside mods/alpha (ignores `*.log`). Default false. */
+  readonly grandchild?: boolean;
 }
 
 /**
@@ -74,6 +85,18 @@ export function createTreehousePoolFixture(options: TreehousePoolFixtureOptions 
       git(["commit", "-q", "-m", `init ${path}`], source);
       return { path, source };
     });
+    if (options.grandchild) {
+      const gamma = join(dir, "sources", "deep-gamma");
+      mkdirSync(gamma, { recursive: true });
+      git(["init", "-q"], gamma);
+      writeFileSync(join(gamma, "README.md"), "deep/gamma\n");
+      writeFileSync(join(gamma, ".gitignore"), "*.log\n");
+      git(["add", "README.md", ".gitignore"], gamma);
+      git(["commit", "-q", "-m", "init deep/gamma"], gamma);
+      const alpha = sources.find(({ path }) => path === "mods/alpha")!.source;
+      git(["submodule", "add", "-q", gamma, "deep/gamma"], alpha);
+      git(["commit", "-q", "-m", "add deep/gamma"], alpha);
+    }
 
     const origin = join(dir, "origin.git");
     git(["init", "-q", "--bare", origin], dir);
@@ -130,4 +153,52 @@ function isolatedEnvironment(dir: string): NodeJS.ProcessEnv {
   });
   for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] as const) mkdirSync(env[key]!, { recursive: true });
   return env;
+}
+
+// V1 eligibility controls only. Never used inside a preview window.
+export function fixtureRows(pool: TreehousePoolFixture, env = pool.env): PoolSlotObservation[] {
+  checkRepository(pool.repo, env);
+  const controlled = treehouseObserverEnv(env);
+  let captured = "";
+  const client = new TreehouseClient({ run(args, cwd) {
+    const result = spawnSync("treehouse", args, { cwd, env: controlled, timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+    if (args[0] === "status") captured = result.stdout.toString();
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  } });
+  const rows = client.status(pool.repo);
+  const raw = JSON.parse(captured) as { path: string; status: string; processes: unknown[] }[];
+  return rows.map(row => {
+    const sample = raw.find(item => item.path === row.path)!;
+    return { ...row, state: sample.status, processes: sample.processes.length };
+  });
+}
+
+// Synthetic visibility belongs only to this disposable fixture. The helper
+// emits the supplied inventory without touching the measured repository.
+export function fixtureObserver(pool: TreehousePoolFixture, rows: readonly PoolSlotObservation[]) {
+  const base = rows.length ? dirname(dirname(rows[0]!.path)) : join(pool.poolRoot, ".treehouse", "empty");
+  mkdirSync(base, { recursive: true });
+  const executable = join(pool.dir, "treehouse-observe");
+  const snapshot = {
+    schema: "pa-treehouse-observation/v1", sourceVersion: "v3.1.8", canonicalRepo: pool.repo,
+    canonicalPool: base, complete: true, snapshotIdentity: "c".repeat(64), lockHeldNs: 100,
+    visibilityScopeVerified: true, visibilityScopeId: "isolated",
+    slots: rows.map(row => ({
+      path: row.path, name: basename(dirname(row.path)), checkoutIdentity: createHash("sha256").update(row.path).digest("hex"),
+      leased: row.leased, ...(row.leased ? { leaseId: row.leaseId, holder: row.leaseHolder } : {}),
+      processCoverage: "complete", processCount: row.processes, ownerState: "none", attention: [], state: row.state,
+    })),
+  };
+  const gitDirectory = realpathSync(pool.env.PATH!.split(":").find(dir => existsSync(join(dir, "git")))!);
+  function install(body = "process.stdout.write(JSON.stringify(snapshot))"): ObserverInputs {
+    const script = `#!${process.execPath}
+if (process.argv.slice(2).join() !== "--json") process.exit(1);
+const snapshot = ${JSON.stringify(snapshot)};
+${body}
+`;
+    writeFileSync(executable, script, { mode: 0o700 });
+    return { executable, repo: pool.repo, root: pool.poolRoot, home: pool.env.HOME!, gitDirectory,
+      pool: base, sha256: createHash("sha256").update(script).digest("hex"), sourceVersion: "v3.1.8" };
+  }
+  return { snapshot, install };
 }

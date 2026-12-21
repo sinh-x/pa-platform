@@ -1,10 +1,10 @@
-// PAP-433 P1: strictly read-only preview. One Treehouse status read, then per-slot
-// eligibility. Preview never returns a slot, so "Returned" is always 0 here;
-// "Available now" counts unleased slots Treehouse reports as available.
-import { spawnSync } from "node:child_process";
-import { TreehouseClient, MAX_TREEHOUSE_JSON_BYTES, TREEHOUSE_TIMEOUT_MS, type TreehouseCommandRunner } from "../deploy/treehouse.js";
-import { evaluateWorktreeReturn, type CheckoutOwnerObservation, type EligibilityInput, type EligibilityResult, type PoolSlotObservation, type WorktreeReturnVerdict } from "./eligibility.js";
-import type { WorktreeBinding } from "./state.js";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { observePair, type ObserverInputs, type ObserverSlot } from "./observer-protocol.js";
+import type { WorktreeRegistryObservation } from "../registry/worktree-observation.js";
+import { authenticatePrimaryRepository, CheckoutIdentityError } from "./checkout.js";
+import { evaluateWorktreeReturn, type EligibilityInput, type EligibilityResult, type PoolSlotObservation, type WorktreeReturnVerdict } from "./eligibility.js";
+import { assertControlledGitConfigTree, gitReader, isInstance, ReadEnvironmentError } from "./read-env.js";
 
 export const WORKTREE_RETURN_PREVIEW_SCHEMA = "pa-worktree-return-preview/v1";
 
@@ -22,68 +22,163 @@ export interface WorktreeReturnPreview {
   readonly totals: { readonly returnedVerified: 0; readonly availableNow: number; readonly verdicts: Readonly<Record<WorktreeReturnVerdict, number>> };
 }
 
-export interface PreviewInput extends Omit<EligibilityInput, "slot" | "pool"> {
-  readonly observePool: () => readonly PoolSlotObservation[];
+export interface PreviewInput extends Omit<EligibilityInput, "slot" | "pool" | "owners" | "gitEnv"> {
+  selection: ObserverInputs;
+  registry: (path: string) => WorktreeRegistryObservation;
 }
 
-export function previewWorktreeReturns(input: PreviewInput): WorktreeReturnPreview {
-  const { observePool, ...shared } = input;
-  const pool = observePool();
+export type PoolObservationProblem = "repository" | "configuration" | "environment" | "registry" |
+  "LOCK_BUSY" | "VISIBILITY_UNKNOWN" | "STATE_CHANGED" | "LOCK_BUDGET" | "POOL_UNVERIFIED";
+export class PoolObservationError extends Error {
+  constructor(readonly problem: PoolObservationProblem) { super("pool observation failed"); }
+}
+
+export function checkRepository(repo: string, env: NodeJS.ProcessEnv, record?: (value: Buffer) => void): void {
+  try {
+    const read = gitReader(env);
+    const primary = authenticatePrimaryRepository(read, repo);
+    assertControlledGitConfigTree((args, cwd) => {
+      const result = read(args, cwd);
+      if (record) {
+        record(Buffer.from(JSON.stringify([cwd, args])));
+        record(read(args.filter(arg => arg !== "--name-only"), cwd));
+      }
+      return result;
+    }, primary.commonDir);
+  } catch (error) {
+    if (isInstance(error, ReadEnvironmentError)) throw new PoolObservationError(error.kind === "environment" ? "environment" : "configuration");
+    if (isInstance(error, CheckoutIdentityError)) throw new PoolObservationError("repository");
+    throw error;
+  }
+}
+
+function project(row: ObserverSlot): PoolSlotObservation {
+  return { path: row.path, state: row.state, leased: row.leased, processes: row.processCount,
+    ...(row.leased ? { leaseId: row.leaseId, leaseHolder: row.holder } : {}),
+    attention: [...(row.attention.length ? ["locked" as const] : []), ...(row.ownerState === "reserved" ? ["owner_pid" as const] : [])] };
+}
+
+function explain(result: EligibilityResult): string {
+  const { reason, verdict } = result;
+  if (verdict === "ready" || verdict === "generated-to-move") return reason;
+  if (reason.startsWith("No binding")) return "No recorded binding for this lease. The repository operator should verify the original assignment and keep the checkout leased.";
+  if (reason.startsWith("The recorded binding")) return reason.split(".")[0] + ". The repository operator should verify the original assignment and keep the checkout leased.";
+  let action = "The checkout owner should inspect this issue and keep the checkout leased.";
+  if (reason.startsWith("ticket is ")) action = "The ticket owner should confirm completion before a fresh preview.";
+  else if (/^(cancelled|rejected),/.test(reason)) action = "The ticket owner should confirm disposition and keep the checkout leased.";
+  else if (reason.startsWith("done, not integrated")) action = "The integration owner should verify this exact tip on the target before a fresh preview.";
+  else if (reason === "exact tree without matching parent") action = "The integration owner should verify the squash history and keep this checkout leased.";
+  else if (/^could not observe (integration|target branch)|^bound branch is the integration target/.test(reason)) action = "The integration owner should inspect the target history and keep the checkout leased.";
+  else if (reason === "branch differs from binding") action = "The checkout owner should verify the bound branch and keep the lease.";
+  else if (reason.startsWith("unknown ignored path ")) action = "The checkout owner should review and preserve this file before a fresh preview.";
+  else if (reason.startsWith("Git lock ")) action = "The checkout owner should confirm the Git operation has finished before a fresh preview. Leave the lock in place.";
+  const safe = displaySafe(reason, Infinity);
+  if (safe !== reason || safe.length + action.length + 2 > MAX_DISPLAY) {
+    const issue = reason.includes("ignored") ? "An ignored path needs review" : "Checkout evidence needs review";
+    return issue + " (name omitted for safety or length). " + action;
+  }
+  return safe + ". " + action;
+}
+
+// Keep private evidence separate from both v1 presentations. Even a stable
+// verdict can mask a different target commit, owner or ignored descendant.
+function evaluate(input: PreviewInput, pool: readonly PoolSlotObservation[]) {
+  const gitEnv = { PATH: input.selection.gitDirectory };
+  const digest = createHash("sha256");
+  const record = (value: string | Buffer) => { digest.update(String(value.length) + ":").update(value); };
+  checkRepository(input.repoRoot, gitEnv, record);
+  record(JSON.stringify([input.repoKey, input.targetBranch, input.bindings, input.manifest]));
+  let roster: unknown;
+  // Even an empty inventory requires two complete, comparable owner views.
+  if (!pool.length) {
+    const state = input.registry(input.selection.pool);
+    if (state.kind === "unproven") throw new PoolObservationError("registry");
+    roster = state.owners;
+    record(state.kind);
+  }
+  const ownership = pool.map(slot => {
+    const state = input.registry(slot.path);
+    if (state.kind === "unproven") throw new PoolObservationError("registry");
+    if (roster && !isDeepStrictEqual(roster, state.owners)) throw new PoolObservationError("STATE_CHANGED");
+    roster = state.owners;
+    return state.kind;
+  });
+  const ticketStatus = (ticket: string) => {
+    const status = input.ticketStatus(ticket);
+    record(JSON.stringify([ticket, status]));
+    return status;
+  };
   const verdicts: Record<WorktreeReturnVerdict, number> = { ready: 0, "generated-to-move": 0, "in-use": 0, wait: 0, "needs-review": 0 };
   let availableNow = 0;
-  const slots = pool.map((slot): PreviewSlot => {
+  const slots = pool.map((slot, index): PreviewSlot => {
+    const active = ownership[index] === "busy" || !!slot.processes;
     if (!slot.leased) {
-      const available = slot.state === "available" && slot.processes === 0;
+      const available = !active && slot.state === "available" && slot.processes === 0 && !slot.attention?.length;
       if (available) availableNow += 1;
-      return Object.freeze({ kind: "free", path: slot.path, verdict: "free" as const, reason: available ? "available" : `unleased, Treehouse state ${slot.state ?? "unknown"}`, generated: [] });
+      const reason = available ? "available" : active ? "unleased, checkout in use" : slot.attention?.length ? `unleased, Treehouse reports ${slot.attention[0]}`
+        : `unleased, Treehouse state ${slot.state && /^[a-z][a-z-]{0,31}$/.test(slot.state) ? slot.state : "unknown"}`;
+      return Object.freeze({ kind: "free", path: slot.path, verdict: "free" as const, reason, generated: [] });
     }
-    const result = evaluateWorktreeReturn({ ...shared, slot, pool });
-    verdicts[result.verdict] += 1;
-    return Object.freeze({ kind: "leased", ...result });
+    if (active) {
+      verdicts["in-use"]++;
+      const fact = slot.processes ? "A process is using this checkout" : "A PA deployment is using this checkout";
+      return { kind: "leased", path: slot.path, verdict: "in-use", generated: [],
+        reason: fact + ". The current owner should finish using it before a fresh preview." };
+    }
+    // The registry owner already checked every path and terminal PID above.
+    const result = evaluateWorktreeReturn({ ...input, gitEnv, ticketStatus, record, slot, pool, owners: () => [] });
+    if (result.reason === "checkout changed during inspection") throw new PoolObservationError("STATE_CHANGED");
+    record(JSON.stringify(result));
+    verdicts[result.verdict]++;
+    return { kind: "leased", ...result, reason: explain(result) };
   });
-  return Object.freeze({ schema: WORKTREE_RETURN_PREVIEW_SCHEMA, repoKey: input.repoKey, targetBranch: input.targetBranch, slots: Object.freeze(slots),
-    totals: Object.freeze({ returnedVerified: 0 as const, availableNow, verdicts: Object.freeze(verdicts) }) });
+  const preview: WorktreeReturnPreview = { schema: WORKTREE_RETURN_PREVIEW_SCHEMA, repoKey: input.repoKey,
+    targetBranch: input.targetBranch, slots, totals: { returnedVerified: 0, availableNow, verdicts } };
+  return { preview, roster, ownership, evidence: digest.digest("hex") };
 }
 
-/** One status read through the shared pinned client (version preflight and strict
- * schema), keeping the raw `status` and `processes` fields of the same bytes. */
-export function observeTreehousePool(repoRoot: string, options: { env?: NodeJS.ProcessEnv; binary?: string } = {}): PoolSlotObservation[] {
-  const env = options.env ?? process.env;
-  const binary = options.binary ?? env["PA_TREEHOUSE_BINARY"] ?? "treehouse";
-  let captured: Buffer | undefined;
-  const run: TreehouseCommandRunner = (args, cwd) => {
-    const result = spawnSync(binary, [...args], { cwd, env, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"], maxBuffer: MAX_TREEHOUSE_JSON_BYTES + 1, timeout: TREEHOUSE_TIMEOUT_MS, killSignal: "SIGKILL" });
-    const stdout = Buffer.from(result.stdout ?? Buffer.alloc(0));
-    if (args[0] === "status") captured = stdout;
-    return { status: result.status, stdout, stderr: Buffer.from(result.stderr ?? Buffer.alloc(0)), ...(result.error ? { error: result.error } : {}) };
-  };
-  const entries = new TreehouseClient({ run, env, binary }).status(repoRoot);
-  const raw = JSON.parse(captured!.toString("utf8")) as Array<{ path: string; status?: unknown; processes?: unknown }>;
-  return entries.map((entry, index) => {
-    const row = raw[index]!;
-    if (row.path !== entry.path) throw new Error("Treehouse status rows changed during parsing");
-    return Object.freeze({ ...entry, ...(typeof row.status === "string" ? { state: row.status } : {}), ...(Array.isArray(row.processes) ? { processes: row.processes.length } : {}) });
+export async function previewWorktreeReturns(load: () => PreviewInput): Promise<WorktreeReturnPreview> {
+  const first = load();
+  if (first.repoRoot !== first.selection.repo) throw new PoolObservationError("repository");
+  checkRepository(first.repoRoot, { PATH: first.selection.gitDirectory });
+  let failure: unknown;
+  const pair = await observePair(first.selection, async rows => {
+    try {
+      const pool = rows.map(project);
+      const before = evaluate(first, pool);
+      const last = load();
+      if (last.repoRoot !== first.repoRoot || !isDeepStrictEqual(first.selection, last.selection) || !isDeepStrictEqual(before, evaluate(last, pool))) {
+        throw new PoolObservationError("STATE_CHANGED");
+      }
+      return before.preview;
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
   });
+  if (pair.ok) return pair.value;
+  if (failure) throw failure;
+  if (pair.code === "UNKNOWN") throw new Error();
+  throw new PoolObservationError(pair.code);
 }
 
-/** Registry projection: every path a deployment row names for its checkout. */
-export function checkoutOwnersFrom(rows: readonly { deploy_id: string; status: string; pid?: number; repo?: string; worktree_root?: string; treehouse_path?: string }[]): CheckoutOwnerObservation[] {
-  return rows.map(row => ({ deployId: row.deploy_id, status: row.status, ...(row.pid !== undefined && row.pid !== null ? { pid: row.pid } : {}),
-    paths: [row.repo, row.worktree_root, row.treehouse_path].filter((path): path is string => typeof path === "string") }));
-}
-
-const safe = (value: string): string => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+const MAX_DISPLAY = 300;
+/** Display-safe text: control/format characters replaced, bounded length. */
+export const displaySafe = (value: string, max = MAX_DISPLAY): string => {
+  const clean = value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
+  return clean.length <= max ? clean : `${clean.slice(0, max - 3)}...`;
+};
 
 /** Human view: one block per leased slot, then totals. No color. */
 export function formatWorktreeReturnPreview(preview: WorktreeReturnPreview): string[] {
-  const lines = [`Worktree return preview for ${safe(preview.repoKey)} (read-only; target ${safe(preview.targetBranch)}; nothing was returned or changed)`, ""];
+  const lines = [`Worktree return preview for ${displaySafe(preview.repoKey, 128)} (read-only; target ${displaySafe(preview.targetBranch, 128)}; no return was requested)`, ""];
   const leased = preview.slots.filter(slot => slot.kind === "leased");
   if (!leased.length) lines.push("No leased slots.", "");
   for (const slot of leased) {
-    lines.push(`${slot.verdict.padEnd(17)} ${safe(slot.ticket ?? "-")}  ${safe(slot.path)}`);
-    lines.push(`  branch ${safe(slot.branch ?? "-")} · tip ${slot.tip ? slot.tip.slice(0, 12) : "-"} · proof ${safe(slot.proof ?? "-")}`);
-    lines.push(`  reason: ${safe(slot.reason)}`);
-    for (const path of slot.generated) lines.push(`  generated: ${safe(path)}`);
+    lines.push(`${slot.verdict.padEnd(17)} ${displaySafe(slot.ticket ?? "-", 64)}  ${displaySafe(slot.path)}`);
+    lines.push(`  branch ${displaySafe(slot.branch ?? "-")} · tip ${slot.tip ? slot.tip.slice(0, 12) : "-"} · proof ${displaySafe(slot.proof ?? "-")}`);
+    lines.push(`  reason: ${displaySafe(slot.reason)}`);
+    for (const path of slot.generated) lines.push(`  generated: ${displaySafe(path)}`);
   }
   const v = preview.totals.verdicts;
   if (leased.length) lines.push("");
@@ -91,5 +186,3 @@ export function formatWorktreeReturnPreview(preview: WorktreeReturnPreview): str
   lines.push(`Returned ${preview.totals.returnedVerified} (verified) · Available now ${preview.totals.availableNow}`);
   return lines;
 }
-
-export type { WorktreeBinding };

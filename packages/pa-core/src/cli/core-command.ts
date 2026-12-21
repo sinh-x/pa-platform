@@ -110,7 +110,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "builder-writer") return runBuilderWriterCommand(rest, io, opts.binaryName ?? defaultBinaryName(), opts.builderCapabilities);
     if (command === "health") return runHealthCommand(rest, io);
     if (command === "trash") return runTrashCommand(rest, io);
-    if (command === "worktree-return") return runWorktreeReturnCommand(rest, io, opts.binaryName ?? defaultBinaryName());
+    if (command === "worktree-return") return await runWorktreeReturnCommand(rest, io, opts.binaryName ?? defaultBinaryName());
     if (command === "codectx") return runCodeCtxCommand(rest, io);
     if (command === "timers") return runTimersCommand(rest, io);
     if (command === "signal") return runSignalCommand(rest, io);

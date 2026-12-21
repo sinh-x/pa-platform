@@ -1,13 +1,26 @@
 // PAP-433 P1: read-only views of worktree-return state. P1 never writes these
 // files. The binding recorder (P4) and the policy store (P3) own the writers;
 // until they exist, absent files mean "no binding" and "empty manifest", which
-// keeps every slot out of "ready" (fail closed).
-import { existsSync, readFileSync } from "node:fs";
+// keeps every slot out of "ready" (fail closed). Present but unreadable,
+// unsupported or malformed files raise a typed error: unknown never means empty.
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { getDataDir } from "../paths.js";
 
 export const WORKTREE_BINDING_SCHEMA = "pa-worktree-binding/v1";
-const MAX_STATE_BYTES = 4 * 1024 * 1024;
+export const MAX_STATE_BYTES = 4 * 1024 * 1024;
+
+export type WorktreeReturnStateFile = "bindings.jsonl" | "policy.json";
+/** `unreadable`: the open or read failed; `unsupported-file`: symlink, FIFO, directory or
+ * other non-regular file; `too-large`: over MAX_STATE_BYTES; `malformed`: content or encoding. */
+export type WorktreeReturnStateProblem = "unreadable" | "unsupported-file" | "too-large" | "malformed";
+
+/** Typed, bounded state failure. Carries only the file name, problem and line number, never content. */
+export class WorktreeReturnStateError extends Error {
+  constructor(readonly file: WorktreeReturnStateFile, readonly problem: WorktreeReturnStateProblem, readonly line?: number) {
+    super(`${file}${line ? ` line ${line}` : ""} is ${problem}`);
+  }
+}
 
 /** Ticket-to-branch and lease binding recorded while the checkout was in use. */
 export interface WorktreeBinding {
@@ -24,26 +37,52 @@ export function worktreeReturnStateDir(dataDir = getDataDir()): string {
   return join(dataDir, "worktree-return");
 }
 
-function readBounded(path: string): string | undefined {
-  if (!existsSync(path)) return undefined;
-  const bytes = readFileSync(path);
-  if (bytes.length > MAX_STATE_BYTES) throw new Error(`${path} exceeds ${MAX_STATE_BYTES} bytes`);
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+/** Bounded, nonblocking, no-follow regular-file read. Missing (ENOENT) is undefined;
+ * every other failure is typed. A FIFO is opened nonblocking and rejected by fstat. */
+export function readStateFile(path: string, file: WorktreeReturnStateFile): string | undefined {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw new WorktreeReturnStateError(file, code === "ELOOP" ? "unsupported-file" : "unreadable");
+  }
+  try {
+    let stat;
+    try { stat = fstatSync(fd); } catch { throw new WorktreeReturnStateError(file, "unreadable"); }
+    if (!stat.isFile()) throw new WorktreeReturnStateError(file, "unsupported-file");
+    if (stat.size > MAX_STATE_BYTES) throw new WorktreeReturnStateError(file, "too-large");
+    const buffer = Buffer.alloc(MAX_STATE_BYTES + 1);
+    let length = 0;
+    for (;;) {
+      let read: number;
+      try { read = readSync(fd, buffer, length, buffer.length - length, null); }
+      catch { throw new WorktreeReturnStateError(file, "unreadable"); }
+      if (read === 0) break;
+      length += read;
+      if (length > MAX_STATE_BYTES) throw new WorktreeReturnStateError(file, "too-large");
+    }
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)); }
+    catch { throw new WorktreeReturnStateError(file, "malformed"); }
+  } finally {
+    try { closeSync(fd); } catch { /* read already decided; nothing was written */ }
+  }
 }
 
-const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
+const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[\0-\x1f\x7f]/.test(value);
 
 /** Parses bindings.jsonl. A malformed row throws: unknown state never means "no binding". */
 export function parseWorktreeBindings(content: string): WorktreeBinding[] {
   const rows: WorktreeBinding[] = [];
   content.split("\n").forEach((line, index) => {
     if (!line.trim()) return;
+    const malformed = () => new WorktreeReturnStateError("bindings.jsonl", "malformed", index + 1);
     let value: Record<string, unknown>;
     try { value = JSON.parse(line) as Record<string, unknown>; }
-    catch { throw new Error(`bindings.jsonl line ${index + 1} is not JSON`); }
-    if (!value || typeof value !== "object" || value["schema"] !== WORKTREE_BINDING_SCHEMA
+    catch { throw malformed(); }
+    if (!value || typeof value !== "object" || Array.isArray(value) || value["schema"] !== WORKTREE_BINDING_SCHEMA
       || !["repoKey", "ticket", "leaseId", "leaseHolder", "path"].every(key => text(value[key]))
-      || (value["branch"] !== undefined && !text(value["branch"]))) throw new Error(`bindings.jsonl line ${index + 1} is not a ${WORKTREE_BINDING_SCHEMA} row`);
+      || (value["branch"] !== undefined && !text(value["branch"]))) throw malformed();
     rows.push(Object.freeze({
       repoKey: value["repoKey"] as string, ticket: value["ticket"] as string, leaseId: value["leaseId"] as string,
       leaseHolder: value["leaseHolder"] as string, path: value["path"] as string,
@@ -55,31 +94,53 @@ export function parseWorktreeBindings(content: string): WorktreeBinding[] {
 
 /** Latest row wins per (repoKey, leaseId). */
 export function readWorktreeBindings(dataDir = getDataDir()): WorktreeBinding[] {
-  const content = readBounded(join(worktreeReturnStateDir(dataDir), "bindings.jsonl"));
+  const content = readStateFile(join(worktreeReturnStateDir(dataDir), "bindings.jsonl"), "bindings.jsonl");
   if (content === undefined) return [];
   const latest = new Map<string, WorktreeBinding>();
   for (const row of parseWorktreeBindings(content)) latest.set(`${row.repoKey}\0${row.leaseId}`, row);
   return [...latest.values()];
 }
 
+/** A manifest pattern is repository-relative: no leading slash, empty, `.` or `..`
+ * segments, no `.git` segment, `**` only as a whole segment, printable characters. */
+export function isManifestPattern(pattern: unknown): pattern is string {
+  if (!text(pattern) || pattern.length > 512) return false;
+  const segments = pattern.replace(/\/$/, "").split("/");
+  return segments.every(segment => segment !== "" && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git"
+    && (segment === "**" || !segment.includes("**")));
+}
+
 /** Generated-path manifest for one repository from policy.json; absent means empty.
  * No broad default: unconfirmed paths stay unknown and go to review. */
 export function readGeneratedPathManifest(repoKey: string, dataDir = getDataDir()): string[] {
-  const content = readBounded(join(worktreeReturnStateDir(dataDir), "policy.json"));
+  const content = readStateFile(join(worktreeReturnStateDir(dataDir), "policy.json"), "policy.json");
   if (content === undefined) return [];
-  const value = JSON.parse(content) as { repos?: Record<string, { manifest?: unknown }> };
-  const manifest = value?.repos?.[repoKey]?.manifest;
+  let value: unknown;
+  try { value = JSON.parse(content); }
+  catch { throw new WorktreeReturnStateError("policy.json", "malformed"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new WorktreeReturnStateError("policy.json", "malformed");
+  const repos = (value as { repos?: unknown }).repos;
+  if (repos === undefined) return [];
+  if (!repos || typeof repos !== "object" || Array.isArray(repos)) throw new WorktreeReturnStateError("policy.json", "malformed");
+  const entry = Object.prototype.hasOwnProperty.call(repos, repoKey) ? (repos as Record<string, unknown>)[repoKey] : undefined;
+  if (entry === undefined) return [];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new WorktreeReturnStateError("policy.json", "malformed");
+  const manifest = (entry as { manifest?: unknown }).manifest;
   if (manifest === undefined) return [];
-  if (!Array.isArray(manifest) || !manifest.every(text)) throw new Error(`policy.json manifest for ${repoKey} is malformed`);
+  if (!Array.isArray(manifest) || manifest.length > 1024 || !manifest.every(isManifestPattern)) throw new WorktreeReturnStateError("policy.json", "malformed");
   return [...manifest];
 }
 
-/** Anchored, repository-relative globs: `*` within one segment, `**` across segments. */
+/** Anchored, repository-relative globs: `*` within one segment, `**` across segments.
+ * `path` names one entry; a trailing slash marks a directory. A directory entry also
+ * matches a pattern that covers its contents (`dist/**` matches `dist/`). This says
+ * nothing about the directory's descendants: callers must check each of them. */
 export function manifestMatches(manifest: readonly string[], path: string): boolean {
   const bare = path.replace(/\/+$/, "");
+  const directory = path.endsWith("/");
   return manifest.some(pattern => {
     const regex = new RegExp(`^${pattern.replace(/\/+$/, "").split(/(\*\*|\*|\?)/).map(part =>
       part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : part.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join("")}$`);
-    return regex.test(bare) || regex.test(`${bare}/`);
+    return regex.test(bare) || (directory && regex.test(`${bare}/`));
   });
 }

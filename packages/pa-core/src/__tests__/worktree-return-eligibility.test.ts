@@ -8,9 +8,8 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { TreehouseLeaseEvidence } from "../deploy/treehouse.js";
 import { evaluateWorktreeReturn, type CheckoutOwnerObservation, type EligibilityInput } from "../worktree-return/eligibility.js";
-import { observeTreehousePool } from "../worktree-return/preview.js";
-import { manifestMatches, parseWorktreeBindings, type WorktreeBinding } from "../worktree-return/state.js";
-import { createTreehousePoolFixture, POOL_REPO_KEY, type TreehousePoolFixture } from "./treehouse-pool-fixture.js";
+import { isManifestPattern, manifestMatches, parseWorktreeBindings, WorktreeReturnStateError, type WorktreeBinding } from "../worktree-return/state.js";
+import { fixtureRows, createTreehousePoolFixture, POOL_REPO_KEY, type TreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
 const MANIFEST = ["dist/**", "node_modules/**"];
 const IGNORE = "dist/\nnode_modules/\n.env.local\n";
@@ -36,7 +35,7 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     return lease;
   };
   const evaluate = (lease: TreehouseLeaseEvidence, extra: Partial<EligibilityInput> = {}) => {
-    const observed = observeTreehousePool(pool.repo, { env: pool.env });
+    const observed = fixtureRows(pool);
     const current = observed.find(row => row.path === lease.path);
     assert.ok(current, `slot ${lease.path} is in the pool`);
     return evaluateWorktreeReturn({
@@ -168,7 +167,7 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     assert.deepEqual([unknownTicket.verdict, unknownTicket.reason], ["needs-review", "could not observe ticket PAP-1"]);
     const unknownProcesses = evaluateWorktreeReturn({
       repoKey: POOL_REPO_KEY, repoRoot: pool.repo, targetBranch: "develop", bindings, manifest: MANIFEST, ticketStatus: t => statuses.get(t), owners: () => [], gitEnv: pool.env,
-      ...(() => { const observed = observeTreehousePool(pool.repo, { env: pool.env }); const s = observed.find(r => r.path === squashed.path)!; const { processes: _omit, ...rest } = s; return { slot: rest, pool: observed }; })(),
+      ...(() => { const observed = fixtureRows(pool); const s = observed.find(r => r.path === squashed.path)!; const { processes: _omit, ...rest } = s; return { slot: rest, pool: observed }; })(),
     });
     assert.deepEqual([unknownProcesses.verdict, unknownProcesses.reason], ["needs-review", "Treehouse did not report processes"]);
     assert.equal(evaluate(squashed, { targetBranch: "missing-target" }).reason, "could not observe target branch missing-target");
@@ -218,13 +217,15 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
   it("missing binding, stale lease and binding without branch fail closed", () => {
     const lease = pool.lease("PAP-5");
     statuses.set("PAP-5", "done");
-    assert.equal(evaluate(lease).reason, "no recorded binding - run adopt");
+    assert.equal(evaluate(lease).reason, "No binding was recorded for this lease. Keep the checkout leased for operator review.");
     const stale = { repoKey: POOL_REPO_KEY, ticket: "PAP-5", leaseId: "lease-from-before", leaseHolder: lease.leaseHolder, path: lease.path, branch: "feature/PAP-5-x" };
-    assert.equal(evaluate(lease, { bindings: [stale] }).reason, "stale binding: recorded lease lease-from-before no longer holds this slot - run adopt");
+    const staleReason = evaluate(lease, { bindings: [stale] }).reason;
+    assert.equal(staleReason, "The recorded binding belongs to an earlier lease of this slot. Keep the checkout leased for operator review.");
+    assert.ok(!staleReason.includes("lease-from-before") && !staleReason.includes(lease.leaseId), "no lease identifiers in reasons");
     const { branch: _branch, ...noBranch } = stale;
-    assert.equal(evaluate(lease, { bindings: [{ ...noBranch, leaseId: lease.leaseId }] }).reason, "binding has no branch - run adopt");
+    assert.equal(evaluate(lease, { bindings: [{ ...noBranch, leaseId: lease.leaseId }] }).reason, "The recorded binding has no branch. Keep the checkout leased for operator review.");
     const wrongHolder = { ...stale, leaseId: lease.leaseId, ticket: "PAP-6" };
-    assert.equal(evaluate(lease, { bindings: [wrongHolder] }).reason, `lease holder ${lease.leaseHolder} does not match pa:${POOL_REPO_KEY}:PAP-6`);
+    assert.equal(evaluate(lease, { bindings: [wrongHolder] }).reason, "lease holder does not match the bound ticket");
   });
 
   it("uninitialized submodule -> needs-review naming it", () => {
@@ -239,11 +240,16 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
 
   it("manifest globs are anchored and binding rows are strict", () => {
     assert.equal(manifestMatches(["dist/**"], "dist/"), true);
+    assert.equal(manifestMatches(["dist/*"], "dist/private/key"), false);
+    assert.equal(manifestMatches(["dist/**"], "dist/private/key"), true);
+    assert.equal(manifestMatches(["dist/**"], "dist"), false, "a file named dist is not covered by dist/**");
     assert.equal(manifestMatches(["dist/**"], "pkg/dist/"), false);
     assert.equal(manifestMatches(["**/dist/**"], "pkg/dist/"), true);
     assert.equal(manifestMatches(["*.log"], "a/b.log"), false);
     assert.equal(manifestMatches([], ".env.local"), false);
-    assert.throws(() => parseWorktreeBindings('{"schema":"pa-worktree-binding/v1","repoKey":"x"}\n'), /line 1/);
+    assert.throws(() => parseWorktreeBindings('{"schema":"pa-worktree-binding/v1","repoKey":"x"}\n'), (error: unknown) => error instanceof WorktreeReturnStateError && error.problem === "malformed" && error.line === 1);
+    for (const pattern of ["/dist/**", "../x", "a//b", "dist/**x", ".git/**", "a\nb", ""]) assert.equal(isManifestPattern(pattern), false, JSON.stringify(pattern));
+    assert.equal(isManifestPattern("**/dist/**"), true);
     assert.equal(parseWorktreeBindings("").length, 0);
   });
 });
