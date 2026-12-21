@@ -187,7 +187,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       ...(bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: plan.ticket, planReferences: approvedPlanReferences(plan.ticket, builderSession.tickets) } } : {}),
     });
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
-    if (team.instruction && readFileSync(primerPath, "utf8") !== primer) throw new Error("Required team primer could not be saved intact");
+    if (team.instruction && !readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) throw new Error("Required team primer could not be saved intact");
     if (selected) writeFileSync(resolve(deployDir, TICKET_WORKTREE_SELECTION_FILE), JSON.stringify(selected.evidence), { encoding: "utf8", mode: 0o600, flag: "wx" });
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 

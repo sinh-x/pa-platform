@@ -1,4 +1,4 @@
-import { checkSelection, writeMarkers } from "./team-instruction-fixture.js";
+import { checkSelection, damagePrimer, writeMarkers } from "./team-instruction-fixture.js";
 import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -436,12 +436,13 @@ test("PAP-469 late refusal preserves the selected ticket branch without another 
 });
 
 for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const)
-test(`PAP-469 ${runtime} warns without promising startup and detects silent short writes`, async () => {
+test(`PAP-469 ${runtime} warns without promising startup and detects incomplete or malformed saves`, async () => {
   const f = builderFixture(), write = fs.writeFileSync;
   try {
     const home = join(f.dir, "home");
     writeMarkers(home);
     const base = markerTeam();
+    fs.appendFileSync(join(home, identityPath), "\nLiteral \uFFFD");
     write(join(home, "teams/markers.yaml"), JSON.stringify({ ...base, instruction: identityPath,
       deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "optional", "inject-as": "reference" }] })) }));
     const errors: string[] = [];
@@ -461,16 +462,18 @@ test(`PAP-469 ${runtime} warns without promising startup and detects silent shor
       assert.doesNotMatch(errors.join("\n"), /starts without|SKILL\.md/);
       return code;
     };
-    fs.writeFileSync = (file, data, options) => {
-      if (String(file).endsWith("/primer.md")) return write(file, String(data).split("RULE-469-LAST")[0]!, options);
-      write(file, data, options);
-    };
-    syncBuiltinESMExports();
-    for (const flags of [[], ["--dry-run"], ["--headless"]]) {
-      assert.equal(await run(flags), 1);
-      assert.equal(errors.length, 2);
-      assert.match(errors[1]!, /primer save/);
-      assert.equal(dispatches, 0);
+    for (const damage of [(text: string) => text.split("RULE-469-LAST")[0]!, damagePrimer]) {
+      fs.writeFileSync = (file, data, options) => {
+        if (String(file).endsWith("/primer.md")) return write(file, damage(String(data)), options);
+        write(file, data, options);
+      };
+      syncBuiltinESMExports();
+      for (const flags of [[], ["--dry-run"], ["--headless"]]) {
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 2);
+        assert.match(errors[1]!, /primer save/);
+        assert.equal(dispatches, 0);
+      }
     }
     fs.writeFileSync = write; syncBuiltinESMExports();
     assert.equal(await run(["--dry-run"]), 0);
@@ -478,6 +481,30 @@ test(`PAP-469 ${runtime} warns without promising startup and detects silent shor
     assert.equal(await run([]), 0);
     assert.equal(dispatches, 1);
   } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
+test("PAP-469 a role quoting the complete team section preserves both the identity and the example", async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    writeFileSync(join(home, identityPath), "One line");
+    const section = "### Team instruction\nOne line\n";
+    for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      for (const example of ["", "\n\n~~~md\n" + section + "~~~"]) {
+        writeFileSync(join(home, "docs/role.md"), "Role example" + example);
+        const lines: string[] = [];
+        assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "Task\r\n\r\n~~~md\n" + section + "~~~"], adapter,
+          { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => lines.push(line), stderr: assert.fail } }), 0);
+        const text = readFileSync(/^Primer: (.+)$/m.exec(lines.join("\n"))![1]!, "utf8");
+        const [team, agents] = text.split("\n## Team\n")[1]!.split("\n## Agents\n");
+        assert.equal(team!.split(section).length, 2);
+        assert.ok(agents!.includes("Role example" + example));
+      }
+    }
+  } finally { f.cleanup(); }
 });
 
 test("PAP-469 saved agentless sections keep a repeated task marker separate and default to B", async () => {

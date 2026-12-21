@@ -3,6 +3,18 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const identityPath = "docs/identity.md";
+
+// Replace a valid U+FFFD with an invalid byte that a lossy reader would
+// silently decode to exactly the original text.
+export function damagePrimer(text: string): Buffer {
+  const bytes = Buffer.from(text);
+  const at = bytes.indexOf("\uFFFD");
+  assert.ok(at >= 0);
+  const damaged = Buffer.concat([bytes.subarray(0, at), Buffer.of(0xff), bytes.subarray(at + 3)]);
+  assert.equal(damaged.toString("utf8"), text);
+  return damaged;
+}
+
 export const identityBody = "RULE-469-FIRST\nGIT_PAGER=cat git status --short\npa status\n<runtime-adapter> ticket show {{TICKET_ID}}\nRULE-469-LAST";
 
 export function markerTeam(agents: "omitted" | "empty" | "selected" = "selected") {

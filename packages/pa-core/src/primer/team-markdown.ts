@@ -23,11 +23,14 @@ export function teamSection(body: string, vars: Record<string, string>, adapter:
   return "### Team instruction\n" + nested + closure + "\n";
 }
 
-export function checkTeamBoundary(primer: string, section: string): Token[] | undefined {
+export function checkTeamBoundary(primer: string, section: string, sectionOffset: number): Token[] | undefined {
   if (!section) return;
+  // The task or a later role may quote the entire section. Only the slot
+  // emitted by the composer counts. Marked uses normalized line endings.
+  if (!primer.startsWith(section, sectionOffset)) throw new TeamCompositionError("boundary");
+  const start = primer.slice(0, sectionOffset).replace(/\r\n?/g, "\n").length;
   primer = primer.replace(/\r\n?/g, "\n");
   section = section.replace(/\r\n?/g, "\n");
-  const start = primer.lastIndexOf(section);
   let offset = 0, inside = false, team = false;
   const blocks = lexer(primer);
   for (const block of blocks) {

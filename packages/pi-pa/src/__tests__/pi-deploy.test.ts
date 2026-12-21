@@ -1,3 +1,4 @@
+import { damagePrimer } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -5314,11 +5315,11 @@ test("PAP-469 general resume retains A1 and a fresh launch reads A2", async () =
   });
 });
 
-for (const failSave of [false, "throw", "short write"]) test(`PAP-469 repeated Pi writes retain the captured body, save failure=${failSave}`, async () => {
+for (const failSave of [false, "throw", "short write", "malformed"]) test(`PAP-469 repeated Pi writes retain the captured body, save failure=${failSave}`, async () => {
   await withPiEnv(async root => {
     const path = join(root, "teams/builder.yaml"), identity = join(root, "teams/identity.md"), repo = join(root, "repo");
     writeFileSync(path, readFileSync(path, "utf8") + "instruction: teams/identity.md\n");
-    writeFileSync(identity, "TEAM-FIRST");
+    writeFileSync(identity, "TEAM-FIRST \uFFFD");
     const original = fs.writeFileSync, attempts: string[] = [];
     let dispatch = 0;
     try {
@@ -5329,6 +5330,7 @@ for (const failSave of [false, "throw", "short write"]) test(`PAP-469 repeated P
             original(join(repo, "after-first.txt"), "drift");
             original(identity, "TEAM-SECOND");
           } else if (failSave === "throw") throw new Error("save fixture");
+          else if (failSave === "malformed") return original(file, damagePrimer(String(data)), options);
           else if (failSave === "short write") return original(file, String(data).split("TEAM-FIRST")[0]!, options);
         }
         original(file, data, options);
@@ -5336,7 +5338,7 @@ for (const failSave of [false, "throw", "short write"]) test(`PAP-469 repeated P
       syncBuiltinESMExports();
       const result = await deployWithPi({ team: "builder", mode: "implement" }, stubAdapter({ onSpawn: () => { dispatch++; } }));
       assert.equal(result.status, failSave ? "failed" : "success", result.reason);
-      if (failSave === "short write") assert.match(result.reason ?? "", /saved intact/);
+      if (failSave === "short write" || failSave === "malformed") assert.match(result.reason ?? "", /saved intact/);
       assert.equal(attempts.length, 2);
       for (const text of attempts) {
         assert.equal(text.split("TEAM-FIRST").length, 2);

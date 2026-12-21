@@ -562,7 +562,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const primerPath = resolve(deployDir, "primer.md");
   try {
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
-    if (teamInstruction && readFileSync(primerPath, "utf8") !== primer) return blockedPrimer("save");
+    if (teamInstruction && !readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
   } catch (error) {
     if (teamInstruction) return blockedPrimer("save");
     throw error;

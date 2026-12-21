@@ -975,7 +975,7 @@ async function deployWithPiSession(request: DeployRequest, adapter: RuntimeAdapt
       ? redactPiProtectedReviewPrimer(primer, protectedAuthorizationId, requiredSection)
       : primer;
     writeFileSync(primerPath, persistedPrimer, "utf8");
-    if (requiredSection && readFileSync(primerPath, "utf8") !== persistedPrimer)
+    if (requiredSection && !readFileSync(primerPath).equals(Buffer.from(persistedPrimer, "utf8")))
       throw new Error("Required team primer could not be saved intact");
     if (currentPlan.ticketWorktreeSelection) {
       writeFileSync(resolve(deployDir, TICKET_WORKTREE_SELECTION_FILE), JSON.stringify(currentPlan.ticketWorktreeSelection), { flag: "wx" });

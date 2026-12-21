@@ -1,3 +1,4 @@
+import { damagePrimer } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -608,20 +609,21 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
 });
 
-for (const fault of ["instruction", "role", "save", "short write"] as const) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
+for (const fault of ["instruction", "role", "save", "short write", "malformed"] as const) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
   await withFixture(async fixture => {
     const builder = builderFixture(fixture);
     const { adapter, launches } = fakeClaude(assert.fail);
     writeFileSync(join(fixture.root, "teams/builder.yaml"), JSON.stringify({ ...managerTeam, instruction: "teams/identity.md",
       agents: [{ name: "worker", role: "Worker", instruction: "teams/role.md" }] }));
-    if (fault !== "instruction") writeFileSync(join(fixture.root, "teams/identity.md"), "Team identity");
+    if (fault !== "instruction") writeFileSync(join(fixture.root, "teams/identity.md"), "Team identity \uFFFD");
     if (fault !== "role") writeFileSync(join(fixture.root, "teams/role.md"), "Role instructions");
     const write = fs.writeFileSync;
     try {
-      if (fault === "save" || fault === "short write") {
+      if (fault === "save" || fault === "short write" || fault === "malformed") {
         fs.writeFileSync = (file, data, options) => {
           if (String(file).endsWith("/primer.md")) {
             if (fault === "save") throw new Error("primer save fixture");
+            if (fault === "malformed") return write(file, damagePrimer(String(data)), options);
             return write(file, String(data).split("Team identity")[0]!, options);
           }
           write(file, data, options);
@@ -630,7 +632,7 @@ for (const fault of ["instruction", "role", "save", "short write"] as const) tes
       }
       const result = await deploy(adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
       assert.equal(result.code, 1);
-      const reasons = { save: /primer save fixture/, "short write": /saved intact/, role: /role/i, instruction: /instruction/i };
+      const reasons = { save: /primer save fixture/, "short write": /saved intact/, malformed: /saved intact/, role: /role/i, instruction: /instruction/i };
       assert.match(result.stderr.join("\n"), reasons[fault]);
       assert.equal(launches.length, 0);
       assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
@@ -643,7 +645,7 @@ for (const project of ["registered", "mismatch"]) test(`PAP-469 Claude preview a
     writeFileSync(join(root, "teams/coordinator.yaml"), JSON.stringify({ ...coordinator, instruction: "teams/identity.md",
       deploy_modes: coordinator.deploy_modes.map(mode => ({ ...mode, project_guides: { [project]: ["teams/identity.md", "teams/project.md"], other: ["teams/missing.md"] } })) }));
     writeFileSync(join(root, "teams/project.md"), "PROJECT-ONLY");
-    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469 \uFFFD");
     const { adapter, launches } = fakeClaude(launch => {
       writePiForegroundCompletion(launch.env.PA_DEPLOYMENT_DIR!, { type: "registry_complete",
         deploymentId: launch.env.PA_DEPLOYMENT_ID!, status: "success", timestamp: new Date().toISOString(), summary: "fixture" });
@@ -658,7 +660,7 @@ for (const project of ["registered", "mismatch"]) test(`PAP-469 Claude preview a
     assert.equal(launches.length, 1);
     for (const dir of [join(aiUsage, "deployments", id!), launches[0]!.env.PA_DEPLOYMENT_DIR!]) {
       assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("PROJECT-ONLY").length, project === "registered" ? 2 : 1);
-      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("DEPLOY-IDENTITY-469").length, 2);
+      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("DEPLOY-IDENTITY-469 \uFFFD").length, 2);
     }
   });
 });

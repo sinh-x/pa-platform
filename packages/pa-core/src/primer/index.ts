@@ -134,7 +134,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   });
   const additionalInstructions = renderAdditionalInstructions(userObjective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection);
 
-  const body = [
+  const prefix = [
     `# PA Deployment Primer`,
     ``,
     `Runtime: ${options.runtime}`,
@@ -182,11 +182,13 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     ``,
     setup ? "## Active Bulletins\nBefore discovery, use pa_bulletin with action=list. Stop on a blocking bulletin; do not invoke a shell." : renderActiveBulletins(options.runtime, document),
     ``,
-    ...(content.section ? [content.sections.join("\n\n")] : content.sections),
+  ].filter((part) => part !== "").join("\n") + "\n";
+  const body = prefix + [
+    content.body,
     renderCapturedReferences(options, mode, budget !== undefined),
     ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli", options.runtime)] : []),
   ].filter((part) => part !== "").join("\n");
-  const blocks = checkTeamBoundary(body, content.section);
+  const blocks = checkTeamBoundary(body, content.section, prefix.length + content.sectionOffset);
   if (content.section) options.onTeamSection?.(content.section);
   // On the shared Markdown path, only outer headings carry authority. Literal
   // examples in comments and indented code must survive without being counted.
@@ -468,13 +470,16 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
     if (!section || retained) throw error;
     throw new TeamCompositionError("role");
   }
-  const sections = [
-    ...(adapter !== "pa" || description || section ? ["## Team", description, nest(render.context ?? ""), section] : []),
+  const separator = adapter === "pa" || section ? "\n\n" : "\n";
+  const header = adapter !== "pa" || description || section
+    ? ["## Team", description, nest(render.context ?? "")].filter(Boolean).join(separator) : "";
+  const body = [
+    header, section,
     ...(adapter !== "pa" || section ? ["## Agents"] : []),
     roles, render.procedures?.(skills) ?? "", render.guides(guides),
     ...(render.beforeSkills?.() ?? []), render.skills(skills),
-  ].filter(Boolean);
-  return { objective, sections, section };
+  ].filter(Boolean).join(separator);
+  return { objective, body, section, sectionOffset: header.length + separator.length };
 }
 
 export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd = process.cwd(), teamInstruction?: TeamInstruction): string {
@@ -526,8 +531,9 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
       return lines.join("\n\n");
     },
   });
-  const body = prefix + [content.objective, ...content.sections].join("\n\n");
-  checkTeamBoundary(body, content.section);
+  const introduction = prefix + content.objective + (content.body ? "\n\n" : "");
+  const body = introduction + content.body;
+  checkTeamBoundary(body, content.section, introduction.length + content.sectionOffset);
   return body;
 }
 
