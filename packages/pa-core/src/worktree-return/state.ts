@@ -39,7 +39,7 @@ export function worktreeReturnStateDir(dataDir = getDataDir()): string {
 
 /** Bounded, nonblocking, no-follow regular-file read. Missing (ENOENT) is undefined;
  * every other failure is typed. A FIFO is opened nonblocking and rejected by fstat. */
-export function readStateFile(path: string, file: WorktreeReturnStateFile): string | undefined {
+export function readStateFile(path: string, file: WorktreeReturnStateFile, verify?: (fd: number) => void): string | undefined {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY); }
   catch (error) {
@@ -51,6 +51,7 @@ export function readStateFile(path: string, file: WorktreeReturnStateFile): stri
     let stat;
     try { stat = fstatSync(fd); } catch { throw new WorktreeReturnStateError(file, "unreadable"); }
     if (!stat.isFile()) throw new WorktreeReturnStateError(file, "unsupported-file");
+    verify?.(fd);
     if (stat.size > MAX_STATE_BYTES) throw new WorktreeReturnStateError(file, "too-large");
     const buffer = Buffer.alloc(MAX_STATE_BYTES + 1);
     let length = 0;

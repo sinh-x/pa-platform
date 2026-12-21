@@ -183,9 +183,17 @@ export function classifyShellCommand(command: string, options: SafetyPolicyOptio
     const words = tokenizeShell(source);
     for (let index = 0; index < words.length; index++) {
       if (!isShellCommandStart(words, index)) continue;
-      const resolved = resolveBoundedCommand(words, index, new Set(["ppa", "pa-core"]));
+      const resolved = resolveBoundedCommand(words, index, new Set(["pa", "ppa", "cpa", "cxpa", "pa-core"]));
       const cursor = resolved.commandIndex;
-      if (cursor !== undefined && words[cursor + 1]?.value === "repo-setup" && ["approve", "revoke", "credential"].includes(words[cursor + 2]?.value ?? "")) {
+      if (cursor !== undefined && words[cursor + 1]?.value === "worktree-return") {
+        const command = words[cursor + 2]?.value;
+        if (command === "adopt" || command === "reconcile"
+          || (command === "policy" && ["enable", "pause", "revoke"].includes(words[cursor + 3]?.value ?? ""))) {
+          return deny("protected-path", "write", "Worktree return changes require an operator. Ask the repository owner to inspect the request outside the agent session.");
+        }
+      }
+      if (cursor !== undefined && ["ppa", "pa-core"].includes(basename(words[cursor]!.value))
+        && words[cursor + 1]?.value === "repo-setup" && ["approve", "revoke", "credential"].includes(words[cursor + 2]?.value ?? "")) {
         return deny("protected-path", "write", "Repository contract approval and credential administration are operator-only; run outside managed agents.");
       }
     }

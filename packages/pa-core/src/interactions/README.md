@@ -703,3 +703,9 @@ Static selectors reject shadowing, array mutation/escape, filesystem re-exports
 and unverified CWD-relative paths instead of accepting incomplete retained bytes.
 Hash renewal follows these semantic assertions; it does not weaken the
 conservative source guard or claim complete interaction parity.
+
+PAP-433 P3 adds operator CLI rows for repository return policy. Show reads
+the snapshot and history. Enable, pause and revoke require the registered
+key typed at an unmanaged terminal and record a revision under lock.
+No row grants an agent port or permits a return. Agent shell checks also
+reserve adopt and reconcile for later operator commands.
