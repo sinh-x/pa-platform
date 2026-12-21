@@ -138,3 +138,10 @@ test("plain policy blockers are fixed, bounded and side-effect-free", () => {
     for (const label of ["Impact:", "Actor:", "New approval:", "Prerequisite:"]) assert.ok(message.includes(label));
   }
 });
+
+test("PAP-469 team instructions preserve selected capability policy", () => {
+  const source = config(policy(["context.read"]));
+  const team = parseTeamYamlContent(source + "instruction: docs/team.md\n");
+  assert.deepEqual(team.deploy_modes![0]!.capability_policy, parseTeamYamlContent(source).deploy_modes![0]!.capability_policy);
+  assert.equal(Reflect.get(team, "instruction"), "docs/team.md");
+});

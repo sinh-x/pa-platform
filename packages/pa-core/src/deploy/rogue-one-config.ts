@@ -171,6 +171,7 @@ function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (rel
   if (typeof objective !== "string") fail("contract");
   const objectiveFile = !objective.includes("\n") && objective.endsWith(".md");
   if (objectiveFile) add(objective);
+  if (team.instruction) add(team.instruction);
   for (const value of [objectiveFile ? "" : objective, team.description, team.context?.organization, team.context?.notes, ...Object.values(team.variables ?? {})]) {
     if (value) addInline(value);
   }
@@ -191,6 +192,7 @@ function closure(team: TeamConfig, mode: DeployMode, repoKey: string, read: (rel
     seen.add(key);
     const content = read(next.path, next.optional);
     if (content === null) { if (!next.optional) reject("missing", next.path); continue; }
+    if (next.path === team.instruction && !content.trim()) reject("unsupported", next.path);
     try {
       if (/\.(?:mjs|cjs|js)$/.test(next.path)) {
         for (const dependency of scripts.references(next.path, content)) add(dependency);

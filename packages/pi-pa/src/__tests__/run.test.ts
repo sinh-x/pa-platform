@@ -1,3 +1,4 @@
+import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -672,5 +673,29 @@ test("tracked Pi session attaches only its own saved report and package to its w
     });
     assert.equal(await runTrackedPi(["--team", "builder", "--ticket", worked], h.deps), 0, h.stderr.join("\n"));
     assert.ok(exercised);
+  });
+});
+
+test("PAP-469 saved team primer follows explicit and default modes", async () => {
+  await withFixture(async f => {
+    writeMarkers(f.root);
+    for (const mode of ["b", "a", undefined]) {
+      const h = harness(f);
+      const args = ["--team", "markers", "--objective", "TASK-469", "--ticket", "PAP-469"];
+      if (mode) args.push("--mode", mode);
+      assert.equal(await runTrackedPi(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const path = join(h.launches[0]!.env.PA_DEPLOYMENT_DIR!, "primer.md");
+      checkSavedPrimer(readFileSync(path, "utf8"), mode ?? "a", "ppa");
+    }
+  });
+});
+
+
+test("PAP-469 selected field failures stay bounded at the tracked CLI", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    await checkFieldFailures(f.root, (argv, io) => runTrackedPi(argv, { ...h.deps, io }));
+    assert.deepEqual(h.launches, []);
   });
 });

@@ -3,11 +3,11 @@
 // primer and the registry; this file translates them into a launch and reports back.
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
   PA_PI_EXECUTION_MODE_ENV, appendActivityEvent, assertRepositoryGitIdentity, assertRepositoryIsolationAvailable, assertRuntimeCapabilities,
   createActivityEvent, deployPlanningBudgetDiagnostic, emitPidEvent, emitStartedEvent, LEGACY_GENERAL_NOTICE,
-  configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, resolveSessionKind, loadConfig, loadTeamConfig,
+  captureTeamInstruction, configuredClaudeCodeModel, ensureDeployDir, generatePrimer, getDeployPaths, getDeploymentEvents, isPlainInteractiveMode, resolveSessionKind, loadConfig, loadTeamConfig,
   readPiForegroundCompletion, clearPiForegroundCompletion, reconcileTerminalRegistryEvent, redactDiagnostic, renderEnvVarsBlock,
   repositoryIsolationSelection, resolveDeployMode, resolveDeployPlanningBudget, resolveExecutionPlan, resolveRepoExecutionPath, RogueOneConfig, rogueOneAuditNotice,
   validateDeployRequestFields, withOrdinaryRepositoryStartup, TERMINAL_FALLBACK_SUMMARY,
@@ -176,7 +176,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
   const primerPath = resolve(deployDir, "primer.md");
   try {
     const primer = generatePrimer({
-      runtime: "claudecode", teamConfig: team, mode: plan.mode, objective: plan.userObjectiveOverride,
+      runtime: "claudecode", teamConfig: team, teamInstruction: captureTeamInstruction(team, retained), mode: plan.mode, objective: plan.userObjectiveOverride,
       repository: { repoKey: plan.repoKey, repoRoot: plan.repoRoot, worktreeRoot: plan.worktreeRoot },
       repositoryAdmission: plan.repositoryAdmission, toolReference: adapter.describeTools(), invocationChannel: plan.invocation_channel,
       ticketWorktreeSelection: plan.ticketWorktreeSelection, rogueOne: plan.rogue_one,
@@ -187,6 +187,7 @@ export async function deployWithClaude(request: DeployRequest, adapter: RuntimeA
       ...(bareBuilderMode(team.name, mode) ? { builderSession: { mode: bareBuilderMode(team.name, mode)!, ticket: plan.ticket, planReferences: approvedPlanReferences(plan.ticket, builderSession.tickets) } } : {}),
     });
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
+    if (team.instruction && !readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) throw new Error("Required team primer could not be saved intact");
     if (selected) writeFileSync(resolve(deployDir, TICKET_WORKTREE_SELECTION_FILE), JSON.stringify(selected.evidence), { encoding: "utf8", mode: 0o600, flag: "wx" });
   } catch (error) { releaseSession(); return failed(request, bounded(error), deploymentId); }
 

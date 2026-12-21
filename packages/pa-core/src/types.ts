@@ -74,6 +74,7 @@ export interface Agent {
 }
 
 export interface TeamConfig {
+  instruction?: string;
   name: string;
   description: string;
   context?: {

@@ -298,6 +298,8 @@ trust or workflow approval transfers from the Manager.
 
 ## Session tasks and reports
 
+The [sample team](api/configuration.md#shared-team-instructions) shows how a nonblank description and optional shared file appear once before selected roles, even without agents. Codex uses `pa` for the adapter token. Check the [saved primer](tracked-run-capabilities.md#check-the-sample-team) separately from the kickoff. Team selection leaves hook enforcement unverified and grants no managed deployment access.
+
 Team primers include configured team and mode guides and the guides selected
 for the registered repository. Relative links start at each named source.
 A missing required guide blocks launch. Check the guide number in team, mode,

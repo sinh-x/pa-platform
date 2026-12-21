@@ -1,8 +1,9 @@
+import { checkSelection, damagePrimer, writeMarkers } from "./team-instruction-fixture.js";
 import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { observeTrackedCheckout } from "../deploy/tracked-checkout.js";
@@ -223,5 +224,341 @@ test("targeted recovery fences active and late supervisors and never guesses an 
     assert.equal(fix("private-marker"), 1);
     assert.doesNotMatch(log.at(-1)!, /private-marker/);
     for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(log.at(-1)!.split(label + ":").length, 2);
+  } finally { f.cleanup(); }
+});
+
+test("PAP-469 no-field preview ignores the conventional file and preserves the task", async () => {
+  const f = builderFixture();
+  try {
+    writeMarkers(join(f.dir, "home"), false);
+    const adapter: TrackedRuntime = { runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "fixture",
+      sessionFileName: "id", command: () => ({ binary: "fake", args: [] }) };
+    const output: string[] = [];
+    const io = { stdout: (s: string) => output.push(s), stderr: assert.fail };
+    assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "TASK-469"],
+      adapter, { cwd: f.repo, env: {}, io, run: assert.fail }), 0);
+    const path = /^Primer: (.+)$/m.exec(output.join("\n"))?.[1];
+    assert.ok(path);
+    const text = readFileSync(path, "utf8");
+    checkSelection(text, "a", true);
+    assert.match(text, /TASK-469/);
+    assert.match(text, /DESCRIPTION-469/);
+    assert.doesNotMatch(text, /RULE-469/);
+  } finally { f.cleanup(); }
+});
+
+for (const runtime of ["pi", "claudecode", "codex"] as const) test(`PAP-469 ${runtime} refuses invalid instruction before launch effects`, async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    const file = join(home, "docs/identity.md");
+    const adapter: TrackedRuntime = { runtime, cli: runtime === "pi" ? "ppa" : runtime === "codex" ? "pa" : "cpa",
+      label: runtime, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+    const worktree = { treehouse: f.treehouse, git: assert.fail, ticket: assert.fail };
+    const ticketErrors: string[] = [];
+    rmSync(file);
+    assert.equal(await runTrackedSession(["--team", "markers", "--ticket-worktree"], adapter,
+      { cwd: f.repo, env: {}, io: { stdout: assert.fail, stderr: s => ticketErrors.push(s) }, worktree, run: assert.fail }), 1);
+    assert.match(ticketErrors[0]!, /explicit ticket/);
+    for (const value of [undefined, " ", Buffer.from([255]), "x".repeat(1_048_577), null]) {
+      if (value === undefined) rmSync(file, { force: true });
+      else if (value === null) writeFileSync(join(home, "teams/markers.yaml"), "name: markers\ninstruction: null");
+      else writeFileSync(file, value);
+      for (const flags of [[], ["--dry-run"], ["--ticket-worktree", "--ticket", "PAP-469"], ["--headless"]]) {
+        const errors: string[] = [];
+        const io = { stdout: assert.fail, stderr: (line: string) => errors.push(line) };
+        assert.equal(await runTrackedSession([...flags, "--team", "markers", "--objective", "PRIVATE-TASK"],
+          adapter, { cwd: f.repo, env: {}, io, worktree, runningSessions: assert.fail, run: assert.fail }), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, /Team markers, instruction/);
+        assert.doesNotMatch(errors[0]!, /PRIVATE-TASK|\x1b|basic primer/);
+        assert.ok(errors[0]!.length <= 2000);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+        assert.equal(existsSync(join(f.dir, "ai-usage/deployments")), false);
+        assert.deepEqual(f.treehouseCalls, []);
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { markerTeam, identityPath } from "./team-instruction-fixture.js";
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const)
+test(`PAP-469 ${runtime} blocks late role and save failures, then reads the repaired selection`, async () => {
+  const f = builderFixture(), write = fs.writeFileSync;
+  try {
+    const root = join(f.dir, "home");
+    writeMarkers(root);
+    const errors: string[] = [], output: string[] = [];
+    let commands = 0;
+    const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+      command: () => { commands++; return { binary: "fake", args: [] }; } };
+    const run = (flags: string[]) => runTrackedSession(["--team", "markers", "--objective", "PRIVATE-TASK", ...flags], adapter,
+      { cwd: f.repo, env: {}, io: { stdout: s => output.push(s), stderr: s => errors.push(s) }, run: assert.fail });
+    rmSync(join(root, "docs/role.md"));
+    for (const stage of ["composition", "save"]) {
+      if (stage === "save") {
+        writeMarkers(root);
+        fs.writeFileSync = (file, data, options) => {
+          if (String(file).endsWith("/primer.md")) throw new Error("Condition: PRIVATE-TASK\x1b" + "x".repeat(2001));
+          write(file, data, options);
+        };
+        syncBuiltinESMExports();
+      }
+      for (const flags of [["--dry-run"], [], ["--headless"]]) {
+        errors.length = 0;
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, new RegExp("primer " + stage));
+        if (stage === "composition") assert.match(errors[0]!, /selected role/i);
+        assert.match(errors[0]!, /checkout changes may remain/);
+        assert.doesNotMatch(errors[0]!, /PRIVATE-TASK|basic primer|\x1b/);
+        assert.ok(errors[0]!.length <= 2000);
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+        assert.equal(commands, 0);
+      }
+    }
+    fs.writeFileSync = write; syncBuiltinESMExports();
+    // Inject a blank launch value after a successful, nonblank capture.
+    write(join(root, identityPath), "{{TODAY}}");
+    const iso = Date.prototype.toISOString;
+    try {
+      Date.prototype.toISOString = () => "          ";
+      for (const flags of [["--dry-run"], [], ["--headless"]]) {
+        errors.length = 0;
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, /primer composition/);
+        assert.match(errors[0]!, /after expansion/);
+        assert.equal(commands, 0);
+      }
+    } finally { Date.prototype.toISOString = iso; }
+    write(join(root, identityPath), "{{TICKET_ID}}");
+    write(join(root, "docs/project.md"), "PROJECT-ONLY");
+    for (const key of ["fixture", "mismatch"]) {
+      const base = markerTeam();
+      write(join(root, "teams/markers.yaml"), JSON.stringify({ ...base, instruction: identityPath,
+        deploy_modes: base.deploy_modes.map(mode => ({ ...mode, project_guides: { [key]: [identityPath, "docs/project.md"] } })) }));
+      output.length = 0;
+      assert.equal(await run(["--dry-run"]), 0, errors.join("\n"));
+      const text = readFileSync(/^Primer: (.+)$/m.exec(output.join("\n"))![1]!, "utf8");
+      assert.equal(text.split("{{TICKET_ID}}").length, 2);
+      assert.equal(text.split("PROJECT-ONLY").length, runtime === "codex" && key === "fixture" ? 2 : 1);
+    }
+  } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
+test("PAP-469 Codex preserves guide position, conflicts, aliases and broken boundaries without exposing inputs", async () => {
+  const f = builderFixture();
+  try {
+    const root = join(f.dir, "home");
+    writeMarkers(root);
+    fs.symlinkSync("identity.md", join(root, "docs/alias.md"));
+    const skill = "skills/global/shared/SKILL.md";
+    mkdirSync(join(root, "skills/global/shared"), { recursive: true });
+    writeFileSync(join(root, skill), "Team rules");
+    const base = { ...markerTeam(), instruction: identityPath };
+    const adapter: TrackedRuntime = { runtime: "codex", cli: "pa", label: "pa", defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+    for (const [team, task, reason] of [
+      [{ ...base, global_docs: ["docs/guide.md", "docs/role.md", "docs/PRIVATE.md"] }, "PRIVATE", /Required workflow guide #3 could not be read/],
+      [{ ...base, global_docs: [identityPath, "docs/PRIVATE.md"] }, "PRIVATE", /Required workflow guide #2 could not be read/],
+      [{ ...base, global_docs: ["docs/alias.md"] }, "PRIVATE", /alias/],
+      [{ ...base, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, objective: identityPath })) }, "PRIVATE", /Conflicting/],
+      [{ ...base, instruction: skill, deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "shared", "inject-as": "global-skill" }] })) }, "PRIVATE", /Conflicting/],
+      [base, "```PRIVATE", /Markdown.*task/],
+      [base, "<!-- PRIVATE", /Markdown.*task/],
+    ] as const) {
+      writeFileSync(join(root, "teams/markers.yaml"), JSON.stringify(team));
+      const errors: string[] = [];
+      assert.equal(await runTrackedSession(["--team", "markers", "--objective", task], adapter,
+        { cwd: f.repo, env: {}, io: { stdout: assert.fail, stderr: line => errors.push(line) }, run: assert.fail }), 1);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!, reason);
+      assert.match(errors[0]!, /checkout changes may remain/);
+      assert.doesNotMatch(errors[0]!, /PRIVATE|\/docs\/|ENOENT/);
+    }
+  } finally { f.cleanup(); }
+});
+
+import { TeamInstructionError } from "../teams/team-instruction.js";
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
+
+test("PAP-469 formatting uses only captured labels and bounds UTF-16 output without further file access", () => {
+  const cause = new TeamInstructionError("home", "sample", "docs/team.md");
+  const { readFileSync, lstatSync, writeFileSync } = fs;
+  try {
+    Object.assign(fs, { readFileSync: assert.fail, lstatSync: assert.fail, writeFileSync: assert.fail });
+    syncBuiltinESMExports();
+    for (const [action, headline] of [
+      ["launch", "The tracked session did not start."],
+      ["validate", "Team configuration validation failed."],
+      ["list-modes", "PA could not list the deploy modes."],
+      ["schedule-preview", "Schedule preview failed."],
+      ["schedule", "Timer setup did not start."],
+    ] as const) {
+      const message = cause.diagnostic(action);
+      assert.equal(message.split("\n")[0], headline);
+      assert.match(message, /physical configuration folder/);
+      assert.match(message, /configuration owner/);
+      assert.ok(message.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
+    }
+    for (const length of [2000, 2001]) {
+      const full = "🙂".repeat(1100);
+      const fields = { condition: full, source: full, reason: full, correction: full, resumeAction: full };
+      const boundary = formatBoundedFiveFieldDiagnostic(fields, length);
+      assert.equal(boundary.length, length);
+      assert.equal(formatBoundedFiveFieldDiagnostic(fields, 2000).length, 2000);
+    }
+  } finally { Object.assign(fs, { readFileSync, lstatSync, writeFileSync }); syncBuiltinESMExports(); }
+});
+
+import { git, TICKET } from "./builder-session-fixture.js";
+import type { Ticket } from "../tickets/types.js";
+
+test("PAP-469 late refusal retains the ticket branch and a repaired retry dispatches once there", async () => {
+  for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+    const f = builderFixture();
+    try {
+      const branch = "feature/PAP-1-test";
+      git(["branch", branch], f.repo);
+      const home = join(f.dir, "home");
+      writeMarkers(home);
+      rmSync(join(home, "docs/role.md"));
+      const errors: string[] = [], out: string[] = [];
+      const primers: string[] = [], launches: string[] = [];
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: launch => {
+          primers.push(readFileSync(launch.primerPath, "utf8"));
+          return { binary: "fake", args: [] };
+        } };
+      const run = () => runTrackedSession(["--team", "markers", "--ticket-worktree", "--ticket", TICKET], adapter, {
+        cwd: f.repo, env: { PATH: process.env.PATH },
+        run: async (_, __, { cwd }) => { launches.push(cwd); return { exitCode: 0 }; },
+        io: { stdout: line => out.push(line), stderr: line => errors.push(line) },
+        worktree: { treehouse: f.treehouse, ticket: () => ({ id: TICKET, linkedBranches: [{ repo: "fixture", branch }] } as Ticket) },
+      });
+      assert.equal(await run(), 1);
+      assert.equal(errors.length, 1, errors.join("\n"));
+      assert.match(errors[0]!, /primer composition/);
+      assert.equal(git(["branch", "--show-current"], f.checkout), branch);
+      assert.ok(out.some(line => line.includes(f.checkout)));
+      assert.equal(primers.length, 0);
+      assert.deepEqual(launches, []);
+      writeFileSync(join(home, "docs/role.md"), "REPAIRED-ROLE");
+      writeFileSync(join(home, identityPath), "FRESH-IDENTITY");
+      assert.equal(await run(), 0, errors.join("\n"));
+      assert.deepEqual(launches, [f.checkout]);
+      assert.equal(primers.length, 1);
+      assert.equal(primers[0]!.split("FRESH-IDENTITY").length, 2);
+      assert.match(primers[0]!, /REPAIRED-ROLE/);
+      assert.doesNotMatch(primers[0]!, /RULE-469/);
+      assert.equal(git(["branch", "--show-current"], f.checkout), branch);
+      assert.ok(!f.treehouseCalls.some(([command]) => command === "get"));
+    } finally { f.cleanup(); }
+  }
+});
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const)
+test(`PAP-469 ${runtime} warns without promising startup and detects incomplete or malformed saves`, async () => {
+  const f = builderFixture(), write = fs.writeFileSync;
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    const base = markerTeam();
+    fs.appendFileSync(join(home, identityPath), "\nLiteral \uFFFD");
+    write(join(home, "teams/markers.yaml"), JSON.stringify({ ...base, instruction: identityPath,
+      deploy_modes: base.deploy_modes.map(mode => ({ ...mode, skills: [{ name: "optional", "inject-as": "reference" }] })) }));
+    const errors: string[] = [];
+    let dispatches = 0;
+    const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+      command: launch => {
+        assert.match(readFileSync(launch.primerPath, "utf8"), /RULE-469-LAST/);
+        return { binary: "fake", args: [] };
+      } };
+    const run = async (flags: string[]) => {
+      errors.length = 0;
+      const code = await runTrackedSession(["--team", "markers", ...flags], adapter, {
+        cwd: f.repo, env: {}, io: { stdout() {}, stderr: text => errors.push(text) },
+        run: async () => { dispatches++; return { exitCode: 0 }; },
+      });
+      assert.match(errors[0]!, /Skill optional is unavailable/);
+      assert.doesNotMatch(errors.join("\n"), /starts without|SKILL\.md/);
+      return code;
+    };
+    for (const damage of [(text: string) => text.split("RULE-469-LAST")[0]!, damagePrimer]) {
+      fs.writeFileSync = (file, data, options) => {
+        if (String(file).endsWith("/primer.md")) return write(file, damage(String(data)), options);
+        write(file, data, options);
+      };
+      syncBuiltinESMExports();
+      for (const flags of [[], ["--dry-run"], ["--headless"]]) {
+        assert.equal(await run(flags), 1);
+        assert.equal(errors.length, 2);
+        assert.match(errors[1]!, /primer save/);
+        assert.equal(dispatches, 0);
+      }
+    }
+    fs.writeFileSync = write; syncBuiltinESMExports();
+    assert.equal(await run(["--dry-run"]), 0);
+    assert.equal(dispatches, 0);
+    assert.equal(await run([]), 0);
+    assert.equal(dispatches, 1);
+  } finally { fs.writeFileSync = write; syncBuiltinESMExports(); f.cleanup(); }
+});
+
+test("PAP-469 a role quoting the complete team section preserves both the identity and the example", async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    writeFileSync(join(home, identityPath), "One line");
+    const section = "### Team instruction\nOne line\n";
+    for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      for (const example of ["", "\n\n~~~md\n" + section + "~~~"]) {
+        writeFileSync(join(home, "docs/role.md"), "Role example" + example);
+        const lines: string[] = [];
+        assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "Task\r\n\r\n~~~md\n" + section + "~~~"], adapter,
+          { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => lines.push(line), stderr: assert.fail } }), 0);
+        const text = readFileSync(/^Primer: (.+)$/m.exec(lines.join("\n"))![1]!, "utf8");
+        const [team, agents] = text.split("\n## Team\n")[1]!.split("\n## Agents\n");
+        assert.equal(team!.split(section).length, 2);
+        assert.ok(agents!.includes("Role example" + example));
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
+test("PAP-469 saved agentless sections keep a repeated task marker separate and default to B", async () => {
+  const f = builderFixture();
+  try {
+    const home = join(f.dir, "home");
+    writeMarkers(home);
+    const examples = "Example\n\n    ## Additional Instructions\n\n<!--\n## Additional Instructions\n-->";
+    fs.appendFileSync(join(home, identityPath), "\n\n" + examples);
+    for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      for (const agents of ["empty", "omitted", "selected"] as const) {
+        const base = markerTeam(agents);
+        writeFileSync(join(home, "teams/markers.yaml"), JSON.stringify({ ...base, default_mode: "b", instruction: identityPath,
+          deploy_modes: base.deploy_modes.map(mode => ({ ...mode, agents: agents === "selected" ? [] : undefined })) }));
+        const lines: string[] = [];
+        assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", "Task DESCRIPTION-469"], adapter,
+          { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => lines.push(line), stderr: assert.fail } }), 0);
+        const text = readFileSync(/^Primer: (.+)$/m.exec(lines.join("\n"))![1]!, "utf8");
+        assert.match(text, /Mode: b[\s\S]+Task DESCRIPTION-469[\s\S]+OBJECTIVE-469-b/);
+        assert.doesNotMatch(text, /SELECTED-469|INACTIVE-469|OBJECTIVE-469-a/);
+        const block = text.split("\n## Team\n")[1]!.split("\n## Agents")[0]!;
+        assert.equal(block.split("DESCRIPTION-469").length, 2);
+        assert.ok(block.includes(examples));
+        assert.ok(block.includes(`RULE-469-FIRST\nGIT_PAGER=cat git status --short\n${cli} status\n${cli} ticket show {{TICKET_ID}}\nRULE-469-LAST`));
+      }
+    }
   } finally { f.cleanup(); }
 });

@@ -1,3 +1,4 @@
+import { damagePrimer } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -3083,6 +3084,7 @@ test("explicit ticket selection projects foreground/background/dry-run roots wit
       assert.equal(plan.treehouse, undefined); assert.equal(plan.repositoryAdmission.ownershipIntent, "none");
       for (const key of ["PA_TREEHOUSE_LEASE_ID", "PA_TREEHOUSE_LEASE_HOLDER", "PA_TICKET_SLOT", "PA_REPOSITORY_PERMIT"] as const) assert.equal(plan.environment[key], "");
       const primer = readFileSync(opts.primerPath, "utf8");
+      assert.equal(primer.split("## Team\nRequirements\n").length, 2);
       assert.match(primer, /Immutable Ticket Worktree Selection Evidence/);
       assert.match(primer, new RegExp(`^repo_root: ${escapeRegExp(canonical)}$`, "m"));
       for (const field of ["cwd", "repo", "worktree_root"]) assert.match(primer, new RegExp(`^${field}: ${escapeRegExp(selected)}$`, "m"));
@@ -3095,6 +3097,7 @@ test("explicit ticket selection projects foreground/background/dry-run roots wit
     const dry = await deployWithPi({ team: "requirements", mode: "analyze", ticket: "PAP-234", ticketWorktree: true, dryRun: true }, adapter, undefined, { treehouse, observeOperation: (op) => operations.push(op) });
     assert.equal(dry.status, "pending", dry.reason);
     const preview = readFileSync(join(getDeployPaths(dry.deploymentId!).deployDir, "primer.md"), "utf8");
+    assert.equal(preview.split("## Team\nRequirements\n").length, 2);
     assert.match(preview, /Immutable Ticket Worktree Selection Evidence/);
     assert.match(preview, new RegExp(`^cwd: ${escapeRegExp(selected)}$`, "m"));
     assert.equal(preflights, 2); assert.equal(spawned.length, 2);
@@ -3468,6 +3471,9 @@ test("protected reviewer input fails closed on ordinary authorization exposure a
       /ordinary primer still contains the one-use authorization/,
     );
 
+    const required = "### Team instruction\n" + authorizationId;
+    assert.throws(() => redactPiProtectedReviewPrimer(ordinary + required, authorizationId, required),
+      /redaction conflicts with required team instructions/);
     const redacted = redactPiProtectedReviewPrimer(ordinary, authorizationId);
     writeFileSync(primerPath, redacted);
     const reviewerArgs = buildPiBackgroundArgs(config, reviewerContext);
@@ -5236,5 +5242,111 @@ test("PPA rejects partial and mismatched CLI pairs before Pi preflight or spawn"
       assert.equal(marker?.stopReason, "error");
       assert.match(marker?.error ?? "", item.reason);
     }
+  });
+});
+
+for (const project of ["pa-platform", "mismatch"]) test(`PAP-469 Pi preview and spawn both save the configured team instruction for ${project}`, async () => {
+  await withPiEnv(async root => {
+    const path = join(root, "teams/requirements.yaml");
+    writeFileSync(path, readFileSync(path, "utf8").replace("    label: Consult",
+      `    label: Consult\n    project_guides: {${project}: [teams/identity.md, teams/project.md], other: [teams/missing.md]}`) + "instruction: teams/identity.md\n");
+    writeFileSync(join(root, "teams/project.md"), "PROJECT-ONLY");
+    const launches: SpawnOpts[] = [];
+    const adapter = stubAdapter({ onSpawn: opts => launches.push(opts) });
+    const request = { team: "requirements", mode: "consult", repo: "pa-platform", ticket: "PAP-198" };
+    const missing = await deployWithPi({ ...request, dryRun: true }, adapter);
+    assert.equal(missing.status, "failed");
+    assert.match(missing.reason ?? "", /instruction.*missing/i);
+    assert.equal(launches.length, 0);
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469");
+    const preview = await deployWithPi({ ...request, dryRun: true }, adapter);
+    assert.equal(preview.status, "pending", preview.reason);
+    assert.equal(launches.length, 0);
+    const result = await deployWithPi(request, adapter);
+    assert.equal(result.status, "success", result.reason);
+    assert.equal(launches.length, 1);
+    for (const file of [join(getDeployPaths(preview.deploymentId!).deployDir, "primer.md"), launches[0]!.primerPath]) {
+      assert.equal(readFileSync(file, "utf8").split("PROJECT-ONLY").length, project === "pa-platform" ? 2 : 1);
+      assert.equal(readFileSync(file, "utf8").split("DEPLOY-IDENTITY-469").length, 2);
+    }
+  });
+});
+
+test("PAP-469 general resume retains A1 and a fresh launch reads A2", async () => {
+  await withPiEnv(async root => {
+    writeRogueOneTeamConfig(root);
+    const file = join(root, "teams/helper.yaml");
+    writeFileSync(file, readFileSync(join(root, "teams/rogue-one.yaml"), "utf8")
+      .replace("name: rogue-one", "name: helper")
+      .replace("    mode_type: interactive", "    mode_type: interactive\n    session_kind: general\n    requires: [RC-HEADLESS]"));
+    const identity = join(root, "docs/identity.md");
+    writeFileSync(identity, "TEAM-A1");
+    writeFileSync(file, readFileSync(file, "utf8") + "\ninstruction: docs/identity.md\n");
+    const warnings: string[] = [];
+    let first: SpawnOpts | undefined, continued: SpawnOpts | undefined;
+    const adapter = stubAdapter({ onSpawn: opts => { first = opts; }, onResume: opts => { continued = opts; } });
+    const hooks = createPiHooks(adapter);
+    const stdout: string[] = [];
+    const io = { stdout: (line: string) => stdout.push(line), stderr: (line: string) => warnings.push(line) };
+    const cli = (args: string[]) => runCoreCommand(["deploy", "helper", ...args], { binaryName: "ppa", hooks, io });
+    const request = { team: "helper", repo: "pa-platform" };
+    const dry = await cli(["--dry-run", "--repo", "pa-platform"]);
+    assert.equal(dry, 0, warnings.join("\n"));
+    const preview = /Deployment pending: (d-[a-f0-9]{6})/.exec(stdout.join("\n"))?.[1] ?? stdout.join("\n").match(/d-[a-f0-9]{6}/)?.[0];
+    assert.ok(preview);
+    assert.match(readFileSync(join(getDeployPaths(preview).deployDir, "primer.md"), "utf8"), /Team: helper[\s\S]+## Evidence Routes[\s\S]+GENERAL SESSION ACTIVE/);
+    assert.equal(warnings.some(line => line.includes("compatibility mode")), false);
+    const fresh = await deployWithPi(request, adapter);
+    assert.equal(fresh.status, "success", fresh.reason);
+    assert.equal(first?.executionPlan?.rogue_one, true);
+    assert.equal(first?.env.PA_ROGUE_ONE, "1");
+    for (const path of [join(getDeployPaths(preview).deployDir, "primer.md"), first!.primerPath])
+      assert.equal(readFileSync(path, "utf8").split("TEAM-A1").length, 2);
+    writeFileSync(identity, "TEAM-A2");
+    const resumed = await cli(["--resume", fresh.deploymentId!, "--repo", "pa-platform"]);
+    assert.equal(resumed, 0, warnings.join("\n"));
+    assert.equal(continued?.executionPlan?.rogue_one, true);
+    const retained = readFileSync(continued!.primerPath, "utf8");
+    assert.equal(retained.split("TEAM-A1").length, 2);
+    assert.doesNotMatch(retained, /TEAM-A2/);
+    const next = await deployWithPi(request, adapter);
+    assert.equal(next.status, "success", next.reason);
+    assert.equal(readFileSync(first!.primerPath, "utf8").split("TEAM-A2").length, 2);
+  });
+});
+
+for (const failSave of [false, "throw", "short write", "malformed"]) test(`PAP-469 repeated Pi writes retain the captured body, save failure=${failSave}`, async () => {
+  await withPiEnv(async root => {
+    const path = join(root, "teams/builder.yaml"), identity = join(root, "teams/identity.md"), repo = join(root, "repo");
+    writeFileSync(path, readFileSync(path, "utf8") + "instruction: teams/identity.md\n");
+    writeFileSync(identity, "TEAM-FIRST \uFFFD");
+    const original = fs.writeFileSync, attempts: string[] = [];
+    let dispatch = 0;
+    try {
+      fs.writeFileSync = (file, data, options) => {
+        if (String(file).endsWith("/primer.md")) {
+          attempts.push(String(data));
+          if (attempts.length === 1) {
+            original(join(repo, "after-first.txt"), "drift");
+            original(identity, "TEAM-SECOND");
+          } else if (failSave === "throw") throw new Error("save fixture");
+          else if (failSave === "malformed") return original(file, damagePrimer(String(data)), options);
+          else if (failSave === "short write") return original(file, String(data).split("TEAM-FIRST")[0]!, options);
+        }
+        original(file, data, options);
+      };
+      syncBuiltinESMExports();
+      const result = await deployWithPi({ team: "builder", mode: "implement" }, stubAdapter({ onSpawn: () => { dispatch++; } }));
+      assert.equal(result.status, failSave ? "failed" : "success", result.reason);
+      if (failSave === "short write" || failSave === "malformed") assert.match(result.reason ?? "", /saved intact/);
+      assert.equal(attempts.length, 2);
+      for (const text of attempts) {
+        assert.equal(text.split("TEAM-FIRST").length, 2);
+        assert.doesNotMatch(text, /TEAM-SECOND/);
+      }
+      assert.equal(dispatch, failSave ? 0 : 1);
+      assert.equal(existsSync(repositoryMutationLeasePath(repo)), false);
+      assert.equal(getDeploymentEvents(result.deploymentId!)[0]?.event, "started");
+    } finally { fs.writeFileSync = original; syncBuiltinESMExports(); }
   });
 });

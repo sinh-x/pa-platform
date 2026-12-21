@@ -1410,6 +1410,7 @@ interface ProviderModelTier {
 interface TeamConfig {
   name: string;
   description: string;
+  instruction?: string;
   context?: { organization?: string; notes?: string };
   variables?: Record<string, string>;
   agents: Agent[];
@@ -1427,10 +1428,11 @@ interface TeamConfig {
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | `string` | yes | Team name. |
-| `description` | `string` | yes | Team description. |
+| `description` | `string` | yes | Parsed description, default `""`. Blank text is omitted from the primer. |
+| `instruction` | `string` | no | [Shared Markdown path](configuration.md#shared-team-instructions) required across all modes when supplied. |
 | `context` | `{ organization?: string; notes?: string }` | no | Team context. |
 | `variables` | `Record<string, string>` | no | Team variables. |
-| `agents` | [`Agent[]`](#agent) | yes | Agents on the team. |
+| `agents` | [`Agent[]`](#agent) | yes | Parsed list, default `[]` in ordinary YAML. |
 | `objective` | `string` | yes | Default deployment objective. |
 | `model` | `string` | no | Team-level model override. |
 | `deploy_modes` | [`DeployMode[]`](#deploymode) | no | Available deploy modes. |
@@ -1456,7 +1458,7 @@ interface Agent {
 |-------|------|----------|-------------|
 | `name` | `string` | yes | Agent name. |
 | `role` | `string` | yes | Agent role description. |
-| `instruction` | `string` | no | Custom instruction text. |
+| `instruction` | `string` | no | Role instruction file for this agent. |
 | `skill` | `string` | no | Skill file path. |
 | `model` | `string` | no | Agent-level model override. |
 
@@ -1487,7 +1489,7 @@ interface DeployMode {
 | `label` | `string` | yes | Display label. |
 | `phone_visible` | `boolean` | no | Whether the mode is visible in the phone app. |
 | `objective` | `string` | no | Mode-specific objective. |
-| `agents` | `string[]` | no | Agents to deploy. |
+| `agents` | `string[]` | no | Selected team agents. Omission selects all and an empty list selects none. |
 | `skills` | [`SkillEntry[]`](#skillentry) | no | Skills to inject. |
 | `mode_type` | `"housekeeping" \| "work" \| "interactive"` | no | Mode category. |
 | `solo` | `boolean` | no | Whether the mode runs a single agent. |

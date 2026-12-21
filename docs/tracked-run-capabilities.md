@@ -82,3 +82,33 @@ The Codex column comes from [the Codex guide](codex-tracked-run.md) and its scri
 `PA_RUN_TOOLS=0` omits Pi's four `pa_*` tools; `PA_RUN_UTILITIES=0` also omits Todo and Question. On Pi, neither disables the shell CLI or turns off the shared tool-call safety checks. Claude Code in-session PA tools are unavailable by design (CPA adapter); use `cpa` in the shell.
 
 **Claude task comparison:** on Claude Code 2.1.337, the plain `claude -p /cost` initialization listed `Task` and `TaskStop`, but not `TaskCreate`, `TaskGet`, `TaskList` or `TaskUpdate`. The same print-mode probe under `cpa run` listed all four. PAP-423 already sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` unless the operator has supplied a value. No new task-tool override is necessary. This is a Claude Code switch; recheck it after upgrading.
+
+## Check the sample team
+
+Configure the [two-mode example](api/configuration.md#shared-team-instructions)
+in an isolated configuration home. Preview the same task on each adapter.
+
+```sh
+pa run pi --team sample --mode b --objective 'Inspect the change' --dry-run
+pa run claude --team sample --mode b --objective 'Inspect the change' --dry-run
+pa run codex --team sample --mode b --objective 'Inspect the change' --dry-run
+```
+
+Inspect each saved `primer.md` for the task, implementation objective,
+description and one shared body. Repeat with `--mode a`, then omit the mode.
+Both should select the plan objective. The line starting with `pa status`
+and the explicit `{{RUNTIME_ADAPTER}}` token use `ppa`, `cpa` and `pa`
+respectively. Inline mentions, environment prefixes and unknown tokens
+remain literal. Without a ticket, `{{TICKET_ID}}` stays visible.
+
+A bad required file stops tracked run and preview before worktree selection
+or session creation. Earlier admission checks and help probes can still run.
+Later composition or save failures block dispatch even if a checkout or
+deployment directory remains. Preserve those effects for the owner to
+reconcile. Ask the configuration owner to repair the selected file, then
+repeat the original authorized request. Each fresh launch captures it anew.
+
+The primer test renders the documented inputs in isolation. A saved preview
+checks the written selection. Confirm receipt separately from an authorized
+live prompt or kickoff. Only a human observation can establish whether the
+instructions and recovery guidance were understood.

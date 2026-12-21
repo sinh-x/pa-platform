@@ -84,6 +84,8 @@ ppa deploy builder --mode implement --background
 ppa deploy builder --mode implement --dry-run
 ```
 
+For an agentless deployment preview, configure the [two-mode sample](docs/api/configuration.md#shared-team-instructions) and run `ppa deploy sample --mode b --dry-run`. Inspect the saved primer for the shared instructions and implementation objective.
+
 Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. Keep the original session and deployment records. For sessions started with a bundled host, see [rollback guidance](docs/pi-pa.md#system-pi-recovery-and-rollback).
 
 The Agent API server is core-owned:
