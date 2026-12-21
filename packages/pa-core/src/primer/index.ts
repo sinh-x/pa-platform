@@ -426,7 +426,7 @@ interface TeamRenderer {
   context?: string;
   agents(selected: TeamConfig["agents"]): string;
   procedures?(skills: SkillEntry[]): string;
-  guides(docs: { file: string; position: number }[]): string;
+  guides(docs: { file: string; position: number }[], sharedGuidePath?: string): string;
   beforeSkills?(): string[];
   skills(selected: SkillEntry[]): string;
 }
@@ -449,9 +449,12 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
   }
   const agents = selectAgents(team, mode).map(agent =>
     agent.instruction && duplicate(agent.instruction) ? { ...agent, instruction: undefined } : agent);
-  const guides = collectGlobalDocs(team, mode, repoKey)
+  const selectedGuides = collectGlobalDocs(team, mode, repoKey);
+  const guides = selectedGuides
     .map((file, index) => ({ file, position: index + 1 }))
     .filter(guide => !duplicate(guide.file));
+  // A guide rendered as the team instruction still supplies a base for relative links.
+  const sharedGuidePath = guides.length < selectedGuides.length ? identity : undefined;
   const skills = collectSkills(team, mode);
   if (identity) {
     const source = mode?.objective ?? team.objective;
@@ -476,7 +479,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
   const body = [
     header, section,
     ...(adapter !== "pa" || section ? ["## Agents"] : []),
-    roles, render.procedures?.(skills) ?? "", render.guides(guides),
+    roles, render.procedures?.(skills) ?? "", render.guides(guides, sharedGuidePath),
     ...(render.beforeSkills?.() ?? []), render.skills(skills),
   ].filter(Boolean).join(separator);
   return { objective, body, section, sectionOffset: header.length + separator.length };
@@ -510,10 +513,11 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
       if (mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new Error("Missing selected agent");
       return agents.flatMap(agent => [`### Agent: ${agent.name}`, adapt(agent.role), agent.instruction ? include(agent.instruction, "Role instructions") : ""]).filter(Boolean).join("\n\n");
     },
-    guides(guides) {
-      if (!guides.length) return "";
+    guides(guides, sharedGuidePath) {
+      if (!guides.length && !sharedGuidePath) return "";
       const lines = ["## Workflow guides",
         "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
+      if (sharedGuidePath) lines.push(`Workflow guide (${sharedGuidePath}) is included above as the Team instruction.`);
       for (const { file, position } of guides) {
         try { lines.push(include(file, "Workflow guide")); }
         catch { throw new CodexGuideError(position); }

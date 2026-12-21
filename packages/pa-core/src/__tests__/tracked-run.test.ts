@@ -392,10 +392,19 @@ test("PAP-469 formatting uses only captured labels and bounds UTF-16 output with
   try {
     Object.assign(fs, { readFileSync: assert.fail, lstatSync: assert.fail, writeFileSync: assert.fail });
     syncBuiltinESMExports();
-    for (const validation of [false, true]) {
-      const message = cause.diagnostic(validation);
+    for (const [action, headline] of [
+      ["launch", "The tracked session did not start."],
+      ["validate", "Team configuration validation failed."],
+      ["list-modes", "PA could not list the deploy modes."],
+      ["schedule-preview", "Schedule preview failed."],
+      ["schedule", "Timer setup did not start."],
+    ] as const) {
+      const message = cause.diagnostic(action);
+      assert.equal(message.split("\n")[0], headline);
       assert.match(message, /physical configuration folder/);
       assert.match(message, /configuration owner/);
+      assert.ok(message.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
     }
     for (const length of [2000, 2001]) {
       const full = "🙂".repeat(1100);
@@ -410,7 +419,7 @@ test("PAP-469 formatting uses only captured labels and bounds UTF-16 output with
 import { git, TICKET } from "./builder-session-fixture.js";
 import type { Ticket } from "../tickets/types.js";
 
-test("PAP-469 late refusal preserves the selected ticket branch without another switch or dispatch", async () => {
+test("PAP-469 late refusal retains the ticket branch and a repaired retry dispatches once there", async () => {
   for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
     const f = builderFixture();
     try {
@@ -420,17 +429,35 @@ test("PAP-469 late refusal preserves the selected ticket branch without another 
       writeMarkers(home);
       rmSync(join(home, "docs/role.md"));
       const errors: string[] = [], out: string[] = [];
-      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
-      const code = await runTrackedSession(["--team", "markers", "--ticket-worktree", "--ticket", TICKET], adapter, {
-        cwd: f.repo, env: { PATH: process.env.PATH }, run: assert.fail,
+      const primers: string[] = [], launches: string[] = [];
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: launch => {
+          primers.push(readFileSync(launch.primerPath, "utf8"));
+          return { binary: "fake", args: [] };
+        } };
+      const run = () => runTrackedSession(["--team", "markers", "--ticket-worktree", "--ticket", TICKET], adapter, {
+        cwd: f.repo, env: { PATH: process.env.PATH },
+        run: async (_, __, { cwd }) => { launches.push(cwd); return { exitCode: 0 }; },
         io: { stdout: line => out.push(line), stderr: line => errors.push(line) },
         worktree: { treehouse: f.treehouse, ticket: () => ({ id: TICKET, linkedBranches: [{ repo: "fixture", branch }] } as Ticket) },
       });
-      assert.equal(code, 1);
+      assert.equal(await run(), 1);
       assert.equal(errors.length, 1, errors.join("\n"));
       assert.match(errors[0]!, /primer composition/);
       assert.equal(git(["branch", "--show-current"], f.checkout), branch);
       assert.ok(out.some(line => line.includes(f.checkout)));
+      assert.equal(primers.length, 0);
+      assert.deepEqual(launches, []);
+      writeFileSync(join(home, "docs/role.md"), "REPAIRED-ROLE");
+      writeFileSync(join(home, identityPath), "FRESH-IDENTITY");
+      assert.equal(await run(), 0, errors.join("\n"));
+      assert.deepEqual(launches, [f.checkout]);
+      assert.equal(primers.length, 1);
+      assert.equal(primers[0]!.split("FRESH-IDENTITY").length, 2);
+      assert.match(primers[0]!, /REPAIRED-ROLE/);
+      assert.doesNotMatch(primers[0]!, /RULE-469/);
+      assert.equal(git(["branch", "--show-current"], f.checkout), branch);
+      assert.ok(!f.treehouseCalls.some(([command]) => command === "get"));
     } finally { f.cleanup(); }
   }
 });

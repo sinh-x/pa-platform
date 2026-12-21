@@ -30,6 +30,14 @@ function safeLabel(value: string, path = false): string | undefined {
   } catch { /* Withhold labels when privacy cannot be established. */ }
 }
 
+const recovery = {
+  launch: ["The tracked session did not start.", "After the owner corrects the problem, retry the original request. PA checks admission again"],
+  validate: ["Team configuration validation failed.", "Repeat the same validation after the owner corrects the problem"],
+  "list-modes": ["PA could not list the deploy modes.", "After the owner corrects the field, retry --list-modes for the same team"],
+  "schedule-preview": ["Schedule preview failed.", "After the owner corrects the field, repeat the same schedule preview"],
+  schedule: ["Timer setup did not start.", "After the owner corrects the field, request the same timer setup. PA checks the team configuration again"],
+} as const;
+
 export class TeamInstructionError extends Error {
   readonly source: string;
   readonly team: string;
@@ -44,18 +52,14 @@ export class TeamInstructionError extends Error {
     this.reference = reference;
   }
 
-  diagnostic(action: "launch" | "validate" | "list-modes" = "launch"): string {
-    const listing = action === "list-modes";
-    const headline = listing ? "PA could not list the deploy modes."
-      : action === "validate" ? "Team configuration validation failed." : "The tracked session did not start.";
+  diagnostic(action: keyof typeof recovery = "launch"): string {
+    const [headline, resumeAction] = recovery[action];
     return headline + "\n" + formatBoundedFiveFieldDiagnostic({
       condition: action === "launch" ? "PA stopped before starting the selected session" : "PA could not verify the selected team configuration",
       source: this.source,
-      reason: listing ? reasons[this.kind] : reasons[this.kind] + ", so PA cannot include the required instructions",
+      reason: action === "launch" || action === "validate" ? reasons[this.kind] + ", so PA cannot include the required instructions" : reasons[this.kind],
       correction: "Ask the team configuration owner to check the instruction field and file. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: keep the original selection",
-      resumeAction: listing ? "After the owner corrects the field, retry --list-modes for the same team"
-        : action === "validate" ? "Repeat the same validation after the owner corrects the problem"
-        : "After the owner corrects the problem, retry the original request. PA checks admission again",
+      resumeAction,
     }, 1900);
   }
 }

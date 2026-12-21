@@ -100,7 +100,7 @@
     "packages/pa-core/src/agent-api/routes/deploy-control.ts": "671c936f6f424bf4bc5c0f8bd2e2ba5437485caf96daeed7dac1d520a8a4407c",
     "pnpm-lock.yaml": "ddbd1a17705fb059b44fb8580af23bf3852a5cea033e6c440e0a524cfd7b5301",
     "packages/pa-core/src/interactions/tickets.ts": "0294e72623b1127fa4f49842bd141470b01e7e3580f6cb037d43ef1785b572f0",
-    "packages/pa-core/src/primer/index.ts": "188f3590ad7d86b08c1d0462348e82bab1cc68822136396ec312421e80a4b7dc",
+    "packages/pa-core/src/primer/index.ts": "5ada45732fd567c5d05d7def6be041675194b975d258f0243382cf8a0d98b732",
     "packages/pa-core/src/repos.ts": "a1bc26d320b57f8c23b50e1ffc6b7f562c06224ad868eba9de6cbe5d02063cf8",
     "packages/pa-core/src/sensitive-patterns.ts": "5ca79dff41d355f81f1131a2f890e9a317e415ae0e3670706621f502d0943ec9",
     "packages/pa-core/src/tickets/validate.ts": "76c2434d10a59cb99aba558947be5b4364b1f7d45d3e5d27bfe7f1440e464af5",
@@ -124,7 +124,7 @@
     "packages/pa-core/src/cli/commands/repo-setup.ts": "e335d182bb02aef3fe79be301ebf2c0585106d5020a048251fbe5474d300941b",
     "packages/pa-core/src/cli/commands/repos.ts": "37c47de87ee9eb9f3d9b8ef2b0a1a9e95a04d44c6c169a4ee2938ca456ed8889",
     "packages/pa-core/src/cli/commands/repository.ts": "c10f609ee8f28761f082f19072e3607ab865974f2bafabad9604388a96001844",
-    "packages/pa-core/src/cli/commands/schedule.ts": "83e3d678d70a15f126eab44b178f9af11d8a3d33138af646228b76e663d1f9af",
+    "packages/pa-core/src/cli/commands/schedule.ts": "5ccfd4245d9a96f81d885fb8893a0627fc7bd7f53f6dca55fc27a61fe0618472",
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
@@ -331,6 +331,6 @@
     "packages/pa-core/src/context/status-layout.ts": "3fd2b4e15567d1b3d6c52cf68a3a6c991fbe4d1e61651e12746a48137bc3bea7",
     "packages/pa-core/src/primer/team-markdown.ts": "42cea62b22d56d65dc14c499ef8e6f223a26c0e4b249edc5fef004a3a4ac3873",
     "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
-    "packages/pa-core/src/teams/team-instruction.ts": "85e3f88e44a3bcb1320f0cc9a11d80ecd912740fbb43e5310e2aea8cfc4eeea8"
+    "packages/pa-core/src/teams/team-instruction.ts": "b8ff6d19d9376aca5a5de4d7216ef263c1c3ca301cff271ba7673feba2b333a6"
   }
 }

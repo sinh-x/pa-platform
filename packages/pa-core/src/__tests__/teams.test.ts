@@ -286,20 +286,37 @@ test("external operator managed team skill references resolve", (t) => {
   assert.deepEqual(missing, []);
 });
 
-test("PAP-469 schedule distinguishes invalid team instructions from missing teams", () => {
+test("PAP-469 schedule distinguishes invalid team instructions from missing teams", t => {
   withConfigEnv((_, root) => {
     mkdirSync(join(root, "teams"), { recursive: true });
     writeFileSync(join(root, "teams/sample.yaml"), "name: sample\ninstruction: /PRIVATE-INPUT\nagents: []\n");
-    for (const spec of ["sample", "sample:b", "absent"]) {
-      const errors: string[] = [];
-      assert.equal(runScheduleCommand([spec, "--dry-run"], { stdout: assert.fail, stderr: line => errors.push(line) }), 1);
-      assert.equal(errors.length, 1);
-      if (spec === "absent") assert.equal(errors[0], "Team not found: absent");
-      else {
-        assert.match(errors[0]!, /Source: Team sample, instruction/);
-        assert.match(errors[0]!, /Reason: .*relative Markdown path/);
-        assert.doesNotMatch(errors[0]!, /not found|PRIVATE-INPUT/);
+    // Even if validation regresses, a regular file cannot contain timer units.
+    const prior = process.env.XDG_CONFIG_HOME;
+    t.after(() => restoreEnv("XDG_CONFIG_HOME", prior));
+    process.env.XDG_CONFIG_HOME = join(root, "teams/sample.yaml");
+    const specs = ["sample", "sample:b"];
+    for (const spec of specs) {
+      for (const preview of [true, false]) {
+        const errors: string[] = [];
+        const args = preview ? [spec, "--dry-run"] : [spec];
+        assert.equal(runScheduleCommand(args, { stdout: assert.fail, stderr: line => errors.push(line) }), 1);
+        assert.equal(errors.length, 1);
+        const message = errors[0]!;
+        assert.match(message, preview ? /^Schedule preview failed\./ : /^Timer setup did not start\./);
+        assert.match(message, /Source: Team sample, instruction/);
+        assert.match(message, /Reason: .*relative Markdown path/);
+        assert.match(message, preview ? /Resume Action: .*same schedule preview/ : /Resume Action: .*same timer setup.*again/);
+        assert.doesNotMatch(message, /not found|PRIVATE-INPUT|validation/);
       }
+    }
+    const errors: string[] = [];
+    assert.equal(runScheduleCommand(["absent", "--dry-run"], { stdout: assert.fail, stderr: line => errors.push(line) }), 1);
+    assert.deepEqual(errors, ["Team not found: absent"]);
+    writeFileSync(join(root, "teams/sample.yaml"), "name: sample\nobjective: Test\ninstruction: docs/team.md\nagents: []\n");
+    for (const spec of specs) {
+      const lines: string[] = [];
+      assert.equal(runScheduleCommand([spec, "--dry-run"], { stdout: line => lines.push(line), stderr: assert.fail }), 0);
+      assert.ok(lines[0]!.startsWith("Would schedule: pa-" + spec.replace(":", "-") + " "));
     }
   });
 });

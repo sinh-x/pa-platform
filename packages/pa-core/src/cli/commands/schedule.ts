@@ -53,7 +53,9 @@ function isRepeatValue(value: string): value is "hourly" | "daily" | "weekly" | 
   return value === "hourly" || value === "daily" || value === "weekly" || value === "monthly";
 }
 
-function parseScheduleArgs(argv: string[]): { spec: string; repeat: "hourly" | "daily" | "weekly" | "monthly"; times: string[]; command: string; dryRun: boolean } | { error: string } {
+type ScheduleOptions = { spec: string; repeat: "hourly" | "daily" | "weekly" | "monthly"; times: string[]; command: string; dryRun: boolean };
+
+function parseScheduleArgs(argv: string[]): ScheduleOptions | { error: string } {
   const opts = { repeat: "daily" as "hourly" | "daily" | "weekly" | "monthly", times: [] as string[], command: defaultPaCommand(), dryRun: false };
   let spec = "";
   let positionalRepeatSeen = false;
@@ -101,7 +103,7 @@ function parseRemoveTimerArgs(argv: string[]): { name: string; dryRun: boolean; 
   return name ? { name, dryRun, yes } : { error: "remove-timer requires timer name" };
 }
 
-function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "monthly", times: string[], command: string): { unitName: string; description: string; execCommand: string; onCalendarLines: string[]; timeDisplay: string } | { error: string } {
+function resolveSchedule({ spec, repeat, times, command, dryRun }: ScheduleOptions): { unitName: string; description: string; execCommand: string; onCalendarLines: string[]; timeDisplay: string } | { error: string } {
   let unitName: string;
   let description: string;
   let execCommand: string;
@@ -130,7 +132,7 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
     try {
       loadTeamConfig(team);
     } catch (error) {
-      if (error instanceof TeamInstructionError) return { error: error.diagnostic("validate") };
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic(dryRun ? "schedule-preview" : "schedule") };
       return { error: `Team not found: ${team}` };
     }
     unitName = `pa-${team}-${mode}`;
@@ -140,7 +142,7 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
     try {
       loadTeamConfig(spec);
     } catch (error) {
-      if (error instanceof TeamInstructionError) return { error: error.diagnostic("validate") };
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic(dryRun ? "schedule-preview" : "schedule") };
       return { error: `Team not found: ${spec}` };
     }
     unitName = `pa-${spec}`;
@@ -203,7 +205,7 @@ export function runScheduleCommand(argv: string[], io: Required<CliIo>): number 
   const parsed = parseScheduleArgs(argv);
   if ("error" in parsed) return argv[0] === "facts:scan" ? factsOptions() : printError(parsed.error, io);
   if (parsed.spec === "facts:scan" && argv.some((arg,i) => i > 0 && arg !== "--dry-run" && arg !== "--command" && argv[i-1] !== "--command")) return factsOptions();
-  const resolved = resolveSchedule(parsed.spec, parsed.repeat, parsed.times, parsed.command);
+  const resolved = resolveSchedule(parsed);
   if ("error" in resolved) return parsed.spec === "facts:scan" ? factsOptions() : printError(resolved.error, io);
   const systemdDir = resolve(process.env["XDG_CONFIG_HOME"] ?? resolve(homedir(), ".config"), "systemd/user");
   const servicePath = resolve(systemdDir, `${resolved.unitName}.service`);

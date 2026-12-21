@@ -2108,6 +2108,27 @@ test("PAP-469 deduplicates by selected path, rejects aliases and conflicts, and 
   });
 });
 
+test("PAP-469 Codex preserves the source for relative links when the team instruction is a guide", () => {
+  withPrimerPathEnv((_, root) => {
+    writeMarkers(root);
+    const source = "docs/handbook/main.md";
+    mkdirSync(join(root, "docs/handbook"));
+    writeFileSync(join(root, source), "Read [policy](./policy.md).");
+    const overlap = "docs/handbook/./main.md";
+    for (const guides of [[overlap], [overlap, "docs/guide.md"], ["docs/guide.md"]]) {
+      const team = parseTeamYamlContent(JSON.stringify({
+        ...markerTeam("omitted"), instruction: source, global_docs: guides,
+      }));
+      const text = codexTeamInstructions(team, team.deploy_modes![0], {}, root);
+      assert.equal(text.split("[policy](./policy.md)").length, 2);
+      assert.match(text, /Resolve relative links from each source file/);
+      assert.equal(text.split(join(root, source)).length - 1, guides.includes(overlap) ? 1 : 0);
+      if (guides.includes(overlap)) assert.ok(text.includes(`Workflow guide (${join(root, source)})`));
+      assert.equal(text.includes("GUIDE-469"), guides.includes("docs/guide.md"));
+    }
+  });
+});
+
 test("PAP-469 inline skill conflicts are rejected, reference-only skills keep their labels", () => {
   withPrimerPathEnv((_, root) => {
     const path = "skills/global/shared/SKILL.md";
