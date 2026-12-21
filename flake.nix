@@ -363,6 +363,8 @@
           pa-platform = defaultPaPlatform;
           ppa = defaultPaPlatform;
           default = defaultPaPlatform;
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          treehouse-observe = (pkgsFor system).callPackage ./nix/treehouse-observe.nix {};
         });
 
 

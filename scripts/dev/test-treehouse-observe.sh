@@ -16,7 +16,6 @@ fi
 mkdir "$tmp/src"
 cd "$tmp/src"
 tar xf ../source --strip-components=1
-mkdir cmd/treehouse-observe
 # Resolve only the pinned public module graph, before adding any local files.
 run_clean() {
   env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
@@ -25,9 +24,16 @@ run_clean() {
     GOENV=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOVCS='*:off' GOPROXY=off "$@"
 }
 run_clean GOPROXY=https://proxy.golang.org go mod download -modcacherw
+run_clean go mod vendor
+vendor_hash=$(run_clean nix hash path --type sha256 --sri vendor)
+grep -Fxq "  vendorHash = \"$vendor_hash\";" "$src.nix" || {
+  echo "Unexpected Treehouse vendor hash $vendor_hash" >&2
+  exit 1
+}
+mkdir cmd/treehouse-observe
 cp "$src"/{observe,observe_linux,observe_test,observe_linux_test}.go internal/pool/
 cp "$src/main.go" cmd/treehouse-observe/
-run_clean go build -mod=readonly -o "$tmp/observer" ./cmd/treehouse-observe
-run_clean OBSERVER_TEST_BINARY="$tmp/observer" go test -mod=readonly -count=1 -v -run '^TestObservePA' ./internal/pool | tee "$tmp/log"
-grep -q '^--- PASS: TestObservePA' "$tmp/log"
+run_clean go build -mod=vendor -o "$tmp/observer" ./cmd/treehouse-observe
+run_clean OBSERVER_TEST_BINARY="$tmp/observer" go test -mod=vendor -count=1 -v -run '^TestObservePA' ./internal/pool | tee "$tmp/log"
+[[ $(grep -c '^--- PASS: TestObservePA' "$tmp/log") -ge 8 ]]
 ! grep -q 'SKIP:' "$tmp/log" || exit 1
