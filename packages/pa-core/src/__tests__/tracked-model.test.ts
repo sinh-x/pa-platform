@@ -84,3 +84,17 @@ test("selected invalid values fail; unrelated or shadowed model choices do not b
     assert.equal(resolveTrackedModel(runtime, { ...request, model: "custom" }, parsed, parsed.deploy_modes![0], config).model, "custom");
   }
 });
+
+test("Codex resolves its own model without inferring the Pi provider", () => {
+  const t = parseTeamYamlContent("name: analyst\ncodex_model: team\ndeploy_modes:\n  - id: analyze\n    codex_model: mode\n", "tracked");
+  const external = { defaults: { codex_model: "external" }, model_aliases: { codex: { openai: { fast: "native" } } } };
+  const cfg = { local: { defaults: { codex_model: "local" } }, external };
+  assert.deepEqual(resolveTrackedModel("codex", request, team, mode, config), { source: "Codex default" });
+  assert.equal(resolveTrackedModel("codex", request, t, t.deploy_modes![0], cfg).model, "mode");
+  assert.equal(resolveTrackedModel("codex", request, t, undefined, cfg).model, "team");
+  assert.equal(resolveTrackedModel("codex", request, undefined, undefined, cfg).model, "local");
+  assert.equal(resolveTrackedModel("codex", request, undefined, undefined, { local: {}, external }).model, "external");
+  assert.deepEqual(modelCandidates(cfg, "codex"), ["fast\topenai: native"]);
+  assert.deepEqual(resolveTrackedModel("codex", { ...request, model: "fast" }, t, mode, cfg), { model: "native", source: "PA --model" });
+  assert.throws(() => resolveTrackedModel("codex", request, { ...t, codex_model: "two words" }, undefined, cfg));
+});

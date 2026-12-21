@@ -3,10 +3,11 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import yaml from "js-yaml";
 import { expandHome, getUserConfigPath } from "../paths.js";
-import type { DeployMode, RuntimeName, TeamConfig } from "../types.js";
+import type { DeployMode, RuntimeName, TrackedRuntimeName, TeamConfig } from "../types.js";
+import { trackedNativeOptions } from "./tracked-native-options.js";
 
 type Mapping = Record<string, unknown>;
-type Intent = { provider?: string; model?: string };
+type Intent = { source?: string; provider?: string; model?: string };
 export class ModelChoiceError extends Error {
   constructor(reason: string, readonly correction: string) { super(reason); }
 }
@@ -44,12 +45,23 @@ export function trackedModelConfig() {
   return { local, external: root ? read(resolve(expandHome(root), "config.yaml")) : {} };
 }
 type Config = ReturnType<typeof trackedModelConfig>;
-function group(config: Config, section: string, runtime: RuntimeName) {
+export function trackedPairDefaults(config: Config, runtime: TrackedRuntimeName) {
+  const setting = (key: string) => {
+    const local = field(config.local.defaults, key);
+    return local !== undefined ? local : field(config.external.defaults, key);
+  };
+  const required = setting("require_tracked_pair");
+  if (required !== undefined && typeof required !== "boolean") {
+    throw new ModelChoiceError("the tracked pair policy is invalid", "Set defaults.require_tracked_pair to true or false in config.yaml");
+  }
+  return { required: required === true, effort: setting(`${runtime}_reasoning_effort`) };
+}
+function group(config: Config, section: string, runtime: TrackedRuntimeName) {
   const local = field(config.local[section], runtime);
   return local !== undefined ? local : field(config.external[section], runtime);
 }
 interface Alias { provider: string; name: string; model: string }
-function catalog(config: Config, runtime: RuntimeName): Alias[] {
+function catalog(config: Config, runtime: TrackedRuntimeName): Alias[] {
   const value = group(config, "model_aliases", runtime);
   const entries: Alias[] = [];
   if (value === undefined) return entries;
@@ -64,7 +76,7 @@ function catalog(config: Config, runtime: RuntimeName): Alias[] {
   }
   return entries;
 }
-export function modelCandidates(config: Config, runtime: RuntimeName, provider?: string) {
+export function modelCandidates(config: Config, runtime: TrackedRuntimeName, provider?: string) {
   const all = catalog(config, runtime);
   return all.filter(a => !provider || a.provider === provider).map(a => {
     const qualify = !provider && all.some(b => b.name === a.name && b.provider !== a.provider);
@@ -75,7 +87,7 @@ function qualified(model: string): { provider?: string; model: string } {
   const slash = model.indexOf("/");
   return slash < 0 ? { model } : { provider: token(model.slice(0, slash), "name"), model: token(model.slice(slash + 1), "model") };
 }
-function explicit(config: Config, runtime: RuntimeName, model: string, provider?: string): Intent {
+function explicit(config: Config, runtime: TrackedRuntimeName, model: string, provider?: string): Intent {
   const choice = qualified(token(model, "model"));
   if ((provider && choice.provider && choice.provider !== provider) || (runtime === "claudecode" && choice.provider && choice.provider !== "anthropic")) {
     throw new ModelChoiceError("the model names a different provider", "Select a model from the intended provider");
@@ -86,20 +98,12 @@ function explicit(config: Config, runtime: RuntimeName, model: string, provider?
   if (matches.length > 1) throw new ModelChoiceError("more than one provider has that model alias", "Use --model provider/alias to name the intended provider");
   if (named.length && !matches.length) throw new ModelChoiceError("the selected provider has no such alias", "Use an alias configured for that provider or pass a native selector after --");
   const match = matches[0];
+  if (runtime === "codex" && !match) return { model };
   return { model: match?.model ?? choice.model, ...(runtime === "pi" ? { provider: match?.provider ?? selected } : {}) };
 }
-const piValueOptions = new Set("--mode --api-key --system-prompt --append-system-prompt --name -n --session --session-id --fork --session-dir --tools -t --exclude-tools -xt --thinking --export --extension -e --skill --prompt-template --theme --use-theme --tui-mode".split(" "));
-const claudeValueOptions = new Set("--system-prompt --append-system-prompt --system-prompt-file --append-system-prompt-file --settings --session-id --name -n --output-format --input-format --permission-mode --agent --agents --json-schema --effort --fallback-model".split(" "));
 function nativeSelector(runtime: RuntimeName, args: readonly string[]) {
-  const values = runtime === "pi" ? piValueOptions : claudeValueOptions;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--") break;
-    const name = runtime === "pi" ? arg : arg.split("=", 1)[0];
-    if (name === "--model" || runtime === "pi" && (name === "--provider" || name === "--models")) return true;
-    if (values.has(arg)) i++;
-  }
-  return false;
+  const options = trackedNativeOptions(runtime, args);
+  return options.has("--model") || runtime === "pi" && (options.has("--provider") || options.has("--models"));
 }
 function scoped(runtime: RuntimeName, scope?: TeamConfig | DeployMode): Intent | undefined {
   if (!scope) return;
@@ -125,7 +129,22 @@ function claudeModel(value: unknown): Intent {
   if (pair.provider && pair.provider !== "anthropic") invalid();
   return { model: pair.model };
 }
-export function resolveTrackedModel(runtime: RuntimeName, request: Intent & { passthrough: readonly string[] }, team?: TeamConfig, mode?: DeployMode, config = trackedModelConfig()): Intent & { nativeSelector?: true } {
+export function resolveTrackedModel(runtime: TrackedRuntimeName, request: Intent & { nativeModel?: string; passthrough: readonly string[] }, team?: TeamConfig, mode?: DeployMode, config = trackedModelConfig()): Intent & { nativeSelector?: true } {
+  if (runtime === "codex") {
+    if (request.provider !== undefined) invalid();
+    if (request.nativeModel) return { model: token(request.nativeModel, "model"), source: "native --model" };
+    if (request.model !== undefined) {
+      const selected = explicit(config, runtime, request.model);
+      return { ...selected, source: "PA --model" };
+    }
+    if (mode?.codex_model !== undefined) return { model: token(mode.codex_model, "model"), source: "mode" };
+    if (team?.codex_model !== undefined) return { model: token(team.codex_model, "model"), source: "team" };
+    for (const [source, layer] of [["local defaults", config.local], ["external defaults", config.external]] as const) {
+      const value = field(layer.defaults, "codex_model");
+      if (value !== undefined) return { model: token(value, "model"), source };
+    }
+    return { source: "Codex default" };
+  }
   if (nativeSelector(runtime, request.passthrough)) {
     if (request.model || request.provider) throw new ModelChoiceError("both PA and native options select the model", "Keep the model selection on one side of --");
     return { nativeSelector: true };

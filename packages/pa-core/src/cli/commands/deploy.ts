@@ -1,3 +1,4 @@
+import { TeamInstructionError } from "../../teams/team-instruction.js";
 import { assertDeployResumeMode, DeployModeSelectionError, isDeployPlanningBudgetDiagnostic, isPlainInteractiveMode, resolveSessionKind, SessionDeclarationError, RuntimeCapabilityError, assertRuntimeCapabilities, parseDeployPlanningSeconds, resolveDeployMode, validateDeployRequestFields } from "../../deploy/index.js";
 import type { CoreExecutionHooks, DeployRequest } from "../../deploy/index.js";
 import { repositoryIsolationSelection, isReservedOrganizerRoute, assertRepositoryIsolationAvailable, assertRepositoryIsolationResumeAvailable, RepositoryIsolationUnavailableError } from "../../deploy/repository-isolation.js";
@@ -8,7 +9,7 @@ import { formatBoundedFiveFieldDiagnostic, resolveRepoExecutionPath } from "../.
 import { readGuardedLocalTextFile, assertNoSensitiveMatch } from "../../sensitive-patterns.js";
 import { basename, resolve } from "node:path";
 import { readReviewEvidenceFile, MAX_REVIEW_OBJECTIVE_BYTES, ReviewContractError } from "../../validation/review-contract.js";
-import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
+import { loadTeamCandidate, loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
 import { TicketStore } from "../../tickets/index.js";
 import type { CliIo } from "../utils.js";
 
@@ -37,10 +38,10 @@ export function parseDeployArgs(argv: string[], binaryName = "pa-core"): { field
         const modeIndex = rest.lastIndexOf("--mode");
         let configuredTeam: ReturnType<typeof loadTeamConfig> | undefined;
         if (binaryName === "ppa" && team !== "requirements") {
-          try { configuredTeam = loadTeamConfig(team); } catch { /* Runtime still rejects unknown/malformed teams. */ }
+          try { configuredTeam = loadTeamCandidate(team).config; } catch { /* Runtime still rejects unknown/malformed teams. */ }
         }
         const protectedReview = binaryName === "ppa" && (team === "requirements" || configuredTeam?.name === "requirements")
-          && (modeIndex >= 0 ? rest[modeIndex + 1] === "review-auto" : (configuredTeam ?? loadTeamConfig(team)).default_mode === "review-auto");
+          && (modeIndex >= 0 ? rest[modeIndex + 1] === "review-auto" : (configuredTeam ?? loadTeamCandidate(team).config).default_mode === "review-auto");
         if (protectedReview) {
           const path = resolve(value);
           assertNoSensitiveMatch("path", path); assertNoSensitiveMatch("filename", basename(path));
@@ -74,8 +75,18 @@ export function printDeployModes(team: string, io: Required<CliIo>): number {
 }
 
 export function validateDeployConfig(team: string, io: Required<CliIo>, binaryName = "ppa", ticketWorktree = false): number {
-  const config = loadTeamConfig(team);
-  const missingReferences = validateTeamSkillReferences().filter((reference) => reference.team === config.name);
+  return validateCandidate(loadTeamCandidate(team), io, binaryName, ticketWorktree);
+}
+
+function validateCandidate(candidate: ReturnType<typeof loadTeamCandidate>, io: Required<CliIo>, binaryName: string, ticketWorktree: boolean): number {
+  const config = candidate.config;
+  let missingReferences;
+  try { missingReferences = validateTeamSkillReferences(undefined, undefined, undefined, candidate); }
+  catch (error) {
+    if (!(error instanceof TeamInstructionError)) throw error;
+    io.stderr(error.diagnostic("validate"));
+    return 1;
+  }
   if (missingReferences.length > 0) {
     if (ticketWorktree) {
       io.stderr(ticketWorktreeDiagnostic({
@@ -215,7 +226,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   let protectedReview = false;
   if (binaryName === "ppa" && (!sharedFields.mode || sharedFields.mode === "review-auto")) {
     try {
-      const team = loadTeamConfig(String(sharedFields.team));
+      const team = loadTeamCandidate(String(sharedFields.team)).config;
       protectedReview = team.name === "requirements" && (sharedFields.mode ?? team.default_mode) === "review-auto";
     } catch { /* Unknown teams retain the existing configuration error path. */ }
   }
@@ -239,10 +250,15 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
   }
   if (validated.request.listModes || validated.request.validate) {
     try {
-      const actual = loadTeamConfig(validated.request.team);
+      const candidate = loadTeamCandidate(validated.request.team);
+      const actual = candidate.config;
       if (ticketWorktree && actual.name === "builder") { reject("resolved builder team cannot request selection-only intent"); return 1; }
-      return validated.request.listModes ? printDeployModes(validated.request.team, io) : validateDeployConfig(validated.request.team, io, binaryName, ticketWorktree);
+      return validated.request.listModes ? printDeployModes(validated.request.team, io) : validateCandidate(candidate, io, binaryName, ticketWorktree);
     } catch (error) {
+      if (error instanceof TeamInstructionError) {
+        io.stderr(error.diagnostic(validated.request.listModes ? "list-modes" : "validate"));
+        return 1;
+      }
       if (error instanceof SessionDeclarationError) { io.stderr(error.message); return 1; }
       if (!selectionIntent) throw error;
       reject(error instanceof Error ? error.message : String(error)); return 1;
@@ -293,7 +309,7 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
     }
   }
   catch (error) {
-    if (!(error instanceof DeployModeSelectionError || error instanceof RepositoryIsolationUnavailableError
+    if (!(error instanceof TeamInstructionError || error instanceof DeployModeSelectionError || error instanceof RepositoryIsolationUnavailableError
       || error instanceof RogueOneConfigError || error instanceof SessionDeclarationError || error instanceof RuntimeCapabilityError)) throw error;
     io.stderr(error.message);
     return 1;

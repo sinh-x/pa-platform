@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { load } from 'js-yaml';
 import { codeOnlyEntries, discoverTests, manualIntegration, partitionTests } from './run_code_tests.mjs';
+import { inventory, stages } from './test-inventory.mjs';
 import { fastEntries, runDevelopFast, selectDevelopFast } from './run_develop_fast.mjs';
 
 test('code-only inventory explicitly accounts for manual integration and includes new code tests', () => {
@@ -50,6 +51,25 @@ test('hosted CI checks only this repository and its owned fixtures without exter
   assert.match(commands, /operator-local configuration pairing.*separate/i);
 });
 
+test('root test lists the complete parallel inventory and keeps the serial fallback', () => {
+  const cwd = new URL('../../', import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL('package.json', cwd), 'utf8'));
+  assert.equal(scripts.test, 'node scripts/dev/run-test-files.mjs --complete');
+  assert.equal(scripts.test, scripts['test:run:parallel']);
+  assert.equal(scripts['test:serial'], 'node scripts/dev/isolated-test-env.mjs -- corepack pnpm run test:run');
+
+  const args = scripts.test.split(' ').slice(1);
+  const result = spawnSync(process.execPath, [...args, '--list'], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const rows = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows[0].stages, stages);
+  assert.equal(rows.at(-1).event, 'listed');
+  const files = rows.filter(row => row.event === 'inventory');
+  assert.ok(files.every(row => row.state === 'selected'));
+  assert.deepEqual(files.map(row => row.file).sort(), inventory().entries.map(entry => entry.file).sort());
+  for (const flag of ['manual', 'serial', 'ticket']) assert.ok(files.some(row => row[flag]), flag);
+});
+
 test('workspace test gates build core once per invocation without omitting source or native setup', () => {
   const root = new URL('../../', import.meta.url);
   const pkg = path => JSON.parse(readFileSync(new URL(path, root), 'utf8'));
@@ -61,7 +81,7 @@ test('workspace test gates build core once per invocation without omitting sourc
   }
   assert.match(scripts['test:drivers:run'], /^node --test (?:scripts\/dev\/[\w-]+\.test\.mjs ?)+$/);
   assert.match(scripts['test:run'], /-r --workspace-concurrency=1 test:source$/);
-  for (const [name, lane] of [['pa-core', 'test:code'], ['pi-pa', 'test:code:source']]) {
+  for (const [name, lane] of [['pa-core', 'test:code'], ['codex-pa', 'test:source'], ['pi-pa', 'test:code:source']]) {
     assert.ok(scripts['test:code:run'].includes(`--filter @pa-platform/${name} ${lane}`));
     const child = pkg(`packages/${name}/package.json`).scripts;
     assert.match(child['test:source'], /isolated-test-env\.mjs -- /);
@@ -119,8 +139,9 @@ test('develop-fast builds first, uses shared drivers and runs the exact selected
   } }), 0);
   assert.deepEqual(calls.map(({ argv }) => argv.slice(0, 3)), [
     ['pnpm', 'run', 'build'], ['pnpm', 'run', 'test:drivers:run'], ['pnpm', 'exec', 'tsx'],
-    ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'],
+    ['pnpm', 'exec', 'tsx'], ['pnpm', 'exec', 'tsx'], ['pnpm', '--filter', '@pa-platform/codex-pa'],
   ]);
+  assert.equal(calls[5].argv.at(-1), 'test:source');
   assert.deepEqual(calls[3].argv, ['pnpm', 'exec', 'tsx', '--test', 'scripts/**/*.test.mjs']);
   for (const [i, name] of [[2, 'pa-core'], [4, 'pi-pa']]) {
     assert.deepEqual(calls[i].argv.slice(3), ['--test', '--test-concurrency=1', ...[...fastEntries[name]].sort()]);

@@ -1,3 +1,4 @@
+import { teamInstructionPath } from "./teams/team-instruction.js";
 import { readFileSync } from "node:fs";
 import yaml from "js-yaml";
 import { isDeployPlanningSeconds, parseDeployPlanningSeconds } from "./deploy/planning-budget.js";
@@ -10,10 +11,18 @@ import type { Agent, DeployMode, Hierarchy, HierarchyMember, RuntimeName, SkillE
 // Ported from PA yaml-parser.ts at frozen PA source on 2026-04-26; pa-platform owns future changes.
 
 export function parseTeamYaml(filePath: string, modelPolicy?: "tracked"): TeamConfig {
-  return parseTeamYamlContent(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(filePath)), modelPolicy);
+  return readTeamCandidate(filePath, modelPolicy).select();
+}
+
+export function readTeamCandidate(filePath: string, modelPolicy?: "tracked") {
+  return parseCandidate(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(filePath)), modelPolicy);
 }
 
 export function parseTeamYamlContent(content: string, modelPolicy?: "tracked"): TeamConfig {
+  return parseCandidate(content, modelPolicy).select();
+}
+
+function parseCandidate(content: string, modelPolicy?: "tracked") {
   let loaded = yaml.load(content);
   // Keep retained YAML semantics unchanged. New policies use JSON-schema YAML:
   // no merge-key inheritance, tags constructing executable values or implicit dates.
@@ -87,7 +96,7 @@ export function parseTeamYamlContent(content: string, modelPolicy?: "tracked"): 
 
   const hierarchy = parseHierarchy(raw["hierarchy"] as Record<string, unknown> | undefined);
 
-  return {
+  const config: TeamConfig = {
     name: String(raw["name"] ?? ""),
     description: String(raw["description"] ?? ""),
     context: raw["context"] as TeamConfig["context"],
@@ -103,6 +112,13 @@ export function parseTeamYamlContent(content: string, modelPolicy?: "tracked"): 
     global_docs: raw["global_docs"] as string[] | undefined,
     terse_mode: raw["terse_mode"] as boolean | undefined,
   };
+  // Evaluate every existing policy before attributing the optional field.
+  // Only the matching candidate can fail selection for its instruction.
+  return { config, select(): TeamConfig {
+    return Object.hasOwn(raw, "instruction")
+      ? { ...config, instruction: teamInstructionPath(raw["instruction"], config.name) }
+      : config;
+  } };
 }
 
 // Keep the original YAML pass authoritative for structure, aliases and policy
@@ -151,8 +167,8 @@ function rejectRemovedRuntimeConfig(raw: Record<string, unknown>, path: string):
 }
 
 /** Flat per-runtime preference keys: `runtime` and `claudecode_model`. Absent keys stay absent. */
-function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> {
-  const result: Pick<TeamConfig, "runtime" | "pi_model" | "claudecode_model"> = {};
+function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "codex_model" | "claudecode_model" | "reasoning_effort"> {
+  const result: ReturnType<typeof runtimePreference> = {};
   if (Object.hasOwn(raw, "runtime")) {
     if (raw["runtime"] !== "pi" && raw["runtime"] !== "claudecode") throw new Error(`${path}.runtime must be pi or claudecode`);
     result.runtime = raw["runtime"];
@@ -160,8 +176,10 @@ function runtimePreference(raw: Record<string, unknown>, path: string, modelPoli
   if (modelPolicy) {
     // Selection happens after team/mode lookup. Keep invalid present values
     // distinct from absent; only the winning runtime and scope are validated.
+    result.codex_model = trackedString(raw.codex_model);
     result.pi_model = trackedString(raw.pi_model);
     result.claudecode_model = trackedString(raw.claudecode_model);
+    if (Object.hasOwn(raw, "reasoning_effort")) result.reasoning_effort = trackedString(raw.reasoning_effort);
     return result;
   }
   if (Object.hasOwn(raw, "claudecode_model")) {

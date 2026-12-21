@@ -111,6 +111,35 @@ function openRegistryDatabase(dbPath: string, nativeBinding = process.env[REGIST
   return nativeBinding ? new Database(dbPath, { nativeBinding }) : new Database(dbPath);
 }
 
+// A dedicated rollback-journal database supplies process-scoped locks.
+// Never unlink the file: replacement could admit two owners on different
+// inodes. Closing the connection (including process death) releases it.
+export function holdTrackedLock(path: string, mode: "start" | "launch" | "supervise" | "recover", identity?: string) {
+  const existing = mode === "supervise" || mode === "recover";
+  if (existing || existsSync(path)) {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error("Invalid lock file");
+  }
+  const nativeBinding = process.env[REGISTRY_NATIVE_BINDING_ENV]?.trim();
+  const db = new Database(path, { timeout: 0, fileMustExist: existing, ...(nativeBinding ? { nativeBinding } : {}) });
+  try {
+    if (db.pragma("journal_mode", { simple: true }) !== "delete") throw Error("Invalid lock mode");
+    if (mode === "launch") {
+      db.exec("CREATE TABLE owner (identity TEXT PRIMARY KEY)");
+      db.prepare("INSERT INTO owner VALUES (?)").run(identity);
+    }
+    db.exec(mode === "launch" || mode === "supervise" ? "BEGIN" : "BEGIN EXCLUSIVE");
+    // BEGIN alone takes no read lock. Verify the launch under the lock.
+    if (mode !== "start" && (!identity || !db.prepare("SELECT 1 FROM owner WHERE identity = ?").get(identity))) {
+      throw Error("Lock identity mismatch");
+    }
+    return { [Symbol.dispose]() { db.close(); } };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 function migrate(db: Database.Database): void {
   db.transaction(() => {
     db.exec(`

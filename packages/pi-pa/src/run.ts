@@ -5,14 +5,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runTrackedSession, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
 import { PI_SESSION_POINTER } from "./track-extension.js";
 
 /** Overrides the Pi executable for a tracked session. */
 export const PI_RUN_BINARY_ENV = "PA_PPA_PI_BIN";
 export const PI_SESSION_FILE = "session-id-pi.txt";
 
-export interface PiRunDependencies extends TrackedRunDependencies { binary?: string; extensionPath?: string; utilitiesExtensionPath?: string }
+export interface PiRunDependencies extends TrackedRunDependencies {
+  binary?: string; extensionPath?: string; utilitiesExtensionPath?: string;
+  /** Active model registry evidence supplied by an installation owner, if available. */
+  effortEvidence?: TrackedEffortEvidenceReader;
+}
 
 export function defaultTrackExtensionPath(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "track-extension.js");
@@ -20,11 +24,13 @@ export function defaultTrackExtensionPath(): string {
 
 export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
   const env = deps.env ?? process.env;
+  const binary = deps.binary ?? env[PI_RUN_BINARY_ENV] ?? "pi";
   const utilities = env["PA_RUN_UTILITIES"] !== "0";
   const localTools = "pa_bulletin, pa_registry, pa_status, pa_ticket";
   return {
     sessionHelpers: !utilities ? `omitted: Todo, Question, ${localTools}` : env["PA_RUN_TOOLS"] === "0" ? `Todo, Question; omitted: ${localTools}` : `Todo, Question, ${localTools}`,
     runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
+    effort: { binary, evidence: deps.effortEvidence },
     helpNotes: [
       "Adds Todo, Question, local PA tools and read-only context views.",
       "Set PA_RUN_UTILITIES=0 to omit the bundle, or PA_RUN_CONTEXT=0 to omit only the views.",
@@ -37,8 +43,9 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
         ...(!utilities ? [] : ["--extension", deps.utilitiesExtensionPath ?? fileURLToPath(new URL("./session-utilities-extension.js", import.meta.url))]),
         ...launch.skills.flatMap(skill => ["--skill", skill.path]),
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...(launch.request.provider ? ["--provider", launch.request.provider] : []),
+        ...(launch.effort ? ["--thinking", launch.effort.level] : []),
         ...launch.request.passthrough, ...(launch.prompt ? [launch.prompt] : [])];
-      return { binary: deps.binary ?? env[PI_RUN_BINARY_ENV] ?? "pi", args };
+      return { binary: launch.executable?.path ?? binary, args };
     },
     transcript(launch) {
       // Written by the track extension at session start. The session file is not copied.

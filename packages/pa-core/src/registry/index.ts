@@ -850,6 +850,17 @@ export function withWorktreeReleaseRegistryFence<T>(deploymentId: string, select
   } finally { db.close(); }
 }
 
+/** Small, read-only live roster for a footer. Never use a partial roster for association. */
+export function readRunningDeployments(runtime: NonNullable<DeploymentStatus["runtime"]>): DeploymentStatus[] {
+  const db = openReadonlyRegistryDatabase(true, 100);
+  try {
+    const rows = db.prepare("SELECT * FROM deployments WHERE runtime = ? AND status = 'running' LIMIT 129")
+      .all(runtime) as Record<string, unknown>[];
+    if (rows.length > 128) throw new Error("Deployment roster exceeds display limit");
+    return rows.map(deploymentFromRow);
+  } finally { db.close(); }
+}
+
 /** Board observations in authenticated helper context must not migrate registry state. */
 export function queryReadonlyDeploymentStatuses(existingFilesOnly = false): DeploymentStatus[] {
   const db = openReadonlyRegistryDatabase(existingFilesOnly);

@@ -371,10 +371,9 @@ test("PAP-298 selected host changes existing launch/resume mechanics, not public
     assert.equal(row.nativeForms.some(form => /pa_selected_pi|pa_hardlink/.test(form)), false);
   }
   const manifest = JSON.parse(readFileSync(resolve(root, "packages/pa-core/src/interactions/source-inventory.json"), "utf8"));
-  for (const path of ["nix/selected-pi-production-payload.nix", "nix/selected-pi-production-fixture.nix",
-    "packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-code-pin.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
+  for (const path of ["packages/pi-pa/runtime/selected-host-entry.c", "packages/pi-pa/runtime/selected-pi-host.mjs", "packages/pi-pa/runtime/selected-code-pin.mjs", "packages/pi-pa/runtime/selected-pi-environment.json",
     "packages/pi-pa/src/adapter.ts", "packages/pi-pa/src/native-host.ts", "packages/pi-pa/src/selected-pi-launch.ts", "packages/pi-pa/src/selected-pi-resume.ts",
-    "packages/pi-pa/src/pi-extension/read-publication.ts", "packages/pa-core/src/runtime-api/types.ts", "scripts/dev/patch-selected-pi.py"])
+    "packages/pi-pa/src/pi-extension/read-publication.ts", "packages/pa-core/src/runtime-api/types.ts", "flake.nix"])
     assert.ok(Object.hasOwn(manifest.sources, path), `untracked selected-host authority/contract source: ${path}`);
 });
 
@@ -578,7 +577,7 @@ test("PAP-396 separates native private path lookup from the legacy CLI without a
   assert.equal(row.effectClass, "read");
   assert.deepEqual([row.nativeBinding, row.delegationBinding, row.requestSchemaRef, row.resultSchemaRef], [null, null, null, null]);
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
-  for (const path of [row.sourceHandler, "packages/pi-pa/src/pi-extension/workspace-disclosure.ts", "packages/pi-pa/runtime/selected-pi-host.mjs", "scripts/dev/patch-selected-pi.py"])
+  for (const path of [row.sourceHandler, "packages/pi-pa/src/pi-extension/workspace-disclosure.ts", "packages/pi-pa/runtime/selected-pi-host.mjs", "flake.nix"])
     assert.ok(Object.hasOwn(manifest.sources, path));
 });
 
@@ -608,6 +607,10 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
     ["run.help", "read", "run --help"],
     ["run.preview", "write", "run --dry-run"],
     ["run.launch", "launch", "run"],
+    ["run.help", "read", "run codex --help"],
+    ["run.preview", "write", "run codex --dry-run"],
+    ["run.launch", "launch", "run codex"],
+    ["run.launch", "launch", "run codex --auto"],
     ["run.ticket-worktree", "launch", "run --ticket --ticket-worktree"],
     ["sync.preview", "read", "sync"],
     ["sync.apply", "write", "sync --apply"],
@@ -624,6 +627,25 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
   }
   assert.match(operation("run.preview").reason, /Writes a private primer/);
   assert.match(operation("sync.apply").reason, /Never replaces or removes an existing entry/);
+});
+
+test("PAP-449 effort forms retain operator-only preview and launch effects", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8"));
+  for (const file of ["tracked-effort.ts", "tracked-native-options.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, `packages/pa-core/src/deploy/${file}`));
+  for (const [id, effect, form] of [["run.preview", "write", "run --dry-run --effort"], ["run.launch", "launch", "run --effort"],
+    ["run.headless", "launch", "run --headless --effort"]] as const) {
+    const row = operation(id);
+    assert.ok(row.cliForms.includes(form));
+    assert.equal(row.effectClass, effect);
+    assert.equal(row.targetDisposition, "operator-only");
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.deepEqual(row.nativeForms, []);
+    assert.equal(row.nativeBinding, null);
+    assert.equal(row.delegationBinding, null);
+  }
+  assert.deepEqual(interactionCatalogue.filter(row => row.cliForms.some(form => /--effort\b/.test(form))).map(row => row.operationId),
+    ["run.preview", "run.launch", "run.headless"]);
 });
 
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {
@@ -718,6 +740,22 @@ test("PAP-386 read foundations introduce no CLI form or installed binding", () =
   assert.equal(dashboard.effectClass, "resource");
   assert.equal(dashboard.targetDisposition, "operator-only");
   assert.equal(dashboard.nativeBinding, null);
+});
+
+test("PAP-434 reads saved facts inside the existing dashboard while offline generation remains a separate write", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8"));
+  for (const path of ["packages/pa-core/src/facts/dashboard-read.ts", "packages/pi-pa/src/project-dashboard-facts.ts"])
+    assert.ok(Object.hasOwn(manifest.sources, path), `untracked Daily Facts source: ${path}`);
+  const dashboard = operation("sessions.dashboard");
+  assert.deepEqual(dashboard.cliForms, ["sessions dashboard --port"]);
+  assert.deepEqual(dashboard.channels, ["cli"]);
+  assert.equal(dashboard.effectClass, "resource");
+  assert.equal(dashboard.targetDisposition, "operator-only");
+  assert.equal(dashboard.nativeBinding, null);
+  for (const id of ["facts.scan", "facts.dashboard"]) {
+    assert.equal(operation(id).effectClass, "write");
+    assert.equal(operation(id).targetDisposition, "operator-only");
+  }
 });
 
 test("PAP-388 ticket details stay inside the existing local dashboard operation", () => {

@@ -204,6 +204,7 @@ export interface TreeScan {
  * Newest files are read first, so a byte limit drops the oldest history.
  */
 export function scanSessionTree(fs: UsageFs, root: string, mtimeFloorMs: number, limits: ReadLimits, parseFirstLine: boolean, handlers: {
+  marker?: Buffer;
   onFile?: (file: SessionFile) => void;
   onRecord: (file: SessionFile, record: Record<string, unknown>, lineNumber: number) => void;
   onOldFile: (file: SessionFile, start: { timestampMs: number | null; parentSession: string | null }) => void;
@@ -217,7 +218,7 @@ export function scanSessionTree(fs: UsageFs, root: string, mtimeFloorMs: number,
     if (file.mtimeMs < mtimeFloorMs) { handlers.onOldFile(file, peekSessionStart(fs, file.path)); continue; }
     if (budget <= 0) { scan.limitHit = "bytes"; continue; }
     handlers.onFile?.(file);
-    const result = scanJsonl(fs, file.path, { maxBytes: budget, maxLineBytes: limits.maxLineBytes, parseFirstLine }, (record, line) => handlers.onRecord(file, record, line));
+    const result = scanJsonl(fs, file.path, { maxBytes: budget, maxLineBytes: limits.maxLineBytes, parseFirstLine, marker: handlers.marker }, (record, line) => handlers.onRecord(file, record, line));
     budget -= result.bytes;
     scan.filesRead += 1;
     scan.skippedLines += result.skippedLines;

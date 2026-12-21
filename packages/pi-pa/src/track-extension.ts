@@ -1,6 +1,7 @@
 // Pi extension for `ppa run`. Only tool_call can block execution; activity
 // recording is best effort and never changes tool results.
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -51,7 +52,7 @@ function policyInput(event: Record<string, unknown>): unknown {
 }
 
 export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.ProcessEnv = process.env): void {
-  const deployId = env["PA_DEPLOYMENT_ID"], logPath = env["PA_ACTIVITY_LOG"], deployDir = env["PA_DEPLOYMENT_DIR"];
+  const deployId = env["PA_DEPLOYMENT_ID"], logPath = env["PA_ACTIVITY_LOG"];
   if (!deployId) return;
   const record = (kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>): void => {
     if (!logPath) return;
@@ -67,12 +68,14 @@ export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.Proces
 
   observe("session_start", (event, ctx) => {
     const file = ctx.sessionManager?.getSessionFile?.();
-    if (deployDir && typeof file === "string" && file) {
-      const pointer = resolve(deployDir, PI_SESSION_POINTER);
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    const start = trackedSessionStart(env, { runtime: SOURCE, sessionId, cwd: ctx.cwd });
+    if (start && typeof file === "string" && file) {
+      const pointer = resolve(start.dir, PI_SESSION_POINTER);
       mkdirSync(dirname(pointer), { recursive: true });
       writeFileSync(pointer, `${file}\n`, { mode: 0o600 });
     }
-    record("text", "Pi session started", "session_start", { session_id: ctx.sessionManager?.getSessionId?.(), start_reason: event["reason"] });
+    record("text", "Pi session started", "session_start", { session_id: sessionId, start_reason: event["reason"] });
   });
   observe("input", event => { if (typeof event["text"] === "string") record("text", bounded(event["text"]), "user_prompt"); });
   pi.on("tool_call", (event, ctx) => {

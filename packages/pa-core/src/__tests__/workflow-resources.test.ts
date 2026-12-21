@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { captureWorkflowResources, assertRetainedConfigIdentity, materializeWorkflowResources, retainedTemplateHost, retainedWorkflowSelection, retainedWorkflowTeam } from "../workflows/resources.js";
@@ -30,6 +30,7 @@ test("native resource owner retains exact committed templates/instructions and u
     for (const path of ["contracts/templates-v1.json", "workflows/manifest.json", "teams/requirements.yaml", "teams/builder.yaml", "skills/requirements/analyst.md", "skills/builder/orchestrator.md", "skills/global/pa-startup/SKILL.md", "docs/common.md", "docs/example.md"]) assert.ok(run.resources!.files.some(file => file.path === path), path);
     await f.service.decide(run.runId, 1, "approve"); assert.deepEqual(displayedResources, run.resources);
     const originalEvents = f.journal.read(run.runId), originalTemplate = retainedTemplateHost(f.journal, run).resources!.get("skills/templates/review-bundle.md")!;
+    f.config.write("docs/identity.md", "UNSELECTED-TEAM-469");
     f.config.write("skills/builder/orchestrator.md", "# Changed current instructions\nFOREIGN CURRENT BODY\n");
     f.config.write("skills/global/pa-startup/SKILL.md", "# Changed current skill\nFOREIGN CURRENT SKILL\n");
     const entry = f.config.registry.entries.find(entry => entry.id === "review-bundle")!;
@@ -44,6 +45,8 @@ test("native resource owner retains exact committed templates/instructions and u
     const directory = join(f.root, "projection"); mkdirSync(directory);
     assertRetainedConfigIdentity(run);
     const root = materializeWorkflowResources(f.journal, run, directory), team = retainedWorkflowTeam(f.journal, run, "builder", "orchestrator");
+    assert.equal(Reflect.get(team, "instruction"), undefined);
+    assert.ok(!existsSync(join(root, "docs/identity.md")));
     const primer = generatePrimer({ runtime: "pi", teamConfig: team, mode: "orchestrator", skillsDir: join(root, "skills/global"), resolveFile: relative => join(root, relative), configResourceRoot: root });
     assert.match(primer, /Do only authorized work/); assert.ok(!primer.includes("FOREIGN CURRENT"));
     assert.match(readFileSync(join(root, "skills/global/pa-startup/SKILL.md"), "utf8"), /Inspect current bulletins/);
@@ -135,5 +138,23 @@ test("legacy runs remain readable/revocable and may settle proven intent, but ca
     const settled = await f.service.reconcile(run.runId, revoked.revision, intent.intentId);
     assert.equal(settled.outcomes.publish, "completed"); assert.equal(dispatches, 0); assert.equal(settled.resources, undefined);
     assert.deepEqual(settled.decisions, revoked.decisions);
+  } finally { f.close(); }
+});
+
+test("PAP-469 workflow restart requires its retained team file", () => {
+  const f = setup();
+  try {
+    const path = "teams/builder.yaml";
+    f.config.write(path, readFileSync(join(f.config.root, path), "utf8") + "\ninstruction: docs/identity.md\n");
+    f.config.write("docs/identity.md", "Captured A");
+    f.config.commit(); f.selection = loadSelectedWorkflows();
+    const run = f.service.admitProduced(f.selection, f.request(), {});
+    f.config.write("docs/identity.md", "Live B");
+    const restarted = f.service.status(run.runId);
+    const retained = retainedTemplateHost(f.journal, restarted);
+    assert.equal(Buffer.from(retained.resources!.get("docs/identity.md")!).toString(), "Captured A");
+    const incomplete = structuredClone(restarted);
+    incomplete.resources!.files = incomplete.resources!.files.filter(file => file.path !== "docs/identity.md");
+    assert.throws(() => retainedTemplateHost(f.journal, incomplete));
   } finally { f.close(); }
 });

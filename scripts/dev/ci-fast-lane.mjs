@@ -45,6 +45,9 @@ export function createLaneInventory() {
       .map(entry => ({ ...entry, path: `packages/${name}/${entry.path}` })));
   }
   const shared = [...scriptTests(resolve(root, 'packages/pi-pa/scripts'))];
+  for (const file of discoverTests(resolve(root, 'packages/codex-pa'))) {
+    if (file.endsWith('.test.ts')) shared.push('packages/codex-pa/' + file);
+  }
   const drivers = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts['test:drivers:run'];
   if (!/^node --test(?: scripts\/dev\/[a-zA-Z0-9_.-]+\.test\.mjs)+$/.test(drivers)) throw new Error('Unaccounted root driver command');
   shared.push(...drivers.split(' ').slice(2));
@@ -58,7 +61,7 @@ export function createLaneInventory() {
     inputs: ['.github/workflows/ci.yml', 'pnpm-lock.yaml', 'package.json',
       'scripts/dev/run_develop_fast.mjs', 'scripts/dev/run_code_tests.mjs', 'scripts/dev/ci-fast-lane.mjs',
       'scripts/dev/select-ci-suite.sh',
-      ...['pa-core', 'pi-pa'].map(name => `packages/${name}/package.json`)]
+      ...['pa-core', 'pi-pa', 'codex-pa'].map(name => `packages/${name}/package.json`)]
       .map(path => ({ path, sha256: hash(readFileSync(resolve(root, path))) })),
   };
 }

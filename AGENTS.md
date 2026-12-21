@@ -15,6 +15,7 @@
 - `packages/pi-pa` owns the `ppa` CLI and Pi deployment lifecycle.
 - `teams/`, `skills/`, and `completions/` are packaged into the Nix output.
 - `docs/` contains repository standards, explanatory material, and examples; it is not active runtime configuration.
+- The runtime tool matrix (what works on Pi, Claude Code and Codex, and which ticket covers each gap) is kept outside this repository, in `~/Documents/ai-usage/projects/pa-platform/runtime-tool-matrix.md`. Update it there; do not copy it here.
 
 ## Human-Facing CLI Messages
 
@@ -25,6 +26,11 @@ Use its agent procedure (§4) and applicable review checklist (§8). Include bef
 Apply the standard to messages touched by the task, not as a bulk rewrite. Preserve machine-output/exit/stream contracts and existing safety, admission, and audit owners. These repository instructions grant no execution authority, replace no task validation matrix, and do not select an external managed project guide. PAP-246 is documentation rollout only, not the superseded CLI/API implementation.
 
 ## Development Checks
+
+Use `corepack pnpm test:routine --list` to inspect affected files and
+`corepack pnpm test:routine` for routine development feedback. Keep the full
+suite for required review checks and the exact final candidate. See
+[selection and coverage](docs/test-suite.md#routine-development).
 
 ```bash
 corepack pnpm typecheck

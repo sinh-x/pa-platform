@@ -275,3 +275,60 @@ for (const resume of [false, true]) test(`PAP-318 actual shared adapter ${resume
     assert.deepEqual(readdirSync(root).filter(path => path.endsWith(".input")), []);
   } finally { closeDb(); process.env = prior; rmSync(root, { recursive: true, force: true }); }
 });
+
+import { buildPiBackgroundArgs } from "../adapter.js";
+import { piReviewerValidationPrompt, type PiReviewerValidationContext } from "../validation-supervisor.js";
+
+test("PAP-469 background preparation counts protected metadata before consumer initialization", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-team-background-"));
+  try {
+    const primerPath = join(cwd, "primer.md");
+    const config: PiBackgroundConfig = { schemaVersion: 1, ownershipToken: "fixture", deploymentId: "d-469aaa", team: "reviewer",
+      cwd, primerPath, logFile: join(cwd, "pi.log"), sessionId: "fixture", managed: false, skills: [] };
+    const time = "2026-01-01T00:00:00.000Z";
+    const context = { authorizationId: "fixture-only-469", candidateHead: "a".repeat(40), featureSha: "a".repeat(40),
+      prerequisiteStartedAt: time, executorStartedAt: time } as PiReviewerValidationContext;
+    for (const review of [undefined, context]) {
+      const suffix = review ? "\n\n" + piReviewerValidationPrompt(review) : "";
+      const section = "## Team\n### Team instruction\nTést\n## Agents\n";
+      const body = section + "x".repeat(PI_PROMPT_MAX_BYTES - Buffer.byteLength(section + suffix));
+      writeFileSync(primerPath, body);
+      const received = consumePiPromptArgs(buildPiBackgroundArgs(config, review), cwd).at(-1)!;
+      assert.equal(Buffer.byteLength(received), PI_PROMPT_MAX_BYTES);
+      assert.equal(digest(received), digest(body + suffix));
+      writeFileSync(primerPath, body + "x");
+      assert.throws(() => buildPiBackgroundArgs(config, review), /PI_PROMPT_INPUT/);
+      assert.deepEqual(readdirSync(cwd), ["primer.md"]);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("PAP-469 persistent runner delivers the limit to an inert consumer and refuses one byte more before spawn", async () => {
+  const prior = process.env;
+  const root = mkdtempSync(join(tmpdir(), "pi-background-limit-"));
+  closeDb();
+  try {
+    process.env = Object.fromEntries(Object.entries(prior).filter(([key]) => !/^(PA_|PI_)/.test(key)));
+    Object.assign(process.env, { PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db") });
+    const section = "## Team\n### Team instruction\nCó\n## Agents\n";
+    const body = section + "x".repeat(PI_PROMPT_MAX_BYTES - Buffer.byteLength(section));
+    for (const extra of ["", "x"]) {
+      const deploymentId = "d-469aa" + extra.length, cwd = ensureDeployDir(deploymentId);
+      const primerPath = join(cwd, "primer.md");
+      writeFileSync(primerPath, body + extra);
+      appendRegistryEvent({ deployment_id: deploymentId, team: "builder", runtime: "pi", event: "started", timestamp: new Date().toISOString() });
+      const config: PiBackgroundConfig = { schemaVersion: 1, ownershipToken: "inert-owner", deploymentId, team: "builder",
+        cwd, primerPath, logFile: join(cwd, "pi.log"), sessionId: "fixture", managed: false, skills: [] };
+      const receipts: string[] = [];
+      await runPiBackgroundRunner(config, { supervision: {
+        spawnProcess: ((_file: string, args: string[]) => {
+          receipts.push(digest(consumePiPromptArgs(args, cwd).at(-1)!));
+          throw new Error("Inert consumer stops here");
+        }) as typeof spawn,
+      } });
+      assert.deepEqual(receipts, extra ? [] : [digest(body)]);
+      if (extra) assert.match(readPiSupervisorOwnership(join(cwd, "pi-supervisor.json"))?.error ?? "", /PI_PROMPT_INPUT/);
+      assert.equal(readdirSync(cwd).some(file => file.endsWith(".input")), false);
+    }
+  } finally { closeDb(); process.env = prior; rmSync(root, { recursive: true, force: true }); }
+});

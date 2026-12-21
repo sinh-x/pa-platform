@@ -1,6 +1,9 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { formatBoundedFiveFieldDiagnostic } from "../../repos.js";
 import { resolve } from "node:path";
 import { getDeployPaths } from "../../deploy/paths.js";
-import { PA_PI_EXECUTION_MODE_ENV, appendRegistryEvent, associateDeploymentTicket, getDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion } from "../../registry/index.js";
+import { PA_PI_EXECUTION_MODE_ENV, appendRegistryEvent, associateDeploymentTicket, getDb, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, reconcileTerminalRegistryEventIfAbsent, writePiForegroundCompletion } from "../../registry/index.js";
+import { holdTrackedLock } from "../../registry/db.js";
 import { nowUtc, parseTimestamp } from "../../time.js";
 import type { DeploymentStatus } from "../../types.js";
 import { isSupportedRuntime } from "../../deploy/runtime-config.js";
@@ -153,6 +156,7 @@ function printRegistryCleanHelp(io: Required<CliIo>): void {
   io.stdout("Usage: registry clean [options]");
   io.stdout("");
   io.stdout("Find and optionally mark orphaned running deployments as crashed.");
+  io.stdout("Excludes Codex. Check pa status <deploy-id> with the PA owner.");
   io.stdout("");
   io.stdout("Options:");
   io.stdout("  --mark-dead         Actually mark orphans as crashed (dry-run by default)");
@@ -168,7 +172,9 @@ function printRegistryCleanHelp(io: Required<CliIo>): void {
 function printRegistrySweepHelp(io: Required<CliIo>): void {
   io.stdout("Usage: registry sweep [options]");
   io.stdout("");
-  io.stdout("Sweep orphaned deployments with no running process.");
+  io.stdout("Bulk sweep excludes Codex. Check pa status <deploy-id> with the PA owner.");
+  io.stdout("For one verified abandoned Codex launch, run pa registry sweep --codex <deploy-id> --fix.");
+  io.stdout("This records a crash only after checking launcher ownership and child absence.");
   io.stdout("");
   io.stdout("Options:");
   io.stdout("  --fix               Write fallback completion markers (dry-run by default)");
@@ -237,7 +243,17 @@ function runRegistryComplete(argv: string[], io: Required<CliIo>): number {
         ...(parsed.fallback ? { fallback: true } : {}),
       });
     } catch (error) {
+      if (deployment.runtime === "codex") return printError("Codex completion was not staged.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: "PA could not save the requested result", source: "Tracked completion file",
+        reason: "The deployment folder could not accept the completion record",
+        correction: "Check storage and permissions for the deployment. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access",
+        resumeAction: "After storage is available, retry from the same active session",
+      }), io);
       return printError(`Could not stage foreground Pi completion: ${error instanceof Error ? error.message : String(error)}`, io);
+    }
+    if (deployment.runtime === "codex") {
+      io.stdout(`Staged ${parsed.status} for ${deployId}. PA checks the outcome when Codex exits. Follow it with pa status ${deployId}.`);
+      return 0;
     }
     io.stdout(`Staged ${deployId} with status ${parsed.status}; completion publishes when foreground ${deployment.runtime === "claudecode" ? "Claude Code" : "Pi"} exits`);
     return 0;
@@ -248,6 +264,22 @@ function runRegistryComplete(argv: string[], io: Required<CliIo>): number {
 }
 
 function piForegroundStagingTarget(deployId: string, deployment: DeploymentStatus): { kind: "immediate" } | { kind: "stage"; deployDir: string } | { kind: "error"; error: string } {
+  if (deployment.runtime === "codex") {
+    const dir = getDeployPaths(deployId).deployDir;
+    try {
+      const launch = JSON.parse(readFileSync(resolve(dir, "codex-launch.json"), "utf8"));
+      if (deployment.status === "running" && process.env.PA_TRACK_ONLY === "1" &&
+          process.env.PA_DEPLOYMENT_ID === deployId && process.env.PA_DEPLOYMENT_DIR === dir &&
+          launch.nonce && launch.nonce === process.env.PA_CODEX_LAUNCH && launch.cwd === deployment.repo &&
+          process.env[PA_PI_EXECUTION_MODE_ENV] === "foreground") return { kind: "stage", deployDir: dir };
+    } catch { /* Never publish immediately for an unverified Codex caller. */ }
+    return { kind: "error", error: "Codex completion was not staged.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "PA could not stage the requested result", source: "Tracked Codex session identity",
+      reason: "The running launch and caller could not be matched",
+      correction: "Inspect pa status for the deployment. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access",
+      resumeAction: "Only the matching active session can stage its own result before exit",
+    }) };
+  }
   if (process.env[PA_PI_EXECUTION_MODE_ENV] !== "foreground" || process.env["PA_DEPLOYMENT_ID"] !== deployId || !isSupportedRuntime(deployment.runtime) || deployment.status !== "running") return { kind: "immediate" };
   const configured = process.env["PA_DEPLOYMENT_DIR"]?.trim();
   if (!configured) return { kind: "error", error: "Cannot stage foreground Pi completion: PA_DEPLOYMENT_DIR is missing" };
@@ -475,7 +507,9 @@ function runRegistryClean(argv: string[], io: Required<CliIo>): number {
   if ("error" in opts) return printError(opts.error, io);
   const thresholdMs = opts.thresholdHours * 60 * 60 * 1000;
   const now = Date.now();
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
+  // Neither age nor the native child PID proves the Codex launcher has
+  // stopped finalizing. Preserve its ownership even before PID publication.
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;
@@ -509,15 +543,62 @@ function parseRegistryCleanArgs(argv: string[]): { thresholdHours: number; markD
   return opts;
 }
 
+// Only the explicit, single-deployment operator route may settle abandoned
+// Codex work. The exclusive lock fences a late supervisor until the registry
+// records the crash. The supervisor rechecks the row after taking its lock.
+function recoverCodex(argv: string[], io: Required<CliIo>): number {
+  const [flag, id, fix] = argv;
+  const blocked = (reason: string) => printError("Codex recovery blocked.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "PA did not confirm recovery", source: "Registry sweep for one Codex deployment", reason,
+    correction: "Inspect pa status --running and verify the original work. Impact: read-only. Actor: PA owner. Approval: none for inspection. Prerequisite: registry access",
+    resumeAction: "Only the PA owner should run pa registry sweep --codex <deploy-id> --fix after confirming abandonment. This records a crash",
+  }, 1900), io);
+  if (argv.length !== 3 || flag !== "--codex" || !id || !/^d-[a-f0-9]{6}$/.test(id) || fix !== "--fix" ||
+      process.env.PA_DEPLOYMENT_ID || process.env.PA_TRACK_ONLY) {
+    return blocked("Recovery requires a standalone operator shell and one explicit Codex deployment ID with --fix");
+  }
+  try {
+    const row = queryDeploymentStatus(id);
+    if (row?.runtime !== "codex" || row.status !== "running") return blocked("The requested deployment is not a running Codex session");
+    const dir = getDeployPaths(id).deployDir;
+    using owner = holdTrackedLock(resolve(dir, "codex-owner.sqlite"), "recover", JSON.stringify([id, row.started_at]));
+    const current = queryDeploymentStatus(id);
+    if (current?.status !== "running" || current.runtime !== "codex" || current.started_at !== row.started_at) {
+      return blocked("The original deployment has changed");
+    }
+    if (current.pid === undefined) {
+      try {
+        lstatSync(resolve(dir, "codex-spawning"));
+        return blocked("The native launch began but the child identity is unknown");
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    } else {
+      if (!Number.isSafeInteger(current.pid) || current.pid <= 0) return blocked("The native process identity is invalid");
+      try {
+        process.kill(current.pid, 0);
+        return blocked("The recorded native process is still present");
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    const summary = "Codex launcher abandoned before settlement. Reconciled by the PA owner.";
+    const result = reconcileTerminalRegistryEventIfAbsent({ event: "crashed", deployment_id: id, team: current.team,
+      timestamp: nowUtc(), exit_code: -1, error: summary, summary });
+    if (result.retainedExisting) return blocked("Another process already recorded a terminal outcome");
+    io.stdout(`Recorded ${id} as crashed. Check pa status ${id} before retrying.`);
+    return 0;
+  } catch { return blocked("The launcher may still be active or PA could not verify exclusive ownership"); }
+}
+
 function runRegistrySweep(argv: string[], io: Required<CliIo>): number {
   if (argv[0] === "--help" || argv[0] === "-h") {
     printRegistrySweepHelp(io);
     return 0;
   }
+  if (argv.includes("--codex")) return recoverCodex(argv, io);
   const fix = argv.includes("--fix");
   const unsupported = argv.find((arg) => arg !== "--fix" && arg !== "--dry-run");
   if (unsupported) return printError(`Unsupported registry sweep option: ${unsupported}`, io);
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
+  // Neither age nor the native child PID proves the Codex launcher has
+  // stopped finalizing. Preserve its ownership even before PID publication.
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;

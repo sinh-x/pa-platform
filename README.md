@@ -1,6 +1,6 @@
 # pa-platform
 
-PA agent-team workflows run on Pi through `ppa`. The internal `packages/pa-core`
+PA agent-team workflows run on Pi (`ppa`) and Claude Code (`cpa`). `pa run` also starts tracked sessions on Codex (`cxpa`). The internal `packages/pa-core`
 library owns shared state, registry, tickets, bulletins, primers and Agent API
 services. `packages/pi-pa` owns deployment and continuation.
 
@@ -13,7 +13,7 @@ services. `packages/pi-pa` owns deployment and continuation.
 
 ## CLI
 
-The Nix package exposes `ppa` as its public CLI:
+The Nix package provides `pa`, `ppa` (Pi), `cpa` (Claude Code) and `cxpa` (Codex). For example:
 
 ```bash
 ppa teams
@@ -26,7 +26,7 @@ ppa status
 
 Ticket lists default to active, non-archived, non-backlog work. `--all` removes only those default exclusions, so explicit project, status, assignee, priority, type, tag, and search filters continue to compose.
 
-Use `ppa deploy` for deployment:
+Use `ppa deploy` for a managed deployment on Pi, or `cpa deploy` on Claude Code:
 
 ```bash
 ppa deploy builder --mode implement
@@ -36,11 +36,15 @@ Unsupported runtime selections reject before allocation or spawn; they are never
 
 ### Thin PA sessions
 
-`pa run pi` and `pa run claude` keep the runtime's own permissions and add one PA check before each tool call: the shared safety policy can block destructive commands, unsafe shell output, and protected paths. Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on either runtime; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
+Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
+
+For all three tracked runtimes, set [reasoning effort](docs/tracked-reasoning-effort.md) in ordinary team or mode YAML, or override it once with `--effort`.
+
+`pa run pi` and `pa run claude` keep the runtime's own permissions and add one PA check before each tool call: the shared safety policy can block destructive commands, unsafe shell output, and protected paths. Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on any of the three runtimes; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.
 
 ### Runtime compatibility and paired rollout
 
-Pi is the only selectable deployment runtime. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
+`pa run` starts tracked sessions on Pi, Claude Code and Codex. The managed `deploy` launch supports Pi (`ppa deploy`) and Claude Code (`cpa deploy`), not Codex. Registry events/status retain opaque string runtime metadata for historical inspection; metadata and session filenames do not grant launch authority. Unsupported or mismatched resumes fail without allocating a new deployment, rewriting history, or suggesting an unavailable executable.
 
 Qualify the exact PAPC pin before rollout. The companion configuration owner must
 remove references to retired commands from active team instructions and validate
@@ -63,7 +67,14 @@ For local release preparation, see [private release JSON in Pi](docs/artifacts/p
 
 See [`docs/pi-pa.md`](docs/pi-pa.md) for setup, status/removal, source paths, `/reload`, managed resource discovery, protected-review isolation, migration, and troubleshooting.
 
-The default Nix PPA package runs its own pinned PA-patched Pi with matching Node and native addons. It neither needs nor replaces a system `pi`, and it never falls back to one if the bundle fails verification. Credentials and Pi-local configuration remain operator-owned.
+PA launches the system `pi` from `PATH`, just as it launches `claude` and
+`codex`. Install Pi separately. The PA package supplies the `ppa` adapter,
+tracking and managed extensions, and a native SQLite binding. Check the
+current shell with `command -v pi` and `ppa pi preflight`. Registry and ticket
+commands work without Pi.
+
+When upgrading a Nix consumer, remove `enableSelectedPiHost` from
+`lib.mkPaPlatform` arguments. The constructor no longer accepts this option.
 
 PPA provider/model precedence is explicit CLI flags, the selected flat mode pair (`deploy_modes[].provider` and `deploy_modes[].model`), then the PPA adapter default. A mode must provide both fields or neither. PPA defaults to OpenAI Sol (`openai-codex` / `gpt-6.1-sol`) and does not inherit Pi-local Luna. Foreground `ppa deploy` launches Pi's interactive TUI with terminal input/output attached; `--background` uses non-interactive JSON mode for supervised execution and activity capture:
 
@@ -73,7 +84,9 @@ ppa deploy builder --mode implement --background
 ppa deploy builder --mode implement --dry-run
 ```
 
-Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. An external-Pi deployment or a different bundled build is not silently migrated; preserve the original session and deployment records and consult the [rollback guidance](docs/pi-pa.md#bundled-pi-recovery-and-rollback).
+For an agentless deployment preview, configure the [two-mode sample](docs/api/configuration.md#shared-team-instructions) and run `ppa deploy sample --mode b --dry-run`. Inspect the saved primer for the shared instructions and implementation objective.
+
+Every non-dry Pi deployment stores a session UUID in `session-id-pi.txt`. `ppa deploy <team> --resume <deployment-id>` requires the original verified runtime contract. Keep the original session and deployment records. For sessions started with a bundled host, see [rollback guidance](docs/pi-pa.md#system-pi-recovery-and-rollback).
 
 The Agent API server is core-owned:
 

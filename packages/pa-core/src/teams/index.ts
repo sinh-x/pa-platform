@@ -1,8 +1,9 @@
+import { checkInstructionFile, TeamInstructionError } from "./team-instruction.js";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getAgentTeamsDir, getPlatformHomeDir, getSkillsDir, getTeamsDir } from "../paths.js";
 import { queryDeploymentStatuses } from "../registry/index.js";
-import { parseTeamYaml } from "../yaml-parser.js";
+import { parseTeamYaml, readTeamCandidate } from "../yaml-parser.js";
 import type { Agent, DeployMode, TeamConfig } from "../types.js";
 
 export interface TeamConfigSummary {
@@ -50,11 +51,15 @@ export function listTeamConfigFiles(teamsDir = getTeamsDir()): string[] {
 }
 
 export function loadTeamConfig(team: string, teamsDir = getTeamsDir(), modelPolicy?: "tracked"): TeamConfig {
+  return loadTeamCandidate(team, teamsDir, modelPolicy).select();
+}
+
+export function loadTeamCandidate(team: string, teamsDir = getTeamsDir(), modelPolicy?: "tracked") {
   const candidates = [resolve(teamsDir, `${team}.yaml`), ...listTeamConfigFiles(teamsDir)];
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
-    const config = parseTeamYaml(filePath, modelPolicy);
-    if (config.name === team || filePath.endsWith(`/${team}.yaml`)) return config;
+    const candidate = readTeamCandidate(filePath, modelPolicy);
+    if (candidate.config.name === team || filePath.endsWith(`/${team}.yaml`)) return { ...candidate, filePath };
   }
   throw new Error(`Team not found: ${team}`);
 }
@@ -103,7 +108,7 @@ export function getTeamModel(teamName: string, teamsDir = getTeamsDir()): string
 
 export function getRunningDeploymentsForTeam(teamName: string): string[] {
   return queryDeploymentStatuses()
-    .filter((deployment) => deployment.team === teamName && deployment.status === "running" && (!deployment.pid || isProcessAlive(deployment.pid)))
+    .filter((deployment) => deployment.team === teamName && deployment.status === "running" && (deployment.runtime === "codex" || !deployment.pid || isProcessAlive(deployment.pid)))
     .map((deployment) => deployment.deploy_id);
 }
 
@@ -111,14 +116,21 @@ export function getTeamRuntimeStatus(teamName: string, teamsDir = getTeamsDir())
   return { name: teamName, model: getTeamModel(teamName, teamsDir), runningDeployments: getRunningDeploymentsForTeam(teamName) };
 }
 
-export function validateTeamSkillReferences(teamsDir = getTeamsDir(), platformHomeDir = getPlatformHomeDir(), skillsDir = getSkillsDir()): MissingTeamSkillReference[] {
+export function validateTeamSkillReferences(teamsDir = getTeamsDir(), platformHomeDir = getPlatformHomeDir(), skillsDir = getSkillsDir(), selected?: ReturnType<typeof loadTeamCandidate>): MissingTeamSkillReference[] {
   const missing: MissingTeamSkillReference[] = [];
-  for (const teamConfigPath of listTeamConfigFiles(teamsDir)) {
-    let config: TeamConfig;
+  for (const teamConfigPath of selected ? [selected.filePath] : listTeamConfigFiles(teamsDir)) {
+    let candidate;
+    try { candidate = selected ?? readTeamCandidate(teamConfigPath); }
+    catch { continue; } // Preserve malformed YAML inventory behavior.
+    const config = candidate.config;
     try {
-      config = parseTeamYaml(teamConfigPath);
-    } catch {
-      continue;
+      const { instruction } = candidate.select();
+      if (instruction) checkInstructionFile(config.name, instruction, platformHomeDir);
+    } catch (error) {
+      if (!(error instanceof TeamInstructionError) || selected) throw error;
+      missing.push({ team: error.team, context: "team instruction", kind: "instruction",
+        reference: error.reference ?? "instruction", resolvedPath: error.reference ? resolve(platformHomeDir, error.reference) : "",
+        teamConfigPath });
     }
 
     for (const reference of collectTeamFileReferences(config)) {

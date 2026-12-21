@@ -1,6 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { TeamCompositionError } from "./team-errors.js";
+import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
+import { captureTeamInstruction } from "../teams/team-instruction.js";
+import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseTeamYamlContent } from "../yaml-parser.js";
+import type { TeamInstruction } from "../teams/team-instruction.js";
 import { agentSkillResource } from "../teams/index.js";
 import { digest } from "../workflows/contracts.js";
 import { resolve } from "node:path";
@@ -30,6 +34,8 @@ export interface PrimerRepositoryContext {
 export interface GeneratePrimerOptions {
   runtime: RuntimeName;
   teamConfig: TeamConfig;
+  teamInstruction?: TeamInstruction;
+  onTeamSection?: (section: string) => void;
   mode?: string;
   objective?: string;
   resolveFile?: (relativePath: string) => string | undefined;
@@ -93,6 +99,7 @@ export function renderBuilderSessionBlocks(context: BuilderPrimerContext, runtim
 
 export function generatePrimer(options: GeneratePrimerOptions): string {
   assertSupportedRuntime(options.runtime);
+  const launchVars = options.templateVars ?? {};
   if (options.rogueOne) options = { ...options, templateVars: { ...options.teamConfig.variables, ...options.templateVars } };
   const mode = selectMode(options.teamConfig, options.mode);
   // Source/report composition grants no native authority. Require V2 capture
@@ -107,20 +114,27 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   }
   const budget = options.modeResources ? selectedPrimerBudget(options.modeResources) : undefined;
   const emitted = budget === undefined && !options.rogueOneConfig ? undefined : new Set<string>([mode?.objective ?? options.teamConfig.objective]);
-  const agents = selectAgents(options.teamConfig, mode);
-  const skills = collectSkills(options.teamConfig, mode);
   const skillsDir = options.modeResources ? resolve(options.modeResources.binding.configRoot, "skills/global") : options.skillsDir ?? getSkillsDir();
-  const objective = demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(resolveConfiguredObjective(options, mode), options.runtime));
   const userObjective = options.objective ? adaptContentForRuntime(applyTemplateVars(options.objective, options.templateVars ?? {}), options.runtime) : undefined;
   const setup = options.runtime === "pi" && options.teamConfig.name === "repo-setup" && mode?.id === "setup";
   const document = options.runtime === "pi" && options.requirementsDocument === true && !options.workflow && (options.modeResources ? modeCapabilityRouteMatches(options.modeResources.binding, options.teamConfig.name, mode?.id) : options.teamConfig.name === "requirements" && mode?.id === "analyze");
   const toolReference = setup ? REPO_SETUP_TOOL_REFERENCE : demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(options.toolReference?.markdown ?? defaultToolReference(options.runtime), options.runtime));
   const adaptedExtraInstructions = options.extraInstructions ? adaptContentForRuntime(options.extraInstructions, options.runtime) : undefined;
   const repository = options.repository ?? resolvePrimerRepositoryContext(adaptedExtraInstructions);
-  const globalDocs = collectGlobalDocs(options.teamConfig, mode, repository?.repoKey);
+  const content = composeTeam(options, mode, repository?.repoKey, RUNTIME_ADAPTER[options.runtime], {
+    instructionVars: launchVars,
+    objective: text => demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(text, options.runtime)),
+    description: demoteAuthoritativeAdditionalInstructionsHeading,
+    context: options.rogueOne && options.teamConfig.context ? adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime) : "",
+    agents: agents => renderAgents(agents, options, options.runtime, emitted),
+    procedures: skills => renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
+    guides: docs => renderProjectAgentGuides(docs.map(doc => doc.file), options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted),
+    beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), "## Skills"],
+    skills: skills => renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
+  });
   const additionalInstructions = renderAdditionalInstructions(userObjective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection);
 
-  const body = [
+  const prefix = [
     `# PA Deployment Primer`,
     ``,
     `Runtime: ${options.runtime}`,
@@ -159,8 +173,8 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
       "",
     ] : []),
     ...(options.rogueOneConfig ? ["## Retained Configuration", `Original selected configuration is projected at ${options.rogueOneConfig.root}. Resolve config-owned relative references inside that projection, relative to their original file. Never substitute live PAPC. This retains instructions, not native permission or current credentials.`, ""] : []),
-    `## Objective`,
-    objective,
+    content.section ? "\n## Objective" : "## Objective",
+    content.objective,
     ``,
     ...(options.builderSession ? [renderBuilderSessionBlocks(options.builderSession, options.runtime), ``] : []),
     `## Runtime Tools`,
@@ -168,25 +182,20 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     ``,
     setup ? "## Active Bulletins\nBefore discovery, use pa_bulletin with action=list. Stop on a blocking bulletin; do not invoke a shell." : renderActiveBulletins(options.runtime, document),
     ``,
-    `## Team`,
-    demoteAuthoritativeAdditionalInstructionsHeading(options.teamConfig.description),
-    ...(options.rogueOne && options.teamConfig.context ? [adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime)] : []),
-    ``,
-    `## Agents`,
-    renderAgents(agents, options, options.runtime, emitted),
-    ``,
-    renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
-    ``,
-    renderProjectAgentGuides(globalDocs, options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted),
-    ``,
-    renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options),
-    ``,
-    `## Skills`,
-    renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
+  ].filter((part) => part !== "").join("\n") + "\n";
+  const body = prefix + [
+    content.body,
     renderCapturedReferences(options, mode, budget !== undefined),
     ...(options.rogueOne ? [renderGeneralEvidenceRoutes(), "## General Session Audit Notice", rogueOneAuditNotice(options.invocationChannel ?? "cli", options.runtime)] : []),
   ].filter((part) => part !== "").join("\n");
-  if (countAuthoritativeAdditionalInstructionsHeadings(body) !== 1) {
+  const blocks = checkTeamBoundary(body, content.section, prefix.length + content.sectionOffset);
+  if (content.section) options.onTeamSection?.(content.section);
+  // On the shared Markdown path, only outer headings carry authority. Literal
+  // examples in comments and indented code must survive without being counted.
+  const authoritative = blocks
+    ? blocks.filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
+    : countAuthoritativeAdditionalInstructionsHeadings(body);
+  if (authoritative !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
   }
   return `${body}\n${renderSizeSignal(body, mode?.id, budget)}`;
@@ -404,7 +413,135 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
   return count;
 }
 
-function resolveConfiguredObjective(options: GeneratePrimerOptions, mode: DeployMode | undefined): string {
+/** Tracked Codex uses the same team selection and resources, without managed
+ * deployment instructions or claims about another adapter's tools. */
+export class CodexGuideError extends TeamCompositionError {}
+
+type TeamInput = Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "teamInstruction" | "resolveFile" | "modeResources" | "rogueOneConfig" | "configResourceRoot" | "skillsDir" | "workflow">;
+
+interface TeamRenderer {
+  instructionVars?: Record<string, string>;
+  objective(text: string): string;
+  description(text: string): string;
+  context?: string;
+  agents(selected: TeamConfig["agents"]): string;
+  procedures?(skills: SkillEntry[]): string;
+  guides(docs: { file: string; position: number }[], sharedGuidePath?: string): string;
+  beforeSkills?(): string[];
+  skills(selected: SkillEntry[]): string;
+}
+
+function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: string | undefined, adapter: string, render: TeamRenderer) {
+  const { teamConfig: team, templateVars = {} } = input;
+  const retained = input.modeResources ?? input.rogueOneConfig;
+  const root = input.configResourceRoot ?? input.rogueOneConfig?.root ?? input.modeResources?.binding.configRoot;
+  if (team.instruction && input.workflow && !root) throw new Error("Missing retained team source");
+  const captured = input.teamInstruction ?? captureTeamInstruction(team, retained ?? (root ? { root } : undefined));
+  if (captured?.path !== team.instruction) throw new Error("Team instruction selection changed");
+  const home = captured && (root ?? getPlatformHomeDir());
+  const identity = captured && home && resolve(home, captured.path);
+  function duplicate(file: string) {
+    if (!identity || !home) return false;
+    const path = resolve(home, file);
+    if (identity === path) return true;
+    if (!retained && existsSync(path) && realpathSync(path) === identity) throw new TeamCompositionError("alias");
+    return false;
+  }
+  const agents = selectAgents(team, mode).map(agent =>
+    agent.instruction && duplicate(agent.instruction) ? { ...agent, instruction: undefined } : agent);
+  const selectedGuides = collectGlobalDocs(team, mode, repoKey);
+  const guides = selectedGuides
+    .map((file, index) => ({ file, position: index + 1 }))
+    .filter(guide => !duplicate(guide.file));
+  // A guide rendered as the team instruction still supplies a base for relative links.
+  const sharedGuidePath = guides.length < selectedGuides.length ? identity : undefined;
+  const skills = collectSkills(team, mode);
+  if (identity) {
+    const source = mode?.objective ?? team.objective;
+    if ((source.endsWith(".md") && duplicate(source))
+      || skills.some(skill => skill["inject-as"] !== "reference" && duplicate(resolve(input.skillsDir ?? (root ? resolve(root, "skills/global") : getSkillsDir()), skill.name, "SKILL.md")))
+      || (input.rogueOneConfig && agents.some(agent => agent.skill && duplicate(agentSkillResource(agent.skill)))))
+      throw new TeamCompositionError("conflict");
+  }
+  const objective = render.objective(resolveConfiguredObjective(input, mode));
+  const section = captured ? teamSection(captured.body, render.instructionVars ?? templateVars, adapter, PA_CLI_SUBCOMMANDS) : "";
+  const nest = (text: string) => section && text ? nestTeamHeadings(text, 2) : text;
+  const description = team.description?.trim() ? render.description(nest(team.description)) : "";
+  let roles: string;
+  try { roles = render.agents(agents); }
+  catch (error) {
+    if (!section || retained) throw error;
+    throw new TeamCompositionError("role");
+  }
+  const separator = adapter === "pa" || section ? "\n\n" : "\n";
+  const header = adapter !== "pa" || description || section
+    ? ["## Team", description, nest(render.context ?? "")].filter(Boolean).join(separator) : "";
+  const body = [
+    header, section,
+    ...(adapter !== "pa" || section ? ["## Agents"] : []),
+    roles, render.procedures?.(skills) ?? "", render.guides(guides, sharedGuidePath),
+    ...(render.beforeSkills?.() ?? []), render.skills(skills),
+  ].filter(Boolean).join(separator);
+  return { objective, body, section, sectionOffset: header.length + separator.length };
+}
+
+export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd = process.cwd(), teamInstruction?: TeamInstruction): string {
+  return appendCodexTeam("", teamConfig, mode, templateVars, cwd, teamInstruction);
+}
+
+/** Check Markdown in the actual session wrapper, including its user objective. */
+export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction): string {
+  const emitted = new Set<string>();
+  const adapt = (text: string) => text.replaceAll("<runtime-adapter>", "pa");
+  function include(file: string, label: string) {
+    const path = resolve(getPlatformHomeDir(), file);
+    if (emitted.has(path)) return "";
+    const body = readFileSync(path, "utf8");
+    if (!body.trim()) throw new Error("Empty team resource");
+    emitted.add(path);
+    return `${label} (${path})\n\n${adapt(applyTemplateVars(body, { ...templateVars, RUNTIME_ADAPTER: "pa" }))}`;
+  }
+  const repoKey = mode?.project_guides && Object.keys(mode.project_guides).length
+    ? resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true }).repoKey : undefined;
+  const content = composeTeam({ teamConfig, templateVars, teamInstruction }, mode, repoKey, "pa", {
+    objective(text) {
+      if (!text.trim() || (mode?.objective?.endsWith(".md") && text === mode.objective)) throw new Error("Missing objective");
+      return adapt(text);
+    },
+    description: adapt,
+    agents(agents) {
+      if (mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new Error("Missing selected agent");
+      return agents.flatMap(agent => [`### Agent: ${agent.name}`, adapt(agent.role), agent.instruction ? include(agent.instruction, "Role instructions") : ""]).filter(Boolean).join("\n\n");
+    },
+    guides(guides, sharedGuidePath) {
+      if (!guides.length && !sharedGuidePath) return "";
+      const lines = ["## Workflow guides",
+        "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
+      if (sharedGuidePath) lines.push(`Workflow guide (${sharedGuidePath}) is included above as the Team instruction.`);
+      for (const { file, position } of guides) {
+        try { lines.push(include(file, "Workflow guide")); }
+        catch { throw new CodexGuideError(position); }
+      }
+      return lines.filter(Boolean).join("\n\n");
+    },
+    skills(skills) {
+      const lines = [];
+      for (const skill of skills) {
+        const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
+        if (!existsSync(path)) continue;
+        lines.push(`Skill ${skill.name}: ${path}`);
+        if (skill["inject-as"] !== "reference") lines.push(adapt(readFileSync(path, "utf8")));
+      }
+      return lines.join("\n\n");
+    },
+  });
+  const introduction = prefix + content.objective + (content.body ? "\n\n" : "");
+  const body = introduction + content.body;
+  checkTeamBoundary(body, content.section, introduction.length + content.sectionOffset);
+  return body;
+}
+
+function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});
@@ -472,7 +609,7 @@ function resolveInstruction(options: GeneratePrimerOptions, instruction: string)
   if (options.rogueOneConfig) return applyTemplateVars(options.rogueOneConfig.read(instruction), options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(instruction), options.templateVars ?? {});
   const resolved = options.resolveFile?.(instruction) ?? resolve(getPlatformHomeDir(), instruction);
-  if (!existsSync(resolved)) return `(missing instruction: ${instruction})`;
+  if (!existsSync(resolved) && !options.teamConfig.instruction) return `(missing instruction: ${instruction})`;
   return applyTemplateVars(readFileSync(resolved, "utf-8"), options.templateVars ?? {});
 }
 
@@ -493,7 +630,7 @@ function renderSkills(skills: SkillEntry[], skillsDir: string, runtime: RuntimeN
 function renderCapturedReferences(options: GeneratePrimerOptions, mode: DeployMode | undefined, lean = false): string {
   const resources = options.modeResources;
   if (!resources) return "";
-  const active = new Set([resources.binding.resourcePath, ...(lean ? [SELECTED_PRIMER_BUDGET_PATH] : []), mode?.objective,
+  const active = new Set([resources.binding.resourcePath, options.teamConfig.instruction, ...(lean ? [SELECTED_PRIMER_BUDGET_PATH] : []), mode?.objective,
     ...selectAgents(options.teamConfig, mode).map(agent => agent.instruction),
     ...collectGlobalDocs(options.teamConfig, mode, resources.binding.repoKey),
     ...collectSkills(options.teamConfig, mode).filter(skill => skill["inject-as"] !== "reference").map(skill => `skills/global/${skill.name}/SKILL.md`)]);

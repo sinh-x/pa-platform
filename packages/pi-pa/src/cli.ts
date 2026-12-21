@@ -121,8 +121,7 @@ if (process.argv[2] === "run") {
     const { TICKET_RECOVERY_USAGE } = await import("./ticket-recovery.js");
     const { TERMINAL_RECONCILIATION_USAGE, TERMINAL_SETTLEMENT_USAGE } = await import("./terminal-reconciliation.js");
     const { TICKET_WORKTREE_RECOVERY_USAGE } = await import("./ticket-worktree-recovery.js");
-    const { usesBundledPi } = await import("./selected-pi-launch.js");
-    const piRuntime = usesBundledPi() ? "PPA uses its bundled Pi; no system Pi is needed." : "This source build uses Pi on PATH.";
+    const piRuntime = "PPA uses pi on PATH. Install Pi before launching a session.";
     process.stdout.write(`\n${piRuntime}\n${EVIDENCE_WORKSPACE_USAGE}\nPi-only: workflow list|show|validate|preflight|status|next; decision show|verify (read-only).\nPi-only: ticket-status --help (local ticket status inspection and versioned edits; no approval or launch).\nPi-only: review preflight --ticket <ID> --objective-file <request.json> [--json]\n${CHILD_RECONCILIATION_USAGE}\n${TERMINAL_RECONCILIATION_USAGE}\n${TERMINAL_SETTLEMENT_USAGE}\n${TICKET_RECOVERY_USAGE}\n${TICKET_WORKTREE_RECOVERY_USAGE}\n${BUILDER_MANAGER_USAGE}\n`);
   }
 }

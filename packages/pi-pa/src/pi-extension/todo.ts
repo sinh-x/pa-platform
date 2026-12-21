@@ -12,6 +12,9 @@ import {
   createDeploymentTaskSnapshot,
   deploymentTaskSnapshotPath,
   deploymentTaskStatusMarker,
+  taskDisplayRows,
+  sanitizeDeploymentTaskText,
+  startPiTaskPublisher,
   TODO_ACTIONS,
   TodoStore,
   type TodoAction,
@@ -37,11 +40,15 @@ import type { PiExtensionModule, PiToolDefinition } from "./index.js";
 export { TODO_ACTIONS, TodoStore } from "@pa-platform/pa-core";
 export type { TodoAction, TodoDetails, TodoInput, TodoStatus, TodoTask } from "@pa-platform/pa-core";
 
+const childGuidance = "Before switching tasks, finish or cancel the active task unless starting its child. On add, use optional parentId and estimateSeconds. Start the parent first and close it separately after all children.";
+
 export const TodoParams: TSchema = Type.Object({
   action: StringEnum(TODO_ACTIONS),
   id: Type.Optional(Type.Integer({ minimum: 1, description: "Task ID for update, start, complete, cancel, or reorder" })),
   text: Type.Optional(Type.String({ description: "Task text for add or update" })),
   dependencies: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description: "Task IDs that must be completed first" })),
+  parentId: Type.Optional(Type.Integer({ minimum: 1, description: "Open root task ID for add" })),
+  estimateSeconds: Type.Optional(Type.Integer({ minimum: 1, description: "Estimated seconds for add" })),
   beforeId: Type.Optional(Type.Integer({ minimum: 1, description: "For reorder, place the task before this task; omit to move it last" })),
 });
 
@@ -53,6 +60,7 @@ export interface TodoModuleOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   writeSnapshot?: (path: string, snapshot: DeploymentTaskSnapshot) => void;
+  startPublisher?: typeof startPiTaskPublisher;
   appendActivity?: (event: ActivityEvent, path: string) => void;
 }
 
@@ -69,7 +77,7 @@ export function reconstructTodoState(store: TodoStore, entries: unknown[]): void
   store.restore(latest);
 }
 
-export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetails) => void): PiToolDefinition<TodoInput, TodoDetails> {
+export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetails) => void, beforeApply?: () => void): PiToolDefinition<TodoInput, TodoDetails> {
   return {
     name: "todo",
     label: "Todo",
@@ -77,7 +85,7 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
     promptSnippet: "Plan and track session-local work with ordered, dependency-aware tasks",
     promptGuidelines: [
       "For work with two or more steps, initialize tasks after discovery and before the first target-repository mutation.",
-      "At each phase transition, complete or cancel the prior active task before starting the next task.",
+      childGuidance,
       "Before shutdown, complete or cancel any active task.",
       "Use todo list before mutating tasks when task IDs or current state are uncertain.",
     ],
@@ -85,9 +93,10 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
     executionMode: "sequential",
 
     async execute(_toolCallId, input) {
+      beforeApply?.();
       const details = store.apply(input);
       onResult?.(details);
-      const text = details.error ? `Todo error: ${details.error}` : describeMutation(details);
+      const text = details.error ? details.error : describeMutation(details);
       return { content: [{ type: "text", text: boundTodoText(text) }], details };
     },
 
@@ -101,12 +110,13 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 
     renderResult(result, { expanded }, theme) {
       const details = result.details;
-      if (details.error) return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+      if (details.error) return new Text(theme.fg("error", details.error), 0, 0);
       if (details.tasks.length === 0) return new Text(theme.fg("dim", "No tasks"), 0, 0);
       const completed = details.tasks.filter((task) => task.status === "completed").length;
       let text = theme.fg("success", `✓ ${completed}/${details.tasks.length} completed`);
-      const shown = expanded ? details.tasks : details.tasks.slice(0, 5);
-      for (const task of shown) text += `\n${renderTask(task, theme)}`;
+      const rows = taskDisplayRows(details.tasks, { asOf: new Date().toISOString() });
+      const shown = expanded ? rows : rows.slice(0, 5);
+      for (const { task, indent, timing } of shown) text += `\n${indent}${renderTask(task, theme)}${theme.fg("dim", timing)}`;
       if (!expanded && details.tasks.length > shown.length) text += `\n${theme.fg("dim", `... ${details.tasks.length - shown.length} more`)}`;
       return new Text(text, 0, 0);
     },
@@ -115,25 +125,45 @@ export function createTodoTool(store: TodoStore, onResult?: (details: TodoDetail
 
 export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionModule {
   return (pi) => {
-    const store = new TodoStore();
-    const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined : createTodoSnapshotPublisher(store, options);
+    const store = new TodoStore(options.now);
+    let peer: ReturnType<typeof startPiTaskPublisher> | undefined;
+    const invalidate = () => peer?.invalidate();
+    const close = () => { peer?.close(); peer = undefined; };
+    const env = options.env ?? process.env;
+    const tracked = options.sessionLocalOnly && options.publishSnapshot && env.PA_TRACK_ONLY === "1" && !options.writeSnapshot;
+    const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined
+      : createTodoSnapshotPublisher(store, options, snapshot => peer?.published(snapshot));
     const restore = (rawContext: unknown): void => {
-      const context = rawContext as { sessionManager: { getBranch(): unknown[] } };
+      invalidate();
+      const context = rawContext as { sessionManager: { getBranch(): unknown[]; getSessionId?(): string } };
+      if (tracked && env.PA_DEPLOYMENT_ID) {
+        const session = context.sessionManager.getSessionId?.();
+        if (peer && session !== peer.sessionId) close();
+        if (!peer && session) {
+          try { peer = (options.startPublisher ?? startPiTaskPublisher)(env.PA_DEPLOYMENT_ID, session); }
+          catch { /* No proven listener. Publication still supports saved-time reads. */ }
+        }
+      }
       reconstructTodoState(store, context.sessionManager.getBranch());
       publish?.();
     };
+    if (tracked) {
+      for (const event of ["session_before_tree", "session_before_switch", "session_before_fork"]) pi.on?.(event, invalidate);
+      pi.on?.("session_shutdown", close);
+    }
     pi.on?.("session_start", (_event, rawContext) => restore(rawContext));
     pi.on?.("session_tree", (_event, rawContext) => restore(rawContext));
-    const tool = createTodoTool(store, publish);
+    const tool = createTodoTool(store, publish, invalidate);
     pi.registerTool?.(options.sessionLocalOnly
-      ? { ...tool, promptGuidelines: ["Use todo list before changing tasks if their IDs or current state are uncertain."] }
+      ? { ...tool, promptGuidelines: [childGuidance, "Use todo list before changing tasks if their IDs or current state are uncertain."] }
       : tool);
   };
 }
 
 export const registerTodoModule: PiExtensionModule = createTodoModule();
 
-export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModuleOptions = {}): () => void {
+export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModuleOptions = {},
+  onPublished?: (snapshot: DeploymentTaskSnapshot) => void): () => void {
   return () => {
     const env = options.env ?? process.env;
     const deploymentDir = env["PA_DEPLOYMENT_DIR"]?.trim();
@@ -148,6 +178,7 @@ export function createTodoSnapshotPublisher(store: TodoStore, options: TodoModul
         nextId: details.nextId,
       });
       (options.writeSnapshot ?? writeDeploymentTaskSnapshot)(deploymentTaskSnapshotPath(deploymentDir), snapshot);
+      onPublished?.(snapshot);
     } catch (error) {
       const diagnostic = boundedSnapshotDiagnostic(error, env);
       try {
@@ -198,10 +229,10 @@ function describeMutation(details: TodoDetails): string {
 
 function formatTasks(tasks: TodoTask[]): string {
   if (tasks.length === 0) return "No tasks";
-  return tasks.map((task) => {
+  return taskDisplayRows(tasks, { asOf: new Date().toISOString() }).map(({ task, indent, timing }) => {
     const status = { pending: " ", in_progress: ">", completed: "x", cancelled: "-" }[task.status];
     const dependencies = task.dependencies.length ? ` (depends on ${task.dependencies.map((id) => `#${id}`).join(", ")})` : "";
-    return `[${status}] #${task.id} ${task.text}${dependencies}`;
+    return `${indent}[${status}] #${task.id} ${sanitizeDeploymentTaskText(task.text)}${dependencies}${timing}`;
   }).join("\n");
 }
 
@@ -212,7 +243,7 @@ function renderTask(task: TodoTask, theme: { fg: (color: string, text: string) =
         : "dim";
   const marker = theme.fg(markerColor, deploymentTaskStatusMarker(task.status));
   const dependencies = task.dependencies.length ? theme.fg("dim", ` ← ${task.dependencies.map((id) => `#${id}`).join(",")}`) : "";
-  return `${marker} ${theme.fg("accent", `#${task.id}`)} ${theme.fg(task.status === "pending" || task.status === "in_progress" ? "muted" : "dim", task.text)}${dependencies}`;
+  return `${marker} ${theme.fg("accent", `#${task.id}`)} ${theme.fg(task.status === "pending" || task.status === "in_progress" ? "muted" : "dim", sanitizeDeploymentTaskText(task.text))}${dependencies}`;
 }
 
 function isTodoDetails(value: unknown): value is TodoDetails {

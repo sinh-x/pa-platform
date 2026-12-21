@@ -100,6 +100,8 @@ export interface SafetyPolicyOptions {
   cwd?: string;
   env?: Pick<NodeJS.ProcessEnv, "TMPDIR">;
   trashExecutable?: string;
+  /** Native patch headers are literal paths and may name new files. */
+  patchTarget?: boolean;
 }
 
 const ALLOWED: SafetyDecision = { allowed: true, code: "allowed", effect: "none" };
@@ -151,6 +153,18 @@ export function evaluateSafetyPolicy(input: SafetyPolicyInput, options: SafetyPo
 /** Classify a value already identified as a path-bearing field or operand. */
 export function classifyPathOperand(filePath: string, options: SafetyPolicyOptions = {}): SafetyDecision {
   getSecurityDefaults();
+  if (options.patchTarget) {
+    if (hasTraversal(filePath)) return deny("path-traversal", "write", "Patch path contains a traversal segment.");
+    const absolute = resolve(options.cwd ?? process.cwd(), filePath);
+    const existing = resolveNearestExisting(absolute, true);
+    if (!existing) return deny("ambiguous-output", "write", "Patch target could not be resolved.");
+    const canonical = resolve(existing.resolved, existing.suffix);
+    const patterns = loadSensitivePatterns();
+    if (findBlockedPathAlias(filePath, options.cwd, patterns, true) || findBlockedPathAlias(canonical, options.cwd, patterns, true)) {
+      return deny("protected-path", "write", "Patch targets a protected resource.");
+    }
+    return { ...ALLOWED, effect: "write" };
+  }
   if (!filePath || !findBlockedPathAlias(filePath, options.cwd)) return { ...ALLOWED, effect: "read" };
   return deny("protected-path", "read", `Protected path access is not allowed: ${filePath}`, filePath);
 }
@@ -573,10 +587,10 @@ function isShellCommandStart(words: ShellWord[], index: number): boolean {
   return index === 0 || isShellCommandBoundary(words[index - 1]);
 }
 
-function findBlockedPathAlias(filePath: string, cwd = process.cwd(), supplied?: SensitivePatternSet): string | undefined {
+function findBlockedPathAlias(filePath: string, cwd = process.cwd(), supplied?: SensitivePatternSet, literal = false): string | undefined {
   const lexical = normalizeLexicalPath(filePath);
   if (matches(lexical, PA_SAFETY_PATTERNS.blockedFilePatterns)) return lexical;
-  if (!lexical || lexical.includes("\0") || DYNAMIC_TARGET.test(lexical)) return undefined;
+  if (!lexical || lexical.includes("\0") || (!literal && DYNAMIC_TARGET.test(lexical))) return undefined;
   const patterns = supplied ?? loadSensitivePatterns();
   const configuredBlock = (path: string) => patterns.patterns.some(pattern => {
     if (pattern.inputClass !== "filename" && pattern.inputClass !== "path") return false;
@@ -882,12 +896,13 @@ function resolveTempRoots(tmpdir: string | undefined): TempRoot[] {
   return roots;
 }
 
-function resolveNearestExisting(target: string): { resolved: string; suffix: string } | undefined {
+function resolveNearestExisting(target: string, requireMissingSuffix = false): { resolved: string; suffix: string } | undefined {
   let cursor = target;
   for (;;) {
     try {
       lstatSync(cursor);
-    } catch {
+    } catch (error) {
+      if (requireMissingSuffix && (error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
       const parent = dirname(cursor);
       if (parent === cursor) return undefined;
       cursor = parent;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -109,4 +110,49 @@ test("assertBaselineReproduced accepts a matching cleanup failure and fails clos
     boundedStderr: "",
   };
   assert.throws(() => assertBaselineReproduced([clean]), /did not abort/);
+});
+
+test("installed teardown probes PATH Pi and reports its Node host without a bundle", () => {
+  const root = mkdtempSync(join(tmpdir(), "pap-167-installed-"));
+  try {
+    const share = join(root, "share/pa-platform");
+    const dist = join(share, "packages/pi-pa/dist");
+    const script = join(share, "scripts/pap-167-pi-retry-smoke.mjs");
+    const bin = join(root, "bin");
+    const addon = join(share, "native-addons/pi-node-24/better_sqlite3.node");
+    for (const dir of [dist, bin, join(script, ".."), join(addon, "..")]) mkdirSync(dir, { recursive: true });
+    copyFileSync(new URL("../../../../scripts/pap-167-pi-retry-smoke.mjs", import.meta.url), script);
+    writeFileSync(join(share, "package.json"), '{"type":"module"}');
+    writeFileSync(join(bin, "ppa"), "");
+    writeFileSync(join(dist, "selected-pi-launch.js"), "export function resolveSelectedPiLaunch() {}");
+    const node = join(bin, "fixture-node");
+    writeFileSync(node, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(dist, "native-host.js"), 'export const resolvePiNodeHost = env => env.PATH + "/fixture-node";');
+    const run = () => spawnSync(process.execPath, [script, "--regression"], {
+      env: { PATH: bin, NO_COLOR: "1" }, encoding: "utf8",
+    });
+    const missingAddon = run();
+    assert.ifError(missingAddon.error);
+    assert.equal(missingAddon.status, 1);
+    assert.match(missingAddon.stderr, /missing pi-node-24 addon/);
+    writeFileSync(addon, "fixture");
+    const missingPi = run();
+    assert.equal(missingPi.status, 1);
+    assert.equal(missingPi.stdout, "");
+    assert.match(missingPi.stderr, /No executable named pi was found on PATH/);
+    assert.ok(missingPi.stderr.length <= 2000);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) {
+      assert.equal(missingPi.stderr.split(label + ":").length, 2);
+    }
+    const pi = join(bin, "pi");
+    writeFileSync(pi, '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho 1.2.3\n', { mode: 0o755 });
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    const evidence = JSON.parse(result.stdout);
+    assert.equal(evidence.piPath, pi);
+    assert.equal(evidence.piVersion, "1.2.3");
+    assert.equal(evidence.piNode, node);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

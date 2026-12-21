@@ -4,10 +4,11 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { assertRepositoryGitIdentity, formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
+import { initializeClaudeTasks, assertRepositoryGitIdentity, formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
 import { CLAUDE_ORDINARY_TOOLS, writeClaudeEnvelope, type ClaudeEnvelope } from "./envelope.js";
 import { CPA_SELECTED_CHECKOUT_ENV } from "./bridge/worktree-policy.js";
 
+export const CLAUDE_TASK_GUIDE = "TaskCreate accepts optional numeric metadata.parentId and metadata.estimateSeconds. Start the parent, set it to pending with TaskUpdate before starting its child, then resolve all children before closing the parent separately.";
 export const CLAUDE_SESSION_FILE = "session-id-claudecode.txt";
 export const CLAUDE_TRANSCRIPT_FILE = "transcript.claudecode.jsonl";
 export const CLAUDE_BINARY_ENV = "PA_CPA_CLAUDE_BIN";
@@ -113,7 +114,8 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
         "Use `cpa` in the shell for PA platform commands: `cpa ticket`, `cpa bulletin`, `cpa status`, `cpa registry`, `cpa branch`. It runs the shared pa-core command set.",
         "In a Builder Manager session, `cpa delegate` prints the command that starts the child Implement session, and `cpa builder-writer claim|release|status` manages the ticket checkout's writer lease.",
         "Use only the tools exposed in this Claude Code session. Selected PA skills are listed as `pa:<skill>`.",
-        "Use TaskCreate, TaskGet, TaskList and TaskUpdate to track work. For work with two or more steps, create tasks before changing the target repository. Complete or cancel the current task before starting the next or ending the session; use TaskList if state is uncertain.",
+        "Use TaskCreate, TaskGet, TaskList and TaskUpdate to track work. For work with two or more steps, create tasks before changing the target repository. Finish or cancel active work before switching except for a child transfer. Use TaskList if uncertain.",
+        CLAUDE_TASK_GUIDE,
         "PA manages worktrees: do not create, switch or remove git worktrees in this session.",
         "This session is foreground only and cannot be resumed through PA.",
       ].join("\n"),
@@ -139,6 +141,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
       // A parent shell's historical flag is not selection evidence for CPA.
       delete env.PA_ROGUE_ONE;
     }
+    initializeClaudeTasks(deployDir, opts.deployId, sessionId);
     const result = await this.run(this.binary, args, { cwd, env, onPid: opts.onPid });
     const transcript = copyClaudeTranscript(deployDir, cwd, sessionId);
     return {

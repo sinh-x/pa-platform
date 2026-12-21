@@ -1,3 +1,4 @@
+import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -90,7 +91,8 @@ test("cpa run records a session in an unregistered, non-Git directory with the o
     assert.match(primer, /Continue the thin launch/);
     assert.equal(primer.split("## Launch facts").length, 2);
     assert.match(primer, /Checkout kind: not a Git repository/);
-    assert.match(primer, /PA helpers: no in-session PA tools\nCLI: cpa/);
+    assert.match(primer, /PA helpers: TaskCreate accepts optional numeric metadata\.parentId and metadata\.estimateSeconds\./);
+    assert.match(primer, /set it to pending with TaskUpdate before starting its child.*\nCLI: cpa/);
     assert.match(primer, new RegExp(`cpa registry complete ${id}`));
 
     const events = getDeploymentEvents(id);
@@ -145,9 +147,11 @@ test("cpa run supplies verified context and the configured Claude status callbac
     const { statusLine } = readSettings(launch);
     assert.ok(statusLine);
     const line = runCallback(launch, statusLine.command, JSON.stringify({ cwd: f.work, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }));
-    const identity = `PA:${id}/builder/implement/${ticket} • repo:registered`;
-    assert.equal(line.trimEnd(), `${f.work} > develop* > Claude Test > think:high > ctx 20%\n${identity}`);
-    assert.equal(runCallback(launch, statusLine.command, "not JSON").trimEnd().split("\n")[1], identity);
+    const plain = (text: string) => text.replace(/\u001b\[\d+m/g, "").trimEnd();
+    const [first, identity] = plain(line).split("\n");
+    assert.match(first!, /^Claude Test high · .* · develop · .*ctx 20%$/);
+    assert.match(identity!, new RegExp(`^builder/implement · ${id} · ${ticket} · No task added yet`));
+    assert.equal(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1], identity);
 
     // The wrong origin exists but its root is not registered. An explicit read
     // must not fall back to the current session's valid context.
@@ -189,6 +193,8 @@ test("cpa run records activity and keeps a private pointer to the original Claud
       handle("PostToolUse", { tool_name: "Read", tool_response: "ok" }, launch.env, true);
       handle("SessionEnd", { reason: "exit" }, launch.env, true);
       const pointer = join(envelope, "transcript-path.txt");
+      handle("SessionStart", { session_id: "foreign", transcript_path: "/wrong" }, launch.env, true);
+      handle("SessionStart", { session_id: session, cwd: "/wrong", transcript_path: "/wrong" }, launch.env, true);
       assert.equal(readFileSync(pointer, "utf8"), `${transcript}\n`);
       assert.equal(statSync(pointer).mode & 0o777, 0o600);
       return { exitCode: 0 };
@@ -266,6 +272,81 @@ test("cpa run keeps a positional prompt out of --add-dir and accepts bracketed m
     assert.deepEqual(args.slice(0, 3), ["--add-dir", env["PA_DEPLOYMENT_DIR"], "--session-id"]);
     assert.deepEqual(args.slice(-3), ["--model", "opus[1m]", "Explain this repo"]);
     assert.match((parseTrackedRunArgs(["--team", "builder[1m]"], { cli: "cpa" }) as { error: string }).error, /the value of --team must start/);
+  });
+});
+
+test("tracked Claude applies effort before kickoff and preserves the requested model in --print", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const team = join(f.root, "teams", "effort.yaml");
+    writeFileSync(team, "name: effort\nobjective: Fixture\nreasoning_effort: medium\nclaudecode_model: fixed\ndefault_mode: analyze\ndeploy_modes:\n- id: analyze\n  reasoning_effort: high\n- id: inspect\n");
+    const args = ["--team", "effort"];
+    for (const [tail, level] of [[[], "high"], [["--mode", "analyze"], "high"], [["--mode", "inspect"], "medium"],
+      [["--effort", "low"], "low"], [[], "high"]] as const) {
+      assert.equal(await runTrackedClaude([...args, ...tail], h.deps), 0);
+      const launch = h.launches.at(-1)!;
+      assert.deepEqual(launch.args.slice(-6), ["--model", "fixed", "--effort", level, "--", "Begin the work described in your system prompt."]);
+      assert.equal(launch.env.PA_THINKING, undefined);
+      assert.equal(getDeploymentEvents(launch.env.PA_DEPLOYMENT_ID!)[0]!.models?.team, "fixed");
+      assert.deepEqual(Object.keys(readSettings(launch)), ["hooks", "statusLine"]);
+    }
+    for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+      const background = [...args, "--headless", `--effort=${level}`];
+      assert.equal(await runTrackedClaude([...background, "--dry-run"], { ...h.deps, detach: assert.fail, run: assert.fail }), 0);
+      assert.match(h.stdout.at(-1)!, new RegExp(`--print .*--model fixed --effort ${level} --`));
+      assert.match(h.stdout.at(-1)!, /Runtime acceptance and effective effort are unverified/);
+      let handoff: NodeJS.ProcessEnv = {};
+      assert.equal(await runTrackedClaude(background, { ...h.deps, detach: async opts => {
+        handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        return true;
+      } }), 0);
+      assert.equal(await runTrackedClaude([], { ...h.deps, env: handoff }), 0);
+      const launch = h.launches.at(-1)!;
+      assert.equal(launch.args[0], "--print");
+      assert.deepEqual(launch.args.slice(-6), ["--model", "fixed", "--effort", level, "--", "Begin the work described in your system prompt."]);
+    }
+    assert.equal(await runTrackedClaude([], h.deps), 0);
+    assert.ok(!h.launches.at(-1)!.args.includes("--effort"));
+  });
+});
+
+test("tracked Claude never rewrites native effort and checks evidence for exact selected models", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    writeFileSync(join(f.root, "teams", "effort.yaml"), "name: effort\nobjective: Fixture\nreasoning_effort: xhigh\n");
+    const args = ["--team", "effort"];
+    for (const native of [["--effort=low"], ["--effort", "high"]]) {
+      assert.equal(await runTrackedClaude([...args, "--", ...native], h.deps), 0);
+      assert.deepEqual(h.launches.at(-1)!.args.filter(arg => arg.startsWith("--effort")), [native[0]]);
+      assert.deepEqual(h.launches.at(-1)!.args.slice(-native.length), native);
+    }
+    for (const native of [["--system-prompt", "--effort"], ["--plugin-dir", "--effort"], ["--", "--effort=high"]]) {
+      assert.equal(await runTrackedClaude([...args, "--", ...native], h.deps), 0);
+      assert.deepEqual(h.launches.at(-1)!.args.slice(-4), ["--effort", "xhigh", ...native]);
+    }
+    for (const tail of [["--effort=low", "--", "--effort=low"], ["--", "--effort=low", "--effort", "low"]]) {
+      assert.equal(await runTrackedClaude([...args, ...tail], { ...h.deps, run: assert.fail }), 1);
+      assert.match(h.stderr.at(-1)!, /More than one effort selector/);
+    }
+    const binary = join(f.work, "claude-exact");
+    writeFileSync(binary, "fixture only", { mode: 0o700 });
+    const model = "claude-opus-4-6";
+    const effortEvidence: import("@pa-platform/pa-core").TrackedEffortEvidenceReader = ({ executable }) => ({ executable,
+      model: { id: model, provider: "anthropic", levels: ["low", "medium", "high", "max"] },
+    });
+    const before = queryDeploymentStatuses().length;
+    for (const select of [["--model", model], ["--", `--model=${model}`]]) {
+      for (const preview of [[], ["--dry-run"]]) {
+        assert.equal(await runTrackedClaude([...args, ...preview, ...select], { ...h.deps, binary, effortEvidence, run: assert.fail }), 1);
+        assert.match(h.stderr.at(-1)!, /does not support xhigh/);
+      }
+    }
+    assert.equal(queryDeploymentStatuses().length, before);
+    assert.equal(await runTrackedClaude([...args, "--effort=high", "--", "--model", model], { ...h.deps, binary, effortEvidence }), 0);
+    assert.deepEqual(h.launches.at(-1)!.args.slice(-4), ["--effort", "high", "--model", model]);
+    assert.equal(h.launches.at(-1)!.env.PA_MODEL, "native-selected");
+    assert.equal(await runTrackedClaude([...args, "--", "--model=opus"], { ...h.deps, binary, effortEvidence }), 0);
+    assert.deepEqual(h.launches.at(-1)!.args.slice(-3), ["--effort", "xhigh", "--model=opus"]);
   });
 });
 
@@ -348,7 +429,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
 
     for (const chosen of ["0", ""]) {
       const env = { ...unset, [CLAUDE_TASK_TOOLS_ENV]: chosen };
-      const launch = { deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
+      const launch = { deploymentId: "d-123456", deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
       mkdirSync(launch.deployDir, { recursive: true });
       const command = claudeTrackedRuntime({ env, hookScriptPath: hookSource }).command(launch as never);
       assert.equal(Object.hasOwn(command.env ?? {}, CLAUDE_TASK_TOOLS_ENV), false, `operator value ${JSON.stringify(chosen)}`);
@@ -388,4 +469,28 @@ test("the tracked hook applies per-call safety, not session or checkout gates", 
     const kinds = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).partType);
     assert.deepEqual(kinds, ["tool_denied", "tool_call", "tool_call", "tool_denied", "tool_denied", "tool_denied", "tool_denied"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("PAP-469 saved team primer follows explicit and default modes", async () => {
+  await withFixture(async f => {
+    writeMarkers(f.root);
+    for (const mode of ["b", "a", undefined]) {
+      const h = harness(f);
+      const args = ["--team", "markers", "--objective", "TASK-469", "--ticket", "PAP-469"];
+      if (mode) args.push("--mode", mode);
+      assert.equal(await runTrackedClaude(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const path = join(h.launches[0]!.env.PA_DEPLOYMENT_DIR!, "primer.md");
+      checkSavedPrimer(readFileSync(path, "utf8"), mode ?? "a", "cpa");
+    }
+  });
+});
+
+
+test("PAP-469 selected field failures stay bounded at the tracked CLI", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    await checkFieldFailures(f.root, (argv, io) => runTrackedClaude(argv, { ...h.deps, io }));
+    assert.deepEqual(h.launches, []);
+  });
 });

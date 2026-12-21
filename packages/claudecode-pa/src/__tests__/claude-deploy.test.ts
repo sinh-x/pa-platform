@@ -1,6 +1,8 @@
+import { damagePrimer } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +83,7 @@ function writeGeneralTeam(root: string, name: string, declaration: Record<string
   writeFileSync(join(root, "docs/general.md"), "Selected PAPC guide fixture\n");
   writeFileSync(join(root, `teams/${name}.yaml`), JSON.stringify({
     name, description: "General task team", objective: "Configured PAPC objective", agents: [], default_mode: "direct",
-    global_docs: ["docs/general.md"],
+    instruction: "docs/general.md", global_docs: ["docs/general.md"],
     deploy_modes: [{ id: "direct", label: "Direct", mode_type: "interactive", claudecode_model: "claude-general-fixture", ...declaration }],
   }));
 }
@@ -278,6 +280,7 @@ test("cpa deploy: staged completion publishes started, pid and one completed suc
     assert.equal(completed!.status, "success"); assert.equal(completed!.summary, "analysis done"); assert.equal(completed!.log_file, "sessions/x-session.md");
     const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!;
     const primer = readFileSync(join(deployDir, "primer.md"), "utf8");
+    assert.equal(primer.split("## Team\nCoordinator\n").length, 2);
     assert.match(primer, /Runtime: claudecode/); assert.match(primer, /Check the thing/); assert.match(primer, /cpa bulletin list/); assert.ok(!/\bppa\b/.test(primer), "the CPA primer must not send the agent to ppa");
     assert.equal(readFileSync(join(deployDir, CLAUDE_SESSION_FILE), "utf8").trim(), flag(launch.args, "--session-id"));
     assert.ok(existsSync(join(deployDir, CLAUDE_TRANSCRIPT_FILE)));
@@ -333,7 +336,8 @@ test("cpa deploy --dry-run writes the primer and plan without a registry start o
     assert.equal(result.code, 0, result.stderr.join("\n"));
     assert.equal(launches.length, 0); assert.equal(events().length, 0);
     const [deployment] = readdirSync(join(fixture.aiUsage, "deployments"));
-    assert.ok(existsSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md")));
+    const primer = readFileSync(join(fixture.aiUsage, "deployments", deployment!, "primer.md"), "utf8");
+    assert.equal(primer.split("## Team\nCoordinator\n").length, 2);
   });
 });
 
@@ -354,6 +358,8 @@ test("general CPA dry-runs use PAPC content and audit; only the compatibility se
       const dir = join(aiUsage, "deployments", id!);
       const primer = readFileSync(join(dir, "primer.md"), "utf8");
       for (const marker of ["Configured PAPC objective", "Extra task", "Selected PAPC guide fixture", "## Evidence Routes", "GENERAL SESSION ACTIVE", "Invocation channel: cli", "PA_ROGUE_ONE: 1"]) assert.ok(primer.includes(marker), marker);
+      assert.equal(primer.split("Selected PAPC guide fixture").length, 2);
+      assert.match(primer, /### Team instruction\nSelected PAPC guide fixture/);
       assert.match(primer, /gate checks worktree changes and session identity\. It does not apply general command or file-path blocking/);
       assert.ok(existsSync(join(dir, "rogue-one-config.json")));
       assert.equal(readFileSync(join(dir, "rogue-one-config/docs/general.md"), "utf8"), "Selected PAPC guide fixture\n");
@@ -601,4 +607,60 @@ test("cpa profile (PAP-406): five bare Builder capabilities, each with a tier", 
   assert.equal(claudeCodeProfile["BB-DELEGATE-HEADLESS"]!.tier, "unsupported");
   assert.equal(claudeCodeBuilderCapabilities.headlessSupported(), false);
   assert.equal(claudeCodeBuilderCapabilities.managerWriteSupported, true);
+});
+
+for (const fault of ["instruction", "role", "save", "short write", "malformed"] as const) test(`PAP-469 Claude releases the checkout on ${fault} failure without dispatch`, async () => {
+  await withFixture(async fixture => {
+    const builder = builderFixture(fixture);
+    const { adapter, launches } = fakeClaude(assert.fail);
+    writeFileSync(join(fixture.root, "teams/builder.yaml"), JSON.stringify({ ...managerTeam, instruction: "teams/identity.md",
+      agents: [{ name: "worker", role: "Worker", instruction: "teams/role.md" }] }));
+    if (fault !== "instruction") writeFileSync(join(fixture.root, "teams/identity.md"), "Team identity \uFFFD");
+    if (fault !== "role") writeFileSync(join(fixture.root, "teams/role.md"), "Role instructions");
+    const write = fs.writeFileSync;
+    try {
+      if (fault === "save" || fault === "short write" || fault === "malformed") {
+        fs.writeFileSync = (file, data, options) => {
+          if (String(file).endsWith("/primer.md")) {
+            if (fault === "save") throw new Error("primer save fixture");
+            if (fault === "malformed") return write(file, damagePrimer(String(data)), options);
+            return write(file, String(data).split("Team identity")[0]!, options);
+          }
+          write(file, data, options);
+        };
+        syncBuiltinESMExports();
+      }
+      const result = await deploy(adapter, ["builder", "--mode", "implement", "--ticket", "TST-1", "--repo", "registered"], builder.dependencies);
+      assert.equal(result.code, 1);
+      const reasons = { save: /primer save fixture/, "short write": /saved intact/, malformed: /saved intact/, role: /role/i, instruction: /instruction/i };
+      assert.match(result.stderr.join("\n"), reasons[fault]);
+      assert.equal(launches.length, 0);
+      assert.equal(inspectTicketCheckoutWriter(fixture.repo, builder.checkout).state, "absent");
+    } finally { fs.writeFileSync = write; syncBuiltinESMExports(); }
+  });
+});
+
+for (const project of ["registered", "mismatch"]) test(`PAP-469 Claude preview and spawn both save the configured team instruction for ${project}`, async () => {
+  await withFixture(async ({ root, aiUsage }) => {
+    writeFileSync(join(root, "teams/coordinator.yaml"), JSON.stringify({ ...coordinator, instruction: "teams/identity.md",
+      deploy_modes: coordinator.deploy_modes.map(mode => ({ ...mode, project_guides: { [project]: ["teams/identity.md", "teams/project.md"], other: ["teams/missing.md"] } })) }));
+    writeFileSync(join(root, "teams/project.md"), "PROJECT-ONLY");
+    writeFileSync(join(root, "teams/identity.md"), "DEPLOY-IDENTITY-469 \uFFFD");
+    const { adapter, launches } = fakeClaude(launch => {
+      writePiForegroundCompletion(launch.env.PA_DEPLOYMENT_DIR!, { type: "registry_complete",
+        deploymentId: launch.env.PA_DEPLOYMENT_ID!, status: "success", timestamp: new Date().toISOString(), summary: "fixture" });
+      return { exitCode: 0 };
+    });
+    const preview = await deploy(adapter, ["coordinator", "--repo", "registered", "--dry-run"]);
+    assert.equal(preview.code, 0, preview.stderr.join("\n"));
+    assert.equal(launches.length, 0);
+    const [id] = readdirSync(join(aiUsage, "deployments"));
+    const result = await deploy(adapter, ["coordinator", "--repo", "registered"]);
+    assert.equal(result.code, 0, result.stderr.join("\n"));
+    assert.equal(launches.length, 1);
+    for (const dir of [join(aiUsage, "deployments", id!), launches[0]!.env.PA_DEPLOYMENT_DIR!]) {
+      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("PROJECT-ONLY").length, project === "registered" ? 2 : 1);
+      assert.equal(readFileSync(join(dir, "primer.md"), "utf8").split("DEPLOY-IDENTITY-469 \uFFFD").length, 2);
+    }
+  });
 });

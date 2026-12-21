@@ -24,13 +24,15 @@ Public team, mode and agent names match `[a-z][a-z0-9_-]{0,63}`. They are not pe
 
 Supported fields:
 
-- Team: required `name`, `agents`, `deploy_modes`; optional `description`, `objective`, `default_mode`, `global_docs`, `variables`, `context`, `model`, `timeout`, `terse_mode`.
+- Team: required `name`, `agents`, `deploy_modes`; optional `description`, `instruction`, `objective`, `default_mode`, `global_docs`, `variables`, `context`, `model`, `timeout`, `terse_mode`.
 - Agent: required `name`, `role`; optional `instruction`, `skill`, `model`.
 - Mode: required `id`, `label`, `objective`, `document_profile`, `capability_policy`; optional `agents`, `skills`, `global_docs`, `project_guides`, `provider`, `model`, `phone_visible`, `mode_type`, `solo`, `timeout`, `require_ticket`.
 - Skill entry: exactly `name` and `inject-as` (`global-skill`, `shared-skill`, or `reference`). Skill names resolve to `skills/global/<name>/SKILL.md`.
 - Policy: exactly `version: pa-mode-capabilities/v1` and `allow: [...]`. Empty means no tools; no defaults or inheritance.
 - `context`: optional `organization`, `notes`. `variables`: up to 64 uppercase template keys matching `[A-Z][A-Z0-9_]{0,63}`, with nonempty text values. These are not environment or authority overrides.
 - `project_guides`: exact registered repository keys mapped to resource-path arrays. Only the selected repository's list is captured. Keys match `[a-z][a-z0-9._-]{0,127}`.
+
+The [shared team file](api/configuration.md#shared-team-instructions) is part of the selected committed resources. Keep the explicit `agents` array even for an agentless profile. Ordinary YAML defaults do not relax this schema or grant capabilities.
 
 An explicitly configured provider/model pair must contain both nonempty fields. Booleans are actual booleans; timeouts are positive safe integers; `mode_type` is `housekeeping`, `work`, or `interactive`. Collections have at most 64 entries. Duplicate team-agent, mode, selected-agent and skill names reject. Selected agents must exist. Unselected agents' instruction files are not loaded. `default_mode`, when present, must exist. Without it, each launch must explicitly select a mode; a profile-only team has no unbound generic/default launch route.
 

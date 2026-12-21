@@ -62,6 +62,7 @@ function teamClosure(read: (path: string, optional?: boolean) => Uint8Array | nu
   const modes = team.deploy_modes.filter(mode => mode.id === route.mode); if (modes.length !== 1) blocked(); const mode = modes[0]!;
   const active = mode.agents ? team.agents.filter(agent => mode.agents!.includes(agent.name)) : team.agents;
   if (mode.agents && (new Set(mode.agents).size !== mode.agents.length || mode.agents.some(name => !active.some(agent => agent.name === name)))) blocked();
+  if (team.instruction) add(team.instruction);
   for (const agent of active) { if (agent.instruction) add(agent.instruction); if (agent.skill) add(agent.skill); }
   const objective = mode.objective ?? team.objective;
   if (typeof objective !== "string") blocked();
@@ -74,7 +75,9 @@ function teamClosure(read: (path: string, optional?: boolean) => Uint8Array | nu
     if (seen.size >= 256) blocked();
     const raw = read(path, optional); seen.set(path, raw === null);
     if (raw === null) { if (!optional) blocked(); continue; }
-    pending.push(...references(path, utf8(raw)));
+    const body = utf8(raw);
+    if (path === team.instruction && (raw.byteLength > 1_048_576 || !body.trim())) blocked();
+    pending.push(...references(path, body));
   }
   return team;
 }

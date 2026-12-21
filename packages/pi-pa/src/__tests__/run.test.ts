@@ -1,3 +1,4 @@
+import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -162,6 +163,118 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
   });
 });
 
+test("tracked Pi applies one startup effort in previews, foreground and --print, without exporting the preference", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const team = join(f.root, "teams", "effort.yaml");
+    writeFileSync(team, "name: effort\nobjective: Fixture\nreasoning_effort: medium\npi_model: sample/fixture\ndefault_mode: analyze\ndeploy_modes:\n- id: analyze\n  reasoning_effort: high\n- id: inspect\n");
+    const check = (level: string, source: string, headless = false) => {
+      const launch = h.launches.at(-1)!;
+      assert.equal(launch.args[0] === "--print", headless);
+      assert.equal(launch.args.filter(token => token === "--thinking").length, 1);
+      assert.equal(launch.args[launch.args.indexOf("--thinking") + 1], level);
+      assert.equal(launch.env.PA_MODEL, "fixture");
+      assert.equal(launch.env.PA_PROVIDER, "sample");
+      assert.equal(launch.env.PA_THINKING, "minimal", "leave an inherited native/context setting untouched");
+      assert.match(readFileSync(join(launch.env.PA_DEPLOYMENT_DIR!, "primer.md"), "utf8"), new RegExp(`Requested effort: ${level} \\(${source}\\)`));
+      return launch.env;
+    };
+    const deps = { ...h.deps, env: { ...process.env, PA_THINKING: "minimal" } };
+    const args = ["--team", "effort"];
+    for (const [tail, level, source] of [[[], "high", "mode"], [["--mode", "analyze"], "high", "mode"], [["--mode", "inspect"], "medium", "team"],
+      [["--effort=low"], "low", "launch override"], [[], "high", "mode"]] as const) {
+      assert.equal(await runTrackedPi([...args, ...tail], deps), 0);
+      check(level, source);
+    }
+    for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+      const headless = [...args, "--headless", "--effort", level];
+      assert.equal(await runTrackedPi([...headless, "--dry-run"], { ...deps, run: assert.fail, detach: assert.fail }), 0);
+      assert.match(h.stdout.at(-1)!, new RegExp(`--thinking ${level}`));
+      let handoff: NodeJS.ProcessEnv = {};
+      assert.equal(await runTrackedPi(headless, { ...deps, detach: async opts => {
+        handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        return true;
+      } }), 0);
+      assert.equal(await runTrackedPi([], { ...h.deps, env: handoff }), 0);
+      check(level, "launch override", true);
+    }
+    assert.equal(await runTrackedPi([...args, "--effort=low"], deps), 0);
+    const env = check("low", "launch override");
+    assert.equal(await runTrackedPi([...args, "--mode", "inspect"], { ...h.deps, env }), 0);
+    check("medium", "team");
+    assert.equal(await runTrackedPi([], { ...h.deps, env }), 0);
+    assert.ok(!h.launches.at(-1)!.args.includes("--thinking"));
+    assert.equal(h.launches.at(-1)!.env.PA_THINKING, "minimal");
+  });
+});
+
+test("tracked Pi respects native selectors and data boundaries, and catches inherited suffix conflicts", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const team = join(f.root, "teams", "effort.yaml");
+    const set = (model: string, level = "medium") => writeFileSync(team, `name: effort\nobjective: Fixture\npi_model: sample/${model}\n${level ? `reasoning_effort: ${level}\n` : ""}`);
+    const args = ["--team", "effort"];
+    set("fixture");
+    for (const passthrough of [["--thinking", "off"], ["--thinking", "minimal"], ["--model", "fixture:high"]]) {
+      assert.equal(await runTrackedPi([...args, "--", ...passthrough], h.deps), 0);
+      assert.deepEqual(h.launches.at(-1)!.args.slice(-2), passthrough);
+      assert.equal(h.launches.at(-1)!.args.filter(token => token === "--thinking").length, Number(passthrough[0] === "--thinking"));
+    }
+    for (const passthrough of [["--system-prompt", "--thinking"], ["--", "--thinking"]]) {
+      assert.equal(await runTrackedPi([...args, "--", ...passthrough], h.deps), 0);
+      assert.deepEqual(h.launches.at(-1)!.args.slice(-4), ["--thinking", "medium", ...passthrough]);
+    }
+    for (const tail of [["--effort", "low", "--", "--thinking", "low"], ["--", "--thinking", "off", "--thinking", "off"],
+      ["--", "--model", "fixture:high", "--thinking", "high"], ["--", "--models", "fixture:high,other"]]) {
+      assert.equal(await runTrackedPi([...args, ...tail], { ...h.deps, run: assert.fail }), 1);
+      assert.match(h.stderr.at(-1)!, /effort selector|cycling list/);
+    }
+    set("fixture:high");
+    assert.equal(await runTrackedPi(args, { ...h.deps, run: assert.fail }), 1);
+    assert.match(h.stderr.at(-1)!, /resolved Pi model suffix/);
+    set("fixture:high", "");
+    for (const level of ["high", "low"]) {
+      assert.equal(await runTrackedPi([...args, "--", "--thinking", level], { ...h.deps, run: assert.fail }), 1);
+      assert.match(h.stderr.at(-1)!, /More than one effort selector/);
+    }
+    assert.equal(await runTrackedPi(args, h.deps), 0);
+    assert.ok(!h.launches.at(-1)!.args.includes("--thinking"));
+    const suffix = h.launches.at(-1)!.args;
+    assert.equal(suffix[suffix.indexOf("--model") + 1], "fixture:high");
+    set("fixture:unrelated");
+    assert.equal(await runTrackedPi(args, h.deps), 0);
+    assert.ok(h.launches.at(-1)!.args.includes("fixture:unrelated"));
+    assert.ok(h.launches.at(-1)!.args.includes("--thinking"));
+  });
+});
+
+test("Pi excludes non-reasoning models only with matching executable and model registry evidence", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    writeFileSync(join(f.root, "teams", "effort.yaml"), "name: effort\nobjective: Fixture\nreasoning_effort: high\npi_model: sample/chat-only\n");
+    const binary = join(f.work, "fixture-pi");
+    writeFileSync(binary, "fixture only", { mode: 0o700 });
+    const args = ["--team", "effort"];
+    for (const selection of [[], ["--", "--provider", "sample", "--model", "chat-only"]]) {
+      const deps = { ...h.deps, binary, run: assert.fail, effortEvidence: ({ executable, model }: import("@pa-platform/pa-core").TrackedEffortContext) => {
+        assert.equal(executable.path, binary);
+        assert.deepEqual(model, { provider: "sample", model: "chat-only" });
+        return { executable, model: { id: "chat-only", provider: "sample", levels: [] } };
+      } };
+      assert.equal(await runTrackedPi([...args, ...selection], deps), 1);
+      assert.match(h.stderr.at(-1)!, /does not support high/);
+      assert.deepEqual(readdirSync(join(f.root, "ai-usage")), ["tickets"]);
+    }
+    for (const [path, provider] of [["/other/build", "sample"], [binary, "other-provider"]]) {
+      assert.equal(await runTrackedPi(args, { ...h.deps, binary, effortEvidence: ({ executable }) => ({
+        executable: { ...executable, path: path! }, model: { id: "chat-only", provider, levels: [] },
+      }) }), 0);
+      assert.equal(h.launches.at(-1)!.binary, binary);
+      assert.match(h.stdout.join("\n"), /effective effort are unverified/);
+    }
+  });
+});
+
 test("ppa run records one truthful terminal event without implicitly changing the checkout", async () => {
   await withFixture(async f => {
     const git = (...args: string[]) => execFileSync("git", ["--no-optional-locks", ...args], { cwd: f.work, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -235,8 +348,8 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
     ui: { setStatus: (_: string, s?: string) => status.push(s), notify: (msg: string) => notices.push(msg), input: () => assert.fail("read-only view") } };
   try {
     for (const start of events.get("session_start")!) start({}, ctx);
-    assert.match(status[0]!, /PA:unavailable.*demo\/test/);
-    assert.doesNotMatch(status[0]!, /todo:/);
+    assert.match(status[0]!, /^PA unavailable/);
+    assert.doesNotMatch(status[0]!, /todo:|Tasks|No task|demo\/test/);
     await commands.get("pa-context")!.handler("ticket PAP-419", ctx);
     assert.match(notices[0]!, /^No ticket changed/);
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
@@ -290,7 +403,7 @@ test("session utilities add only todo, question and read-only panels; a tracked 
   branch = [{ type: "message", message: { role: "toolResult", toolName: "todo", details: result.details } }];
   try {
     for (const handler of events.get("session_start") ?? []) await handler({}, interactive);
-    assert.match(status[0]!, /todo:0\/1/);
+    assert.match(status[0]!, /^PA unavailable · 0\/1/);
   } finally {
     for (const handler of events.get("session_shutdown") ?? []) await handler({}, interactive);
   }
@@ -422,14 +535,18 @@ test("tracked data worker uses the ordinary local ticket owner without managed a
   });
 });
 
-test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", () => {
-  const root = mkdtempSync(join(tmpdir(), "ppa-run-ext-"));
-  try {
-    const log = join(root, "activity.jsonl");
+test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    assert.equal(await runTrackedPi([], h.deps), 0);
+    const { env, args } = h.launches[0]!;
+    const root = env.PA_DEPLOYMENT_DIR!;
+    const session = args[args.indexOf("--session-id") + 1]!;
+    const log = join(root, "extension-activity.jsonl");
     const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
     const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
-    registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_DEPLOYMENT_DIR: root });
-    const ctx = { sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => "one" } };
+    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log });
+    const ctx = { cwd: f.work, sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => session } };
     const results = [
       handlers.get("session_start")!({ reason: "startup" }, ctx),
       handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
@@ -454,9 +571,11 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
     assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
+    handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => "/wrong", getSessionId: () => "foreign" } });
+    assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
     assert.equal(lines[1].body, "use [REDACTED] please");
     assert.equal(lines[2].body, "bash: pwd");
-    assert.ok(lines.every(line => line.deployId === "d-abc123" && line.source === "pi"));
+    assert.ok(lines.every(line => line.deployId === env.PA_DEPLOYMENT_ID && line.source === "pi"));
 
     // Logging is independent: both missing and unwritable logs retain the gate.
     for (const logPath of [undefined, root]) {
@@ -468,7 +587,7 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const idle = new Map<string, unknown>();
     registerPaTrackExtension({ on: (event: string, handler: unknown) => { idle.set(event, handler); } } as never, {});
     assert.equal(idle.size, 0);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 test("tracked Pi session attaches only its own saved report and package to its worked ticket (PAP-435)", async () => {
@@ -554,5 +673,29 @@ test("tracked Pi session attaches only its own saved report and package to its w
     });
     assert.equal(await runTrackedPi(["--team", "builder", "--ticket", worked], h.deps), 0, h.stderr.join("\n"));
     assert.ok(exercised);
+  });
+});
+
+test("PAP-469 saved team primer follows explicit and default modes", async () => {
+  await withFixture(async f => {
+    writeMarkers(f.root);
+    for (const mode of ["b", "a", undefined]) {
+      const h = harness(f);
+      const args = ["--team", "markers", "--objective", "TASK-469", "--ticket", "PAP-469"];
+      if (mode) args.push("--mode", mode);
+      assert.equal(await runTrackedPi(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const path = join(h.launches[0]!.env.PA_DEPLOYMENT_DIR!, "primer.md");
+      checkSavedPrimer(readFileSync(path, "utf8"), mode ?? "a", "ppa");
+    }
+  });
+});
+
+
+test("PAP-469 selected field failures stay bounded at the tracked CLI", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    await checkFieldFailures(f.root, (argv, io) => runTrackedPi(argv, { ...h.deps, io }));
+    assert.deepEqual(h.launches, []);
   });
 });

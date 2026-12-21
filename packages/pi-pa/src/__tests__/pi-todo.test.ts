@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,9 +9,11 @@ import {
   deploymentTaskSnapshotPath,
   readActivityEvents,
   readDeploymentTaskSnapshot,
+  readTaskPublication,
   writeDeploymentTaskSnapshot,
   type DeploymentTaskSnapshot,
 } from "@pa-platform/pa-core";
+import { piTrackedRuntime } from "../run.js";
 import { Check } from "typebox/value";
 import {
   TodoParams,
@@ -75,7 +77,7 @@ test("todo schema exposes the approved lifecycle and strict typed fields", () =>
   assert.equal(tool.executionMode, "sequential");
   assert.deepEqual(tool.promptGuidelines, [
     "For work with two or more steps, initialize tasks after discovery and before the first target-repository mutation.",
-    "At each phase transition, complete or cancel the prior active task before starting the next task.",
+    "Before switching tasks, finish or cancel the active task unless starting its child. On add, use optional parentId and estimateSeconds. Start the parent first and close it separately after all children.",
     "Before shutdown, complete or cancel any active task.",
     "Use todo list before mutating tasks when task IDs or current state are uncertain.",
   ]);
@@ -355,4 +357,134 @@ test("rejected tool mutations still return complete details and bounded text", a
   const rejected = await tool.execute("todo-error", { action: "update", id: 9_999, text: "missing" }, undefined, undefined, undefined);
   assert.ok(rejected.details.error);
   assert.equal(rejected.details.tasks.length, 2_101);
+});
+
+test("V3/V10 Pi branch details survive failed rename and early parent closure", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pi-branch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = deploymentTaskSnapshotPath(root), id = "d-fixture";
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+  let tool!: PiToolDefinition<TodoInput, TodoDetails>;
+  let fail = false, writes = 0;
+  const pi = {
+    on(name: string, fn: (event: unknown, ctx: unknown) => void) { handlers.set(name, fn); },
+    registerTool(value: typeof tool) { tool = value; },
+  } as unknown as PiRuntime;
+  const options = { env: { PA_DEPLOYMENT_DIR: root, PA_DEPLOYMENT_ID: id }, sessionLocalOnly: true,
+    writeSnapshot(file: string, snapshot: DeploymentTaskSnapshot) {
+      writes++;
+      writeDeploymentTaskSnapshot(file, snapshot, fail ? { rename() { throw Error("rename failed"); } } : {});
+    } };
+  const call = (input: TodoInput) => tool.execute("branch", input, undefined, undefined, undefined);
+  createTodoModule(options)(pi);
+  await call({ action: "add", text: "Plain" });
+  assert.equal(writes, 0);
+  createTodoModule({ ...options, publishSnapshot: true })(pi);
+  await call({ action: "add", text: "Root A" });
+  await call({ action: "add", text: "Other" });
+  await call({ action: "add", text: "Child", parentId: 1, estimateSeconds: 30 });
+  await call({ action: "start", id: 1 });
+  const a = (await call({ action: "start", id: 3 })).details;
+  assert.ok(a.tasks[2]?.startedAt);
+  const denied = await call({ action: "complete", id: 1 });
+  assert.deepEqual(denied.details.tasks, a.tasks);
+  assert.match(denied.content[0]!.text, /#3/);
+  const before = readFileSync(path);
+  const bStore = new TodoStore(() => "2026-01-01T00:00:00.000Z");
+  add(bStore, "Other"); add(bStore, "Root B");
+  bStore.apply({ action: "add", text: "B", parentId: 2, estimateSeconds: 60 });
+  bStore.apply({ action: "start", id: 2 });
+  bStore.apply({ action: "start", id: 3 });
+  const b = bStore.apply({ action: "complete", id: 3 });
+  const restore = (details: TodoDetails) => handlers.get("session_tree")!({}, { sessionManager: { getBranch: () => [resultEntry(details)] } });
+  fail = true;
+  restore(b);
+  assert.deepEqual((await call({ action: "list" })).details.tasks, b.tasks);
+  assert.deepEqual(readFileSync(path), before);
+  const stale = readTaskPublication(path, id, "pi");
+  assert.equal(stale.frozenAt, stale.snapshot?.updatedAt);
+  assert.match(stale.notice!, /session branch unverified/);
+  assert.equal(stale.unverifiedSave, true);
+  assert.deepEqual(stale.snapshot?.tasks, a.tasks);
+  fail = false;
+  restore(b);
+  assert.deepEqual(readTaskPublication(path, id, "pi").snapshot?.tasks, b.tasks);
+  assert.ok(readTaskPublication(path, id, "pi").frozenAt);
+  assert.equal(readTaskPublication(path, id, "pi", s => JSON.stringify(s.tasks) === JSON.stringify(b.tasks)).notice, undefined);
+  restore(a);
+  assert.deepEqual((await call({ action: "list" })).details.tasks, a.tasks);
+  for (let i = 0; i < 22; i++) await call({ action: "add", text: "Child", parentId: 1 });
+  const text = (await call({ action: "cancel", id: 1 })).content[0]!.text;
+  assert.match(text, /3 more/);
+  assert.ok(text.length <= 2000);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(text.split(label + ":").length, 2);
+});
+
+test("tracked Pi confirms only successful publications from its active session", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pi-confirm-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "deployment");
+  mkdirSync(dir);
+  const path = deploymentTaskSnapshotPath(dir);
+  const env = { PA_TRACK_ONLY: "1", PA_DEPLOYMENT_DIR: dir, PA_DEPLOYMENT_ID: "d-123abc" };
+  const trace: string[] = [];
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+  let tool!: PiToolDefinition<TodoInput, TodoDetails>;
+  const pi = {
+    on(name: string, fn: (event: unknown, ctx: unknown) => void) { handlers.set(name, fn); },
+    registerTool(value: typeof tool) { tool = value; },
+  } as unknown as PiRuntime;
+  const options = {
+    env, sessionLocalOnly: true, publishSnapshot: true,
+    startPublisher(id: string, sessionId: string) {
+      trace.push("open " + id + " " + sessionId);
+      return {
+        sessionId,
+        invalidate() { trace.push("invalidate"); },
+        published(snapshot: DeploymentTaskSnapshot) {
+          trace.push(readFileSync(path, "utf8") === JSON.stringify(snapshot) + "\n" ? "published" : "wrong bytes");
+        },
+        close() { trace.push("close " + sessionId); },
+      };
+    },
+  };
+  const event = (name: string, sessionId = "a") => handlers.get(name)!({}, {
+    sessionManager: { getBranch: () => [], getSessionId: () => sessionId },
+  });
+  for (const override of [{ publishSnapshot: false }, { sessionLocalOnly: false }, { env: { ...env, PA_TRACK_ONLY: "0" } }]) {
+    createTodoModule({ ...options, ...override })(pi);
+    event("session_start");
+    assert.deepEqual(trace.splice(0), []);
+    assert.equal(handlers.has("session_before_tree"), false);
+  }
+  createTodoModule(options)(pi);
+  event("session_start");
+  assert.deepEqual(trace.splice(0), ["open d-123abc a", "published"]);
+  for (const name of ["session_before_tree", "session_before_switch", "session_before_fork"]) {
+    event(name);
+    assert.deepEqual(trace.splice(0), ["invalidate"], "cancelled transition must stay invalid");
+    await tool.execute("list", { action: "list" }, undefined, undefined, undefined);
+    assert.deepEqual(trace.splice(0), ["invalidate", "published"]);
+  }
+  const previous = readFileSync(path);
+  renameSync(dir, join(root, "saved"));
+  writeFileSync(dir, "unwritable deployment path");
+  event("session_tree");
+  await tool.execute("add", { action: "add", text: "new task" }, undefined, undefined, undefined);
+  assert.deepEqual(trace.splice(0), ["invalidate", "invalidate"]);
+  rmSync(dir);
+  renameSync(join(root, "saved"), dir);
+  assert.deepEqual(readFileSync(path), previous);
+  event("session_tree");
+  assert.deepEqual(trace.splice(0), ["invalidate", "published"]);
+  event("session_start", "b");
+  assert.deepEqual(trace.splice(0), ["invalidate", "close a", "open d-123abc b", "published"]);
+  event("session_shutdown", "b");
+  assert.deepEqual(trace.splice(0), ["close b"]);
+});
+
+test("V3 disabled tracked utilities omit the task extension", () => {
+  const runtime = piTrackedRuntime({ env: { PA_RUN_UTILITIES: "0" }, utilitiesExtensionPath: "task-extension" });
+  const command = runtime.command({ sessionId: "session", primerPath: "primer", skills: [], request: { passthrough: [] } } as unknown as Parameters<typeof runtime.command>[0]);
+  assert.ok(!command.args.includes("task-extension"));
 });

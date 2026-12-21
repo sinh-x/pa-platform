@@ -97,8 +97,13 @@ test("selected factory guards actual calls and distinguishes a clear, blocked an
   const activeDir = join(getBulletinsDir(), "active"), record = join(activeDir, "fixture.md");
   mkdirSync(activeDir, { recursive: true });
   assert.equal(JSON.parse((await call("pa_bulletin", list)).content[0]!.text).outcome, "clear");
+  const delegate = { action: "delegate", decisionId: "decision", phaseId: "phase", requestId: "original", runId: "run", subjectSha256: "a".repeat(64) };
+  const refused = await call("pa_builder_manager", delegate);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /^Delegated Builder phase not started.*No new writer hold[\s\S]*unavailable on system Pi/);
   writeFileSync(record, serializeBulletin({ id: "B-001", status: "active", title: "Wait for owner", block: "all", except: [], created: "2026-12-09", body: "Pending verification" }));
   assert.deepEqual(JSON.parse((await call("pa_bulletin", list)).content[0]!.text).blockers, ["B-001"]);
+  assert.match((await call("pa_builder_manager", delegate)).content[0]!.text, /B-001/);
   assert.match((await call("pa_builder_manager", { action: "commit" })).content[0]!.text, /B-001/);
   assert.equal((await call("pa_builder_manager", { action: "report-create", content: html })).isError, undefined);
   writeFileSync(record, "malformed");

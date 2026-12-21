@@ -1858,3 +1858,30 @@ test("cleans up after persistence failure and completes background supervision",
   assert.equal(backgroundRunner.stdout.listenerCount("data"), 0);
   assert.equal(groupGone, true);
 });
+
+import { consumePiPromptArgs, PI_PROMPT_MAX_BYTES } from "../prompt-transport.js";
+import { createHash } from "node:crypto";
+
+test("PAP-469 foreground delivers the complete team section at the byte limit and blocks overflow", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-team-"));
+  try {
+    const primerPath = join(cwd, "primer.md"), section = "## Team\n### Team instruction\nTiếng Việt\n## Agents\n";
+    const input = section + "x".repeat(PI_PROMPT_MAX_BYTES - Buffer.byteLength(section));
+    let calls = 0;
+    const adapter = new PiAdapter({ cwd, versionProbe: () => "0.84.4", runCommand(args) {
+      calls++;
+      const received = consumePiPromptArgs(args, cwd).at(-1)!;
+      assert.equal(Buffer.byteLength(received), PI_PROMPT_MAX_BYTES);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      assert.equal(hash(received), hash(input));
+      return { status: 0, stdout: "", stderr: "" };
+    } });
+    for (const extra of ["", "x"]) {
+      writeFileSync(primerPath, input + extra);
+      const result = await adapter.spawn({ primerPath, deployId: "d-469abc", mode: "foreground" });
+      assert.equal(result.exitCode, extra.length, result.errorMessage);
+      if (extra) assert.match(result.errorMessage!, /PI_PROMPT_INPUT/);
+      assert.equal(calls, 1);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});

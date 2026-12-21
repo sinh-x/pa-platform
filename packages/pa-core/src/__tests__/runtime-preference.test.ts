@@ -50,6 +50,11 @@ test("pa launcher selects ppa or cpa from team, mode, config and --runtime, and 
     assert.deepEqual(pick(["ticket", "list"]), ["pi", "default", "ppa", "ticket list"]);
     writeFileSync(join(config, "config.yaml"), "repos: {}\ndefaults:\n  runtime: claudecode\n");
     assert.deepEqual(pick(["deploy", "plain"]), ["claudecode", "config", "cpa", "deploy plain"]);
+    for (const child of ["pi", "claudecode", "codex"]) {
+      const args = ["delegate", "--runtime", child, "--headless", "--json"];
+      assert.deepEqual(pick(args), ["claudecode", "config", "cpa", args.join(" ")]);
+    }
+    assert.throws(() => selectLauncher(["deploy", "plain", "--runtime", "codex"]));
     assert.deepEqual(pick(["status"]), ["claudecode", "config", "cpa", "status"]);
     assert.throws(() => selectLauncher(["deploy", "missing-team"]), /Team not found/);
     assert.throws(() => selectLauncher(["deploy", "plain", "--runtime", "droid"]), /retired/);
@@ -69,5 +74,12 @@ test("pa run routes to the runtime's launcher and names a runtime it does not kn
   assert.deepEqual(selectRun(["run", "--dry-run"], {}, "pi"), { binary: "ppa", args: ["run", "--dry-run"] });
   assert.deepEqual(selectRun(["run", "help"], {}, "pi"), { binary: "ppa", args: ["run", "help"] });
   assert.deepEqual(selectRun(["run"], {}, "claudecode"), { binary: "cpa", args: ["run"] });
-  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /^Session not started: gemini is not a runtime pa run knows\. Use pa run claude or pa run pi\.$/);
+  assert.match((selectRun(["run", "gemini"], {}) as { error: string }).error, /pa run pi, pa run claude or pa run codex/);
+});
+
+test("Codex is explicit and tracked only", () => {
+  assert.deepEqual(selectRun(["run", "codex", "--auto"], { PA_CXPA_BIN: "/opt/cxpa" }, "pi"),
+    { binary: "/opt/cxpa", args: ["run", "--auto"] });
+  assert.deepEqual(selectRun(["run"], {}, "codex"), { binary: "cpa", args: ["run"] });
+  assert.throws(() => resolvePreferredRuntime({ requested: "codex" }));
 });

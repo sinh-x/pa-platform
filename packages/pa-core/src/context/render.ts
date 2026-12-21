@@ -1,4 +1,4 @@
-import { deploymentTaskStatusMarker } from "../deploy/task-snapshot.js";
+import { deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
 import type { ContextReadFailure, ContextReadStage } from "./context-reader.js";
 import type { PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
@@ -6,6 +6,32 @@ import { contextText } from "./context-text.js";
 
 interface ContextViewOptions { hideTasks?: boolean; paOnly?: boolean }
 interface ContextTextHints extends ContextViewOptions { autoRetry?: string; loading?: string; retry?: string }
+
+export function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot): TaskClock {
+  // Ordinary Pi sessions have a branch-local list and no registry projection.
+  const local = !deployment.available && !deployment.id;
+  const verified = deployment.projectionAvailable && !deployment.stale;
+  if (verified && deployment.status && deployment.status !== "running") return { interrupted: true };
+  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}) };
+  if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString() };
+  return {};
+}
+
+export function taskSegment(todo: PaContextSnapshot["todo"], clock: TaskClock): string {
+  if (todo.notice) return todo.notice;
+  const count = `todo:${todo.completed}/${todo.total}`;
+  const task = todo.active;
+  const { asOf } = clock;
+  if (!task || !asOf) return count;
+  const name = sanitizeDeploymentTaskText(task.text);
+  const letters = Array.from(name.slice(0, 80));
+  const short = letters.length > 28 ? letters.slice(0, 27).join("") + "…" : name;
+  const path = task.parentId ? `#${task.parentId} › ` : "";
+  const ms = deploymentTaskDurationMs(task, asOf);
+  const elapsed = ms === undefined ? "" : " · " + formatTaskSeconds(ms / 1000);
+  const estimate = task.estimateSeconds ? " / est " + formatTaskSeconds(task.estimateSeconds) : "";
+  return `${count} ${path}#${task.id}${task.parentId || elapsed || estimate ? " " : ":"}${short}${elapsed}${estimate}`;
+}
 
 export function formatCompactContext(snapshot: PaContextSnapshot, options: ContextViewOptions = {}): string {
   const parts: string[] = [];
@@ -30,8 +56,11 @@ export function formatCompactContext(snapshot: PaContextSnapshot, options: Conte
     else parts.push(`git:unavailable${snapshot.git.stale ? "~" : ""}`);
   }
   if (!options.hideTasks) {
-    const active = snapshot.todo.active ? ` #${snapshot.todo.active.id}:${snapshot.todo.active.text}` : "";
-    parts.push(`todo:${snapshot.todo.completed}/${snapshot.todo.total}${active}`);
+    const segment = taskSegment(snapshot.todo, contextClock(snapshot));
+    // Pi truncates the right edge of its additive status slot. Keep a timed
+    // active task together on narrow displays, retaining the other fields.
+    if (!options.paOnly && snapshot.todo.active?.startedAt && segment.includes(" · ")) parts.unshift(segment);
+    else parts.push(segment);
   }
   return normalizeCompactRepositoryValue(parts.join(" • "));
 }
@@ -49,9 +78,12 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
       ]
     : ["Deployment: unavailable"];
   const taskLines = snapshot.todo.tasks.length > 0
-    ? [...snapshot.todo.tasks.slice(0, 256).map((task) => `${deploymentTaskStatusMarker(task.status)} #${task.id} ${contextText(task.text)}`),
+    ? [...formatTaskRows(snapshot.todo.tasks, contextClock(snapshot), 256).map(line => contextText(line)),
         ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
     : ["No session tasks"];
+  const taskSection = snapshot.todo.notice && !snapshot.todo.frozenAt
+    ? [snapshot.todo.notice]
+    : [...(snapshot.todo.notice ? [snapshot.todo.notice] : []), `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines];
   return [
     ...deployment,
     `Provider / model: ${snapshot.model.provider ?? "unavailable"} / ${snapshot.model.model ?? "unavailable"}`,
@@ -59,7 +91,7 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
     `Path: ${snapshot.repository.cwd}`,
     `Git: ${snapshot.git.available ? `${snapshot.git.branch ?? "detached"}${snapshot.git.dirty ? " (dirty)" : " (clean)"}` : "unavailable"}${snapshot.git.stale ? " (stale)" : ""}`,
     `Freshness: ${new Date(snapshot.updatedAt).toISOString()}${snapshot.stale ? " (stale)" : ""}`,
-    ...(!hints.hideTasks ? [`Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines] : []),
+    ...(hints.hideTasks ? [] : taskSection),
   ];
 }
 

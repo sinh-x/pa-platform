@@ -54,7 +54,7 @@ export interface DeploymentProjection {
   ticket?: string;
   project?: string;
   objective?: string;
-  location?: { cwd: string; root: string; team: string; mode?: string; provider?: string; model?: string; launchTicket?: string };
+  location?: { cwd: string; root: string; runtime?: string; team: string; mode?: string; provider?: string; model?: string; launchTicket?: string };
 }
 
 export interface ModelContext {
@@ -75,6 +75,10 @@ export interface RepositoryContext {
 }
 
 export interface TodoContext {
+  notice?: string;
+  frozenAt?: string;
+  /** PAP-456 R9: frozen at an unconfirmed Pi save. */
+  unverifiedSave?: true;
   tasks: TodoTask[];
   total: number;
   completed: number;
@@ -216,7 +220,7 @@ export async function collectContext(
       if (result.ok) {
         const { location, project, status, startedAt, ticket, objective } = result.value;
         if (location && project && status && startedAt) {
-          const projection = { location: { ...location, mode: location.mode, provider: location.provider, model: location.model, launchTicket: location.launchTicket },
+          const projection = { location: { ...location, runtime: location.runtime, mode: location.mode, provider: location.provider, model: location.model, launchTicket: location.launchTicket },
             project, status, startedAt, ticket, objective };
           if ((env[CONTEXT_STARTED_AT_ENV] && startedAt !== env[CONTEXT_STARTED_AT_ENV]) || (cache && !cache.matchesLaunch(projection))) {
             return { ok: false, reason: "identity", elapsedMs: result.elapsedMs };
@@ -381,13 +385,14 @@ function repositoryContext(cwd: string, env: NodeJS.ProcessEnv): RepositoryConte
   };
 }
 
-function todoContext(details: TodoDetails | undefined): TodoContext {
+export function todoContext(details: TodoDetails | undefined): TodoContext {
   const tasks = details?.tasks.map((task) => ({ ...task, dependencies: [...task.dependencies] })) ?? [];
   return {
     tasks,
+    ...(details?.notice ? { notice: details.notice, frozenAt: details.frozenAt, ...(details.unverifiedSave ? { unverifiedSave: true as const } : {}) } : {}),
     total: tasks.length,
     completed: tasks.filter((task) => task.status === "completed").length,
-    active: tasks.find((task) => task.status === "in_progress"),
+    active: details?.notice ? undefined : tasks.find((task) => task.status === "in_progress"),
   };
 }
 

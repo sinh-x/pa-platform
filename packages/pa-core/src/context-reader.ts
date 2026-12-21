@@ -31,6 +31,6 @@ export function observeContextDeployment(
   return {
     startedAt, status: String(row.status), ticket: text(row.ticket_id), project: matches[0]![0],
     objective: text(start.objective) === undefined ? undefined : contextText(String(start.objective)),
-    location: { cwd, root, team: String(row.team), mode: text(row.mode), provider: text(row.provider), model, launchTicket: text(start.ticket_id) },
+    location: { cwd, root, runtime: text(row.runtime), team: String(row.team), mode: text(row.mode), provider: text(row.provider), model, launchTicket: text(start.ticket_id) },
   };
 }

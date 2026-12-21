@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { RogueOneConfigError, resolveDeployMode, resolveSessionKind, usesLegacyGeneralSelection, parseDeployPlanningSeconds, validateDeployRequestFields } from "../../deploy/index.js";
 import { apiExecutionBlocker } from "../../deploy/runtime-config.js";
 import type { DeployRequest } from "../../deploy/index.js";
-import { loadTeamConfig, validateTeamSkillReferences } from "../../teams/index.js";
+import { loadTeamCandidate, validateTeamSkillReferences } from "../../teams/index.js";
 
 export interface DeployControlAuthorization {
   isOperatorAuthorized(authorization: string | undefined, claimedDeploymentId: string | undefined): boolean;
@@ -54,7 +54,7 @@ async function parseDeployRequest(readText: () => Promise<string>): Promise<{ re
   let protectedReview = false;
   if (body.runtime === "pi" && typeof body.team === "string" && (!body.mode || body.mode === "review-auto")) {
     try {
-      const team = loadTeamConfig(body.team);
+      const team = loadTeamCandidate(body.team).config;
       protectedReview = team.name === "requirements" && (body.mode ?? team.default_mode) === "review-auto";
     } catch { /* Preserve normal unknown-team diagnostics from the selected adapter. */ }
   }
@@ -65,14 +65,15 @@ function selectsGeneralSession(request: DeployRequest): boolean {
   // Unknown configurations retain the existing ordinary API response. Valid
   // general selections require operator authentication even on this refusal.
   try {
-    const team = loadTeamConfig(request.team);
+    const team = loadTeamCandidate(request.team).config;
     return usesLegacyGeneralSelection(team) || resolveSessionKind(team, resolveDeployMode(team, request.mode)).kind === "general";
   } catch { return false; }
 }
 
 function resolveControlOnlyResponse(request: DeployRequest): Record<string, unknown> | undefined {
   if (!request.listModes && !request.validate) return undefined;
-  const team = loadTeamConfig(request.team);
+  const candidate = loadTeamCandidate(request.team);
+  const team = candidate.select();
   if (request.listModes) {
     return {
       team: team.name,
@@ -81,7 +82,7 @@ function resolveControlOnlyResponse(request: DeployRequest): Record<string, unkn
       modes: (team.deploy_modes ?? []).map((mode) => ({ id: mode.id, label: mode.label })),
     };
   }
-  const missingReferences = validateTeamSkillReferences().filter((reference) => reference.team === team.name);
+  const missingReferences = validateTeamSkillReferences(undefined, undefined, undefined, candidate);
   if (missingReferences.length > 0) {
     return {
       team: team.name,

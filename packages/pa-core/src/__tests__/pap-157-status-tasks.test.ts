@@ -291,3 +291,22 @@ test("CPA detail renders task evidence, but list/activity/wait/report/artifacts 
     }
   });
 });
+
+test("default detail advances verified tasks and freezes external Pi publication", async () => {
+  await withStatusEnv(async root => {
+    for (const runtime of ["pi", "codex"] as const) {
+      const deploymentId = "d-clock-" + runtime;
+      startDeployment(deploymentId, runtime);
+      const path = deploymentTaskSnapshotPath(deploymentDir(root, deploymentId));
+      writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({
+        deploymentId, updatedAt: "2026-08-29T12:20:00.000Z", nextId: 2,
+        tasks: [{ id: 1, text: "Check", status: "in_progress", order: 1, dependencies: [],
+          startedAt: "2026-08-29T12:14:00.000Z", estimateSeconds: 480 }],
+      }));
+      const result = capture();
+      assert.equal(await runCoreCommand(["status", deploymentId], { io: result.io, now: new Date("2026-08-29T12:25:00Z") }), 0);
+      assert.deepEqual(result.stderr, []);
+      assert.match(result.stdout.join("\n"), runtime === "pi" ? /Last saved 2026-08-29 12:20 UTC · age 5m · session branch unverified · timer stopped at save[\s\S]*saved 6m · estimate 8m/ : /running 11m · estimate 8m/);
+    }
+  });
+});

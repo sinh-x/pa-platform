@@ -2,6 +2,7 @@
 
 /** Active execution only; persisted runtime metadata is deliberately opaque. */
 export type RuntimeName = "pi" | "claudecode";
+export type TrackedRuntimeName = RuntimeName | "codex";
 export type HistoricalRuntimeName = string;
 export type ApiRuntimeName = "pi";
 export type DeploymentInvocationChannel = "cli" | "agent-api";
@@ -38,6 +39,9 @@ export interface DeployMode {
   provider?: ProviderName;
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
+  codex_model?: string;
+  /** Tracked run only. The winning preference is validated at launch. */
+  reasoning_effort?: string;
   /** Mode-level preferred runtime; overrides the team's. */
   runtime?: RuntimeName;
   /** Mode-level Claude Code model; overrides the team's. */
@@ -70,6 +74,7 @@ export interface Agent {
 }
 
 export interface TeamConfig {
+  instruction?: string;
   name: string;
   description: string;
   context?: {
@@ -82,6 +87,9 @@ export interface TeamConfig {
   model?: ModelName;
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
+  codex_model?: string;
+  /** Tracked run only. The winning preference is validated at launch. */
+  reasoning_effort?: string;
   /** Preferred runtime for a generic `pa deploy`; a direct ppa/cpa launch ignores it. */
   runtime?: RuntimeName;
   /** Model used when this team runs on Claude Code (cpa). */
@@ -311,6 +319,7 @@ export interface PlatformConfig {
   defaults?: {
     runtime?: RuntimeName;
     pi_model?: string;
+    codex_model?: string;
     claudecode_model?: string;
     pi?: { provider?: string; model?: string };
     claudecode?: { model?: string };

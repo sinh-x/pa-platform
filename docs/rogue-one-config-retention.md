@@ -40,6 +40,8 @@ Absolute/foreign/traversing resource targets cannot extend this inventory.
 
 ## Instructions and reference-only material
 
+The optional [team instruction](api/configuration.md#shared-team-instructions) is retained with the team selection. Resume uses the captured file. A missing required copy blocks resume. A snapshot without the field stays unchanged. Only a fresh live selection picks up later edits.
+
 Selected objectives, guides, repository guides, agent instructions and skills are
 instruction roots. Existing agent skill names resolve to
 `skills/global/<name>/SKILL.md`; an explicit Markdown resource remains a path.

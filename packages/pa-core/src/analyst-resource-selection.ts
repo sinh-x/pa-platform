@@ -33,6 +33,7 @@ export function selectAnalystResources(expected: ModeCapabilityPolicy, source: C
   }
   // Public v2 requires a real objective resource, never an inline/path fallback.
   add(mode.objective);
+  if (team.instruction) add(team.instruction);
   const agents = mode.agents ?? team.agents.map(agent => agent.name);
   if (!Array.isArray(agents) || agents.length > 64 || new Set(agents).size !== agents.length) return deny();
   for (const name of agents) {
@@ -56,7 +57,9 @@ export function selectAnalystResources(expected: ModeCapabilityPolicy, source: C
     const path = pending.values().next().value!; pending.delete(path);
     if (contents.has(path)) continue;
     const bytes = source.read(path); if (!bytes) return deny();
-    const body = decode(bytes); contents.set(path, body);
+    const body = decode(bytes);
+    if (path === team.instruction && (bytes.byteLength > 1_048_576 || !body.trim())) return deny();
+    contents.set(path, body);
     const reference = (href: string) => {
       if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//")) return;
       const clean = href.split("#", 1)[0]!;

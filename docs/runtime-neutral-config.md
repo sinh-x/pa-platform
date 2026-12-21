@@ -238,6 +238,28 @@ deploy_modes:
         - docs/pa-platform-agent-guide.md
 ```
 
+## Team content
+
+Tracked Pi, Claude Code and Codex share [team selection](api/configuration.md#shared-team-instructions)
+with supported Pi and Claude Code deployments, including dry runs. Try
+`ppa deploy sample --mode b --dry-run` or `cpa deploy sample --mode b --dry-run`
+where admitted. Codex supports tracked run only. Configuration grants no
+tools, permissions or new routes.
+
+Guides follow team, mode, then matching project order. Deploy uses the
+selected repository key. Tracked Codex resolves it when project guides
+are configured. Ordinary tracked Pi and Claude Code supply no such key.
+Inactive modes and other project entries contribute no guides.
+
+Required team text bypasses optional guide filters. Its headings nest
+inside Team and fenced examples stay intact. The 1 MiB input check leaves
+existing profile budgets and final delivery limits in force, including
+Pi deploy's 16 MiB transport limit. A preview can succeed before transport
+fails. A retained selection uses its captured revision, even if the live
+file changes. Missing or invalid pinned inputs block delivery or resume.
+Preserve earlier effects, including any managed start event, and have the
+deployment owner reconcile them before retry.
+
 ## Flat Runtime Configuration
 
 Active team YAML has one runtime-neutral schema: each `deploy_modes[]` entry may
@@ -281,7 +303,7 @@ dry-run output, and registry metadata.
 until PAP-147 removes it. Warnings identify incompatible pairs and the
 command-facing fallback, and pass the existing diagnostic redaction checks.
 
-Pi is the only PA deployment runtime. A missing pair uses the PPA default, not
+Managed deployments run on Pi or Claude Code; Codex runs only through `pa run`. This section covers the Pi model pair. A missing pair uses the PPA default, not
 the operator's Pi-local model. Use `ppa serve` for shared Agent API services;
 start or continue an eligible deployment from the CLI, not the API.
 

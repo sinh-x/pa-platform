@@ -98,7 +98,7 @@ function decodeResult(request: ContextReadRequest, stdout: string): Omit<{ ok: t
     if (request.location) {
       const { location } = value;
       if (!location || typeof location !== "object" || ["cwd", "root", "team"].some(key => typeof location[key] !== "string" || !location[key])
-        || ["mode", "provider", "model", "launchTicket"].some(key => location[key] !== undefined && typeof location[key] !== "string")) return invalid;
+        || ["runtime", "mode", "provider", "model", "launchTicket"].some(key => location[key] !== undefined && typeof location[key] !== "string")) return invalid;
       if (typeof startedAt !== "string" || !Number.isFinite(Date.parse(startedAt))) return invalid;
       return { ok: true, value: { status, project, ticket, objective, location, startedAt } };
     }

@@ -1,0 +1,44 @@
+// Linux only. Hand the verified, connected stream to Node without reopening it.
+// The listener is bound here so libuv never owns or unlinks its pathname.
+#define _GNU_SOURCE
+#include <node_api.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static napi_value open_socket(napi_env env, napi_callback_info info) {
+    napi_value args[2], result;
+    size_t argc = 2, size;
+    int32_t pid;
+    struct sockaddr_un path = { .sun_family = AF_UNIX };
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 2 ||
+        napi_get_value_int32(env, args[1], &pid) != napi_ok || pid < 0 ||
+        napi_get_value_string_utf8(env, args[0], NULL, 0, &size) != napi_ok ||
+        size == 0 || size >= sizeof(path.sun_path) ||
+        napi_get_value_string_utf8(env, args[0], path.sun_path, sizeof(path.sun_path), NULL) != napi_ok ||
+        path.sun_path[0] != '/' || strlen(path.sun_path) != size) return NULL;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return NULL;
+    if (pid == 0) {
+        if (fchmod(fd, 0600) || bind(fd, (struct sockaddr *)&path, sizeof(path)) || listen(fd, 4)) goto reject;
+    } else {
+        struct ucred peer;
+        socklen_t length = sizeof(peer);
+        if (connect(fd, (struct sockaddr *)&path, sizeof(path)) ||
+            getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) ||
+            length != sizeof(peer) || peer.pid != pid || peer.uid != getuid()) goto reject;
+    }
+    if (napi_create_int32(env, fd, &result) == napi_ok) return result;
+reject:
+    close(fd);
+    return NULL;
+}
+
+NAPI_MODULE_INIT() {
+    napi_value fn;
+    if (napi_create_function(env, "openTaskSocket", NAPI_AUTO_LENGTH, open_socket, NULL, &fn) != napi_ok) return NULL;
+    return fn;
+}

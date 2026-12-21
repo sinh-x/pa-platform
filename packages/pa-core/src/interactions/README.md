@@ -1,5 +1,72 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-456 status lines
+
+The three display adapters read the configured Git comparison and separate
+committed and local totals. Missing registry evidence leaves comparison unknown.
+Pi may move whole groups to a widget. Codex styles only when the host reports
+support. Its trusted interactive SessionStart can publish an initial empty list
+under the existing task lock. The read-only provider cannot bind a new thread.
+
+The shared tracked-session-start entry checks native IDs and private launch
+evidence for the Pi and Claude transcript pointers and the opt-in Codex
+display hook. With PA_RUN_SESSION_START=1, interactive Codex can register
+the packaged startup observer through session flags. It writes only the
+display digest and initial task snapshot. Existing tool gates, managed
+admission, transcript authority and the first-task fallback stay separate.
+
+For tracked Pi on Linux, the launcher records a display-only child fingerprint
+and pins it to the PID event. The existing todo publisher can bind one private
+local socket. Only human status detail and context text may ask that exact
+process to confirm a saved digest. The reader checks connected peer credentials
+before sending a challenge. No helper runs. JSON, list mode and other views
+skip confirmation. Unverified, legacy and managed routes keep the saved time
+and age. No new command, admission or authority is granted. The source inventory
+tracks the native module and build as well as the launch and display changes.
+
+## PAP-449 tracked reasoning effort
+
+`--effort` adds forms to the existing operator-only tracked launch and headless
+launch (launch effects), and preview (still a private primer write). Help still
+reads only. Ordinary team YAML supplies a preference, not authority: managed
+and API routes, strict profile allowlists, registration and audit are unchanged.
+The adapters emit one runtime-owned setting or none. An effort request does not
+expose native config passthrough or change permissions. The Codex supervisor
+checks both model and effort against the same single-use, digest-checked handoff
+before spawning. No native or delegation binding is introduced. The refreshed
+hashes and two newly tracked helpers record source reconciliation only; they do
+not establish what an installed runtime applies. Configured per-runtime effort
+and the optional required-pair check use the same tracked config read, model
+selection and adapter commands. A missing pair denies before allocation. No
+new operations, CLI aliases, effects or delegation paths are introduced.
+
+## PAP-442 tracked Codex
+
+The explicit Codex selector adds forms to the existing operator CLI help
+(read), primer preview (write) and interactive run (launch) entries. The
+packaged cxpa adapter uses Auto-review once, including with `--auto`.
+The optional trusted hook can record a native session pointer and return
+tool denials. Patch headers now go through shared tracked policy before
+any member of the batch is admitted. Launch and preview reject modes with
+explicit capability requirements before runtime probing. These checks do
+not give the optional hook authority over unobserved effects.
+Declared file operands use the tool’s working directory. The headless
+launcher validates event bytes before settlement. Status wait allows a
+short interval for the launcher to finish recording the native exit.
+Delegation previews check the ticket project and record activity without
+starting a child. Ticket worktree selection retains the lease. Session task
+mutations write the owned snapshot and report lookup reads existing links.
+These changes preserve the existing operation names, aliases and effects.
+Managed and API launches remain unavailable for Codex.
+See [Codex behavior and limits](../../../../docs/codex-tracked-run.md).
+
+The inventory also reconciles PAP-427's already-shipped tracked model
+selection. Team loading forwards the tracked parsing option, selected
+model validation is deferred to the resolver, and the Fish helper reads
+aliases without launching a runtime. Managed selection is unchanged.
+The new workspace importer links to core and reuses existing dependencies.
+These digests record source review only.
+
 ## PAP-405 Claude Code runtime re-admission
 
 `cpa` (runtime `claudecode`) is admitted again for fresh foreground plain-interactive

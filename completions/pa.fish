@@ -12,3 +12,5 @@ complete -c pa -n __pa_deploy_completing -l ticket-worktree -d 'Select existing 
 complete -c pa -n __pa_run_needs_runtime -a claude -d 'Claude Code (default)'
 complete -c pa -n __pa_run_needs_runtime -a pi -d 'Pi'
 complete -c pa -n '__pa_run_active; and __pa_run_model_query is-pi' -l provider -x -a 'openai openai-codex anthropic deepseek' -d 'Model provider (Pi only)'
+complete -c pa -n __pa_run_needs_runtime -a codex -d 'Native Codex with Auto-review'
+complete -c pa -n '__pa_run_active; and __pa_run_codex' -l auto -d 'Auto-review (already enabled)'

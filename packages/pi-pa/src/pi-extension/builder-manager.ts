@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { formatBoundedFiveFieldDiagnostic, JsonWorkflowError } from "@pa-platform/pa-core";
-import { authenticateManagerCaller, BUILDER_MANAGER_TOOL_NAMES, managerDiagnostic, readManagerTicket } from "../builder-manager.js";
+import { authenticateManagerCaller, BUILDER_MANAGER_TOOL_NAMES, managerDiagnostic, protectedPiUnavailable, readManagerTicket } from "../builder-manager.js";
 import { inspectManagerBulletins, readManagerDocuments, readManagerSource, screenedText } from "../builder-manager-ordinary.js";
 import { createManagerArtifactAccess, ManagerReportError } from "../builder-manager-report.js";
 import { ManagerShellError, runManagerShell } from "../builder-manager-shell.js";
@@ -45,13 +45,7 @@ function phaseDiagnostic(error?: unknown) {
   });
 }
 
-const delegateUnavailable = "Delegated Builder phase not started. No new writer hold was created.\n" + formatBoundedFiveFieldDiagnostic({
-  condition: "The Manager cannot dispatch a delegated phase without the selected bundled Pi",
-  source: "Selected Pi background worker launcher",
-  reason: "This process could not establish the selected bundled runtime for the supervised worker. Original attempts remain inspectable",
-  correction: "Ask the runtime maintainer to verify the installed bundled worker route. Impact: none. Actor: operator. New approval: not required to ask. Prerequisite: preserve any original attempt and checkout",
-  resumeAction: "Inspect any original attempt before continuing. A new launch needs its own native admission once the worker route is available",
-});
+const delegateUnavailable = protectedPiUnavailable("delegate");
 
 /** Native Manager phase owner. The fixed foreground host adds it to the
  * ordinary Pi profile; the isolated composition remains a source fixture.

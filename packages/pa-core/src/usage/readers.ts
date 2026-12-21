@@ -194,3 +194,93 @@ export function readPiSessions(ctx: ReaderContext): RuntimeScan {
   seen.apply(scan);
   return scan;
 }
+
+/**
+ * Codex records response usage separately from cumulative turn and thread
+ * totals. Forks and replays may repeat a response in another rollout.
+ * Conflicting copies cannot be attributed safely in either scan order.
+ */
+export function readCodexSessions(ctx: ReaderContext): RuntimeScan {
+  const scan = emptyScan("codex", ctx.rootSource);
+  const seen = coverage(ctx);
+  const calls = new Map<string, UsageEvent | null>();
+  const inWindow = new Set<string>();
+  // Compare checkpoints only within a rollout. Copies count once per
+  // file for this check and once globally for the actual usage report.
+  let keys = new Set<string>();
+  let responseTotal = 0;
+  let checkpoint: number | undefined;
+  const checkFile = () => {
+    if (checkpoint !== undefined && (!keys.size || checkpoint > responseTotal)) scan.uncountedRecords++;
+    keys = new Set();
+    responseTotal = 0;
+    checkpoint = undefined;
+  };
+  const tree = scanSessionTree(ctx.fs, ctx.root, Number.NEGATIVE_INFINITY, ctx.limits, false, {
+    // Include legacy token_count summaries, even when no "usage" field exists.
+    marker: Buffer.from('"token_'),
+    onFile: checkFile,
+    onOldFile: (file, start) => { seen.see(start.timestampMs ?? file.mtimeMs); },
+    onRecord: (file, record) => {
+      const payload = asRecord(record["payload"]);
+      if (record["type"] === "event_msg" && payload?.["type"] === "token_count" && payload["info"]) {
+        const when = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
+        if (!Number.isFinite(when) || seen.see(when) !== null) {
+          const cumulative = asRecord(asRecord(payload["info"])?.["total_token_usage"]);
+          checkpoint = Math.max(checkpoint ?? 0, tokenCount(cumulative?.["total_tokens"]) ?? 0);
+        }
+      }
+      if (record["type"] !== "token_usage_record") return;
+      const timestamp = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : NaN;
+      if (!Number.isFinite(timestamp)) { scan.uncountedRecords++; return; }
+      // Even an older rollout outside the requested window may contradict
+      // a response inside it. Project onto days only after deduplication.
+      const selected = seen.see(timestamp);
+      const date = selected ?? ctx.localDate(timestamp);
+      const thread = payload?.["thread_id"];
+      const response = payload?.["response_id"];
+      const usage = asRecord(payload?.["usage"]);
+      const input = tokenCount(usage?.["input_tokens"]);
+      const output = tokenCount(usage?.["output_tokens"]);
+      const total = tokenCount(usage?.["total_tokens"]);
+      const cacheRead = tokenCount(usage?.["cached_input_tokens"] ?? 0);
+      const cacheCreate = tokenCount(usage?.["cache_write_input_tokens"] ?? 0);
+      const reasoning = tokenCount(usage?.["reasoning_output_tokens"] ?? 0);
+      if (typeof thread !== "string" || !thread.trim() || thread.length > 256 ||
+          typeof response !== "string" || !response.trim() || response.length > 256 ||
+          input === null || output === null || total === null || total !== input + output ||
+          cacheRead === null || cacheCreate === null || cacheRead > input ||
+          reasoning === null || reasoning > output) {
+        if (selected !== null) scan.uncountedRecords++;
+        return;
+      }
+      const key = JSON.stringify([thread, response]);
+      const model = safeModelName(payload?.["model"]);
+      if (!keys.has(key)) {
+        keys.add(key);
+        responseTotal += total;
+      }
+      if (selected !== null) inWindow.add(key);
+      const existing = calls.get(key);
+      if (existing === null) return;
+      if (existing) {
+        if (existing.date !== date || existing.model !== model || existing.input !== input ||
+            existing.output !== output || existing.cacheRead !== cacheRead || existing.cacheCreate !== cacheCreate) {
+          calls.set(key, null);
+        }
+        return;
+      }
+      calls.set(key, { runtime: "codex", date, model, input, output, cacheRead, cacheCreate,
+        total, totalIncomplete: false, usd: null });
+    },
+  });
+  applyTree(scan, tree);
+  checkFile();
+  for (const key of inWindow) {
+    const event = calls.get(key);
+    if (event) scan.events.push(event);
+    else scan.ambiguousCopies++;
+  }
+  seen.apply(scan);
+  return scan;
+}

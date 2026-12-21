@@ -44,6 +44,16 @@ export interface StartDeploymentOpts extends DeploymentCorrelationOpts {
  */
 export function emitStartedEvent(opts: StartDeploymentOpts): void {
   if (opts.runtime !== undefined) assertSupportedRuntime(opts.runtime);
+  recordStart(opts);
+}
+
+/** Track-only entry. Managed emission still validates the managed runtime set. */
+export function emitTrackedStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime: RuntimeName | "codex" }): void {
+  if (opts.runtime !== "codex") assertSupportedRuntime(opts.runtime);
+  recordStart(opts);
+}
+
+function recordStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime?: RuntimeName | "codex" }): void {
   appendRegistryEvent({
     deployment_id: opts.deploymentId,
     team: opts.team,
@@ -78,6 +88,7 @@ export interface PidEventOpts {
   deploymentId: string;
   team: string;
   pid: number;
+  piTaskLaunchDigest?: string;
 }
 
 /**
@@ -90,6 +101,8 @@ export function emitPidEvent(opts: PidEventOpts): void {
     event: "pid",
     timestamp: nowUtc(),
     pid: opts.pid,
+    ...(opts.piTaskLaunchDigest && /^[a-f0-9]{64}$/.test(opts.piTaskLaunchDigest)
+      ? { note: "pi-task-display/v1:" + opts.piTaskLaunchDigest } : {}),
   });
 }
 

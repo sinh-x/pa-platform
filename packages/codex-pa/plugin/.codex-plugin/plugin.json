@@ -1,0 +1,6 @@
+{
+  "name": "pa-task-status",
+  "version": "1.0.0",
+  "description": "Show task timing for the current tracked PA thread.",
+  "mcpServers": "./.mcp.json"
+}

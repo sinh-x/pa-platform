@@ -1,9 +1,10 @@
+import { DAILY_SCRIPT } from "./project-dashboard-facts.js";
 import { TICKET_DETAIL_CSS, TICKET_DETAIL_SCRIPT } from "./project-dashboard-ticket-detail.js";
 import { BRANCH_DETAILS_CSS, BRANCH_DETAILS_SCRIPT } from "./project-dashboard-branch-view.js";
 
 export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
-<a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><h2>Projects with open sessions</h2><div id="sidebar"></div></aside>
-<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local only · May display sensitive data. Do not proxy, forward, or share. Worktrees may update Treehouse pool metadata.</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
+<a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><a id="daily-link" href="#daily">Daily Facts</a><h2>Projects with open sessions</h2><div id="sidebar"></div></aside>
+<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local only · May display sensitive data. Do not proxy, forward, or share. Worktrees may update Treehouse pool metadata.</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div><section id="daily" tabindex="-1"></section></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
 
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
@@ -12,7 +13,7 @@ const stages={'idea':'Idea','requirement-review':'Requirement review','pending-a
 const sources={projects:null,sessions:null,tickets:null},lastComplete={projects:null,sessions:null,tickets:null},members=new Map();
 let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
-let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, showAllProjects=false, closedOpen=false;
+let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, explicitProjects=null, showAllProjects=true, closedOpen=false;
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
 let worktreeAttempt=null, worktreeAgeTimer, worktreeOrigin=null;
 const modal=el('ticket-modal');
@@ -108,19 +109,18 @@ function catalogue(){
 }
 function updateMembership(){
  const observation=sources.sessions;
- if(!observation?.data)return;
- if(observation.state==='complete'&&observation.data.countsComplete&&sources.projects?.state==='complete')members.clear();
+ members.clear();if(!observation?.data)return;
  const rows=new Set(observation.data.rows.map(row=>row.project));
  for(const project of catalogue())if(rows.has(project.key))members.set(project.key,project);
 }
 function summary(project){
  const registered=catalogue(), all=project?[project]:showAllProjects?registered:registered.filter(p=>members.has(p.key));
  const ticketData=displayed('tickets')?.data, sum=values=>values.reduce((total,n)=>total+n,0);
- const total=(source,values)=>values.some(n=>n===null)||(!project&&(sources.projects?.state!=='complete'||!displayed(source)?.data||!all.length&&!showAllProjects&&!sessionView()?.countsComplete))?null:sum(values);
+ const total=(source,values)=>values.some(n=>n===null)||(!project&&(sources.projects?.state!=='complete'||!displayed(source)?.data||!all.length&&(!sessionView()?.countsComplete||displayed(source)?.state!=='complete'&&source==='tickets')))?null:sum(values);
  if(!project){
   const options=node('div',undefined,'row project-filter'), label=node('label'), toggle=node('input');
   toggle.type='checkbox';toggle.id='show-all-projects';toggle.checked=showAllProjects;
-  toggle.onchange=()=>{showAllProjects=toggle.checked;render(false);el('show-all-projects').focus();};
+  toggle.onchange=()=>{explicitProjects=showAllProjects=toggle.checked;render(false);el('show-all-projects').focus();};
   label.append(toggle,node('span','Show all registered projects'));
   options.append(label,node('span',showAllProjects?'Registered projects':'Projects with verified-open sessions','muted'));view.append(options);
  }
@@ -128,13 +128,16 @@ function summary(project){
  for(const [title,source,value,observed] of [['Verified-open sessions','sessions',total('sessions',all.map(p=>sessionCount(p.key))),sum(all.map(p=>scoped(p.key).length))],
   ['Outstanding tickets','tickets',total('tickets',all.map(p=>ticketCount(p.key))),sum(all.map(p=>observedTickets(p.key)))],
   ['Tickets with verified blockers','tickets',total('tickets',all.map(p=>ticketData?.attention?.[p.key]?.count??null)),sum(all.map(p=>ticketData?.attention?.[p.key]?.observed.length??0))]]){
-  const panel=section(title);panel.append(node('strong',metric(value,source,observed),'metric'));metrics.append(panel);
+  const panel=section(title);panel.append(node('strong',(title==='Tickets with verified blockers'&&value===null&&observed?'At least ':'')+metric(value,source,observed),'metric'));metrics.append(panel);
  }
  view.append(metrics);
+ if(sources.sessions?.data?.countsComplete&&sources.sessions.data.topologyComplete===false)view.append(node('p','Session counts verified. Location coverage incomplete.'));
+ if(!sources.sessions?.data?.countsComplete)view.append(node('p','Session verification incomplete. Unknown counts need more evidence. Retry with Refresh observations.'));
  if(!project){
   const grid=node('div',undefined,'project-grid');for(const p of all){
    const panel=section(p.label);panel.append(node('p',metric(sessionCount(p.key),'sessions',scoped(p.key).length)+' verified-open · '+metric(ticketCount(p.key),'tickets',observedTickets(p.key))+' outstanding','muted'));
-   panel.append(link('Open '+p.label+' overview',route(p.key,'overview')));grid.append(panel);
+   if(!historical('sessions')&&scoped(p.key).length)panel.append(badge('Verified open'));
+   panel.append(link('Open '+p.label+' overview',route(p.key,'overview')));panel.append(node('p',sourceStatus('tickets',p.label+' tickets'),'muted'),link('Browse tickets',route(p.key,'tickets')));grid.append(panel);
   }
   if(!all.length)grid.append(node('p',showAllProjects?(sources.projects?.state==='complete'?'No registered projects.':'Project catalogue unavailable.'):(sessionView()?.countsComplete?'No projects with verified-open sessions.':'No active projects could be verified in this observation.')+' Use Show all registered projects to browse tickets.'));
   view.append(grid);
@@ -144,7 +147,7 @@ function summary(project){
  if(!blocked.length)attention.append(node('p',ticketData&&all.length&&all.every(p=>ticketData.attention?.[p.key]?.count===0)?'No verified blockers in the observed tickets.':'Blocker coverage unavailable or incomplete.','muted'));
  for(const {project:p,ticket} of blocked.slice(0,8)){
   const entry=node('div',undefined,'entry'), matched=howMany(p.key,ticket.id);
-  entry.append(link(ticket.id+' · '+(ticket.title||'Title unavailable'),route(p.key,'tickets')),node('p','Blocked by '+ticket.blocker+(historical('tickets')?' (historical)':'')+' · '+(matched?matched+' verified-open':sessionView()?.countsComplete?'No verified-open session observed':'Session evidence incomplete')+(historical('sessions')?' (historical)':''),'muted'));attention.append(entry);
+  entry.append(link(ticket.id+' · '+(ticket.title||'Title unavailable'),route(p.key,'tickets')+'/'+ticket.id),node('p',p.label+' · Blocked by '+ticket.blocker+(historical('tickets')?' (historical)':'')+' · '+(matched?matched+' verified-open':sessionView()?.countsComplete?'No verified-open session observed':'Session evidence incomplete')+(historical('sessions')?' (historical)':''),'muted'));attention.append(entry);
  }
  if(blocked.length>8||all.some(p=>(ticketData?.attention?.[p.key]?.count??0)>(ticketData?.attention?.[p.key]?.observed.length??0)))attention.append(node('p','More blocked tickets may be visible on the project boards.','muted'));
  if(project){
@@ -366,6 +369,7 @@ function selection(){
 }
 function render(focus){
  const {project,key,which,child}=selection();if(child)return;
+ showAllProjects=explicitProjects??(!sources.sessions?.data?.countsComplete||!members.size);
  syncWorktrees();clearTimeout(worktreeAgeTimer);
  refresh.textContent=which==='worktrees'?'Refresh Worktrees':'Refresh observations';
  refresh.disabled=which==='worktrees'&&project?!worktreeAttempt?.result:refreshing||pendingPage;
@@ -373,7 +377,7 @@ function render(focus){
  renderSidebar(project,which);delete view.dataset.boardEntry;view.replaceChildren();
  view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):key&&which==='tickets'?'Project Tickets':showAllProjects?'All projects overview':'Active projects overview'));
  if(project)view.append(tabs(project,which));
- if(everRefreshed){
+ if(everRefreshed||sources.projects){
   const detail=sourceDetail();if(detail)view.append(detail);
   if(which==='sessions'&&project)sessions(project);
   else if(which==='tickets'){
@@ -561,8 +565,12 @@ async function readAll(){
  if(refreshing||pendingPage)return;
  const gen=generation;
  refreshing=true;refresh.disabled=true;el('status').textContent='Refreshing observations. Displayed results are previous observations.';
- for(const [kind,path] of [['projects','/v2/projects'],['sessions','/v2/project-sessions'],['tickets','/v2/project-tickets']]){
+ for(const [kind,path] of [['projects','/v2/projects'],['tickets','/v2/project-tickets'],['sessions','/v2/project-sessions']]){
   try{setSource(kind,await json(path));}catch{setSource(kind,{state:'unavailable'});}
+  if(kind!=='sessions'&&!selection().child&&!selection().key){
+   el('status').textContent=[sourceStatus('projects','Projects'),sourceStatus('tickets','Tickets'),'Refreshing sessions…'].join(' | ');
+   render(false);
+  }
  }
  if(gen===generation&&restored){
   if(sources.tickets.state==='unavailable')boardStatus='unverified';
@@ -575,10 +583,12 @@ async function readAll(){
 window.addEventListener('hashchange',()=>navigate());window.addEventListener('popstate',()=>navigate());
 el('skip').onclick=event=>{event.preventDefault();main.focus();};
 refresh.onclick=()=>{const {which,project}=selection();if(which==='worktrees'&&project){syncWorktrees(true);render(false);}else void readAll();};
+${DAILY_SCRIPT}
 navigate(true);
 })();`;
 
-export const PROJECT_CSS = `:root{color-scheme:light;background:#f1f5f8;color:#203548;font:14px/1.5 system-ui,sans-serif;--line:#dce5ed;--muted:#50667a;--teal:#096e73;--navy:#15344a}
+export const PROJECT_CSS = `#daily{margin:20px 0;padding:16px;background:white;overflow-wrap:anywhere}#daily select,#daily button{margin:10px 8px 10px 0;padding:6px}#daily details{padding:10px 0;border-top:1px solid var(--line)}#daily ul{padding-left:18px}#daily summary{cursor:pointer;font-weight:600}
+:root{color-scheme:light;background:#f1f5f8;color:#203548;font:14px/1.5 system-ui,sans-serif;--line:#dce5ed;--muted:#50667a;--teal:#096e73;--navy:#15344a}
 *{box-sizing:border-box}body{margin:0}h1,h2,h3,h4,p{margin:0}h1{font-size:clamp(1.6rem,4vw,2.5rem);line-height:1.15;margin-bottom:12px}h2{font-size:1.12rem}h3,h4{font-size:1rem}a{color:var(--teal);text-underline-offset:3px}a,summary,p,h1,h2,h3,h4{overflow-wrap:anywhere}a:focus-visible,summary:focus-visible,button:focus-visible,.board:focus-visible,main:focus-visible{outline:3px solid #168b96;outline-offset:3px}summary,button{cursor:pointer}button{font:inherit;padding:5px 9px;color:var(--navy);background:white;border:1px solid #a4b5c4;border-radius:6px}.muted,#status{color:var(--muted)}.row,.scope-nav,.toolbar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
 .layout{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}aside{position:sticky;top:0;height:100vh;overflow:auto;padding:20px 15px;background:var(--navy);color:#e6f0f6}aside a{color:inherit}aside h2{margin-top:18px;color:#bad5e3;font-size:.9rem}.brand{display:block;margin-bottom:14px;color:white;font-size:1.15rem}.nav-group{border-top:1px solid #42647a;margin:9px 0;padding-top:7px}.nav-group .scope-nav{display:grid;gap:2px;margin:4px 0}.nav-group a,#all{padding:4px 7px;border-radius:4px;text-decoration:none}.nav-group a{display:flex;justify-content:space-between;gap:7px}.nav-group a[aria-current=page],#all[aria-current=page]{background:#285968;color:white}.badge{display:inline-block;padding:1px 6px;margin-left:4px;border-radius:6px;background:#dff1ef;color:#115859;font-size:.85rem;font-weight:700}
 main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 40px;margin:0 auto}.toolbar,#status,.scope-nav{margin-bottom:12px}.panel,.card{background:white;border:1px solid var(--line);border-radius:8px;min-width:0;padding:12px;margin-bottom:9px}.panel>*+*,.card>*+*,details>p{margin-top:5px}.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:9px}.tab{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}.tab h3{margin-bottom:5px}.blocker{color:#704a09;background:#fff2d7;padding:4px}.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(185px,1fr);gap:8px;overflow-x:auto;align-items:stretch;padding:3px 3px 12px;scroll-snap-type:x proximity}.lane{background:#e8eef3;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;scroll-snap-align:start}.lane h3{margin-bottom:7px}.skip{position:absolute;left:8px;top:8px;background:white;padding:8px;transform:translateY(-160%);z-index:3}.skip:focus{transform:none}
