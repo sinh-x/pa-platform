@@ -51,6 +51,7 @@ function nativeEntry(id: string, tool: string, action: string, effect: Interacti
 export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   entry("global.help", ["help", "--help", "-h", "<no command>"], "read", "native", "packages/pa-core/src/cli/core-command.ts", "CLI metadata"),
   entry("worktree-return.preview", ["worktree-return preview", "worktree-return preview --repo", "worktree-return preview --json", "worktree-return --help"], "read", "operator", `${core}worktree-return.ts`, "worktree return preview"),
+  entry("worktree-return.adopt", ["worktree-return adopt --ticket", "worktree-return adopt --help"], "write", "operator", "packages/pa-core/src/worktree-return/adopt.ts", "operator lease and branch adoption"),
   entry("worktree-return.policy.show", ["worktree-return policy show --repo", "worktree-return policy --help"], "read", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
   entry("worktree-return.policy.enable", ["worktree-return policy enable --repo"], "write", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
   entry("worktree-return.policy.pause", ["worktree-return policy pause --repo"], "write", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),

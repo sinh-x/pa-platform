@@ -1,3 +1,4 @@
+import type { WorktreeBinding } from "../worktree-return/state.js";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
@@ -95,7 +96,7 @@ function selectBranch(git: NonNullable<TrackedWorktreeDependencies["git"]>, cwd:
 }
 
 /** Explicit checkout routing only. No PA custody, managed admission or ticket updates. */
-export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv; beforeSwitch?: (cwd: string) => void }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
+export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv; onLease?: (lease: WorktreeBinding) => void; beforeSwitch?: (cwd: string) => void }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
   const env = noGitOverrides(input.env);
   const git = deps.git ?? gitRunner(env);
   const { repoRoot, commonDir } = findPrimary(git, input.cwd);
@@ -112,7 +113,7 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
   try { snapshot = inspect(); } catch { throw new WorktreeSelectionError("treehouse"); }
   if (snapshot.matching.length > 1) throw new WorktreeSelectionError("duplicates");
   const existing = snapshot.matching[0];
-  let lease: Pick<TreehouseLeaseEvidence, "path">;
+  let lease: Partial<TreehouseLeaseEvidence> & { path: string };
   if (existing) lease = existing;
   else {
     if (!snapshot.hasAvailable) throw new WorktreeSelectionError("full");
@@ -121,7 +122,7 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
       const acquired = treehouse.getLease(repoRoot, holder, { noFetch: true });
       const { matching } = inspect();
       if (matching.length !== 1 || matching[0]!.path !== acquired.path || matching[0]!.leaseId !== acquired.leaseId) throw new Error("unverified lease");
-      lease = acquired;
+      lease = matching[0]!;
     } catch { throw new WorktreeSelectionError("allocation", true); }
   }
   const kind = existing ? "reused" : "acquired";
@@ -131,6 +132,8 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
     const selected = checkout(git, cwd);
     if (cwd === repoRoot || selected.root !== cwd || selected.commonDir !== commonDir || !registeredRoots(git, repoRoot).includes(cwd)) throw new Error("wrong checkout");
   } catch { throw new WorktreeSelectionError("checkout", !existing); }
+  if (lease.leaseId && lease.leaseHolder === holder)
+    input.onLease?.({ repoKey, ticket: input.ticket, path: cwd, leaseId: lease.leaseId, leaseHolder: holder });
   const branch = currentBranch(git, cwd);
   if (input.dryRun) return { kind, repoRoot, cwd, branch };
 

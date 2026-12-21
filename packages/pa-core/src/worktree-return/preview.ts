@@ -58,9 +58,11 @@ function project(row: ObserverSlot): PoolSlotObservation {
     attention: [...(row.attention.length ? ["locked" as const] : []), ...(row.ownerState === "reserved" ? ["owner_pid" as const] : [])] };
 }
 
-function explain(result: EligibilityResult): string {
+function explain(result: EligibilityResult, slot: PoolSlotObservation): string {
   const { reason, verdict } = result;
   if (verdict === "ready" || verdict === "generated-to-move") return reason;
+  if (reason.startsWith("No binding") && slot.state === "leased" && !slot.attention?.length && slot.processes === 0)
+    return "No recorded binding for this lease. The repository operator should verify the original assignment, then run worktree-return adopt --ticket T with that ticket ID. Confirmation records the lease and branch without returning the checkout.";
   if (reason.startsWith("No binding")) return "No recorded binding for this lease. The repository operator should verify the original assignment and keep the checkout leased.";
   if (reason.startsWith("The recorded binding")) return reason.split(".")[0] + ". The repository operator should verify the original assignment and keep the checkout leased.";
   let action = "The checkout owner should inspect this issue and keep the checkout leased.";
@@ -130,7 +132,7 @@ function evaluate(input: PreviewInput, pool: readonly PoolSlotObservation[]) {
     if (result.reason === "checkout changed during inspection") throw new PoolObservationError("STATE_CHANGED");
     record(JSON.stringify(result));
     verdicts[result.verdict]++;
-    return { kind: "leased", ...result, reason: explain(result) };
+    return { kind: "leased", ...result, reason: explain(result, slot) };
   });
   const preview: WorktreeReturnPreview = { schema: WORKTREE_RETURN_PREVIEW_SCHEMA, repoKey: input.repoKey,
     targetBranch: input.targetBranch, slots, totals: { returnedVerified: 0, availableNow, verdicts } };
@@ -138,6 +140,12 @@ function evaluate(input: PreviewInput, pool: readonly PoolSlotObservation[]) {
 }
 
 export async function previewWorktreeReturns(load: () => PreviewInput): Promise<WorktreeReturnPreview> {
+  return inspectPool(load, (_input, _pool, preview) => preview);
+}
+
+/** Keep lease identities private to the observer and adoption owners. */
+export async function inspectPool<T>(load: () => PreviewInput,
+  projectResult: (input: PreviewInput, pool: readonly PoolSlotObservation[], preview: WorktreeReturnPreview) => T): Promise<T> {
   const first = load();
   if (first.repoRoot !== first.selection.repo) throw new PoolObservationError("repository");
   checkRepository(first.repoRoot, { PATH: first.selection.gitDirectory });
@@ -146,11 +154,13 @@ export async function previewWorktreeReturns(load: () => PreviewInput): Promise<
     try {
       const pool = rows.map(project);
       const before = evaluate(first, pool);
+      const result = projectResult(first, pool, before.preview);
       const last = load();
       if (last.repoRoot !== first.repoRoot || !isDeepStrictEqual(first.selection, last.selection) || !isDeepStrictEqual(before, evaluate(last, pool))) {
         throw new PoolObservationError("STATE_CHANGED");
       }
-      return before.preview;
+      if (!isDeepStrictEqual(result, projectResult(last, pool, before.preview))) throw new PoolObservationError("STATE_CHANGED");
+      return result;
     } catch (error) {
       failure = error;
       throw error;

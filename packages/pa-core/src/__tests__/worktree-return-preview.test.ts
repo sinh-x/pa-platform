@@ -208,7 +208,7 @@ describe("PAP-433 V2 worktree-return preview (disposable Treehouse pool)", () =>
       { path: leases[0]!.path, branch: "feature/PAP-11-squash", tip: git(["rev-parse", "HEAD"], leases[0]!.path), proof: `squash ${squashCommit}`, verdict: "generated-to-move", reason: "integrated; 1 generated path to move", generated: ["dist/"] });
     assert.deepEqual([byTicket["PAP-12"]!.verdict, byTicket["PAP-12"]!.reason], ["wait", "ticket is implementing. The ticket owner should confirm completion before a fresh preview."]);
     const unbound = byTicket[leases[2]!.path]!;
-    assert.deepEqual([unbound.verdict, unbound.reason, unbound.ticket], ["needs-review", "No recorded binding for this lease. The repository operator should verify the original assignment and keep the checkout leased.", undefined]);
+    assert.deepEqual([unbound.verdict, unbound.reason, unbound.ticket], ["needs-review", "No recorded binding for this lease. The repository operator should verify the original assignment, then run worktree-return adopt --ticket T with that ticket ID. Confirmation records the lease and branch without returning the checkout.", undefined]);
     assert.deepEqual(preview.totals, { returnedVerified: 0, availableNow: 1, verdicts: { ready: 0, "generated-to-move": 1, "in-use": 0, wait: 1, "needs-review": 1 } });
     assert.equal(preview.slots.filter(slot => slot.kind === "free").length, 1);
 
@@ -221,8 +221,8 @@ describe("PAP-433 V2 worktree-return preview (disposable Treehouse pool)", () =>
     assert.ok(text.includes(`  branch feature/PAP-11-squash · tip ${squashed.tip!.slice(0, 12)} · proof squash ${squashCommit}`));
     assert.ok(text.includes("  reason: integrated; 1 generated path to move"));
     assert.ok(text.includes("  generated: dist/"));
-    assert.ok(text.includes("  reason: No recorded binding for this lease. The repository operator should verify the original assignment and keep the checkout leased."));
-    assert.ok(!/adopt|\u001b\[/.test(text), "no unavailable adopt advice and no color");
+    assert.ok(text.includes("  reason: No recorded binding for this lease. The repository operator should verify the original assignment, then run worktree-return adopt --ticket T with that ticket ID. Confirmation records the lease and branch without returning the checkout."));
+    assert.ok(!/\u001b\[/.test(text), "no color");
     assert.equal(human.out.at(-2), "Verdicts: ready 0 · generated-to-move 1 · in-use 0 · wait 1 · needs-review 1");
     assert.equal(human.out.at(-1), "Returned 0 (verified) · Available now 1");
   });
@@ -230,7 +230,7 @@ describe("PAP-433 V2 worktree-return preview (disposable Treehouse pool)", () =>
   it("failures keep streams and exit codes: usage and unreadable state go to stderr with exit 1 and no stdout", async () => {
     const bad = await run(["preview", "--bogus"]);
     assert.deepEqual([bad.code, bad.out], [1, []]);
-    assert.equal(bad.err[0], "Worktree return preview did not run: the command line was not understood.");
+    assert.equal(bad.err[0], "Worktree return command did not run. Check the command line.");
     assert.ok(bad.err.includes("Reason: Option --bogus is not supported."));
     const unknown = await run(["preview", "--repo", "other"]);
     assert.deepEqual([unknown.code, unknown.out], [1, []]);
@@ -326,6 +326,12 @@ it("OC15 and OC9: preserve unrecognized content and distinguish activity, bindin
   pool.git(["checkout", "-qb", "different"], second.path);
   const held = await run(false, false, true);
   assert.match(held[0]!, /repository operator/);
+  assert.match(held[0]!, /adopt --ticket/);
+  assert.doesNotMatch(held[2]!, /adopt/);
+  bindings = [{ ...a, leaseId: "prior" }, b];
+  assert.match((await run())[0]!, /earlier lease/);
+  assert.doesNotMatch((await run())[0]!, /adopt/);
+  bindings = [b];
   assert.match(held[1]!, /^branch differs from binding\. The checkout owner/);
   await run(false, true);
   await run(false, true, true);

@@ -62,3 +62,24 @@ export function publishPolicy(dir: string, root: number, priorBytes: number, row
   renameSync(temp, join(dir, "policy.json"));
   fsyncSync(root);
 }
+
+/** Use the same pinned directory and writer lock as policy publication. */
+export function updateBindingLog(data: string, prepare: (content: string) => string | undefined): void {
+  withPolicyDirectory(data, true, (dir, root) => {
+    if (!dir || root === undefined) throw new Error("Missing binding directory");
+    const file = join(dir, "bindings.jsonl");
+    const prior = readStateFile(file, "bindings.jsonl", fd => verify(fd, false)) ?? "";
+    const row = prepare(prior);
+    if (!row) return;
+    const bytes = Buffer.byteLength(prior);
+    if (bytes + Buffer.byteLength(row) > MAX_STATE_BYTES) throw new Error("Binding storage full");
+    const fd = openSync(file, C.O_WRONLY | C.O_CREAT | C.O_APPEND | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
+    try {
+      verify(fd, false);
+      if (fstatSync(fd).size !== bytes) throw new Error("Bindings changed");
+      writeFileSync(fd, row);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    fsyncSync(root);
+  });
+}

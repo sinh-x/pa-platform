@@ -66,12 +66,12 @@ function helpAction(binaryName: string): BlockerAction {
 export function usageBlocker(binaryName: string, problem: { kind: "subcommand" | "option" | "value" | "repeated"; token: string }): string[] {
   const shown = problem.kind === "subcommand" ? (/^[a-z][a-z-]{0,30}$/.test(problem.token) ? problem.token : undefined) : safeOption(problem.token);
   const reason = problem.kind === "subcommand"
-    ? `${shown ? `Subcommand ${shown}` : "The subcommand"} is not supported; the only subcommand is preview.`
+    ? `${shown ? `Subcommand ${shown}` : "The subcommand"} is not supported. See --help for supported usage.`
     : problem.kind === "value" ? `${shown ?? "An option"} requires a value.`
       : problem.kind === "repeated" ? `${shown ?? "An option"} was given more than once.`
       : `${shown ? `Option ${shown}` : "An argument"} is not supported.`;
   return renderBlocker({
-    headline: "Worktree return preview did not run: the command line was not understood.",
+    headline: "Worktree return command did not run. Check the command line.",
     condition: NOT_STARTED, source: "Command-line options check.", reason,
     correction: [helpAction(binaryName)],
     resumeAction: "Run the command again with supported options. Nothing needs to change in the pool or checkouts first.",

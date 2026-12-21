@@ -69,7 +69,7 @@ describe("PAP-433 P1 repair: worktree-return CLI failures", () => {
   });
 
   it("invalid argv: unknown subcommand, unsupported, hostile and oversized options, missing and repeated values", async (t) => {
-    const usage = "Worktree return preview did not run: the command line was not understood.";
+    const usage = "Worktree return command did not run. Check the command line.";
     const cases: Array<[string[], string]> = [
       [["preview", "--bogus"], "Reason: Option --bogus is not supported."],
       [["preview", "--repo"], "Reason: --repo requires a value."],
@@ -77,8 +77,8 @@ describe("PAP-433 P1 repair: worktree-return CLI failures", () => {
       [["preview", "--repo", "a", "--repo", "b"], "Reason: --repo was given more than once."],
       [["preview", `--x\u001b[2J${SECRET}\nsecond line`], "Reason: An argument is not supported."],
       [["preview", "x".repeat(5000)], "Reason: An argument is not supported."],
-      [["bogus"], "Reason: Subcommand bogus is not supported; the only subcommand is preview."],
-      [[`${SECRET}\nsecond line`], "Reason: The subcommand is not supported; the only subcommand is preview."],
+      [["bogus"], "Reason: Subcommand bogus is not supported. See --help for supported usage."],
+      [[`${SECRET}\nsecond line`], "Reason: The subcommand is not supported. See --help for supported usage."],
     ];
     for (const [argv, reason] of cases) {
       const result = await run(argv);

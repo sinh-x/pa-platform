@@ -2,6 +2,7 @@
 // Preview is strictly read-only: no Treehouse return, no Git, ticket, registry or state writes.
 // Success goes to stdout (JSON or text); every failure is one bounded blocker
 // envelope on stderr with exit 1 (worktree-return/diagnostics.ts). No color.
+import { runAdoptCommand } from "../../worktree-return/adopt.js";
 import { policyUsage, runPolicyCommand } from "../../worktree-return/policy-command.js";
 import { observeWorktreeRegistry } from "../../registry/worktree-observation.js";
 import { packagedObserver } from "../../worktree-return/observer-selection.js";
@@ -38,6 +39,8 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  --repo K   Registered repository key (default: the repository of the current directory)");
   io.stdout("  --json     Print pa-worktree-return-preview/v1 JSON");
   io.stdout("");
+  io.stdout(`Usage: ${binaryName} worktree-return adopt --ticket T`);
+  io.stdout("An operator can confirm the original assignment to record a lease and link its branch. The checkout stays leased.");
   io.stdout(`Usage: ${binaryName} ${policyUsage}`);
   io.stdout("Policy changes require operator confirmation. Automatic returns remain disabled.");
 }
@@ -78,6 +81,7 @@ const writeLines = (lines: readonly string[], write: (line: string) => void) => 
 export async function runWorktreeReturnCommand(argv: string[], io: Required<CliIo>, binaryName: string, host: WorktreeReturnPreviewHost = defaultHost): Promise<number> {
   const [subcommand, ...rest] = argv;
   if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") { printHelp(io, binaryName); return 0; }
+  if (subcommand === "adopt") return runAdoptCommand(rest, io, () => defaultInput(defaultHost.resolveRepository(undefined)));
   if (subcommand === "policy") return runPolicyCommand(rest, io);
   if (subcommand !== "preview") { writeLines(usageBlocker(binaryName, { kind: "subcommand", token: subcommand }), io.stderr); return 1; }
   if (rest.includes("--help") || rest.includes("-h")) { printHelp(io, binaryName); return 0; }
