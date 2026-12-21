@@ -44,13 +44,18 @@ export class TeamInstructionError extends Error {
     this.reference = reference;
   }
 
-  diagnostic(validation = false): string {
-    return (validation ? "Team configuration validation failed." : "The tracked session did not start.") + "\n" + formatBoundedFiveFieldDiagnostic({
-      condition: validation ? "PA could not verify the selected team configuration" : "PA stopped before starting the selected session",
+  diagnostic(action: "launch" | "validate" | "list-modes" = "launch"): string {
+    const listing = action === "list-modes";
+    const headline = listing ? "PA could not list the deploy modes."
+      : action === "validate" ? "Team configuration validation failed." : "The tracked session did not start.";
+    return headline + "\n" + formatBoundedFiveFieldDiagnostic({
+      condition: action === "launch" ? "PA stopped before starting the selected session" : "PA could not verify the selected team configuration",
       source: this.source,
-      reason: reasons[this.kind] + ", so PA cannot include the required instructions",
+      reason: listing ? reasons[this.kind] : reasons[this.kind] + ", so PA cannot include the required instructions",
       correction: "Ask the team configuration owner to check the instruction field and file. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: keep the original selection",
-      resumeAction: validation ? "Repeat the same validation after the owner corrects the problem" : "After the owner corrects the problem, retry the original request. PA checks admission again",
+      resumeAction: listing ? "After the owner corrects the field, retry --list-modes for the same team"
+        : action === "validate" ? "Repeat the same validation after the owner corrects the problem"
+        : "After the owner corrects the problem, retry the original request. PA checks admission again",
     }, 1900);
   }
 }

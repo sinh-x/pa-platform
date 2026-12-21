@@ -116,7 +116,7 @@
     "packages/pa-core/src/cli/commands/builder.ts": "bd0afe075c91462eea2f6baa886bd9e4828004638e8d8793a0f21d41c25dbefd",
     "packages/pa-core/src/cli/commands/bulletin.ts": "b370fc5d57c5d898604ccbc99aca63d5fd24d83dd49a0de69c1f941f0ca8cc5f",
     "packages/pa-core/src/cli/commands/codectx.ts": "9f49fd2387acc9366edb63aba34be5bc0ffe88ae1d837edf21d9da8f8cfc86d1",
-    "packages/pa-core/src/cli/commands/deploy.ts": "52a65b6ef4b2aebf38976b981226802e7654969209b97f8e8a9882a9f019f3a8",
+    "packages/pa-core/src/cli/commands/deploy.ts": "be7becd271a7eb5162225c0ac858b7cdcef1d051f71a55743b22ba75bf1cb7e6",
     "packages/pa-core/src/cli/commands/evaluate.ts": "05e8c63c73a9f967a6bf514efc87488abc9e4a0e342d54a003c581d690eff733",
     "packages/pa-core/src/cli/commands/health.ts": "4121a41751e6d85b92e23cdecd42a9eea9c476a2608cf3b70c7882a73b3d93e6",
     "packages/pa-core/src/cli/commands/operation.ts": "a0df99fcdcf0a3bb7fbc1813a1dcf491614d0304a59f10465b6e5eee30a1c3c7",
@@ -124,7 +124,7 @@
     "packages/pa-core/src/cli/commands/repo-setup.ts": "e335d182bb02aef3fe79be301ebf2c0585106d5020a048251fbe5474d300941b",
     "packages/pa-core/src/cli/commands/repos.ts": "37c47de87ee9eb9f3d9b8ef2b0a1a9e95a04d44c6c169a4ee2938ca456ed8889",
     "packages/pa-core/src/cli/commands/repository.ts": "c10f609ee8f28761f082f19072e3607ab865974f2bafabad9604388a96001844",
-    "packages/pa-core/src/cli/commands/schedule.ts": "96af6abf5763239b04a4a6c42572ac9663e059fa1366d06f03d20d427e6ea6be",
+    "packages/pa-core/src/cli/commands/schedule.ts": "83e3d678d70a15f126eab44b178f9af11d8a3d33138af646228b76e663d1f9af",
     "packages/pa-core/src/cli/commands/semantic.ts": "2334b275bfb8b93ad4937d13180f327d97a94cc1c2987d1b79dbe399a3a9e970",
     "packages/pa-core/src/cli/commands/serve.ts": "dfd8153a6db90a36582f6e898c431ecc2ca499e751989ea613c6a7c59aeb898b",
     "packages/pa-core/src/cli/commands/signal.ts": "8e2f42640eb842e1145c7ab2c3115acef7cdb0757420191900e8b9948574320d",
@@ -331,6 +331,6 @@
     "packages/pa-core/src/context/status-layout.ts": "3fd2b4e15567d1b3d6c52cf68a3a6c991fbe4d1e61651e12746a48137bc3bea7",
     "packages/pa-core/src/primer/team-markdown.ts": "27b885d48b6ccb1bd56c5482636eb8fa0aba34affa3f8e5852afcedeb6f1691e",
     "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
-    "packages/pa-core/src/teams/team-instruction.ts": "80bc6628a4f3f891dbe8a6fad636c9f0813662421c12032d5c1e8616febc57a6"
+    "packages/pa-core/src/teams/team-instruction.ts": "85e3f88e44a3bcb1320f0cc9a11d80ecd912740fbb43e5310e2aea8cfc4eeea8"
   }
 }

@@ -130,7 +130,7 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
     try {
       loadTeamConfig(team);
     } catch (error) {
-      if (error instanceof TeamInstructionError) return { error: error.diagnostic(true) };
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic("validate") };
       return { error: `Team not found: ${team}` };
     }
     unitName = `pa-${team}-${mode}`;
@@ -140,7 +140,7 @@ function resolveSchedule(spec: string, repeat: "hourly" | "daily" | "weekly" | "
     try {
       loadTeamConfig(spec);
     } catch (error) {
-      if (error instanceof TeamInstructionError) return { error: error.diagnostic(true) };
+      if (error instanceof TeamInstructionError) return { error: error.diagnostic("validate") };
       return { error: `Team not found: ${spec}` };
     }
     unitName = `pa-${spec}`;

@@ -1690,7 +1690,22 @@ test("PAP-469 validation selects one candidate on both CLIs and the authorized A
             for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
             assert.ok(errors[0]!.length <= 2000);
           } else { assert.deepEqual(errors, []); assert.match(out.join(" "), /Valid team config/); }
-          if (instruction === "docs/missing.md") assert.equal(await runDeployCommand(["sample", "--list-modes"], io, hooks, binary), 0);
+          out.length = errors.length = 0;
+          const listable = valid || instruction === "docs/missing.md";
+          assert.equal(await runDeployCommand(["sample", "--list-modes"], io, hooks, binary), listable ? 0 : 1);
+          if (listable) {
+            assert.deepEqual(errors, []);
+            assert.match(out.join(" "), /No deploy modes configured/);
+          } else {
+            assert.deepEqual(out, []);
+            assert.equal(errors.length, 1);
+            assert.match(errors[0]!, /^PA could not list the deploy modes\.\n/);
+            assert.match(errors[0]!, /Resume Action: .*retry --list-modes/);
+            assert.match(errors[0]!, reason);
+            assert.doesNotMatch(errors[0]!, /validation|session|outside|\x1b/i);
+            assert.ok(errors[0]!.length <= 2000);
+            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(label + ":").length, 2);
+          }
         }
         const response = await request("sample");
         assert.equal(response.status, 202);
@@ -1698,10 +1713,13 @@ test("PAP-469 validation selects one candidate on both CLIs and the authorized A
         assert.equal(body.status, valid ? "success" : "failed");
         assert.deepEqual(Object.keys(body).sort(), ["mode", valid ? "validation" : "reason", "status", "team"].sort());
         if (!valid) { assert.match(body.reason, reason); assert.doesNotMatch(body.reason, /outside/); }
+        const listing = await request("sample", true);
+        assert.equal(listing.status, 202);
+        assert.deepEqual(await listing.json(), valid || instruction === "docs/missing.md"
+          ? { team: "sample", mode: null, status: "success", modes: [] } : body);
         if (instruction === null) rmSync(join(root, "teams/sample.yaml"));
         assert.deepEqual(probes, typeof instruction === "string" && ["docs/team.md", "docs/missing.md"].includes(instruction)
           ? Array(3).fill(join(root, instruction)) : []);
-        if (instruction === "docs/missing.md") assert.deepEqual(await (await request("sample", true)).json(), { team: "sample", mode: null, status: "success", modes: [] });
       }
       writeFileSync(join(root, "teams/rogue-one.yaml"), "name: rogue-one\ninstruction: null\ndefault_mode: direct\ndeploy_modes:\n - id: direct\n   mode_type: interactive\n");
       assert.equal((await request("rogue-one", false, false)).status, 403);

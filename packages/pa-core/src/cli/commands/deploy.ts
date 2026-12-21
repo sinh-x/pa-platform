@@ -84,7 +84,7 @@ function validateCandidate(candidate: ReturnType<typeof loadTeamCandidate>, io: 
   try { missingReferences = validateTeamSkillReferences(undefined, undefined, undefined, candidate); }
   catch (error) {
     if (!(error instanceof TeamInstructionError)) throw error;
-    io.stderr(error.diagnostic(true));
+    io.stderr(error.diagnostic("validate"));
     return 1;
   }
   if (missingReferences.length > 0) {
@@ -255,7 +255,10 @@ export async function runDeployCommand(argv: string[], io: Required<CliIo>, hook
       if (ticketWorktree && actual.name === "builder") { reject("resolved builder team cannot request selection-only intent"); return 1; }
       return validated.request.listModes ? printDeployModes(validated.request.team, io) : validateCandidate(candidate, io, binaryName, ticketWorktree);
     } catch (error) {
-      if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic(true)); return 1; }
+      if (error instanceof TeamInstructionError) {
+        io.stderr(error.diagnostic(validated.request.listModes ? "list-modes" : "validate"));
+        return 1;
+      }
       if (error instanceof SessionDeclarationError) { io.stderr(error.message); return 1; }
       if (!selectionIntent) throw error;
       reject(error instanceof Error ? error.message : String(error)); return 1;
