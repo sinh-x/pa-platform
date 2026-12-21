@@ -1,4 +1,5 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { getTrashDir } from "../paths.js";
 import { nowUtc, parseTimestamp } from "../time.js";
@@ -35,6 +36,30 @@ export class TrashStore {
     return entry;
   }
 
+  /** Under the processor lock. Only atomic same-device moves are admitted.
+   * Record the exact recovery coordinates before touching the checkout. */
+  moveRecoverable(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void): TrashEntry {
+    const originalPath = resolve(path);
+    const entries = this.readManifest();
+    const id = this.allocateId();
+    if (!/^T-[0-9]+$/.test(id) || entries.some(row => row.id === id)) throw new Error("Trash identity conflict");
+    const trashedAt = nowUtc();
+    const subDir = trashedAt.slice(0, 10) + "-" + id.slice(2);
+    const trashPath = subDir + "/" + basename(originalPath);
+    const target = resolve(this.filesDir, trashPath);
+    const entry: TrashEntry = { id, trashedAt, actor, reason, originalPath, fileType: "other", trashPath, status: "trashed" };
+    mkdirSync(dirname(target));
+    record(Object.freeze(entry));
+    renameSync(originalPath, target);
+    try {
+      this.writeRecoveryManifest([...entries, entry]);
+    } catch (error) {
+      if (!lstatSync(originalPath, { throwIfNoEntry: false })) renameSync(target, originalPath);
+      throw error;
+    }
+    return entry;
+  }
+
   list(filters: { status?: TrashStatus; fileType?: TrashFileType; search?: string } = {}): TrashEntry[] {
     return this.readManifest().filter((entry) => {
       if (filters.status && entry.status !== filters.status) return false;
@@ -51,19 +76,21 @@ export class TrashStore {
     return this.readManifest().find((entry) => entry.id === id);
   }
 
-  restore(id: string, opts: { force?: boolean; actor?: string } = {}): TrashEntry {
+  restore(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean } = {}): TrashEntry {
     const entries = this.readManifest();
     const index = entries.findIndex((entry) => entry.id === id);
     if (index === -1) throw new Error(`Trash entry not found: ${id}`);
     const entry = entries[index];
     if (entry.status !== "trashed") throw new Error(`Cannot restore: ${id} has status "${entry.status}"`);
     const trashFilePath = resolve(this.filesDir, entry.trashPath);
-    if (!existsSync(trashFilePath)) throw new Error(`Trashed file missing from disk: ${entry.trashPath}`);
-    if (existsSync(entry.originalPath) && !opts.force) throw new Error(`Original path already exists: ${entry.originalPath}. Use force to overwrite.`);
+    if (!lstatSync(trashFilePath, { throwIfNoEntry: false })) throw new Error(`Trashed file missing from disk: ${entry.trashPath}`);
+    if (lstatSync(entry.originalPath, { throwIfNoEntry: false }) && !opts.force) throw new Error(`Original path already exists: ${entry.originalPath}. Use force to overwrite.`);
     mkdirSync(dirname(entry.originalPath), { recursive: true });
-    movePath(trashFilePath, entry.originalPath, opts.force);
+    if (opts.atomic) renameSync(trashFilePath, entry.originalPath);
+    else movePath(trashFilePath, entry.originalPath, opts.force);
     entries[index] = { ...entry, status: "restored", restoredAt: nowUtc() };
-    this.writeManifest(entries);
+    if (opts.atomic) this.writeRecoveryManifest(entries);
+    else this.writeManifest(entries);
     return entries[index];
   }
 
@@ -96,6 +123,18 @@ export class TrashStore {
     return readFileSync(this.manifestPath, "utf-8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as TrashEntry);
   }
 
+  // A failed recovery record must never truncate earlier restore coordinates.
+  private writeRecoveryManifest(entries: TrashEntry[]): void {
+    const temp = this.manifestPath + "." + randomUUID();
+    try {
+      writeFileSync(temp, entries.map(row => JSON.stringify(row)).join("\n") + "\n", { flag: "wx", mode: 0o600, flush: true });
+      renameSync(temp, this.manifestPath);
+    } catch (error) {
+      try { unlinkSync(temp); } catch { /* Preserve the original failure. */ }
+      throw error;
+    }
+  }
+
   private writeManifest(entries: TrashEntry[]): void {
     writeFileSync(this.manifestPath, entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length > 0 ? "\n" : ""));
   }
@@ -103,7 +142,7 @@ export class TrashStore {
 
 function movePath(source: string, target: string, overwrite = false): void {
   if (overwrite && existsSync(target)) rmSync(target, { recursive: true, force: true });
-  const isDir = statSync(source).isDirectory();
+  const isDir = lstatSync(source).isDirectory();
   try {
     renameSync(source, target);
   } catch {
