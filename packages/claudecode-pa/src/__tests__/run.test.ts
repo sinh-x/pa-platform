@@ -1,3 +1,4 @@
+import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
@@ -450,6 +451,7 @@ test("the tracked hook applies per-call safety, not session or checkout gates", 
     assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
     assert.equal(await trackedPreTool(payload, base, async () => undefined), undefined);
     assert.equal(await trackedPreTool({ session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, async () => undefined), undefined);
+    await activityDrained();
     const failedLog = { ...base, PA_ACTIVITY_LOG: root };
     assert.match(handle("PreToolUse", { tool_name: "Read", tool_input: { file_path: ".env" } }, failedLog, true) ?? "", /"permissionDecision":"deny"/);
     const script = ["--import=tsx", hookSource, "PreToolUse"];
@@ -534,4 +536,24 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
       }
     }
   });
+});
+
+test("Claude rejects expired calls before delivery even with unavailable evidence", async t => {
+  const root = mkdtempSync(join(tmpdir(), "claude-time-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PA_HOOK_SOCKET: "/tmp/pa-hook-1000-fixture/peer", PA_ACTIVITY_LOG: root, PA_DEPLOYMENT_ID: "d-abc123" };
+  for (const end of [999, 1000, 1001, -1]) {
+    let now = end < 0 ? 1000 : 0, calls = 0, deliveries = 0;
+    const reply = await trackedPreTool({ cwd: root, tool_name: "Read", tool_input: {} }, env,
+      async () => { calls++; now = end; return undefined; }, () => { deliveries++; }, decisionTime(env, 0, () => now));
+    assert.equal(!!reply, end !== 999);
+    assert.equal(deliveries, Number(end !== 999));
+    assert.equal(calls, Number(end >= 0));
+  }
+  await activityDrained();
+  const malformed = spawnSync(process.execPath, ["--import=tsx", hookSource, "PreToolUse", "--track-only"],
+    { input: "{", encoding: "utf8", env: { ...process.env, ...env }, timeout: 5000 });
+  assert.equal(malformed.status, 0);
+  assert.equal(malformed.stderr, "");
+  assert.equal(JSON.parse(malformed.stdout).hookSpecificOutput.permissionDecision, "deny");
 });

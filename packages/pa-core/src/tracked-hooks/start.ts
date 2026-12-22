@@ -25,7 +25,7 @@ export function startFailure(id: string, cause: StartFailure) {
 export interface LaunchReceipt {
   deploymentId: string; deployDir: string; cwd: string; team: string;
   binary: string; args: string[]; generation: string; startedAt: string;
-  identityFile: string; runtimeName: string;
+  identityFile: string; runtimeName: string; finalCodex?: boolean;
 }
 
 function fingerprint(launch: LaunchReceipt) {
@@ -34,7 +34,7 @@ function fingerprint(launch: LaunchReceipt) {
   if (!dir.isDirectory() || dir.uid !== process.getuid?.() || dir.mode & 0o077) throw Error();
   const root = statSync(cwd);
   const digest = createHash("sha256").update(JSON.stringify([launch, dir.dev, dir.ino, realpathSync(cwd), root.dev, root.ino]));
-  for (const name of ["primer.md", identityFile]) {
+  for (const name of ["primer.md", identityFile, ...(launch.finalCodex ? ["codex-launch.json"] : [])]) {
     const path = join(deployDir, name);
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.uid !== dir.uid || stat.mode & 0o077) throw Error();
@@ -77,16 +77,23 @@ export function verifyStart(launch: LaunchReceipt, claim = false) {
   if (claim) writeFileSync(join(launch.deployDir, "runtime.started"), digest, { flag: "wx", mode: 0o600 });
 }
 
-/** Replace only the argv of the confirmed generation after capability discovery. */
-export function bindFinalArgs(launch: LaunchReceipt, args: string[]) {
+/** Seal argv, effective duties and Codex configuration of the confirmed generation after capability discovery. */
+export function bindFinalArgs(launch: LaunchReceipt & { duties: string[] }, args: string[], duties: string[]) {
   const db = getDb();
-  const final = { ...launch, args };
+  const final = { ...launch, args, duties, finalCodex: launch.runtimeName === "codex" };
   db.transaction(() => {
     verifyStart(launch);
+    if (final.finalCodex) {
+      writeFileSync(join(launch.deployDir, "codex-launch.json"), JSON.stringify({
+        nonce: launch.generation, cwd: launch.cwd, interactive: !("version" in launch),
+        check: duties.includes("codex.tool-check"), statusStart: duties.includes("codex.startup-observation"),
+        footer: duties.includes("codex.context-view"),
+      }), { flag: "wx", mode: 0o600 });
+    }
     const result = db.prepare("UPDATE tracked_launch_receipts SET digest = ? WHERE deployment_id = ? AND digest = ?")
       .run(fingerprint(final), launch.deploymentId, fingerprint(launch));
     if (result.changes !== 1) throw Error();
     verifyStart(final);
   }).immediate();
-  launch.args = args;
+  Object.assign(launch, final);
 }

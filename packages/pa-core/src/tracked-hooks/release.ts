@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
 import { tmpdir } from "node:os";
 import type { TrackedRuntimeName } from "../types.js";
+import { decisionBudget } from "./supervisor.js";
 import { selectHooks } from "./selection.js";
 
 const entry = "hooks/shared/tool-check/index.mjs";
@@ -14,6 +15,7 @@ const selection = "hooks/default-selection.json";
  * The owner holds the immutable closure until dispose and checks withdrawals
  * independently of which generation is currently selected. */
 export interface ReleaseLease {
+  readonly timing?: { windowMs: number; setupMs: number; marginMs: number };
   readonly root: string;
   readonly generation: string;
   readonly pins: Readonly<Record<string, string>>;
@@ -66,7 +68,10 @@ export function bindHooks(runtime: TrackedRuntimeName, headless: boolean, env: N
     } catch { unavailable.add("shared.tool-check"); }
     const hooks = selectHooks(runtime, headless, env, { catalog, unavailable });
     if (!hooks.valid || !lease.eligible()) throw Error();
-    const binding = { generation: lease.generation, root, pins, policy, runtime, mode: headless ? "headless" : "interactive" };
+    const timing = lease.timing;
+    // Missing measurements retain only the provisional ceiling, never qualification.
+    const budget = timing ? Math.floor(decisionBudget(timing.windowMs, timing.setupMs, timing.marginMs)) : 2000;
+    const binding = { budget, generation: lease.generation, root, pins, policy, runtime, mode: headless ? "headless" : "interactive" };
     return { hooks, binding, lease };
   } catch {
     lease?.dispose();

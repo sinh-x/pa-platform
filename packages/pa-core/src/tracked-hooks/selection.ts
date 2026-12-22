@@ -81,28 +81,35 @@ export function selectHooks(runtime: TrackedRuntimeName, headless: boolean, env:
     valid = false;
     causes.add(input ? "unknown" : absent);
   }
-  const resources = [...new Set([...selected.values()].map(binding => binding.adapter))];
-  const lost: string[] = requested.filter(id => !selected.has(id));
-  if (!valid && runtime === "claudecode") {
-    lost.push("/pa:context");
-    if (env.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined) lost.push("PA task tool default");
+  function disposition(display?: { footer: boolean; statusStart: boolean }) {
+    if (display && runtime === "codex") {
+      if (!display.footer && selected.delete("codex.context-view")) causes.add("adapter");
+      if ((!display.footer || !display.statusStart) && selected.delete("codex.startup-observation")) causes.add("adapter");
+    }
+    const resources = [...new Set([...selected.values()].map(binding => binding.adapter))];
+    const lost: string[] = requested.filter(id => !selected.has(id));
+    if (!valid && runtime === "claudecode") {
+      lost.push("/pa:context");
+      if (env.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined) lost.push("PA task tool default");
+    }
+    const owner = causes.size !== 1 || causes.has("unknown") ? "PA integration" : causes.has("adapter") ? "PA adapter" : "PAPC installation";
+    const labels: Record<string, string> = {
+      "launch-tracking": "session activity tracking", "tool-check": "the tool check",
+      utilities: "utilities including Todo and Question", "context-view": "the context view",
+      "accepted-task-events": "accepted task updates", "startup-observation": "the startup display update",
+    };
+    const omissions = lost.map(id => labels[id.slice(runtime.length + 1)] ?? id);
+    const warning = !causes.size ? undefined : !lost.length
+      ? "PA skipped conflicting extra registrations. All selected features remain available. No action is required for this session."
+      : [
+        "PA will continue with native permissions.",
+        "Unavailable for this launch: " + omissions.join(", ") + ".",
+        conflicts.size ? "Two registrations use the same ID." : "",
+        lost.includes(runtime + ".tool-check") ? "PA tool protection is unavailable." : "",
+        lost.some(id => id.endsWith(".utilities") || id.endsWith(".accepted-task-events")) ? "PA task continuity is unverified." : "",
+        `If you need these features, stop and ask the ${owner} owner to ${conflicts.size ? "correct the conflicting registration" : "verify the approved package and adapters"} before a new launch.`,
+      ].filter(Boolean).join(" ");
+    return { route, valid, selected, resources, lost, warning, claims, conflicts, causes };
   }
-  const owner = causes.size !== 1 || causes.has("unknown") ? "PA integration" : causes.has("adapter") ? "PA adapter" : "PAPC installation";
-  const labels: Record<string, string> = {
-    "launch-tracking": "session activity tracking", "tool-check": "the tool check",
-    utilities: "utilities including Todo and Question", "context-view": "the context view",
-    "accepted-task-events": "accepted task updates", "startup-observation": "the startup display update",
-  };
-  const omissions = lost.map(id => labels[id.slice(runtime.length + 1)] ?? id);
-  const warning = !causes.size ? undefined : !lost.length
-    ? "PA skipped conflicting extra registrations. All selected features remain available. No action is required for this session."
-    : [
-      "PA will continue with native permissions.",
-      "Unavailable for this launch: " + omissions.join(", ") + ".",
-      conflicts.size ? "Two registrations use the same ID." : "",
-      lost.includes(runtime + ".tool-check") ? "PA tool protection is unavailable." : "",
-      lost.some(id => id.endsWith(".utilities") || id.endsWith(".accepted-task-events")) ? "PA task continuity is unverified." : "",
-      `If you need these features, stop and ask the ${owner} owner to ${conflicts.size ? "correct the conflicting registration" : "verify the approved package and adapters"} before a new launch.`,
-    ].filter(Boolean).join(" ");
-  return { route, valid, selected, resources, lost, warning, claims, conflicts, causes };
+  return { ...disposition(), disposition };
 }

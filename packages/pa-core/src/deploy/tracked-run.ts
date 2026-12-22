@@ -75,7 +75,7 @@ export interface TrackedRuntime {
   readonly help?: string;
   validate?(request: TrackedRunRequest): { error: string; correction: string } | undefined;
   /** Executable probes run only after the launch receipt has been confirmed. */
-  probe?(launch: TrackedLaunch, confirm: () => void): { args: string[] } | { error: string; correction: string };
+  probe?(launch: TrackedLaunch, confirm: () => void): { args: string[]; display?: { footer: boolean; statusStart: boolean } } | { error: string; correction: string };
   preflight?(request: TrackedRunRequest, effort?: { executable?: TrackedExecutable }): { error: string; correction: string } | { effortIssue: TrackedEffortIssue } | undefined;
   /** Effort checks only; no extra executable resolution on a native-default launch. */
   readonly effort?: { binary: string; evidence?: TrackedEffortEvidenceReader };
@@ -649,7 +649,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     let result: ReturnType<NonNullable<TrackedRuntime["probe"]>>;
     try {
       result = runtime.probe(launch, () => verifyStart(session));
-      if ("args" in result) bindFinalArgs(session, result.args);
+      if ("args" in result) {
+        Object.assign(hooks, hooks.disposition(result.display));
+        bindFinalArgs(session, result.args, [...hooks.selected.keys()]);
+      }
     } catch {
       result = { error: "PA could not confirm the final launch arguments", correction: "Ask the PA launch owner to inspect the saved attempt" };
     }
@@ -665,9 +668,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   if (codex) {
     io.stdout(`Codex Auto-review (initial conversation, workspace-write). Model: ${intent.model ?? "native default"} (${intent.source}).`);
-    if (!hooks.warning) io.stderr("Codex can continue with native permissions. PA hook protection is unverified. Check /hooks in Codex. Protected workflows are unavailable.");
+    const trust = "PA hook protection is unverified. Check /hooks in Codex. Protected workflows are unavailable.";
+    io.stderr((hooks.warning ?? "Codex can continue with native permissions.") + " " + trust);
   }
-  if (hooks.warning) io.stderr(hooks.warning);
+  if (!codex && hooks.warning) io.stderr(hooks.warning);
   io.stdout(`Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}`);
   if (effort) io.stdout(requestedEffortText(effort));
 

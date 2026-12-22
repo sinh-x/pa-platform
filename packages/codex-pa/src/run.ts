@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { CodexEvents } from "./events.js";
-import { accessSync, constants, realpathSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerStatusStart } from "@pa-platform/pa-core/tracked-session-start";
@@ -169,10 +169,8 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
         const footer = launch.hooks.selected.has("codex.context-view")
           ? footerSettings(path!, { ...env, PA_RUN_SESSION_START: launch.hooks.selected.has("codex.startup-observation") ? "1" : "0" }, false)
           : undefined;
-        writeFileSync(join(launch.deployDir, "codex-launch.json"),
-          JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !request.headless,
-            check: launch.hooks.selected.has("codex.tool-check"), statusStart: footer?.statusStart }), { flag: "wx", mode: 0o600 });
-        return { args: request.headless ? backgroundArgs(launch.primerPath, request.model, effort?.level)
+        return { display: { footer: !!footer, statusStart: !!footer?.statusStart },
+          args: request.headless ? backgroundArgs(launch.primerPath, request.model, effort?.level)
           : interactiveArgs(launch, footer?.args) };
       }
       return request.headless ? { error: "PA could not verify Codex background support", correction: "Check codex exec --help for --approve-for-me and --json" }

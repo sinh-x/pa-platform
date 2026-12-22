@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { unlinkSync, readFileSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { bindCodexThread } from "../events.js";
 import { fileURLToPath } from "node:url";
 import { formatBoundedFiveFieldDiagnostic, getDeploymentDir } from "@pa-platform/pa-core";
-import { freshCheck, type Check } from "@pa-platform/pa-core/tracked-hooks";
+import { decisionTime, freshCheck, type Check } from "@pa-platform/pa-core/tracked-hooks";
 import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 
 function deny(reason = trackedToolDenial("invalid-call")) {
@@ -48,22 +48,30 @@ async function evaluate(raw: string, env: NodeJS.ProcessEnv, check: Check) {
   } catch { return deny(); }
 }
 
-export async function handle(raw: string, env = process.env, check: Check = freshCheck(env),
-  deliver?: (decision: ReturnType<typeof deny>) => void) {
-  const timeout = AbortSignal.timeout(2000);
-  const reply = await Promise.race([evaluate(raw, env, call => timeout.aborted
-    ? Promise.resolve(trackedToolDenial("sensitive-policy-unavailable")) : check(call)),
-    new Promise<ReturnType<typeof deny>>(resolve => timeout.addEventListener("abort",
-      () => resolve(deny(trackedToolDenial("sensitive-policy-unavailable"))), { once: true }))]);
-  if (reply) deliver?.(reply);
+export async function handle(raw: string, env = process.env, check?: Check,
+  deliver?: (decision: ReturnType<typeof deny>) => void | Promise<void>, time = decisionTime(env)) {
+  if (env.PA_CODEX_LAUNCH === undefined) return;
+  const unavailable = trackedToolDenial("sensitive-policy-unavailable");
+  let timer: NodeJS.Timeout | undefined;
+  let reply: ReturnType<typeof deny> | undefined;
+  try {
+    if (!time.expired()) reply = await Promise.race([
+      evaluate(raw, env, call => time.expired() ? Promise.resolve(unavailable) : (check ?? freshCheck(env, time))(call)),
+      new Promise<ReturnType<typeof deny>>(resolve => {
+        timer = setTimeout(() => resolve(deny(unavailable)), time.remaining());
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+  if (time.expired()) reply = deny(unavailable);
+  if (reply) await deliver?.(reply);
   const id = env.PA_DEPLOYMENT_ID;
   if (reply && "permissionDecision" in reply.hookSpecificOutput && id && /^d-[0-9a-f]{6}$/.test(id) &&
       env.PA_DEPLOYMENT_DIR === getDeploymentDir(id)) {
     // Invalidate the launch receipt even if no new marker can be allocated.
     // Never follow a replacement symlink or withhold the native denial.
-    try { unlinkSync(join(env.PA_DEPLOYMENT_DIR, "codex-outcome")); }
+    try { await unlink(join(env.PA_DEPLOYMENT_DIR, "codex-outcome")); }
     catch { /* independent marker below */ }
-    try { writeFileSync(join(env.PA_DEPLOYMENT_DIR, "codex-denied"), "1", { flag: "wx", mode: 0o600 }); }
+    try { await writeFile(join(env.PA_DEPLOYMENT_DIR, "codex-denied"), "1", { flag: "wx", mode: 0o600 }); }
     catch { /* Recording is best effort. Always return the original denial. */ }
   }
   return reply;
@@ -72,11 +80,15 @@ export async function handle(raw: string, env = process.env, check: Check = fres
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let delivered = false;
   try {
-    const check = freshCheck(process.env);
-    await handle(readFileSync(0, "utf8"), process.env, check, reply => {
+    const time = decisionTime(process.env);
+    await handle(readFileSync(0, "utf8"), process.env, undefined, reply => new Promise<void>(resolve => {
       delivered = true;
-      process.stdout.write(JSON.stringify(reply));
-    });
+      process.stdout.end(JSON.stringify(reply), () => {
+        // Bound post-delivery receipt invalidation in this one-shot process.
+        setTimeout(() => process.exit(0), 100).unref();
+        resolve();
+      });
+    }), time);
   } catch {
     if (!delivered && process.env.PA_CODEX_LAUNCH !== undefined) process.stdout.write(JSON.stringify(deny()));
   }

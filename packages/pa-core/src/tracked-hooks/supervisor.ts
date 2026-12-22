@@ -64,7 +64,7 @@ export function evaluator(binding: HookBinding, generation: string, eligible: ()
   }
   return {
     async check(call: NativeCall, budget = 2000, entered = now()): Promise<string | undefined> {
-      const deadline = entered + Math.min(2000, budget);
+      const deadline = entered + Math.min(binding.budget, budget);
       if (!Number.isFinite(deadline) || now() >= deadline || closed || pending || stopping) return unavailable;
       try {
         if (!eligible()) return unavailable;

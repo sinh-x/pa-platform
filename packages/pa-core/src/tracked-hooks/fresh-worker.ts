@@ -11,8 +11,8 @@ function parent(pid: number) {
 }
 
 process.once("disconnect", () => process.exit(1));
-process.once("message", ({ id, generation, path, owner, call }: {
-  id: string; generation: string; path: string; owner: string; call: NativeCall;
+process.once("message", ({ id, generation, path, owner, entered, call }: {
+  id: string; generation: string; path: string; owner: string; entered: number; call: NativeCall;
 }) => {
   const runtime = parent(process.ppid);
   const pid = Number(owner);
@@ -36,5 +36,5 @@ process.once("message", ({ id, generation, path, owner, call }: {
       socket.end();
     } else throw Error();
   });
-  socket.write(JSON.stringify({ id, generation }) + "\n");
+  socket.write(JSON.stringify({ id, generation, entered }) + "\n");
 });

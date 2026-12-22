@@ -3,7 +3,7 @@ import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { readProcessFingerprint } from "../deploy/repository-admission.js";
 import { launchMembership } from "./membership.js";
-import { nativeSocket, receive, frames } from "./channel.js";
+import { nativeSocket, receive, frames, monotonic } from "./channel.js";
 import type { HookBinding, ReleaseLease } from "./release.js";
 import type { NativeCall } from "./request.js";
 import { evaluator } from "./supervisor.js";
@@ -36,8 +36,8 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
   let membership: ReturnType<typeof launchMembership> | undefined;
   let previous: ReturnType<typeof readProcessFingerprint>;
   const active = new Set<Socket>();
-  const service = evaluator(binding, generation, () => lease.eligible());
-  const dir = mkdtempSync("/tmp/pa-hook-");
+  const service = evaluator(binding, generation, () => lease.eligible(), undefined, monotonic);
+  const dir = mkdtempSync(`/tmp/pa-hook-${binding.budget}-`);
   const path = dir + "/peer";
   const server = createServer({ allowHalfOpen: true }, socket => {
     active.add(socket);
@@ -45,12 +45,18 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
     const attachment = membership?.attach(socket, role);
     socket.once("close", () => { active.delete(socket); attachment?.dispose(); });
     if (!attachment) { socket.destroy(); return; }
+    function validEntry(value: unknown): value is number {
+      const now = monotonic();
+      return typeof value === "number" && value <= now && now < value + binding.budget;
+    }
     if (role === "hook") {
+      let entered: number | undefined;
       let callId: string | undefined;
       frames(socket, async request => {
         if (!attachment.valid() || !lease.eligible() || request.generation !== generation ||
             typeof request.id !== "string" || request.id.length !== 36) throw Error();
-        if (!callId && Object.keys(request).length === 2) {
+        if (!callId && Object.keys(request).length === 3 && validEntry(request.entered)) {
+          entered = request.entered;
           // Keep the quarantine beyond socket close. Only observed worker
           // retirement permits another fresh callback for this launch.
           if (previous) {
@@ -67,7 +73,7 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
           previous = birth;
           callId = request.id;
           socket.write(JSON.stringify({ id: callId, generation, binding }) + "\n");
-        } else if (request.id === callId && request.done === true && Object.keys(request).length === 3 && socket.writable && !socket.writableEnded) {
+        } else if (validEntry(entered) && request.id === callId && request.done === true && Object.keys(request).length === 3 && socket.writable && !socket.writableEnded) {
           socket.end(JSON.stringify({ id: callId, generation, valid: true }) + "\n");
         } else throw Error();
       });
@@ -75,9 +81,9 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
     }
     receive(socket, request => {
       if (request.generation !== generation || !attachment.valid() || typeof request.id !== "string" ||
-          request.id.length !== 36 || !request.call) return socket.destroy();
-      void service.check(request.call as NativeCall).then(reason => {
-        if (!attachment.valid() || !lease.eligible()) return socket.destroy();
+          request.id.length !== 36 || !validEntry(request.entered) || !request.call) return socket.destroy();
+      void service.check(request.call as NativeCall, binding.budget, request.entered).then(reason => {
+        if (!attachment.valid() || !lease.eligible() || !validEntry(request.entered)) return socket.destroy();
         socket.end(JSON.stringify({ id: request.id, generation, reason: reason ?? null }));
       }).catch(() => socket.destroy());
     });

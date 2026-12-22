@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import test from "node:test";
 import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
@@ -91,7 +92,8 @@ test("private preview, live kickoff, native hook identity, registry and interrup
 if [ "$1" = "--help" ]; then
   printf '%s\\n' --approve-for-me --no-daemon
 elif [ "$5 $6" = "features list" ]; then
-  echo "tui_extensions_statusline stable true"
+  [ "$HOOKS_ENABLED" = failed ] && exit 1
+  [ "$HOOKS_ENABLED" = missing ] || echo "tui_extensions_statusline stable true"
   echo "hooks stable $HOOKS_ENABLED"
 else
   exit 1
@@ -102,14 +104,26 @@ fi
         assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
         return { exitCode: 0 };
       } }), 0);
-    for (const enabled of ["true", "false"]) {
-      assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io,
+    for (const enabled of ["true", "false", "missing", "failed"]) {
+      const messages: string[] = [];
+      const footer = enabled === "true" || enabled === "false";
+      assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io: { ...io, stderr: line => messages.push(line) },
         env: { ...process.env, PA_RUN_SESSION_START: "1", HOOKS_ENABLED: enabled },
         run: async (_, argv, { env }) => {
           const hook = argv.filter(arg => arg.startsWith("hooks."));
           assert.equal(hook.length, enabled === "true" ? 1 : 0);
           const launch = JSON.parse(readFileSync(join(env.PA_DEPLOYMENT_DIR!, "codex-launch.json"), "utf8"));
           assert.equal(launch.statusStart, enabled === "true");
+          assert.equal(launch.footer, footer);
+          assert.equal(argv.some(arg => arg.startsWith("tui.status_line_provider=")), footer);
+          assert.equal(env.PA_HOOK_DUTIES, ["codex.tool-check", ...(footer ? ["codex.context-view"] : []),
+            ...(enabled === "true" ? ["codex.startup-observation"] : [])].join(","));
+          assert.equal(messages.length, 1);
+          assert.match(messages[0]!, /hook protection is unverified/);
+          assert.equal(messages[0]!.includes("context view"), !footer);
+          assert.equal(messages[0]!.includes("startup display"), enabled !== "true");
+          if (enabled !== "true") assert.match(messages[0]!, /PA adapter owner/);
+          assert.ok(messages[0]!.length <= 2000);
           assert.ok(!argv.join(" ").includes(launch.nonce));
           if (hook.length) {
             assert.match(hook[0]!, /^hooks\.SessionStart=.*matcher="startup".*\/dist\/bridge\/status-start\.js/);
@@ -227,6 +241,23 @@ test("the native bridge checks the selected workdir, patch batches and malformed
     assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
     assert.doesNotMatch(JSON.stringify(reply), /private-marker|\.env/);
   };
+  const socket = { PA_HOOK_SOCKET: "/tmp/pa-hook-1000-fixture/peer" };
+  for (const end of [999, 1000, 1001, -1]) {
+    let now = end < 0 ? 1000 : 0, calls = 0;
+    const reply = await handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: {} }),
+      process.env, async () => { calls++; now = end; return undefined; }, undefined, decisionTime(socket, 0, () => now));
+    assert.equal(!!reply, end !== 999);
+    assert.equal(calls, Number(end >= 0));
+  }
+  const receipt = join(dir, "codex-outcome");
+  writeFileSync(receipt, "test");
+  let delivered = false;
+  denied(await handle("{", process.env, undefined, async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(existsSync(receipt));
+    delivered = true;
+  }));
+  assert.ok(delivered && !existsSync(receipt));
   mkdirSync(join(root, "other"));
   writeFileSync(join(root, "other", ".env"), "private-marker");
   symlinkSync(".env", join(root, "other", "alias"));

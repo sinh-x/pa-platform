@@ -1,3 +1,6 @@
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
@@ -51,38 +54,68 @@ export function frames(socket: Socket, accept: (message: Record<string, unknown>
   });
 }
 
+// Linux hrtime shares a monotonic origin across the launcher and its children.
+export const monotonic = () => Number(process.hrtime.bigint()) / 1e6;
+
+// The address encodes the outer timer hint. Changing it cannot reach the
+// bound socket. The server independently applies the retained launch budget.
+export function decisionTime(env: NodeJS.ProcessEnv, entered = monotonic(), now = monotonic) {
+  const match = /^\/tmp\/pa-hook-(\d{1,4})-[a-zA-Z0-9]+\/peer$/.exec(env.PA_HOOK_SOCKET ?? "");
+  const deadline = entered + (match ? Math.min(2000, Number(match[1])) : env.PA_HOOK_SOCKET ? 0 : 2000);
+  return { entered, deadline, expired: () => !(now() < deadline), remaining: () => Math.max(0, deadline - now()) };
+}
+export type DecisionTime = ReturnType<typeof decisionTime>;
+
+// Serialize observations without making the tool decision wait for disk.
+// A stalled sink can occupy one operation and a bounded backlog only.
+let tail = Promise.resolve();
+let queued = 0;
+export function recordActivity(path: string, line: string) {
+  if (queued >= 256) return;
+  queued++;
+  tail = tail.then(async () => {
+    await mkdir(dirname(path), { recursive: true });
+    const file = await open(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY |
+      constants.O_NONBLOCK | constants.O_NOFOLLOW, 0o600);
+    try { if ((await file.stat()).isFile()) await file.writeFile(line); }
+    finally { await file.close(); }
+  }).catch(() => {}).finally(() => { queued--; });
+}
+export function activityDrained() { return tail; }
+
 export type Check = (call: NativeCall) => Promise<string | undefined>;
 
 /** One request per connection. The launch supervisor owns the worker even
  * when the native callback process is torn down immediately after a denial. */
-export function callback(env: NodeJS.ProcessEnv, entered = performance.now()): Check {
+export function callback(env: NodeJS.ProcessEnv, time = decisionTime(env)): Check {
   return async call => {
-    const deadline = entered + 2000;
+    const { entered } = time;
     const generation = env.PA_HOOK_GENERATION;
     const path = env.PA_HOOK_SOCKET;
     const pid = Number(env.PA_HOOK_OWNER);
     if (!path?.startsWith("/tmp/pa-hook-") || !generation || !Number.isSafeInteger(pid) || pid <= 0) return unavailable;
     try {
       const id = randomUUID();
-      const message = JSON.stringify({ id, generation, call });
-      if (Buffer.byteLength(message) > limit || performance.now() >= deadline) return unavailable;
+      const message = JSON.stringify({ id, generation, entered, call });
+      if (Buffer.byteLength(message) > limit || time.expired()) return unavailable;
       const fd = nativeSocket()(path, pid);
       if (!Number.isInteger(fd) || fd < 0) return unavailable;
       const socket = new Socket({ fd, readable: true, writable: true, allowHalfOpen: true });
       return await new Promise<string | undefined>(resolve => {
-        const timer = setTimeout(() => finish(unavailable), Math.max(0, deadline - performance.now()));
+        const timer = setTimeout(() => finish(unavailable), time.remaining());
         function finish(reason: string | undefined) {
           clearTimeout(timer);
           resolve(reason);
-          socket.destroy();
+          setImmediate(() => socket.destroy());
         }
         socket.once("close", () => finish(unavailable));
         receive(socket, reply => {
-          if (reply.id !== id || reply.generation !== generation || performance.now() >= deadline ||
+          if (reply.id !== id || reply.generation !== generation || time.expired() ||
               Object.keys(reply).length !== 3) return finish(unavailable);
           finish(reply.reason === null ? undefined :
             typeof reply.reason === "string" && reply.reason.length > 0 && reply.reason.length <= 2000 ? reply.reason : unavailable);
         });
+        if (time.expired()) return finish(unavailable);
         socket.end(message);
       });
     } catch { return unavailable; }

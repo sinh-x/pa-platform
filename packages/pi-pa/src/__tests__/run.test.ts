@@ -1,10 +1,11 @@
+import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -571,6 +572,7 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
       assert.doesNotMatch(decision.reason, /private-marker/);
     }
     await new Promise(resolve => setImmediate(resolve));
+    await activityDrained();
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
     assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
@@ -718,5 +720,25 @@ test("the Pi bridge registers only surviving duties and never invokes an omitted
     const result = await events.get("tool_call")?.({ toolName: "Read", input: { path: "ordinary" } }, { cwd: process.cwd() });
     assert.equal(calls, Number(check));
     assert.equal(!!result?.block, check);
+  }
+});
+
+test("Pi rejects late decisions and does not wait for activity writes", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pi-time-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const end of [999, 1000, 1001, -1]) {
+    let now = end < 0 ? 1000 : 0, calls = 0;
+    const events = new Map<string, Function>();
+    const log = join(root, String(end));
+    registerPaTrackExtension({ on(event, handler) { events.set(event, handler); } }, {
+      PA_HOOK_DUTIES: "pi.launch-tracking,pi.tool-check", PA_DEPLOYMENT_ID: "d-abc123",
+      PA_ACTIVITY_LOG: log, PA_HOOK_SOCKET: "/tmp/pa-hook-1000-fixture/peer",
+    }, async () => { calls++; now = end; return undefined; }, env => decisionTime(env, 0, () => now));
+    const result = await events.get("tool_call")!({ toolName: "Read", input: {} }, { cwd: root });
+    assert.equal(!!result?.block, end !== 999);
+    assert.equal(calls, Number(end >= 0));
+    assert.equal(existsSync(log), false);
+    await activityDrained();
+    assert.equal(JSON.parse(readFileSync(log, "utf8")).partType, end === 999 ? "tool_call" : "tool_denied");
   }
 });
