@@ -348,7 +348,7 @@
     "packages/pa-core/src/worktree-return/storage.ts": "f782702324a2d632e8356a84f350eea43c04a843a6510161d4db1623f2e02fa8",
     "packages/pa-core/src/worktree-return/state.ts": "a41aeb0dd4d69a535c49410c71b572a6d1f2ba9d97030fe5424c65396bc55cca",
     "packages/pa-core/src/cli/commands/worktree-return.ts": "842ffa7038146f03b38409683d5435b501d4ae928344e5b0e376e45d9e81efe1",
-    "packages/pa-core/src/registry/worktree-observation.ts": "461d5b867d9f8446bee380908a6ce525f765718cc3e6a0c4406d15c857b7311d",
+    "packages/pa-core/src/registry/worktree-observation.ts": "5e3e76b9f5c8c28cf79063cce7ddd33f62b3fbeb560dfe721a876cca0ba25524",
     "nix/treehouse-observe.nix": "44ec4587eb8b6915cbad165e577a107fe87d2d55401dd8879ee03789b9591ea4",
     "nix/treehouse-observe/main.go": "4a6212860d007218f470a2c4e21024eb965d17443140299b814a7dda5e85ab6b",
     "nix/treehouse-observe/observe.go": "6c49258ae238d9ad573f6d054245c680f5ae904973e2f16e342478ed195fdc45",
