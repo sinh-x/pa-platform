@@ -30,7 +30,7 @@ interface Submission {
 interface Owners {
   tickets: TicketStore;
   observe(): Observation | undefined;
-  approval: { status: string; tip: string; proof: string; generated: readonly string[]; identity: string };
+  approval: { manualNix?: boolean; status: string; tip: string; proof: string; generated: readonly string[]; identity: string };
   verify(moved: number): void;
   verifyRollback(): void;
   treehouse: TreehouseClient;
@@ -146,8 +146,8 @@ export class ReturnEffect {
         const pool = rows.map(row => ({ path: row.path, state: row.state, leased: row.leased, processes: row.processCount,
           ...(row.leased ? { leaseId: row.leaseId, leaseHolder: row.holder } : {}) }));
         const result = evaluateWorktreeReturn({ repoKey, repoRoot, targetBranch, pool, slot: pool.find(row => row.path === path)!,
-          explicitSelection: true, manifest: policy.manifest, bindings, owners: () => owners, ticketStatus: id => id === ticket ? current().status : undefined });
-        if (result.verdict !== "ready" && result.verdict !== "generated-to-move") throw new Stop("eligibility changed");
+          explicitSelection: true, manualNix: this.owners.approval.manualNix === true, manifest: policy.manifest, bindings, owners: () => owners, ticketStatus: id => id === ticket ? current().status : undefined });
+        if (result.verdict !== "ready" && result.verdict !== "generated-to-move") throw new Stop("Checkout safety checks no longer pass. Preserve the files and inspect Git status.");
         return result;
       };
       const initial = inspect();
@@ -183,11 +183,12 @@ export class ReturnEffect {
           if (!source.startsWith(path + "/") || realpathSync.native(dirname(source)) !== dirname(source)) throw new Stop("unsafe path");
           const before = lstatSync(source, { bigint: true });
           parents.set(source, parentIdentity(path, source));
-          // Run the expensive tree walk outside the registry lock. Recheck
-          // approval, actual path contents, lease and owners inside the fence.
+          // Reject drift before preparing Trash and again after the moving
+          // audit, while the registry fence still prevents a new PA owner.
           recheck();
           const entry = fenced(() => trash.moveRecoverable(source, actor, operation, planned => {
             audit("moving", [{ path: name, id: planned.id }]);
+            recheck();
             this.owners.verify(moved.length);
             if (!isDeepStrictEqual(inventory().slot, first.slot)) throw new Stop("lease or process state changed");
             const after = lstatSync(source, { bigint: true });

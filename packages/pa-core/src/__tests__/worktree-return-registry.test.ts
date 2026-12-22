@@ -130,6 +130,58 @@ test("missing, malformed and partial rosters cannot establish clearance", t => {
   assert.equal(observe().kind, "unproven");
 });
 
+test("only completed history before boot can be retired from manual ownership checks", t => {
+  const { checkout, nested, observe, write } = fixture(t);
+  const old = "2001-01-01T01:00:00+0700";
+  const finish = "2001-01-01T01:03:00+07:00";
+  const manual = () => observeWorktreeRegistry(checkout, () => true, true);
+  for (const [id, status, repo] of [["missing-path", "success", null], ["legacy", "killed", "legacy-repo"], ["prior", "cancelled", null], ["closed", "dead", null]]) {
+    write("INSERT INTO deployments(deployment_id,team,status,started_at,completed_at,repo,pid) VALUES (?, 'builder', ?, ?, ?, ?, ?)",
+      id, status, old, finish, repo, process.pid);
+  }
+  assert.equal(manual().kind, "clear");
+  assert.equal(observe().kind, "unproven");
+  write("UPDATE deployments SET status='running' WHERE deployment_id='legacy'");
+  assert.equal(manual().kind, "unproven");
+  write("UPDATE deployments SET status='success',completed_at=? WHERE deployment_id='legacy'", new Date().toISOString());
+  assert.equal(manual().kind, "unproven");
+  write("UPDATE deployments SET completed_at=? WHERE deployment_id='legacy'", finish);
+  write("UPDATE deployments SET treehouse_lease_id='held' WHERE deployment_id='legacy'");
+  assert.equal(manual().kind, "unproven");
+  write("UPDATE deployments SET treehouse_lease_id=NULL WHERE deployment_id='legacy'");
+  write("INSERT INTO registry_events(deployment_id,team,event,timestamp) VALUES ('legacy','builder','started',?)", new Date().toISOString());
+  assert.equal(manual().kind, "unproven");
+  write("UPDATE registry_events SET timestamp=? WHERE deployment_id='legacy'", old);
+  assert.equal(manual().kind, "clear");
+  write(insert, "busy", "running", nested, null);
+  assert.equal(manual().kind, "busy");
+  write("UPDATE deployments SET status='success',pid=? WHERE deployment_id='busy'", process.pid);
+  assert.equal(manual().kind, "busy");
+  assert.equal(observeWorktreeRegistry(checkout, () => undefined, true).kind, "unproven");
+});
+
+test("manual ownership rejects missing live starts even alongside terminal orphan history", t => {
+  const { checkout, observe, write } = fixture(t);
+  const event = (name: string, status: string | null, time: string) => write(
+    "INSERT INTO registry_events(deployment_id,team,event,status,timestamp) VALUES ('old','builder',?,?,?)", name, status, time);
+  const manual = () => observeWorktreeRegistry(checkout, () => false, true);
+  event("started", null, "2001-01-01T00:00:00Z");
+  assert.equal(manual().kind, "unproven");
+  event("completed", "failed", "2001-01-01T00:01:00Z");
+  event("completed", "success", "2001-01-01T00:02:00Z");
+  assert.equal(manual().kind, "clear");
+  assert.equal(observe().kind, "unproven");
+  write("UPDATE registry_events SET worktree_root=? WHERE event='started'", checkout);
+  assert.equal(manual().kind, "unproven");
+  write("UPDATE registry_events SET worktree_root=NULL WHERE event='started'");
+  event("pid", null, "2001-01-01T00:02:10Z");
+  assert.equal(manual().kind, "unproven");
+  event("started", null, "2001-01-01T00:03:00Z");
+  assert.equal(manual().kind, "unproven");
+  event("completed", "success", new Date().toISOString());
+  assert.equal(manual().kind, "unproven");
+});
+
 test("an older registry is refused without migrating or repairing the schema", t => {
   const { write, observe } = fixture(t);
   write("UPDATE _meta SET value='0' WHERE key='schema_version'");

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deriveTreehouseLeaseHolder, TreehouseClient } from "../deploy/treehouse.js";
 import { getDataDir } from "../paths.js";
@@ -11,14 +11,14 @@ import { TicketStore } from "../tickets/store.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
 import { TrashStore } from "../trash/store.js";
 import { authenticateLinkedCheckout, authenticatePrimaryRepository } from "./checkout.js";
-import { ignoredPathGap, MAX_COVERAGE_ENTRIES } from "./coverage.js";
+import { ignoredPathGap, MAX_COVERAGE_ENTRIES, NIX_CONFIG } from "./coverage.js";
 import { ReturnCheckFailure, ReturnEffect } from "./effect.js";
 import { checkUnleasedCheckout, evaluateWorktreeReturn, type EligibilityResult } from "./eligibility.js";
 import { readPolicy, validRepoKey } from "./policy.js";
 import { checkRepository } from "./preview.js";
 import { leaseKey, pending, readQueue, saveQueue, terminal } from "./queue.js";
 import { gitReader, isInstance, treehouseObserverEnv } from "./read-env.js";
-import { readWorktreeBindings } from "./state.js";
+import { manifestMatches, readWorktreeBindings } from "./state.js";
 import { PolicyLockUnavailable, ProcessorBusy, withProcessorLock } from "./storage.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -52,7 +52,9 @@ function refusal({ verdict, reason }: EligibilityResult) {
   if (reason.startsWith("Git operation ")) return "Finish the pending Git operation before returning this checkout.";
   if (reason.startsWith("untracked file ") || reason.startsWith("uncommitted change ") || reason.startsWith("submodule "))
     return "Local changes or submodule state need attention. Check git status and preserve your work.";
-  if (reason.startsWith("unknown ignored path ")) return "Ignored files fall outside the generated-path manifest. Review and preserve them.";
+  if (reason === "unknown ignored path " + NIX_CONFIG)
+    return NIX_CONFIG + " is not a recognized generated Nix symlink. Preserve the file and review it.";
+  if (reason.startsWith("unknown ignored path ")) return "Ignored files outside the manifest could contain local work. Preserve them and review git status --ignored.";
   if (reason.includes(", not integrated") || reason === "exact tree without matching parent")
     return "Branch integration is unverified. Check that the current tip is integrated into the target branch.";
   return "Checkout safety could not be verified. Inspect the branch, Git state and generated files.";
@@ -133,12 +135,20 @@ export class InteractivePool {
         ? "The idle PA registry exceeds the 256 MiB manual inspection limit. Ask the PA maintainer to inspect it."
         : "PA ownership is unverified.");
     const slot = { path, leased: row.leased, leaseId, leaseHolder, state: row.state, processes: row.processes };
-    const result = evaluateWorktreeReturn({ ...this.repo, slot, pool: [slot], bindings: [binding], manifest: policy.manifest,
+    const result = evaluateWorktreeReturn({ ...this.repo, slot, pool: [slot], manualNix: true, bindings: [binding], manifest: policy.manifest,
       owners: () => registry.owners, ticketStatus: () => subject.status, explicitSelection: !bulk });
     requireFact((result.verdict === "ready" || result.verdict === "generated-to-move") && result.tip && result.proof,
       refusal(result));
-    const approval = { identity, status: subject.status, tip: result.tip, proof: result.proof, generated: result.generated };
-    const files = result.generated.map(name => this.generated(row, name, policy.manifest));
+    const manualNix = result.generated.includes(NIX_CONFIG) && !manifestMatches(policy.manifest, NIX_CONFIG);
+    const inventory: string[] = [];
+    let length = 0;
+    const files = result.generated.map(name => this.generated(row, name, policy.manifest, manualNix, line => {
+      length += line.length + 1;
+      requireFact(length <= 8000, "The full return plan cannot be displayed safely. Keep the checkout leased.");
+      inventory.push(line);
+    }));
+    const approval = { identity, status: subject.status, tip: result.tip, proof: result.proof, generated: result.generated,
+      manualNix, inventoryDigest: digest(files) };
     const identifiers = [repoKey, this.repo.repoRoot, this.repo.targetBranch, path, binding.branch, ...approval.generated];
     requireFact(identifiers.every(value => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)), "The return plan contains unsafe characters.");
     const details = [
@@ -148,16 +158,37 @@ export class InteractivePool {
       "Integrated into " + this.repo.targetBranch + " · " + approval.proof,
       "Lease " + leaseId + " · holder " + leaseHolder,
       ...(prior.length ? ["An earlier return for this slot is unresolved. Confirm only the new lease. The earlier receipt will be kept."] : []),
-      "Move to recoverable Trash " + (approval.generated.length ? JSON.stringify(approval.generated) : "nothing"),
+      ...(inventory.length ? ["Move to recoverable Trash (relative to this slot). Symlinks move without following their targets.",
+        ...inventory] : ["Nothing will move to Trash."]),
     ].join("\n");
     requireFact(details.length <= 8000, "The full return plan cannot be displayed safely.");
     return { row, binding, approval, files, details, receipts, checkoutIdentity };
   }
 
-  private generated(row: Slot, name: string, manifest: string[]) {
+  private generated(row: Slot, name: string, manifest: string[], manualNix: boolean, display?: (line: string) => void) {
     const hash = createHash("sha256");
-    if (ignoredPathGap(manifest, row.path, "", name, { left: MAX_COVERAGE_ENTRIES, record: value => hash.update(value) })) throw new Error();
-    return hash.digest("hex");
+    const changed = "Generated files changed during confirmation.";
+    try {
+      const gap = ignoredPathGap(manifest, row.path, "", name, {
+        left: MAX_COVERAGE_ENTRIES, manualNix,
+        visit(path, stat) {
+          requireFact(!/[^ -~]/.test(path) && !path.includes("\\"), "An ignored name cannot be displayed safely. Keep the checkout leased.");
+          requireFact(path === NIX_CONFIG ? stat.isSymbolicLink() : !path.split("/").some(part =>
+            /(?:^|[._-])(?:env|envrc|secrets?|credentials?|private|local|tokens?|passwords?|pem|key|p12|pfx|npmrc|netrc|ssh|aws|gnupg|kube|git|configstore|config|docker|auth|gpg|mozilla|apikey|passwd|keystore|pypirc|gitconfig|gitcredentials|direnv|tfstate)(?:[._-]|$)|^id_(?:rsa|ed25519|ecdsa|dsa)/i.test(part)),
+          "An ignored path may contain private data or local settings. Preserve it and inspect the checkout.");
+          const type = stat.isDirectory() ? "directory" : stat.isSymbolicLink() ? "symlink" : "file";
+          const target = stat.isSymbolicLink() ? readlinkSync(join(row.path, path), { encoding: "buffer" }).toString("hex") : "";
+          hash.update(JSON.stringify([path, type, target, ...[stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)]));
+          display?.(type + " " + JSON.stringify(path + (stat.isDirectory() ? "/" : ""))
+            + (manualNix && path === NIX_CONFIG ? " (one-time confirmation outside the manifest)" : ""));
+        },
+      });
+      requireFact(!gap, changed);
+      return hash.digest("hex");
+    } catch (error) {
+      if (error instanceof ManualBlock) throw error;
+      throw new ManualBlock(changed);
+    }
   }
 
   async submit(plan: Plan) {
@@ -176,7 +207,7 @@ export class InteractivePool {
         requireFact(gitReader(process.env)(["rev-parse", "--verify", "HEAD"], row.path).toString().trim() === approval.tip,
           "The approved HEAD changed.");
         for (let i = moved; i < approval.generated.length; i++)
-          requireFact(plan.files[i] === this.generated(row, approval.generated[i]!, current.policy.manifest), "Generated files changed during confirmation.");
+          requireFact(plan.files[i] === this.generated(row, approval.generated[i]!, current.policy.manifest, approval.manualNix), "Generated files changed during confirmation.");
       };
       const effect = new ReturnEffect({
         tickets: this.tickets, treehouse: this.treehouse, get trash() { return new TrashStore(); },

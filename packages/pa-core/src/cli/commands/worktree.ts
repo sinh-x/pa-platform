@@ -42,6 +42,8 @@ export async function runWorktreeCommand(args: string[], io: Required<CliIo>) {
     io.stdout("  ppa worktree return PAP-433       Select one ticket, even before Done");
     io.stdout("  ppa worktree return --slot 12     Select one physical slot");
     io.stdout("  ppa worktree return --all-done    Confirm each eligible Done ticket separately");
+    io.stdout("Review each file before confirming. Trash is recoverable. Symlink targets stay in place.");
+    io.stdout("A generated Nix .pre-commit-config.yaml symlink can be confirmed once without changing policy. Press Enter to keep the checkout.");
     return 0;
   }
   let started = false, released = 0;
@@ -91,7 +93,8 @@ export async function runWorktreeCommand(args: string[], io: Required<CliIo>) {
         continue;
       }
       if (list) {
-        io.stdout(label + " · ready for confirmation · " + plan.approval.status + " · Trash paths " + plan.approval.generated.length);
+        io.stdout(label + " · ready for confirmation · " + plan.approval.status + " · Trash paths " + plan.approval.generated.length
+          + (plan.approval.manualNix ? " · .pre-commit-config.yaml symlink needs one-time confirmation" : ""));
         continue;
       }
       let yes;
