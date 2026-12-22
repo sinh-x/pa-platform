@@ -172,11 +172,14 @@ fi
             });
           `], { cwd: root, env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
           const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
-          const footer = async (id: string) => {
+          const footer = async (id: string, nested = false) => {
             const reply = once(host, "message");
             const input = JSON.stringify({ id: 1, method: "resources/read", params: { uri: "ui://pa-task-status/footer",
               _meta: { "com.openai/codex-statusline-state": { thread: { id, workspace: { cwd: root } } } } } });
-            host.send({ args: [], cli: fileURLToPath(new URL("../../dist/statusline.js", import.meta.url)), input });
+            const provider = fileURLToPath(new URL("../../dist/statusline.js", import.meta.url));
+            host.send(nested ? { cli: "-e", args: [
+              'require("node:child_process").execFileSync(process.execPath, [process.argv[1]], { stdio: "inherit" })', provider,
+            ], input } : { args: [], cli: provider, input });
             const [result] = await reply;
             assert.equal(result.status, 0, result.err);
             return JSON.parse(result.out).result.contents[0].text;
@@ -210,6 +213,8 @@ fi
             id = env.PA_DEPLOYMENT_ID!;
             const dir = env.PA_DEPLOYMENT_DIR!;
             const primer = join(dir, "primer.md");
+            assert.match(readFileSync(primer, "utf8"), /update <id> <text>, delete <id> for an unstarted plan/);
+            assert.match(execFileSync(process.execPath, [cli, "task", "--help"], { encoding: "utf8" }), /update <id> <text> .* delete <id>/);
             assert.equal(statSync(primer).mode & 0o777, 0o600);
             if (explicit) {
               const text = readFileSync(primer, "utf8");
@@ -232,9 +237,39 @@ fi
             assert.match(JSON.stringify(await handle("{", env)), /"deny"/);
             assert.equal(await handle("{}", {}), undefined);
             assert.match(await footer("new-thread"), /Review/);
+            assert.match(await footer("thread-1", true), /PA unavailable/);
             assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
             assert.equal((await task(["complete", "1"])).tasks[0].status, "completed");
             assert.equal((await task(["list"])).nextId, 3);
+            // Same checkout and environment, but a second runtime sits
+            // between the original host and each copied-ID request.
+            for (const args of [["task", "list"], ["task", "add", "copied"], ["report", "list"]]) {
+              const reply = once(host, "message");
+              host.send({ cli: "-e", args: [
+                'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1)); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status',
+                cli, ...args] });
+              const [result] = await reply;
+              assert.equal(result.status, 1);
+              assert.equal(result.out, "");
+              assert.doesNotMatch(result.err, /Review|copied/);
+            }
+            if (explicit) {
+              for (let i = 3; i <= 9; i++) await task(["add", "Review"]);
+              for (const i of ["3", "4"]) {
+                await task(["start", i]);
+                await task(["complete", i]);
+              }
+              const progress = (data: { tasks: { status: string }[] }) => {
+                assert.equal(data.tasks.length, 8);
+                return data.tasks.filter(row => row.status === "completed").length;
+              };
+              assert.equal(progress(await task(["start", "7"])), 3);
+              for (const thread of ["thread-1", "fork", "thread-1"]) assert.match(await footer(thread), /Review/);
+              assert.equal(progress(await task(["complete", "7"])), 4);
+              await task(["complete", "7"], false);
+              assert.equal(progress(await task(["cancel", "9"])), 4);
+              await task(["delete", "9"], false);
+            }
           } finally { host.kill(); }
           return explicit ? { exitCode: 130, signal: "SIGINT" } : { exitCode: 0 };
         },

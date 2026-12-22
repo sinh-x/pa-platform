@@ -20,7 +20,8 @@ import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
-import { serveTasks, type NativeObserver } from "../tracked-hooks/task-server.js";
+import type { NativeReader } from "../tracked-hooks/native-observation.js";
+import { serveTasks } from "../tracked-hooks/task-server.js";
 import { serveChecks, type HeldRelease } from "../tracked-hooks/server.js";
 import { bindHooks, bindingDigest, type installationOwner, type ReleaseOwner } from "../tracked-hooks/release.js";
 import { bindFinalArgs, saveStart, verifyStart, startFailure, type LaunchReceipt } from "../tracked-hooks/start.js";
@@ -50,7 +51,7 @@ export type TrackedRunner = (binary: string, args: readonly string[], opts: { cw
 /** Starts the detached supervisor for a headless session; resolves false when it could not be started. */
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
-  nativeObserver?: NativeObserver;
+  nativeReader?: NativeReader;
   releaseOwner?: ReleaseOwner & Partial<ReturnType<typeof installationOwner>>;
   run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies;
   detach?: HeadlessDetacher; runningSessions?: () => DeploymentStatus[];
@@ -344,7 +345,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, "Codex background execution is unavailable", "Check the parent launch settings"));
     return 1;
   }
-  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeObserver);
+  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   const denyEffort = (issue: TrackedEffortIssue, level?: ReasoningEffort): number => {
@@ -705,7 +706,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
-  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeObserver);
+  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeReader);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
   if (transcript) io.stdout(`Transcript: ${transcript}`);
@@ -797,7 +798,7 @@ function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
-async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeObserver): Promise<number> {
+async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeReader): Promise<number> {
   let session: SupervisedSession;
   let claimed: { deployDir: string; team: string } | undefined;
   let supervisor: ReturnType<typeof holdTrackedLock> | undefined;
@@ -874,7 +875,7 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeObserver): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();

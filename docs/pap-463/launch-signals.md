@@ -49,6 +49,23 @@ alone cannot supply that guarantee. A restored source consumes its sequence
 while preserving the PA snapshot. A separate `cpa task cancel <id>` changes PA
 history only. The installed source provider remains unqualified.
 
+### Claude owner observation v1
+
+The installation owner supplies `nativeReader` to the foreground or detached
+supervisor. Its synchronous `read(list)` returns an independently verified,
+complete observation or no value. Keep this reader local and bounded. Never
+load it from a callback argument, deployment file or inherited environment.
+
+The source must attest its identity, launch generation, list, conversation,
+positive sequence, clean scan, successful operation and result ID. It also
+supplies the full rows, including dependencies and metadata, and an explicit
+restoration flag. The writer compares the observation on both sides of row
+validation under lock. Each new event advances the same source by one. Row
+enumeration order and callback arrival provide no sequence evidence. A missing
+or inconsistent observation leaves the reservation unresolved. A later
+matching result can reconcile that intent. The owner must supply the reader
+again on a detached launch. A callback alone cannot establish freshness.
+
 ## Tool decisions
 
 An active check must produce a timely native decision before effects. An
@@ -56,4 +73,8 @@ expired, malformed, lost or revoked result denies the operation. A subsequent
 call needs a fresh decision after worker retirement. The synthetic 1,500 ms
 window reserves 200 ms for startup and 300 ms for response, leaving 1,000 ms
 from entry. Measure the complete invocation separately. The Claude status
-command has its own 500 ms target.
+command has a separate 500 ms limit from invocation through exit. Its entry
+starts a monotonic clock before renderer imports. Git has at most 100 ms and
+stops by 350 ms from entry. Input and lookup stop by 400 ms, leaving at least
+100 ms for startup overhead, output and exit. An expired lookup cannot supply
+verified task data.

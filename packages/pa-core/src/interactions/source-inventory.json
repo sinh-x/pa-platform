@@ -266,7 +266,7 @@
     "packages/claudecode-pa/src/trust.ts": "4f8c73eae37c5f3a99e0246e346c27c60cb49d9da41faac5d4f81dcd3adce563",
     "packages/claudecode-pa/src/envelope.ts": "e2737df14731111dcc64779e343f46d3f2f0dfd82adba7a413dfeac057f9d608",
     "packages/claudecode-pa/src/bridge/hook.ts": "bbf9512cdda563ed179dd324e272315190c594423db9e1108e10b637ee7f44c0",
-    "packages/claudecode-pa/src/bridge/statusline.ts": "8746919e8c34d031babb973da29aa7a0e9d4aa569fb6d833a1470d2710c7c127",
+    "packages/claudecode-pa/src/bridge/statusline.ts": "cb026eb2c450055d79eae442abd82470ff17a828fb239432567579e9e5546cfb",
     "packages/pa-core/src/deploy/ticket-worktree.ts": "3daa4b99b134569e54b65a131259555e9dc353a7452d7f18a5e8c3f4831a52c9",
     "packages/pa-core/src/cli/commands/skills-sync.ts": "7679d108253717af4b0e5b3844317a1bc929290649b73c7e07dd8945ab0f44a5",
     "packages/pa-core/src/usage/command.ts": "6fb63b4fb9e830f486926df7cc2f2f935c67edffc59ee90269739b8ba3eeb4b5",
@@ -278,7 +278,7 @@
     "packages/pa-core/src/context/context-state.ts": "2a8099dd4441b1053771c353d414f0d978b18a8f911eadf802ca4234413befff",
     "packages/pa-core/src/context/display-cache.ts": "8c2ea1de713d85efb975ef96f44e9d46d1013cf81a58ca212d8d073c59ffb3d1",
     "packages/pa-core/src/context/display-context.ts": "ebb7d6ed5967e83e1d028e733ac922d96e7e6c3d75a45f0e009cdafd2945ecd6",
-    "packages/pa-core/src/context/statusline.ts": "f052386700da4c34a69b254206c969864b3ae5bbd1b7719cd3963f61add32511",
+    "packages/pa-core/src/context/statusline.ts": "6a79860100df98dd2879485f0f01586a5adc9221afcee293ad62c9a4a78b207f",
     "packages/pa-core/src/registry/readonly-context.ts": "386149eb680a49e7c429fdb309a0cca325487ba36513880e2df29148b9ecb79d",
     "packages/pa-core/src/tickets/summary.ts": "645009ab743143bb027bf50b0d61e8922e6c67e6dad9d9ace67ac16532fabb4f",
     "packages/pa-core/src/context/git-context-state.ts": "3debed0b0120e177b94093a9fd40915bffc32f1f5fdbf599a724a71db2a67007",
@@ -287,7 +287,7 @@
     "packages/pa-core/src/operations/delegate.ts": "58efc971a5b1a56faab1c99bd7ec47fe7b53a631d26981e0bf54389a628b7507",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "ea21a55e889335e6a1dfe96340ec21fa00e3bf65bf847e2995f2c74f818328a7",
-    "packages/pa-core/src/deploy/tracked-run.ts": "83ec2296281edbb7967d2b8876ef283a4dfdd81333c05a69b4385b41c1ad3c42",
+    "packages/pa-core/src/deploy/tracked-run.ts": "e6d1f007ea8cc55daf34e67440a4fa4ff1a924e5f283516ab3bf2e03ebf3b857",
     "packages/pa-core/src/deploy/tracked-effort.ts": "a1e3fd913d4a1a519ae1e85e16173408e8099fbbe55e8a3ace26555e814389da",
     "packages/pa-core/src/deploy/tracked-native-options.ts": "ea2316aa61834a76392d06c517ef4c1d7d5668302b4478693cc2f2aaf691850f",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "000dac8854d22b6243dfcb169d5c9ec33f36a730b1ef52cb24425619076bb311",
@@ -349,7 +349,8 @@
     "packages/pa-core/src/tracked-hooks/tasks.ts": "bc596cc9a38f02e0dc64a8ec8afed83791b2be2f9ddbd9d63ece6e3cfda8f45d",
     "packages/pa-core/src/deploy/process-fingerprint.ts": "85dd718ae6b3a5fc0dc77fe23d4fc8d4d6f67fc3a1e89755e40df49650e9e503",
     "packages/pa-core/src/tracked-hooks/task-client.ts": "165688a58219b470ba706eca7368684b94025c962e8114efece8832609b38118",
-    "packages/pa-core/src/tracked-hooks/task-server.ts": "450342a9fbea199e5a687553ea0d29c70c68339cc3e3f63232751d244b13e4b2",
-    "packages/pa-core/src/interactions/catalogue.ts": "7568bacb1b93bed5e1b4a42680b5a8d10fff4c082b247197e62b94798be76c49"
+    "packages/pa-core/src/tracked-hooks/task-server.ts": "bcf2c6e3ba5e9b13c73ab1ee5b28a08f5c9a26f76614bd5865de96fc892b7d1f",
+    "packages/pa-core/src/interactions/catalogue.ts": "7568bacb1b93bed5e1b4a42680b5a8d10fff4c082b247197e62b94798be76c49",
+    "packages/pa-core/src/tracked-hooks/native-observation.ts": "90ef272fe78801606d71390c15cd25496805037ea42d4adedc432abe5b4a7044"
   }
 }

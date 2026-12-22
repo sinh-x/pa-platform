@@ -770,6 +770,15 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
         const original = await call({ action: "start", id: 7 });
         const count = data => data.tasks.filter(t => t.status === "completed").length;
         assert.equal(count(original), 3);
+        const late = assert.rejects(call({ action: "list" }));
+        await handlers.session_before_switch();
+        await late;
+        await handlers.session_start();
+        assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
+        const nested = (await import("node:child_process")).spawnSync(process.execPath, ["--input-type=module", "-e",
+          'import { taskCall } from ${JSON.stringify(new URL("../../../pa-core/dist/tracked-hooks/task-client.js", import.meta.url).href)}; await taskCall(process.env, {action:"list"}).then(() => process.exit(1), () => process.exit(0));'
+        ], { encoding: "utf8" });
+        assert.equal(nested.status, 0, nested.stderr);
         await handlers.session_before_tree();
         await handlers.session_tree();
         assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
@@ -783,6 +792,13 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
         await call({ action: "update", id: 8, text: "edited" });
         await call({ action: "delete", id: 8 });
         assert.equal((await call({ action: "add", text: "next" })).tasks.at(-1).id, 9);
+        await call({ action: "cancel", id: 9 });
+        await assert.rejects(call({ action: "delete", id: 9 }));
+        const pending = assert.rejects(call({ action: "list" }));
+        await handlers.session_shutdown();
+        await pending;
+        await handlers.session_start();
+        assert.equal(count(await call({ action: "list" })), 4);
         await handlers.session_shutdown();
         await assert.rejects(call({ action: "list" }));
         console.log(JSON.stringify({ progress: count(back), total: back.tasks.length }));

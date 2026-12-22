@@ -9,9 +9,10 @@ import type { DisplayCacheRecord } from "./display-cache.js";
 import { collectGitDisplaySummary, type GitDisplaySummary } from "./git-summary.js";
 import { layoutStatusLine, statusIdentityFromSnapshot, statusLayoutAnsi, statusLayoutLines, statusTasksFromSnapshot } from "./status-layout.js";
 
-const STATUSLINE_MS = 500;
+// Leave 100 ms outside lookup for startup, output and exit.
+const LOOKUP_MS = 400;
 /** Reserved for formatting and teardown inside the host's 500 ms budget. */
-const RENDER_RESERVE_MS = 50;
+const RENDER_RESERVE_MS = 90;
 /** Claude Code cuts a line with an ellipsis unless it is this much narrower than COLUMNS. */
 const CLAUDE_WIDTH_MARGIN = 4;
 const INPUT_LIMIT = 32 * 1024;
@@ -89,8 +90,10 @@ export function unavailableStatusLine(): string {
 
 /** Bounded Git reads only; no registry child. The deadline aborts stdin/Git
  * and bounds SQLite lock waiting, rather than discarding the last good output. */
-export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env = process.env }: { explicitId?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
-  const deadline = performance.now() + STATUSLINE_MS;
+export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env = process.env, entered = performance.now() }: { entered?: number; explicitId?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+  const deadline = entered + LOOKUP_MS;
+  const remainingMs = () => deadline - performance.now();
+  if (remainingMs() <= 0) return unavailableStatusLine();
   const controller = new AbortController();
   const selectedId = explicitId ?? env.PA_DEPLOYMENT_ID;
   const id = selectedId && /^d-[a-zA-Z0-9_-]{1,120}$/.test(selectedId) ? selectedId : undefined;
@@ -98,7 +101,7 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   const tracked = !explicitId && env.PA_TRACK_ONLY === "1";
   let proof: TaskDelivery | undefined;
   try {
-    if (!explicitId && id && (env.PA_TASK_SOCKET || hasTaskOwner(getDeploymentDir(id)))) proof = await observeTasks(env, undefined, 90);
+    if (!explicitId && id && (env.PA_TASK_SOCKET || hasTaskOwner(getDeploymentDir(id)))) proof = await observeTasks(env, undefined, Math.min(90, remainingMs()));
   } catch { return unavailableStatusLine(); }
   let payload: StatusInput = {};
   let record: DisplayCacheRecord | undefined;
@@ -115,7 +118,7 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - performance.now() - RENDER_RESERVE_MS - (proof ? 130 : 0))); });
+    const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - performance.now() - RENDER_RESERVE_MS - (proof ? 90 : 0))); });
     const deployment = id ? observeDisplayContext(id, explicitId ? {} : env, deadline, controller.signal, { fallback: value => { record = value; } }) : undefined;
     const readInput = readStatusInput(stdin, controller.signal).then(value => { payload = value; });
     const gitRead = (async () => {
@@ -124,20 +127,23 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
         record = await deployment;
         if (!record) return;
       }
-      if (controller.signal.aborted) return;
+      const budget = Math.min(100, Math.floor(entered + 350 - performance.now()));
+      if (controller.signal.aborted || budget <= 0) return;
       git = await collectGitDisplaySummary(cwd(), { signal: controller.signal,
-        deadlineMs: Math.max(1, Math.floor(deadline - RENDER_RESERVE_MS - performance.now())) });
+        deadlineMs: budget });
     })();
     await Promise.race([Promise.all([deployment?.then(value => { record = value; }), gitRead]), expired]);
   } catch { /* fall back to launch or cached identity */ }
   finally { clearTimeout(timer); controller.abort(); }
   try {
+    if (remainingMs() <= 0) return unavailableStatusLine();
     const { snapshot, taskSnapshotAvailable } = collectInput();
     if (proof) {
       const remaining = deadline - performance.now() - RENDER_RESERVE_MS;
       if (remaining <= 0) return unavailableStatusLine();
       await observeTasks(env, proof, remaining);
     }
+    if (remainingMs() <= 0) return unavailableStatusLine();
     // A tracked launch without a task file has no task surface; elsewhere a
     // missing or unreadable list is unavailable, never an empty one.
     const hidden = !snapshot.deployment.available || (tracked && !taskSnapshotAvailable && !snapshot.todo.notice);

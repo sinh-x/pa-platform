@@ -1,3 +1,4 @@
+import { nativeObservation, type NativeReader } from "./native-observation.js";
 import { writeFileSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -43,13 +44,7 @@ function identify(launch: Launch, pid: number, runtime: number) {
       launch.duties.includes("claudecode.accepted-task-events")) return "cancel";
 }
 
-// Only the launch owner may provide sequence and membership observations.
-// The host double is injected in local trials. Filesystem enumeration and
-// callback order cannot stand in for an independent source revision.
-export type NativeObserver = (list: string, session: string, operation: string) =>
-  (NativeSource & { restored?: boolean }) | undefined;
-
-export async function serveTasks(launch: Launch, observe?: NativeObserver) {
+export async function serveTasks(launch: Launch, reader?: NativeReader) {
   const nativeRequests = new Map<string, { request: TaskRequest; session: string }>();
   function acceptNative(tasks: NonNullable<ReturnType<typeof launchTasks>>, event: NativeEvent, operation: string) {
     if (event.list !== launch.generation || !event.session || !operation ||
@@ -65,7 +60,7 @@ export async function serveTasks(launch: Launch, observe?: NativeObserver) {
       nativeRequests.set(operation, { request, session: event.session });
     }
     if (event.phase === "reserve") return;
-    const source = observe?.(event.list, event.session, operation);
+    const source = reader && nativeObservation(reader, event, operation);
     if (!source || event.phase !== "result") throw Error();
     const checked: NativeSource = {
       stamp: () => source.stamp(),

@@ -117,7 +117,7 @@ test("cpa run records a session in an unregistered, non-Git directory with the o
   });
 });
 
-test("cpa run supplies verified context and the configured Claude status callback", async () => {
+test("cpa run supplies verified context and the configured Claude status callback", async t => {
   await withFixture(async f => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: f.work, stdio: "pipe" });
     git("init", "-b", "develop");
@@ -127,19 +127,17 @@ test("cpa run supplies verified context and the configured Claude status callbac
 
     const ticket = "TST-1";
     const h = harness(f);
-    let line = "", restored = false;
+    let line = "";
+    type Reader = NonNullable<NonNullable<Parameters<typeof runTrackedClaude>[1]>["nativeReader"]>;
+    let frame: ReturnType<Reader["read"]>;
+    let mixed = false, scans = 0;
+    const reader: Reader = { source: "fixture-owner", read() {
+      if (mixed && frame && ++scans === 3) return { ...frame, rows: [] };
+      return frame;
+    } };
     const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
     const deps: Parameters<typeof runTrackedClaude>[1] = { ...h.deps, hookScriptPath: join(dist, "bridge/hook.js"),
-      nativeObserver(list, session, operation) {
-        const sequence = ["create-1", "delete-1", "create-2", "edit-2", "delete-2"].indexOf(operation) + 1;
-        if (session !== "new-chat" || !sequence) return;
-        const expected = [["Fresh"], ["Fresh"], ["Fresh", "Fresh"], ["Fresh", "Revised"], ["Fresh"]][sequence - 1]!;
-        return { stamp: () => ({ source: list, generation: list, operation, sequence }),
-          restored: operation === "delete-1" && restored,
-          matches: snapshot => snapshot.tasks.length === expected.length &&
-            snapshot.tasks.every((task, index) => task.text === expected[index]) &&
-            (sequence === 1 || snapshot.tasks[0]?.status === "cancelled") };
-      },
+      nativeReader: reader,
       run: async (binary, args, opts) => {
         const launch = { binary, args, cwd: opts.cwd, env: opts.env };
         h.launches.push(launch);
@@ -174,10 +172,33 @@ test("cpa run supplies verified context and the configured Claude status callbac
           assert.ok(status.elapsed < 500, "status took " + status.elapsed + " ms");
           const add = { session_id: "new-chat", tool_name: "TaskCreate", tool_use_id: "create-1",
             tool_input: { subject: "Fresh" }, tool_response: { task: { id: "1", subject: "Fresh" } } };
-          for (let i = 0; i < 2; i++) assert.equal((await call([hook, "PostToolUse", "--track-only"], add)).stdout, "");
+          const list = opts.env.CLAUDE_CODE_TASK_LIST_ID!;
+          const rows: NonNullable<typeof frame>["rows"] = [];
+          const publish = (sequence: number, operation: string, id: number, restored = false) => {
+            frame = { version: 1, source: reader.source, list, generation: list, sequence, session: "new-chat",
+              clean: true, result: { operation, id, success: true, restored }, rows: structuredClone(rows) };
+          };
+          const post = (payload: object) => call([hook, "PostToolUse", "--track-only"], payload);
+          const cli = join(dist, "cli.js");
+          assert.match((await call([cli, "task", "--help"], {})).stdout, /native task remains unchanged/);
+          const stale = async () => assert.match((await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /Native tasks differ/);
+          rows.push({ id: 1, text: "Fresh", status: "pending", dependencies: [] });
+          publish(1, "create-1", 1);
+          const good = frame!;
+          for (const bad of [{ clean: false }, { source: "foreign" }, { session: "wrong" }, { generation: "old" },
+            { list: "other" }, { sequence: 2 }, { result: undefined }, { result: { ...good.result!, id: 2 } }]) {
+            frame = { ...good, ...bad };
+            await post(add);
+            await stale();
+          }
+          frame = good;
+          mixed = true;
+          await post(add);
+          await stale();
+          mixed = false;
+          for (let i = 0; i < 2; i++) assert.equal((await post(add)).stdout, "");
           const cancelled = await call([join(dist, "cli.js"), "task", "cancel", "1"], {});
           assert.match(cancelled.stdout, /PA cancelled task #1/);
-          const cli = join(dist, "cli.js");
           const bad = await call([cli, "task", "cancel", "private-marker"], {}, false);
           assert.ok(bad.stderr.length <= 2000);
           for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"])
@@ -188,6 +209,11 @@ test("cpa run supplies verified context and the configured Claude status callbac
           assert.doesNotMatch(JSON.stringify(current.todo), /generation|token|createdAt|startedAt/);
           const nested = ["-e", 'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1)); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status', cli];
           await call([...nested, "context", "--json"], {}, false);
+          await call([...nested, "task", "cancel", "1"], {}, false);
+          const denied = await call([...nested.slice(0, -1), join(dist, "bridge/statusline.js")], {});
+          assert.match(denied.stdout, /PA unavailable/);
+          assert.doesNotMatch(denied.stdout, /Fresh|TST-1/);
+          assert.match((await call([...nested, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /cancelled/i);
           const named = await call([...nested, "context", "--deployment", opts.env.PA_DEPLOYMENT_ID!, "--json"], {});
           assert.deepEqual(JSON.parse(named.stdout).todo, current.todo);
           await call([...nested, "context", "--deployment", "d-622fff", "--json"], {}, false);
@@ -195,17 +221,59 @@ test("cpa run supplies verified context and the configured Claude status callbac
             session_id: "new-chat", tool_use_id: operation, tool_name: "TaskUpdate",
             tool_input: { taskId: id, ...input }, tool_response: { taskId: id, success: true },
           });
+          publish(2, "delete-1", 1);
+          frame!.rows = [];
           await change("delete-1", "1", { status: "deleted" });
-          const stale = await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {});
-          assert.match(stale.stdout, /Native tasks differ/);
-          restored = true;
+          await stale();
+          publish(2, "delete-1", 1, true);
           await change("delete-1", "1", { status: "deleted" });
+          rows.push({ ...rows[0]!, id: 2 });
+          publish(3, "create-2", 2);
           await call([hook, "PostToolUse", "--track-only"], { ...add, tool_use_id: "create-2",
             tool_response: { task: { id: "2", subject: "Fresh" } } });
+          rows[1]!.text = "Revised";
+          publish(4, "edit-2", 2);
           await change("edit-2", "2", { subject: "Revised" });
           assert.equal((await context()).todo.tasks[1].text, "Revised");
+          rows.pop();
+          publish(5, "delete-2", 2);
           await change("delete-2", "2", { status: "deleted" });
           assert.deepEqual((await context()).todo, current.todo);
+          let sequence = 5;
+          for (let id = 3; id <= 9; id++) {
+            rows.push({ ...rows[0]!, id });
+            publish(++sequence, "create-" + id, id);
+            await post({ ...add, tool_use_id: "create-" + id, tool_response: { task: { id: String(id), subject: "Fresh" } } });
+          }
+          const transition = async (id: number, status: "in_progress" | "completed") => {
+            rows.find(row => row.id === id)!.status = status;
+            publish(++sequence, status + id, id);
+            await change(status + id, String(id), { status });
+          };
+          for (const id of [3, 4, 5]) {
+            await transition(id, "in_progress");
+            await transition(id, "completed");
+          }
+          await transition(7, "in_progress");
+          const progress = async (done: number) => {
+            const { tasks } = (await context()).todo;
+            assert.equal(tasks.length, 8);
+            assert.equal(tasks.filter((row: { status: string }) => row.status === "completed").length, done);
+          };
+          await progress(3);
+          for (const source of ["resume", "fork", "resume"]) {
+            await call([hook, "SessionStart", "--track-only"], { source, session_id: "new-chat" });
+            await progress(3);
+          }
+          await transition(7, "completed");
+          await change("completed7", "7", { status: "completed" });
+          await progress(4);
+          for (let i = 0; i < 2; i++) {
+            const timed = await call([join(dist, "bridge/statusline.js")], {});
+            t.diagnostic("Tracked history status ms " + timed.elapsed);
+            assert.ok(timed.elapsed <= 500);
+            assert.match(timed.stdout, /TST-1/);
+          }
           return { exitCode: 0 };
         } finally { host.kill(); }
       } };
@@ -638,4 +706,104 @@ test("Claude rejects expired calls before delivery even with unavailable evidenc
   assert.equal(malformed.status, 0);
   assert.equal(malformed.stderr, "");
   assert.equal(JSON.parse(malformed.stdout).hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("Claude status bounds process lifetime and reaps delayed Git even on cold entry", async t => {
+  await withFixture(async f => {
+    const entry = fileURLToPath(new URL("../../dist/bridge/statusline.js", import.meta.url));
+    const marker = join(f.root, "pid");
+    for (const mode of ["cold", "warm", "slow", "hung", "stdin"]) {
+      const delayed = mode === "slow" || mode === "hung";
+      if (delayed) writeFileSync(join(f.root, "git"),
+        '#!/bin/sh\necho $$ > "$HOME/pid"\nexec sleep ' + (mode === "slow" ? "1" : "30") + "\n", { mode: 0o700 });
+      rmSync(marker, { force: true });
+      const start = performance.now();
+      const child = spawn(process.execPath, [entry], { cwd: f.work, timeout: 2000,
+        env: { ...process.env, HOME: f.root, NO_COLOR: "1", PATH: f.root + ":" + process.env.PATH } });
+      let output = "", errors = "";
+      child.stdout.on("data", chunk => { output += chunk; });
+      child.stderr.on("data", chunk => { errors += chunk; });
+      if (mode !== "stdin") child.stdin.end(JSON.stringify({ cwd: f.work }));
+      const [code] = await once(child, "close");
+      const elapsed = performance.now() - start;
+      t.diagnostic(mode + " invocation through exit ms " + elapsed);
+      assert.equal(code, 0);
+      assert.equal(errors, "");
+      assert.equal(existsSync(marker), delayed);
+      if (delayed) assert.equal(existsSync("/proc/" + readFileSync(marker, "utf8").trim()), false);
+      if (delayed || mode === "stdin") assert.match(output, /git \?/);
+      assert.ok(elapsed <= 500);
+    }
+  });
+});
+
+test("headless Claude denies before reservation and withholds unconfirmed native changes", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const { createHash } = await import("node:crypto");
+    const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
+    const lease = h.deps.releaseOwner();
+    const entry = "hooks/shared/tool-check/index.mjs";
+    const code = `export const api = "pa-tool-check/v1";
+      export function createContext(options) { return options; }
+      export function evaluate(req) {
+        return req.paths.includes("protected") ? { api, decision: "deny", reason: "protected-path" } : { api, decision: "pass" };
+      }`;
+    writeFileSync(join(lease.root, entry), code);
+    lease.pins[entry] = createHash("sha256").update(code).digest("hex");
+    let handoff: NodeJS.ProcessEnv | undefined;
+    const hook = fileURLToPath(new URL("../../dist/bridge/hook.js", import.meta.url));
+    const deps = { ...h.deps, hookScriptPath: hook };
+    assert.equal(await runTrackedClaude(["--headless", "--objective", "Observe"], { ...deps, detach: async opts => {
+      handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+      return true;
+    } }), 0, h.stderr.join("\n"));
+    let ready = false;
+    const result = await runTrackedClaude([], { ...deps, env: handoff,
+      nativeReader: { source: "fixture", read(list) {
+        if (!ready) return;
+        return { version: 1, generation: list, list, session: list, source: "fixture", sequence: 1, clean: true,
+          result: { operation: "accepted", id: 1, success: true, restored: false },
+          rows: [{ id: 1, text: "Plan", status: "pending", dependencies: [] }] };
+      } },
+      run: async (_, __, opts) => {
+        const host = spawn(process.execPath, ["-e", `
+          process.on("message", ({ event, payload }) => {
+            const { status, stdout, stderr } = require("node:child_process").spawnSync(process.execPath,
+              [process.argv[1], event, "--track-only"], { input: JSON.stringify(payload), encoding: "utf8", timeout: 4000 });
+            process.send({ status, stdout, stderr });
+          });
+        `, hook], { env: opts.env, cwd: f.work, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        opts.onPid!(host.pid!);
+        const invoke = async (event: string, fields = {}) => {
+          const reply = once(host, "message");
+          host.send({ event, payload: { cwd: f.work, session_id: opts.env.PA_CPA_SESSION_ID, ...fields } });
+          const [r] = await reply;
+          assert.equal(r.status, 0);
+          assert.equal(r.stderr, "");
+          return r.stdout;
+        };
+        const view = () => readTaskPublication(deploymentTaskSnapshotPath(opts.env.PA_DEPLOYMENT_DIR!),
+          opts.env.PA_DEPLOYMENT_ID!, "claudecode");
+        try {
+          await invoke("SessionStart");
+          const add = { tool_use_id: "accepted", tool_name: "TaskCreate", tool_input: { subject: "Plan" } };
+          const deny = await invoke("PreToolUse", { ...add, tool_use_id: "denied", tool_input: { ...add.tool_input, path: "protected" } });
+          assert.equal(JSON.parse(deny).hookSpecificOutput.permissionDecision, "deny");
+          assert.equal(view().notice, undefined);
+          assert.equal(view().snapshot?.tasks.length, 0);
+          assert.equal(await invoke("PreToolUse", add), "");
+          assert.match(view().notice!, /Native tasks differ/);
+          const response = { ...add, tool_response: { task: { id: "1", subject: "Plan" } } };
+          await invoke("PostToolUse", response);
+          assert.match(view().notice!, /Native tasks differ/);
+          ready = true;
+          await invoke("PostToolUse", response);
+          assert.equal(view().notice, undefined);
+          assert.equal(view().snapshot?.tasks[0]?.text, "Plan");
+          return { exitCode: 0 };
+        } finally { host.kill(); }
+      } });
+    assert.equal(result, 0, h.stderr.join("\n"));
+  });
 });
