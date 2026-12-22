@@ -11,7 +11,7 @@ import { activityFixture, dayOf, ict } from "./daily-activity-fixture.js";
 
 const DAY = dayOf(22, ict(22, "17:35:00"));
 const states = (coverage: SourceCoverage[]) => Object.fromEntries(coverage.map(({ source, state, reasons }) => [source, [state, ...reasons]]));
-const HEALTHY = { registry: ["complete"], "activity-log": ["complete"], task: ["complete"], "file-time": ["complete"], delivery: ["partial", "hosted-facts-unavailable"], ticket: ["complete"], git: ["unavailable", "source-not-read"] };
+const HEALTHY = { registry: ["complete"], "activity-log": ["complete"], task: ["complete"], "file-time": ["complete"], delivery: ["partial", "hosted-facts-unavailable"], ticket: ["complete"], git: ["complete"] };
 
 /** Two projects, each with a run, a ticket change and an approval, and an earlier run with only a file. */
 function setup(t: TestContext) {
@@ -88,9 +88,9 @@ test("a budget that runs out in one reader is labelled there", t => {
   for (let i = 0; i < 200; i++) change("WID-1", "commented", ict(22, "10:30:00"), { comments: [i, i + 1] });
   const spent = new ActivityBudget();
   const whole = collectActivity(DAY, spent);
-  // Enough for everything except the end of the audit log, which is read last.
+  // Enough for everything up to some of the audit log. Tickets and Git come last.
   const short = collectActivity(DAY, new ActivityBudget({ ...ACTIVITY_LIMITS, records: spent.used.records - 100 }));
-  assert.deepEqual(states(short.coverage), { ...HEALTHY, ticket: ["partial", "budget-records"] });
+  assert.deepEqual(states(short.coverage), { ...HEALTHY, ticket: ["partial", "budget-records"], git: ["unavailable", "budget-records"] });
   assert.deepEqual(short.records.sessions, whole.records.sessions);
 
   let clock = 0;
@@ -99,12 +99,36 @@ test("a budget that runs out in one reader is labelled there", t => {
   assert.ok(late.coverage.every(source => source.state !== "complete" || !source.reasons.length));
 });
 
+test("without Git, or with an unread ticket, the other sources stay complete and nothing is inferred", { skip: process.getuid?.() === 0 }, t => {
+  const { root, all, git, commit, ticket } = setup(t), base = git(all.widget.path, "rev-parse", "HEAD").trim();
+  git(all.widget.path, "switch", "-q", "-c", "feature/WID-1-x");
+  commit(all.widget.path, "Own", ict(22, "10:00:00"));
+  ticket("WID-1", "widget", { linkedBranches: [{ repo: "widget", branch: "feature/WID-1-x", state: "materialized", baseSha: base, headSha: base, linkedAt: ict(22, "09:00:00") }] });
+  const other = ticket("GAD-2", "gadget"), whole = collectActivity(DAY);
+  assert.deepEqual([states(whole.coverage), whole.records.commits.map(item => [item.ticketId, item.association])], [HEALTHY, [["WID-1", "inferred"]]]);
+  assert.deepEqual(collectActivity(DAY).records, whole.records);
+
+  chmodSync(other, 0);
+  const unread = collectActivity(DAY);
+  assert.deepEqual([states(unread.coverage), unread.records.commits.map(item => [item.ticketId, item.doubt])], [{ ...HEALTHY, ticket: ["partial", "source-unreadable"] }, [[null, "evidence-incomplete"]]]);
+  chmodSync(other, 0o600);
+
+  const path = process.env["PATH"];
+  process.env["PATH"] = join(root, "nowhere");
+  try {
+    const without = collectActivity(DAY);
+    assert.deepEqual([states(without.coverage), without.records], [{ ...HEALTHY, git: ["unavailable", "source-unreadable"] }, { ...whole.records, commits: [] }]);
+  } finally { process.env["PATH"] = path; }
+});
+
 test("withdrawing a project removes its runs, tickets and events from the next read", t => {
-  const { register, all } = setup(t);
+  const { register, all, commit } = setup(t);
+  commit(all.widget.path, "Invented", ict(22, "10:00:00")); commit(all.gadget.path, "Invented", ict(22, "10:00:00"));
+  assert.equal(collectActivity(DAY).records.commits.length, 2);
   register({ gadget: all.gadget });
   const { records, coverage } = collectActivity(DAY);
   assert.deepEqual([records.sessions.map(run => run.id), records.tickets.map(ticket => ticket.id), records.events.map(event => event.ticketId)], [["d-0000b1"], ["GAD-1"], ["GAD-1", "GAD-1"]]);
-  assert.deepEqual(states(coverage), HEALTHY);
+  assert.deepEqual([states(coverage), records.commits.map(item => item.repo)], [HEALTHY, ["gadget"]]);
   assert.doesNotMatch(JSON.stringify([records, coverage]), /widget|WID|d-0000a/);
 });
 

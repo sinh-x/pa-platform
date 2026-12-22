@@ -3,7 +3,7 @@
 //   Rehearsal:      node <this file> --rehearse
 // The rehearsal builds disposable PA records of a realistic size and a Git
 // repository, reads them with the real collector, and compares the served counts
-// with what it created. Only Git is still read by this script.
+// with what it created. Then it adds eight larger repositories and reads again.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -319,15 +319,13 @@ async function browserChecks([playwright, executablePath, folder]) {
   }
 }
 
-// ---- Rehearsal with real PA records and Git ----
+// ---- Rehearsal with disposable PA records and Git ----
 
 async function rehearse() {
   const { getDb, closeDb, appendRegistryEvent } = await core("registry/index.js");
   const { createDeploymentTaskSnapshot, writeDeploymentTaskSnapshot } = await core("deploy/task-snapshot.js");
   const { collectActivity } = await core("daily-activity/collect.js");
   const { ActivityBudget } = await core("daily-activity/budget.js");
-  const { admitFields, admitRepositories } = await core("daily-activity/admission.js");
-  const { loadSensitivePatterns } = await core("sensitive-patterns.js");
 
   // A repository with one linked worktree on a ticket branch.
   const root = join(base, "widget"), worktree = join(base, "worktree");
@@ -337,10 +335,12 @@ async function rehearse() {
   mkdirSync(root);
   git(root, ["init", "-q", "-b", "develop"]);
   change(root, "Start the sample", ict(20, "09:00"));
+  const baseSha = git(root, ["rev-parse", "HEAD"]).trim();
   git(root, ["worktree", "add", "-q", "-b", "feature/WID-1-sample", worktree]);
   change(root, "Unlinked sample change", ict(22, "00:00"));
   for (const [subject, time] of [["First sample step", "06:30"], ["Second sample step", "06:30"], ["Third sample step", "16:00"]]) change(worktree, subject, ict(22, time));
   change(worktree, "After the cutoff", ict(22, "18:00"));
+  git(root, ["tag", "-a", "v1.0.0", "-m", "Sample"], ict(22, "16:30"));
   writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos: { widget: { path: root, prefix: "WID" } } }));
 
   // About 110 MB: 4,000 older runs with long primers, then the rehearsed day.
@@ -382,7 +382,9 @@ async function rehearse() {
 
   // The ticket store: 3,500 files of 34 MB and an audit log of 62,000 lines and 44 MB.
   const tickets = join(usage, "tickets"), filler = `${SECRET} `.repeat(455);
-  for (let i = 1; i <= 3500; i++) put(join(tickets, `WID-${i}.json`), JSON.stringify({ id: `WID-${i}`, project: "widget", title: `Rehearse sample ${i}`, status: "implementing", priority: "medium", type: "task", description: filler, comments: [] }));
+  const writeTicket = (id, ...linkedBranches) => put(join(tickets, `WID-${id}.json`), JSON.stringify({ id: `WID-${id}`, project: "widget", title: `Rehearse sample ${id}`, status: "implementing", priority: "medium", type: "task", description: filler, comments: [], linkedBranches, linkedCommits: [] }));
+  const link = (repo, branch, base) => ({ repo, branch, state: "materialized", baseSha: base, headSha: base, linkedAt: new Date(ict(22, "06:15")).toISOString() });
+  for (let i = 1; i <= 3500; i++) writeTicket(i, ...(i === 1 ? [link("widget", "feature/WID-1-sample", baseSha)] : []));
   const entry = (id, action, time, changes) => ({ ticket_id: id, action, actor: "builder/team-manager", timestamp: new Date(time).toISOString(), changes });
   const branch = { repo: "widget", branch: "feature/WID-1-sample" }, today = [
     // One write with a companion entry, then a comment, a status change and an attached report.
@@ -398,27 +400,16 @@ async function rehearse() {
 
   // Everything under the PA home, to show that reading changes nothing.
   const listing = folder => readdirSync(folder, { recursive: true }).sort().map(name => { const { size, mtimeMs, ino } = lstatSync(join(folder, name)); return `${name} ${size} ${mtimeMs} ${ino}`; }).join("\n");
-  const before = listing(usage), megabytes = path => Math.round(lstatSync(path).size / 1024 / 1024);
+  let before = [listing(usage), listing(root)];
+  const megabytes = path => Math.round(lstatSync(path).size / 1024 / 1024);
   console.log(`Built the disposable records in ${Math.round(performance.now() - started)} ms: registry ${megabytes(registryPath)} MB, ticket audit log ${megabytes(join(tickets, "audit.jsonl"))} MB and 62,000 lines, 3,500 ticket files of ${Math.round(lstatSync(join(tickets, "WID-1.json")).size * 3500 / 1024 / 1024)} MB`);
 
-  const patterns = loadSensitivePatterns();
   let used, collectorMs;
   const collect = (day, filters) => {
     const budget = new ActivityBudget(), begin = performance.now(), { records, coverage } = collectActivity(day, budget);
     collectorMs = Math.round(performance.now() - begin);
-    const admission = admitRepositories(budget), context = { admission, project: "widget", patterns }, value = field => field.state === "available" ? field.value : null;
-    // Both checkouts list the branch commits, so the view must merge the copies.
-    const commits = admission.repositories.flatMap(({ root: main, worktrees }) => [main, ...worktrees]).flatMap(checkout => {
-      const listed = git(checkout, ["log", "--branches", "--since-as-filter=2026-12-19T00:00:00Z", "--format=%H%x00%cI%x00%s%x00%S"]);
-      budget.chargeBytes(Buffer.byteLength(listed));
-      const main = new Set(git(checkout, ["rev-list", "develop"]).trim().split("\n"));
-      return listed.trim().split("\n").map(line => line.split("\0")).map(([sha, timestamp, message, branch]) => {
-        const fields = admitFields("commit", { sha, timestamp, message }, context), match = main.has(sha) ? null : /feature\/(WID-\d+)/.exec(branch);
-        return { sha: value(fields.sha), repo: "widget", committedAt: value(fields.timestamp), subject: fields.message, ticketId: match?.[1] ?? null, association: match ? "inferred" : "unassigned", run: { state: "unknown" } };
-      });
-    });
     used = budget.used;
-    return buildDayView({ day, filters, records: { ...records, commits }, coverage: coverage.map(source => source.source === "git" ? { ...source, state: "complete", reasons: [] } : source) });
+    return buildDayView({ day, filters, records, coverage });
   };
   const server = await startSessionDashboard({ port: 0, activity: async ({ day, filters }) => collect(resolveLocalDay({ date: day.date, timezone: day.timezone, now: new Date(NOW) }).day, filters) });
   try {
@@ -440,7 +431,7 @@ async function rehearse() {
     assert.deepEqual(totals.commits, { count: { state: "known", value: 4 }, inferred: 3 });
     assert.deepEqual(totals.tickets, { ...hosted, value: 2 });
     assert.deepEqual([totals.sessions.earlier, totals.sessions.possible, omitted.endUnknown], [2, 1, 1]);
-    assert.deepEqual(events.map(item => [item.ticketId, item.action, item.occurred.time.slice(0, 5)]), [["WID-1", "branch linked", "06:15"], ["WID-1", "comment added", "06:40"], ["WID-1", "approval recorded", "06:45"], ["WID-1", "status changed", "07:01"], ["WID-2", "document attached", "12:00"]]);
+    assert.deepEqual(events.map(item => [item.ticketId, item.action, item.occurred.time.slice(0, 5)]), [["WID-1", "branch linked", "06:15"], ["WID-1", "comment added", "06:40"], ["WID-1", "approval recorded", "06:45"], ["WID-1", "status changed", "07:01"], ["WID-2", "document attached", "12:00"], [null, "local tag created", "16:30"]]);
     assert.deepEqual(rows.map(row => [row.ticketId, row.sessions.ids.length, row.commits.keys.length]), [["WID-1", 3, 3], ["WID-2", 0, 0], [null, 2, 1]]);
     assert.deepEqual(attention.map(item => [item.sessionId, item.reason]), [["d-a00003", "crashed"], ["d-a00005", "possible-activity"], ["d-a00004", "long-running"]]);
     assert.ok(!cold.body.includes(base) && !cold.body.includes(SECRET), "no private path or text is served");
@@ -448,10 +439,43 @@ async function rehearse() {
     for (const again of warm) assert.equal(stable(again), stable(cold), "a repeated read gives the same day");
     const project = (await read("&project=widget")).view.totals;
     assert.deepEqual([project.sessions.count.value, project.commits.count.value], [3, 3]);
-    assert.equal(listing(usage), before, "reading changed a file");
-    console.log(`Reconciled: 5 sessions (2 earlier, 1 only possible), 4 commits (3 inferred), 5 ticket and delivery records, 2 tickets and the No ticket group. Read ${Math.round(used.bytes / 1024 / 1024)} MB and ${used.records} records. No file changed.`);
+    assert.deepEqual([listing(usage), listing(root)], before, "reading changed a file");
+    console.log(`Reconciled: 5 sessions (2 earlier, 1 only possible), 4 commits (3 inferred), 6 ticket and delivery records, 2 tickets and the No ticket group. Read ${Math.round(used.bytes / 1024 / 1024)} MB and ${used.records} records. No file changed.`);
     const times = item => `${item.ms} ms (collector ${item.collectorMs} ms)`;
     console.log(`Cold: ${times(cold)}. Warm: ${warm.map(times).join(", ")}. The operating system may already have cached the files for the cold read.`);
+
+    // Scale: eight more repositories with 40,000 commits, two worktrees each, and 47 commits on the day in total.
+    const repos = { widget: { path: root, prefix: "WID" } }, shared = 4990, scaleRoots = [];
+    for (let r = 0; r < 8; r++) {
+      const name = `scale-${r + 1}`, path = join(base, name), branch = `feature/WID-${100 + r}-scale`, own = r < 3 ? 6 : 5;
+      mkdirSync(path);
+      git(path, ["init", "-q", "-b", "develop"]);
+      // Shared history first, then older work on a second branch, then the day's work.
+      const entry = (ref, at, subject, from) => `commit refs/heads/${ref}\ncommitter Fixture <fixture@example.invalid> ${at} +0700\ndata ${subject.length}\n${subject}\n${from ? `from refs/heads/${from}\n` : ""}\n`;
+      const start = Date.parse(ict(22, "00:00")) / 1000, first = start - (shared + 10) * 1800;
+      const stream = [...Array.from({ length: shared }, (_, i) => entry("develop", first + i * 1800, `Sample ${name} ${i}`)),
+        ...Array.from({ length: 10 - own }, (_, i) => entry("older", start - 7200 + i, `Older ${name} ${i}`, i ? undefined : "develop")),
+        ...Array.from({ length: own }, (_, i) => entry(branch, start + 8 * 3600 + i * 1200, `Scale ${name} ${i}`, i ? undefined : "develop"))].join("");
+      execFileSync("git", ["fast-import", "--quiet"], { cwd: path, input: stream, env: { PATH: process.env.PATH, HOME: base } });
+      git(path, ["worktree", "add", "-q", join(base, `${name}-one`), branch]);
+      git(path, ["worktree", "add", "-q", "--detach", join(base, `${name}-two`), branch]);
+      writeTicket(100 + r, link(name, branch, git(path, ["rev-parse", "develop"]).trim()));
+      repos[name] = { path, prefix: `SC${r}` };
+      scaleRoots.push(path);
+    }
+    writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos }));
+    const everything = () => [usage, root, ...scaleRoots].map(listing);
+    before = everything();
+    const large = [await read(), await read(), await read()], { view } = large[0];
+    assert.deepEqual(view.coverage.filter(source => source.state !== "complete").map(({ source, state, reasons }) => ({ source, state, reasons })), [{ source: "delivery", ...hosted }], "every source stays inside its limits");
+    assert.deepEqual(view.totals.commits, { count: { state: "known", value: 47 }, inferred: 46 });
+    assert.deepEqual([view.rows.length, view.totals.sessions.count.value], [11, 5]);
+    for (const again of large) assert.equal(stable(again), stable(large[0]));
+    assert.deepEqual(everything(), before, "reading changed a file");
+    const distinct = scaleRoots.reduce((sum, path) => sum + Number(git(path, ["rev-list", "--count", "--all"])), 0);
+    assert.equal(distinct, 40_000);
+    console.log(`Scale: 8 more repositories, ${distinct} commits, 16 worktrees, 47 commits on the day (46 inferred). Read ${Math.round(used.bytes / 1024 / 1024)} MB and ${used.records} records. Every source complete. No file changed.`);
+    console.log(`Scale cold: ${times(large[0])}. Warm: ${large.slice(1).map(times).join(", ")}.`);
   } finally { server.close(); }
 }
 

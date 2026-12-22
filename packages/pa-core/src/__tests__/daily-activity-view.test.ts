@@ -101,6 +101,9 @@ test("copies of one commit merge, and a recorded link outweighs an inferred one"
   const linked = view({ tickets, commits: [commit("a", ict("09:00"), { ticketId: "WID-1", association: "inferred" }), commit("a", ict("09:00"), { ticketId: "WID-2" })] });
   assert.deepEqual(linked.totals.commits, { count: known(1), inferred: 0 });
   assert.deepEqual(linked.rows.map(item => item.ticketId), ["WID-2"]);
+  // Only a commit without a ticket says why it has none.
+  const doubted = commit("a", ict("09:00"), { doubt: "conflict" });
+  assert.deepEqual([view({ commits: [doubted] }), view({ tickets, commits: [doubted, commit("a", ict("09:00"), { ticketId: "WID-1" })] })].map(result => result.commits[0]?.doubt), ["conflict", null]);
   // The same ID in another repository is a different record.
   assert.deepEqual(view({ commits: [commit("a", ict("09:00")), commit("a", ict("09:00"), { repo: "gadget" })] }).totals.commits.count, known(2));
 });

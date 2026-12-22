@@ -12,6 +12,7 @@ export type CoverageReason = BudgetReason
   | "event-time-missing" | "end-time-unknown"
   | "source-missing" | "source-unsafe" | "source-unreadable" | "source-over-limit" | "source-changed"
   | "records-malformed" | "file-history-unknown" | "hosted-facts-unavailable" | "screening-unavailable"
+  | "history-incomplete" | "linked-commit-missing"
   | "source-not-read" | "ticket-record-missing"
   | "run-attribution-unavailable" | "run-attribution-partial";
 

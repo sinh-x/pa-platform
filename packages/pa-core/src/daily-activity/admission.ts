@@ -121,6 +121,7 @@ const FIELDS = {
   ticket: { id: "ticket", status: "label", priority: "label", type: "label", title: "ticket-prose", summary: "ticket-prose", createdAt: "time", updatedAt: "time", resolvedAt: "time" },
   "ticket-change": { ticket_id: "ticket", action: "label", actor: "actor", timestamp: "time" },
   commit: { sha: "sha", timestamp: "time", message: "ticket-prose" },
+  tag: { name: "label" },
 } as const satisfies Record<string, Record<string, Rule>>;
 
 export type AdmittedField = { state: "available"; value: string | number; truncated?: true } | { state: "withheld" } | { state: "not-recorded" };

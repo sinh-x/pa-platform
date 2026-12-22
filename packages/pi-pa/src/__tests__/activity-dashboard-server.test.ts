@@ -31,7 +31,8 @@ function counting(reader: ActivityReader = async () => fakeView("ok")) {
 
 test("the page has words for every source and gap that the collector reports", async t => {
   const { body } = await (await host(t, { activity: counting().activity })).get("/activity.js");
-  for (const reason of ["source-missing", "source-unsafe", "source-unreadable", "source-over-limit", "source-changed", "records-malformed", "file-history-unknown", "hosted-facts-unavailable", "screening-unavailable"]) assert.ok(body.includes(`'${reason}':'`), reason);
+  for (const reason of ["source-missing", "source-unsafe", "source-unreadable", "source-over-limit", "source-changed", "records-malformed", "file-history-unknown", "hosted-facts-unavailable", "screening-unavailable", "history-incomplete", "linked-commit-missing"]) assert.ok(body.includes(`'${reason}':'`), reason);
+  for (const doubt of ["conflict", "shared-branch", "imported", "before-link", "link-incomplete", "evidence-incomplete", "link-not-exact", "message-only"]) assert.match(body, new RegExp(`'?${doubt}'?:'`), doubt);
   assert.ok(body.includes("Last request on this day") && body.includes("How or when it ended is not known."));
 });
 

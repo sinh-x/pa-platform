@@ -35,7 +35,7 @@ const el=id=>document.getElementById(id);
 const node=(type,text,cls)=>{const n=document.createElement(type);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const OUTCOMES={success:'Success',running:'Running',partial:'Partial',failed:'Failed',crashed:'Crashed',dead:'Dead',unknown:'Unknown outcome'};
 const RUNTIMES={pi:'Pi',claudecode:'Claude Code',codex:'Codex'};
-const SOURCES={registry:'Session registry',ticket:'Tickets',task:'Tasks','activity-log':'Session progress','file-time':'File changes',git:'Git commits',delivery:'Approvals, pull requests and releases'};
+const SOURCES={registry:'Session registry',ticket:'Tickets',task:'Tasks','activity-log':'Session progress','file-time':'File changes',git:'Git commits and tags on local branches and worktrees',delivery:'Approvals, pull requests and releases'};
 const REASONS={
  'budget-time':'Reading took too long.','budget-bytes':'There was too much data to read.','budget-records':'There were too many records to read.',
  'registry-missing':'No session registry was found.','registry-unsafe':'The registry file is a link, so it was not read.','registry-unreadable':'The registry could not be read.',
@@ -46,6 +46,7 @@ const REASONS={
  'source-over-limit':'Some records are too large to read.','source-changed':'Some records changed during the read.','records-malformed':'Some records are damaged and were left out.',
  'file-history-unknown':'Files changed again later, so earlier changes may not show.','hosted-facts-unavailable':'PA keeps no record of pull requests, merges, releases or deployments.',
  'screening-unavailable':'The privacy check could not start, so nothing was read.',
+ 'history-incomplete':'Some Git history is missing or damaged.','linked-commit-missing':'A commit linked to a ticket was not found in the local repository.',
  'source-not-read':'This source was not read.','ticket-record-missing':'Some tickets have no readable record, so their project is unknown.',
  'run-attribution-unavailable':'The session that made each commit is not recorded.','run-attribution-partial':'Some commits do not record which session made them.',
 };
@@ -360,9 +361,15 @@ function drawSession(run,row){
   ['Health','Unknown'],
  ]);
 }
-const LINKS={linked:['Linked','The ticket records this commit.'],inferred:['Inferred','The ticket was inferred from the branch or worktree. No one recorded a link.'],unassigned:['No ticket link','No ticket is known for this commit.']};
+const LINKS={linked:['Linked','The ticket records this commit.'],inferred:['Inferred','The ticket was inferred from its recorded branch link. No one linked this commit itself.'],unassigned:['No ticket link','No ticket is known for this commit.']};
+const DOUBTS={
+ conflict:'More than one ticket claims it.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
+ imported:'A linked branch contains it, but it came from before the branch started or through a merge.','before-link':'It was made before the ticket was linked to the branch.',
+ 'link-incomplete':'A ticket is linked to its branch, but the link does not prove when or where the work started.','evidence-incomplete':'Some tickets, sessions or Git history could not be checked, so no ticket was inferred.',
+ 'link-not-exact':'A ticket links a shortened commit ID, which is not enough to be sure.','message-only':'Its message names a ticket, but no link or branch confirms it.',
+};
 function drawCommit(commit){
- const [name,meaning]=LINKS[commit.association];
+ const [name,known]=LINKS[commit.association],meaning=commit.doubt?DOUBTS[commit.doubt]||known:known;
  return record('commit:'+commit.key,[node('time',clock(commit.committed)),node('code',commit.sha.slice(0,10)),node('span',prose(commit.subject)),badge(name,'is-'+commit.association)],
   [['Commit',commit.sha],['Repository',commit.repo],['Ticket',(commit.tickets.join(', ')||'No ticket')+'. '+meaning]]);
 }

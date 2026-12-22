@@ -35,9 +35,7 @@ test("dated ticket records make a row without a session, a commit or an alert", 
   approval("WID-2", "widget", "decision-3", ict(22, "13:00:00"));
 
   const { records, coverage } = collect();
-  // The Git reader is not part of this phase. Stand in for a complete, empty one.
-  const whole = coverage.map(source => source.source === "git" ? { ...source, state: "complete" as const, reasons: [] } : source);
-  const view = buildDayView({ day: DAY, records, coverage: whole });
+  const view = buildDayView({ day: DAY, records, coverage });
   assert.deepEqual(view.rows.map(row => [row.ticketId, row.events.length, row.sessions.count, row.commits.count]), [
     ["WID-1", 3, { state: "known", value: 0 }, { state: "known", value: 0 }], ["WID-2", 1, { state: "known", value: 0 }, { state: "known", value: 0 }]]);
   assert.deepEqual(view.events.map(event => [event.occurred.time, event.action, event.kind, event.detail]).slice(0, 2), [
@@ -93,7 +91,8 @@ test("the ticket store's own writes give one event for each change", t => {
   assert.deepEqual(records.events[2]?.detail, { state: "available", value: `Reported link to commit ${sha.slice(0, 10)}. It does not show that the commit was merged.` });
   assert.deepEqual(records.events[3]?.detail, { state: "available", value: "Changed: priority, title." });
   assert.doesNotMatch(JSON.stringify(records), /private/);
-  assert.deepEqual(records.commits, [], "a link is not a commit");
+  // The fixture dates its first commit long ago. Linking it does not move it.
+  assert.deepEqual(records.commits, [], "a link is not a commit of its day");
 });
 
 test("a combined change keeps what its companion entries do not say", t => {

@@ -23,6 +23,9 @@ export function dayOf(day: number, now: string): LocalDay {
 /** After every invented event, so that a file's own time never decides a test by accident. */
 const LATER = new Date("2027-01-31T00:00:00Z");
 
+/** Must never appear in a result. */
+export const AUTHOR = "private-author";
+
 /** A disposable PA home with its own registry, configuration and repositories.
  * Nothing here can reach the operator's registry: every path that PA resolves
  * is redirected under one temporary folder, which is removed after the test. */
@@ -50,10 +53,11 @@ export function activityFixture(t: TestContext) {
   mkdirSync(dirname(registry), { recursive: true });
   mkdirSync(config, { recursive: true });
 
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, {
+  const gitAt = (time: string | undefined, cwd: string, ...args: string[]) => execFileSync("git", args, {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: process.env["PATH"], HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    env: { ...(time ? { GIT_AUTHOR_DATE: time, GIT_COMMITTER_DATE: time } : {}), GIT_AUTHOR_NAME: AUTHOR, GIT_AUTHOR_EMAIL: `${AUTHOR}@example.invalid`, GIT_COMMITTER_NAME: AUTHOR, GIT_COMMITTER_EMAIL: `${AUTHOR}@example.invalid`, PATH: process.env["PATH"], HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
   });
+  const git = (cwd: string, ...args: string[]) => gitAt(undefined, cwd, ...args);
   const deployments = dirname(registry), tickets = join(root, "usage", "tickets"), audit = join(tickets, "audit.jsonl");
   const write = (path: string, content: string, time: Date | string = LATER) => {
     mkdirSync(dirname(path), { recursive: true });
@@ -62,7 +66,12 @@ export function activityFixture(t: TestContext) {
     return path;
   };
   return {
-    root, registry, git, audit, write,
+    root, registry, git, gitAt, audit, write,
+    /** An empty commit on the current branch, at one time. Returns its full ID. */
+    commit(cwd: string, subject: string, time: string) {
+      gitAt(time, cwd, "commit", "-q", "--allow-empty", "-m", subject);
+      return git(cwd, "rev-parse", "HEAD").trim();
+    },
     folder: (deploymentId: string) => join(deployments, deploymentId),
     /** Raw activity log lines. Objects become JSON, strings stay as they are. */
     log(deploymentId: string, lines: (object | string)[], time?: string) {
@@ -98,7 +107,8 @@ export function activityFixture(t: TestContext) {
       const path = join(root, "repos", name);
       mkdirSync(path, { recursive: true });
       git(path, "init", "-q", "-b", "develop");
-      git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "start");
+      // Long before every invented day, so that it is nobody's work of the day.
+      gitAt("2026-01-01T00:00:00Z", path, "commit", "-q", "--allow-empty", "-m", "start");
       return path;
     },
     event(deploymentId: string, event: RegistryEvent["event"], timestamp: string, fields: Partial<RegistryEvent> = {}) {

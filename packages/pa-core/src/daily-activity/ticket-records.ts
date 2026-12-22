@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { getTicketsDir } from "../paths.js";
 import { ACTIVE_STATUSES, STANDARD_DOC_REF_TYPES, TERMINAL_STATUSES } from "../tickets/types.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
-import { admitFields, admitTicket, textOf, type AdmittedField, type FieldContext } from "./admission.js";
-import type { ActivityBudget } from "./budget.js";
+import { admitFields, admitTicket, textOf, type Admission, type AdmittedField, type FieldContext } from "./admission.js";
+import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
 import type { ActivityEventRecord, ActivityTicketRecord } from "./day-view.js";
 import { gapReason, isRecord, readLines, readRecord, realFolder, sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
@@ -12,8 +13,16 @@ import { activityKey, type CoverageReason } from "./model.js";
 
 const LARGEST_TICKET = 1024 * 1024, LARGEST_AUDIT = 96 * 1024 * 1024;
 
+/** A ticket's claim on a branch, as recorded. Nothing in it is proven yet. */
+export interface BranchLink { ticket: string; repo: string; branch: string; materialized: boolean; base?: string; head?: string; linkedAt?: number; updatedAt?: number }
+export interface CommitLink { ticket: string; repo: string; sha: string; authoredAt?: number; linkedAt?: number }
+/** `complete` is false when a ticket could not be read, so that a claim may be missing. */
+export interface TicketLinks { branches: BranchLink[]; commits: CommitLink[]; complete: boolean }
+
 export interface TicketRead {
-  tickets: ActivityTicketRecord[];
+  /** Every ticket resolved so far. */
+  tickets(): ActivityTicketRecord[];
+  links: TicketLinks;
   events: ActivityEventRecord[];
   reasons: Set<CoverageReason>;
   /** The admitted ticket that an ID leads to now. A moved ticket has a new ID. */
@@ -22,13 +31,13 @@ export interface TicketRead {
 
 interface AuditLine { nativeId: string; index: number; at: number; ticket: string; actor: unknown; action: string; changes: Record<string, unknown> }
 
-/** Read the day's entries from the ticket audit log, and the records of only
- * those tickets that the day needs: the changed ones and `wanted`. */
+/** Read the day's entries from the ticket audit log, the records of the tickets
+ * that the day needs, and the branch and commit links of all admitted tickets. */
 export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omit<FieldContext, "project">, budget: ActivityBudget): TicketRead {
   const reasons = new Set<CoverageReason>(), found = new Map<string, ActivityTicketRecord | undefined>();
   let root: string;
   try { root = realFolder(getTicketsDir()); }
-  catch (error) { return { tickets: [], events: [], reasons: reasons.add(gapReason(error)), resolve: () => undefined }; }
+  catch (error) { return { tickets: () => [], links: { branches: [], commits: [], complete: false }, events: [], reasons: reasons.add(gapReason(error)), resolve: () => undefined }; }
 
   const prefixes = new Set([...access.admission.projects.values()].map(project => project.prefix));
   const registered = (id: string) => isCanonicalTicketId(id) && prefixes.has(id.slice(0, id.lastIndexOf("-")));
@@ -85,8 +94,48 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
     }];
   }));
   for (const id of wanted) resolve(id);
-  const tickets = new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : []));
-  return { tickets: [...tickets.values()].sort((a, b) => a.id < b.id ? -1 : 1), events, reasons, resolve };
+  const tickets = () => [...new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : [])).values()].sort((a, b) => a.id < b.id ? -1 : 1);
+  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons), events, reasons, resolve };
+}
+
+/** Collect what every admitted ticket says about branches and commits. A claim
+ * competes with others whatever the day, so no ticket can be skipped. */
+function readLinks(root: string, registered: (id: string) => boolean, admission: Admission, budget: ActivityBudget, reasons: Set<CoverageReason>): TicketLinks {
+  const links: TicketLinks = { branches: [], commits: [], complete: true };
+  const missed = (reason: CoverageReason) => { links.complete = false; reasons.add(reason); };
+  const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+  let names: string[] = [];
+  try { names = readdirSync(root).sort(); } catch (error) { missed(gapReason(error)); }
+  for (const name of names) {
+    const ticket = basename(name, ".json");
+    if (!name.endsWith(".json") || !registered(ticket)) continue;
+    try {
+      const row = readRecord(join(root, name), LARGEST_TICKET, budget);
+      if (row["_alias"] === true) continue; // The ticket that it moved to has the links.
+      if (row["id"] !== ticket || typeof row["project"] !== "string") { missed("records-malformed"); continue; }
+      if (admitTicket(admission, { id: ticket, project: row["project"] }) === undefined) continue;
+      for (const field of ["linkedBranches", "linkedCommits"] as const) {
+        const entries = row[field] ?? [];
+        if (!Array.isArray(entries)) { missed("records-malformed"); continue; }
+        for (const entry of entries as unknown[]) {
+          const link = isRecord(entry) ? entry : {}, project = text(link["repo"]), branch = text(link["branch"]), sha = text(link["sha"]);
+          if (project === undefined || (field === "linkedBranches" ? branch : sha) === undefined) { missed("records-malformed"); continue; }
+          const repo = admission.projects.get(project)?.key, linkedAt = sourceTime(link["linkedAt"]);
+          if (repo === undefined) continue;
+          if (field === "linkedCommits") links.commits.push({ ticket, repo, sha: sha!.toLowerCase(), authoredAt: sourceTime(link["timestamp"]), linkedAt });
+          else {
+            // Older records have no state, and only one ID.
+            const head = text(link["headSha"]) ?? sha, state = link["state"];
+            links.branches.push({ ticket, repo, branch: branch!, materialized: state === "materialized" || (state !== "planned" && head !== undefined), base: text(link["baseSha"]), head, linkedAt, updatedAt: sourceTime(row["updatedAt"]) });
+          }
+        }
+      }
+    } catch (error) {
+      missed(gapReason(error));
+      if (error instanceof ActivityBudgetError) break;
+    }
+  }
+  return links;
 }
 
 /** One change can write several neighbouring entries, such as a linked branch

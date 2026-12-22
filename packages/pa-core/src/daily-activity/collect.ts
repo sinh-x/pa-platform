@@ -1,6 +1,7 @@
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
 import { admitRepositories, type Admission } from "./admission.js";
 import { ACTIVITY_SHARES, ActivityBudget } from "./budget.js";
+import { readCommitDay, type CheckoutUse } from "./commit-records.js";
 import type { ActivityEventRecord, ActivityRecords } from "./day-view.js";
 import { readApprovals } from "./delivery-records.js";
 import { gapReason } from "./line-reader.js";
@@ -11,10 +12,10 @@ import { readSessions } from "./session-records.js";
 import { readTickets } from "./ticket-records.js";
 
 /** Read one day from PA's own records: registered projects first, then runs,
- * their logs, tasks and files, then approvals and tickets. Writes nothing. A
- * source that fails gets a reason, and the others go on.
+ * their logs, tasks and files, then approvals, tickets and local Git history.
+ * Writes nothing. A source that fails gets a reason, and the others go on.
  *
- * Synchronous, as the registry read requires. Git is not read yet. */
+ * Synchronous, as the registry read requires. */
 export function collectActivity(day: LocalDay, budget = new ActivityBudget()): { records: ActivityRecords; coverage: SourceCoverage[] } {
   const cutoffAt = new Date(day.cutoff).toISOString();
   const covered = (source: ActivitySource, reasons: Iterable<CoverageReason>, unavailable = false): SourceCoverage => {
@@ -23,7 +24,7 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
   };
   const nothing = (reason: CoverageReason) => ({
     records: { tickets: [], sessions: [], commits: [], events: [] },
-    coverage: (["registry", "activity-log", "task", "file-time", "delivery", "ticket", "git"] as const).map(source => covered(source, [source === "git" ? "source-not-read" : reason], true)),
+    coverage: (["registry", "activity-log", "task", "file-time", "delivery", "ticket", "git"] as const).map(source => covered(source, [reason], true)),
   });
 
   let admission: Admission, patterns: ReturnType<typeof loadSensitivePatterns>;
@@ -46,7 +47,16 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
 
   const wanted = [...sessions.flatMap(run => [run.launchTicket, run.currentTicket]), ...delivery.approvals.map(item => item.ticket)].filter(id => id !== null);
   const tickets = readTickets(day, wanted, access, share("tickets"));
-  coverage.push(covered("ticket", [...tickets.reasons, ...admission.reasons]), covered("git", ["source-not-read"], true));
+  // A run of another ticket in the same checkout casts doubt on a branch link.
+  const rows = new Map(registry.deployments.map(row => [row.deployment_id, row]));
+  const uses = sessions.flatMap(({ id, launchTicket, currentTicket, startedAt, end }): CheckoutUse[] => {
+    const row = rows.get(id), path = row?.worktree_root ?? row?.repo_root ?? row?.repo, named = [launchTicket, currentTicket].filter(ticket => ticket !== null);
+    const closed = end === null ? null : end.kind === "exit" ? end.occurredAt : end.kind === "administrative" ? end.settledAt : end.recordedAt;
+    return path && named.length ? [{ path, tickets: named.map(ticket => tickets.resolve(ticket)?.id ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: closed === null ? Infinity : Date.parse(closed) }] : [];
+  });
+  const git = readCommitDay(day, access, { links: tickets.links, uses, complete: tickets.links.complete && !unread }, share("git"));
+  for (const { ticketId } of git.commits) if (ticketId !== null) tickets.resolve(ticketId);
+  coverage.push(covered("ticket", [...tickets.reasons, ...admission.reasons]), covered("git", [...git.reasons, ...admission.reasons], git.unavailable));
 
   const runs = new Map(sessions.map(run => [run.id, run.repo]));
   const approvals = delivery.approvals.flatMap((item): ActivityEventRecord[] => {
@@ -60,5 +70,5 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
       action: item.action, actor: { state: "withheld" }, detail: { state: "available", value: item.detail },
     }];
   });
-  return { records: { tickets: tickets.tickets, sessions, commits: [], events: [...tickets.events, ...approvals] }, coverage };
+  return { records: { tickets: tickets.tickets(), sessions, commits: git.commits, events: [...tickets.events, ...approvals, ...git.events] }, coverage };
 }

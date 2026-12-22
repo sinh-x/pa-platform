@@ -47,6 +47,9 @@ export interface ActivitySessionRecord {
   activity: { at: string; evidence: ActivityEvidence }[];
 }
 
+/** Why a commit that seemed to belong to a ticket was left without one. */
+export type CommitDoubt = "conflict" | "shared-branch" | "imported" | "before-link" | "link-incomplete" | "evidence-incomplete" | "link-not-exact" | "message-only";
+
 export interface ActivityCommitRecord {
   /** The full 40-character commit ID. */
   sha: string;
@@ -55,6 +58,8 @@ export interface ActivityCommitRecord {
   subject: AdmittedField;
   ticketId: string | null;
   association: "linked" | "inferred" | "unassigned";
+  /** Only for an unassigned commit. Names no other ticket. */
+  doubt?: CommitDoubt;
   /** Which run made the commit. "none" is evidence that no run did. */
   run: { state: "recorded"; deploymentId: string } | { state: "none" } | { state: "unknown" };
 }
@@ -130,6 +135,7 @@ export interface ActivityCommitView {
   fraction: number;
   tickets: string[];
   association: ActivityCommitRecord["association"];
+  doubt: CommitDoubt | null;
 }
 
 export interface ActivityEventView extends Pick<ActivityEventRecord, "key" | "source" | "kind" | "confidence" | "repo" | "action" | "actor" | "detail"> {
@@ -313,7 +319,7 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
       inSeveralRows: [...sessions, ...commits].filter(item => associations(item).filter(ticket => inScope(item.repo, ticket)).length > 1).length,
     },
     attention, rows, sessions,
-    commits: commits.map(({ key, sha, repo, subject, tickets, association, at }) => ({ key, sha, repo, subject, tickets, association, committed: local(at), fraction: dayFraction(day, at) })),
+    commits: commits.map(({ key, sha, repo, subject, tickets, association, doubt, at }) => ({ key, sha, repo, subject, tickets, association, doubt: association === "unassigned" ? doubt ?? null : null, committed: local(at), fraction: dayFraction(day, at) })),
     events: events.map(({ event, at }) => ({
       key: event.key, source: event.source, kind: event.kind, confidence: event.confidence, repo: event.repo, action: event.action, actor: event.actor, detail: event.detail,
       ticketId: event.ticketId ?? null, deploymentId: event.deploymentId ?? null, occurred: local(at), observed: localOrNull(event.observedAt),

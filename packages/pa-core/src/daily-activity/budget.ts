@@ -13,13 +13,14 @@ export const ACTIVITY_LIMITS = {
 } as const;
 
 /** The most that one reader may use, so that a slow or large source cannot use
- * up the time of the others. The rest is left for Git and for admission. */
+ * up the time of the others. The rest is left for admission. */
 export const ACTIVITY_SHARES = {
-  registry: { collectionMs: 3_000, inputBytes: 264 * MiB, records: 50_000 },
+  registry: { collectionMs: 3_000, inputBytes: 264 * MiB, records: 25_000 },
   progress: { collectionMs: 2_500, inputBytes: 96 * MiB, records: 70_000 },
   files: { collectionMs: 1_000, inputBytes: 0, records: 0 },
-  delivery: { collectionMs: 500, inputBytes: 8 * MiB, records: 10_000 },
-  tickets: { collectionMs: 2_500, inputBytes: 112 * MiB, records: 100_000 },
+  delivery: { collectionMs: 500, inputBytes: 8 * MiB, records: 5_000 },
+  tickets: { collectionMs: 2_500, inputBytes: 112 * MiB, records: 90_000 },
+  git: { collectionMs: 2_000, inputBytes: 28 * MiB, records: 55_000 },
 } as const;
 interface Limits { collectionMs: number; inputBytes: number; records: number }
 
@@ -51,6 +52,8 @@ export class ActivityBudget {
     if (remaining <= 0) throw new ActivityBudgetError("budget-time");
     return remaining;
   }
+
+  remainingBytes(): number { return Math.min(this.limits.inputBytes - this.bytesUsed, this.parent?.remainingBytes() ?? Infinity); }
 
   /** Charge a source of known size before reading it, so an oversized source is refused, not loaded. */
   chargeBytes(count: number): void {

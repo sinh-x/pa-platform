@@ -2,7 +2,7 @@
 
 The daily activity review (PAP-453) shows what happened in a project on one local day. This page records where each fact comes from, how it is read, and what is still missing.
 
-The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A dashboard page can draw the view, but no normal launch has it yet: the page exists only when the caller of `startSessionDashboard` supplies an activity reader, and the PA command does not. Only tests and the browser fixture supply one, with invented data. `collectActivity` reads PA's own records for a day, and Git is still to come. Daily Facts v1 (`pa facts`) is separate and unchanged.
+The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A dashboard page can draw the view, but no normal launch has it yet: the page exists only when the caller of `startSessionDashboard` supplies an activity reader, and the PA command does not. Only tests and the browser fixture supply one, with invented data. `collectActivity` reads PA's own records and the local Git history for a day. Daily Facts v1 (`pa facts`) is separate and unchanged.
 
 | Module | Purpose |
 |---|---|
@@ -18,6 +18,8 @@ The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A
 | `file-times.ts` | Finds the newest file change of a run, from metadata only |
 | `ticket-records.ts` | Reads ticket changes from the audit log, and the tickets they belong to |
 | `delivery-records.ts` | Reads document approvals |
+| `git-read.ts` | Runs Git safely, and reads the local history of one repository |
+| `commit-records.ts` | Picks the commits and tags of the day, and decides which ticket a commit belongs to |
 | `line-reader.ts` | Opens single source files safely, and streams JSON lines |
 | `day-view.ts` | Turns admitted records into totals, attention items and ticket rows |
 | `day-scale.ts` | Places instants and hour ticks on the true length of the day |
@@ -90,15 +92,22 @@ Build both packages first. The script uses temporary folders only, and never ope
 ```bash
 # Browser checks. The last argument is an optional folder for screenshots.
 node scripts/dev/daily-activity-browser-fixture.mjs <playwright module> <chromium> <folder>
-# Disposable PA records and a Git repository, read cold and warm.
+# Disposable PA records and Git repositories, read cold and warm.
 node scripts/dev/daily-activity-browser-fixture.mjs --rehearse
 ```
 
-The rehearsal builds a registry of about 110 MB, 3,500 ticket files of 34 MB, a ticket audit log of 44 MB with 62,000 lines, activity logs, a task list and nested files. It reads them with `collectActivity`, and only Git is read by the script itself. It then checks every count and confirms that no file changed. One local run with Node 22.23 took about 0.6 s, cold or warm. The system may already have cached the files.
+The rehearsal builds a registry of about 110 MB, 3,500 ticket files of 34 MB, a ticket audit log of 44 MB with 62,000 lines, activity logs, a task list, nested files and a small Git repository. It reads them with `collectActivity`, checks every count and confirms that no file changed. Then it adds eight repositories with 40,000 commits and 16 worktrees, and reads again.
+
+| One local run, Node 22.23 and Git 2.55 | Collector, cold | Collector, warm | Input | Records |
+|---|---|---|---|---|
+| PA records and one small repository | 1.1 s | 1.0 s | 195 MB | 77,000 |
+| With eight more repositories | 1.8 s | 1.8 s | 199 MB | 117,000 |
+
+The system may already have cached the files for a cold read.
 
 ## Source mapping
 
-"Reader" says whether the source can be read now. Git has no reader yet, so `collectActivity` reports it as `source-not-read`.
+"Reader" names the function that reads the source.
 
 | Source | Reader | Native identity | Event time | Known gaps |
 |---|---|---|---|---|
@@ -109,7 +118,9 @@ The rehearsal builds a registry of about 110 MB, 3,500 ticket files of 34 MB, a 
 | Tasks | `readProgress`, from the deployment task list | None. A run keeps only its latest task time | `startedAt` and `endedAt`. `updatedAt` dates the file, so it is not used | Holds the latest state only. Earlier transitions are lost |
 | Activity log | `readProgress`, from the deployment activity log | None. A run keeps only its last request and last progress | `timestamp` or `ts` on the line. A line without one is a gap | A run may have no log. The `readActivityEvents` helper replaces a missing time with the current time, so it must not be used here |
 | File times | `latestFileTime`, metadata only | None | Modification time, shown as possible activity | A later write erases earlier evidence. Proves neither progress nor a live process |
-| Git commits | Not yet | Full 40-character commit ID per repository | Committer time | Ticket attribution needs an exact link, or a proven branch or worktree binding |
+| Git commits | `readCommitDay` | Full 40-character commit ID per repository | Committer time | See [Commits](#commits). The run that made a commit is unknown |
+| Annotated local tags | `readCommitDay` | Repository and the full ID of the tag | Tagger time | Shows no publication. A lightweight tag has no time, so it is left out |
+| Ticket links to branches and commits | `readTickets`, from every admitted ticket | Ticket, repository, and branch or commit | `linkedAt` | Holds the current links only. A removed link leaves no interval |
 | Document approvals | `readApprovals`, from PA's approval files | Ticket and decision ID | `recordedAt` | See [Delivery records](#delivery-records) |
 
 `observedAt` is null for every event read so far, because each of these sources stores one time.
@@ -135,6 +146,51 @@ Finding no file change proves nothing about a past day, or when a file was writt
 - A moved ticket keeps an alias file. Up to four moves are followed, and earlier events appear under the new ID.
 - Events use fixed wording and known values. Comment text, descriptions and paths never leave the reader.
 
+### Commits
+
+**What counts.** A commit belongs to the day of its committer time. The author time is not used. A commit counts when a local branch or the head of a proven worktree reaches it. Backup branches and detached worktree heads are included.
+
+- One full commit ID counts once per repository, however many checkouts or branches show it.
+- A commit, its rebased copy and its squash are three commits. The view does not say that they are the same change, and three commits are not three deliveries.
+- History that only a remote-tracking branch, a tag or a stash reaches is not counted. Such a commit counts only when a ticket links its full ID.
+
+**Linked.** A recorded link confirms a ticket when its full ID is a commit in that repository. No branch needs to reach it, and it keeps its own date. A shortened ID confirms nothing. The ticket may belong to another registered project than the repository.
+
+**Inferred.** Without a link, a commit gets a ticket only when all of this holds:
+
+1. A ticket has a materialized link to a local branch that is still there, with a base, a head and a link time.
+2. The recorded base and head are on the first-parent path of that branch.
+3. The commit is on the same path, after the base, and was made at or after the link time.
+4. No other admitted ticket claims it. This compares all tickets, whatever the filter shows.
+5. No other branch without a proven link has it on its own first-parent path. This includes remote-tracking branches, because a rebase or fast-forward can bring in other people's commits. The branch's own pushed copy does not count against it.
+6. No run of another ticket was recorded in the same checkout at that time.
+7. All tickets, the registry and the history of that repository were read completely.
+
+An unassigned commit that seemed to match says why:
+
+| Reason | Meaning |
+|---|---|
+| `conflict` | More than one ticket claims it, or a run of another ticket worked in that checkout at that time |
+| `shared-branch` | Another branch that is not linked to the ticket has it too |
+| `imported` | A linked branch contains it, but from before the base or through a merge |
+| `before-link` | It was made before the branch was linked |
+| `link-incomplete` | The link is planned, or its base, head or time is missing or no longer fits |
+| `evidence-incomplete` | A ticket, the registry or the history could not be read completely, or another ticket's old branch cannot be traced |
+| `link-not-exact` | A ticket links a shortened ID that fits it |
+| `message-only` | Its message names a ticket, and nothing else does |
+
+**Limits**
+
+- The rules prefer no ticket to a wrong one. After a fast-forward merge, or with a backup of the same commit on an unlinked branch, an inferred ticket is lost. Linking the commit restores it.
+- When another ticket's branch has changed or gone, its recorded head is used while Git still has that object. Otherwise the claim blocks every commit made up to the last change of that ticket.
+- A run without a recorded end counts as still working in its checkout.
+- A run's worktree alone never gives a ticket, because PA does not record dated ticket intervals yet (PAP-451). It can only cast doubt.
+- A link to a commit that is not here gives `linked-commit-missing`, but only on days between its recorded author time and its link time.
+
+**How Git is run.** Git starts without a shell, with fixed arguments, and receives full IDs on its standard input. A branch name is never an argument. User and system settings, inherited `GIT_*` variables, hooks, the file system monitor, replaced objects, grafts, network protocols and lazy fetching are all off. Only commands that write nothing are used. Each call ends at the remaining time or output limit. Branches, tags and worktree heads are read again at the end, and a difference gives `source-changed`.
+
+A partial clone is complete as long as every commit is there, because files are never read.
+
 ### Delivery records
 
 Only typed records with a time are read. Prose is never searched for links or claims.
@@ -146,6 +202,7 @@ Only typed records with a time are read. Prose is never searched for links or cl
 | Approval rows inside the registry | No | An approval whose file was never written is missed |
 | Handoff approval files | No | A later revocation is stored only in the registry, so the file alone could mislead |
 | Worktree return queue | No | It holds no times |
+| Annotated local tags | Yes, from Git | Dated. The record says that no publication is recorded |
 | Hosted pull requests, merges, releases and deployments | None found | PA keeps no typed, dated record of them |
 
 Delivery is therefore never complete. It always reports `hosted-facts-unavailable`, and the ticket total reads "at least".
@@ -161,6 +218,7 @@ Delivery is therefore never complete. It always reports `hosted-facts-unavailabl
 | Ticket | ID, status, priority, type, title, summary, created, updated and resolved times |
 | Ticket change | Ticket, action, time, and the actor: a person, or a team and its role |
 | Commit | Commit ID, time, message |
+| Local tag | Name, when it is a plain label |
 
 - Prose is checked as a whole and then shortened. Text that fails the check becomes `withheld`, with none of the original.
 - Run text uses the stricter objective check, which withholds any text that contains a slash.
@@ -194,19 +252,20 @@ The fallback flag alone proves nothing. Launchers and the sweep both set it.
 
 One budget covers a whole observation, including retries: 12 seconds of collection, 512 MiB of input and 250,000 records. An idle registry may be at most 256 MiB. A page must stay under 2 MiB within the host's 15 seconds. Reaching a limit gives a gap, not a shortened list that looks complete.
 
-Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. The rest is left for Git and for admission.
+Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. The rest is left for admission. Git is read last, one repository after another, and one repository may use at most half of the time that is left, except the last one.
 
 | Reader | Time | Input | Records | Limit for one item |
 |---|---|---|---|---|
-| Registry | 3 s | 264 MiB | 50,000 | |
+| Registry | 3 s | 264 MiB | 25,000 | |
 | Activity logs and tasks | 2.5 s | 96 MiB | 70,000 | 16 MiB for each log |
 | File times | 1 s | Metadata only | | 20,000 entries for each run |
-| Approvals | 0.5 s | 8 MiB | 10,000 | 256 KiB for each file |
-| Tickets | 2.5 s | 112 MiB | 100,000 | 96 MiB for the audit log, 1 MiB for each ticket |
+| Approvals | 0.5 s | 8 MiB | 5,000 | 256 KiB for each file |
+| Tickets | 2.5 s | 112 MiB | 90,000 | 96 MiB for the audit log, 1 MiB for each ticket |
+| Git | 2 s | 28 MiB of output | 55,000 lines of output | |
 
 Runs are read newest first, so a limit first leaves out old runs without a recorded end.
 
-## Gaps in single files
+## Gaps in single files and repositories
 
 | Reason | Meaning |
 |---|---|
@@ -217,6 +276,8 @@ Runs are read newest first, so a limit first leaves out old runs without a recor
 | `source-changed` | The file was replaced, cut or rewritten during the read. Lines added at the end are normal and are left out |
 | `records-malformed` | A line or record is damaged or belongs elsewhere. The other records still count |
 | `file-history-unknown` | No file change was found, but later writes may have hidden one |
+| `history-incomplete` | The Git history is shallow or damaged, or a commit is missing. The commits that were read still count |
+| `linked-commit-missing` | A ticket links a commit that is not in the local repository |
 | `screening-unavailable` | The privacy patterns could not be loaded, so nothing was read |
 
 ## Reading the registry safely
