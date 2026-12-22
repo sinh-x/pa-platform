@@ -1,6 +1,6 @@
 {
   "name": "@pa-platform/pi-pa",
-  "version": "0.1.258",
+  "version": "0.1.259",
   "type": "module",
   "description": "Pi runtime adapter for the PA platform",
   "engines": {
