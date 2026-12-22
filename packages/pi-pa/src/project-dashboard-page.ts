@@ -6,6 +6,9 @@ export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset=
 <a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><a id="daily-link" href="#daily">Daily Facts</a><h2>Projects with open sessions</h2><div id="sidebar"></div></aside>
 <main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local only · May display sensitive data. Do not proxy, forward, or share. Worktrees may update Treehouse pool metadata.</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div><section id="daily" tabindex="-1"></section></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
 
+/** Used only when the host can serve the Daily activity page. */
+export const PROJECT_HTML_WITH_ACTIVITY = PROJECT_HTML.replace('<a id="daily-link" href="#daily">Daily Facts</a>', '$& · <a href="/activity">Daily activity</a>');
+
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
 const labels={overview:'Overview',sessions:'Sessions',tickets:'Tickets',worktrees:'Worktrees'};

@@ -2,7 +2,7 @@
 
 The daily activity review (PAP-453) shows what happened in a project on one local day. This page records where each fact comes from, how it is read, and what is still missing.
 
-Only the foundation exists so far, in `packages/pa-core/src/daily-activity/`. No command, API route or dashboard page uses it yet. Daily Facts v1 (`pa facts`) is separate and unchanged.
+The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A dashboard page can draw the view, but no normal launch has it yet: the page exists only when the caller of `startSessionDashboard` supplies an activity reader, and the PA command does not. Only tests and the browser fixture supply one, with invented data. Daily Facts v1 (`pa facts`) is separate and unchanged.
 
 | Module | Purpose |
 |---|---|
@@ -12,6 +12,8 @@ Only the foundation exists so far, in `packages/pa-core/src/daily-activity/`. No
 | `admission.ts` | Decides which repositories, records and fields may be shown |
 | `budget.ts` | Holds the shared limits for one observation |
 | `model.ts` | Defines events, coverage, counts, stable keys and ordering |
+| `day-view.ts` | Turns admitted records into totals, attention items and ticket rows |
+| `day-scale.ts` | Places instants and hour ticks on the true length of the day |
 
 ## Times
 
@@ -29,6 +31,61 @@ A day runs from its first local instant up to the first instant of the next date
 Repeated reads of one event collapse by source and native ID. Events at the same instant stay separate, in source order, then by source name and ID.
 
 A count of zero needs complete evidence. With a gap, a count is either a partial number or null with a reason.
+
+## The day view
+
+`buildDayView` is a pure function. It takes admitted records, coverage, a resolved day and filters. It reads no source and no clock, so the dashboard, and later the command and the API, all count in the same way. Its input types are the contract for the collectors.
+
+**What belongs to a day.** A run belongs once when it started in the day, really ended in it, or was active in it while still open. Spanning the day is not enough. A record that PA closed later does not place a run in the day. Such earlier runs are counted in `omitted.endUnknown`. A run that is present only because files changed is marked possible.
+
+**Later evidence.** An end after the day is shown separately. During the day the run counts as open, and its age stops at the end of the day.
+
+**Filters.** Project and ticket must match the same ticket link. The project comes from the ticket, so work without a ticket is found by repository or under No ticket (`ticket=none`). Team, runtime and outcome select runs, and keep only the commits and events that are tied to a matching run.
+
+| Commit count under a run filter | When |
+|---|---|
+| Inapplicable, no number | Commits exist, but none is tied to a matching run and some do not say which run made them |
+| Partial number | Some commits match, and others do not say which run made them |
+| Zero | Every commit says which run made it, none matches, and Git was read completely |
+
+**Counting.** Copies of one commit merge by repository and full ID. A recorded ticket link outweighs an inferred one. A run or commit under two tickets appears in both rows and counts once in the totals. `totals.inSeveralRows` says how many do this.
+
+**Needs attention.** Each run appears once, under its first matching reason:
+
+1. Failed or crashed
+2. Partial, dead or unknown outcome
+3. Running, with only possible activity
+4. Running for more than four hours. This is an age reminder, not a fault
+
+**Scale.** Every mark, bar end and hour tick is a share of the real time between two local midnights. On a day when the clocks change, a skipped hour has no tick and a repeated hour has two, with different UTC offsets.
+
+## The dashboard page
+
+With a reader, the dashboard also serves `/activity`, its script and style, and `GET /v2/activity`. Without one, every response is the same as before and these paths give 404.
+
+The data route uses the same host, origin, cookie and header guards as the other routes. `timezone` is required. `date` is optional and defaults to today in that zone. The other selectors are `project`, `repo`, `ticket`, `team`, `runtime` and `outcome`.
+
+| Reply | Cause |
+|---|---|
+| 400 `timezone`, `date` or `filters` | A selector is missing, unknown, repeated, malformed or in the future. The reader is not called |
+| 503 `busy` | Another activity read is running |
+| 503 `response-limit` | The view is too large |
+| 503 `capture-unavailable` | The reader failed. The reply never contains its message |
+
+The page shows the date and cutoff, coverage, filters, totals, Needs attention and the ticket rows, in that order. A filter, date or zone change reads again, and a late reply for an earlier choice is dropped. Sorting, the Needs attention list filter and opening rows happen in the browser and never change the totals.
+
+The time zone starts as Automatic, which uses the browser's own zone. A chosen zone is saved for that dashboard address, so another port starts as Automatic again.
+
+### Try it with invented data
+
+Build both packages first. The script uses temporary folders only, and never opens your registry.
+
+```bash
+# Browser checks. The last argument is an optional folder for screenshots.
+node scripts/dev/daily-activity-browser-fixture.mjs <playwright module> <chromium> <folder>
+# A disposable registry of about 110 MB and a Git repository, read cold and warm.
+node scripts/dev/daily-activity-browser-fixture.mjs --rehearse
+```
 
 ## Source mapping
 

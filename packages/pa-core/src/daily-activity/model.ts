@@ -9,7 +9,9 @@ export type CoverageReason = BudgetReason
   | "registry-missing" | "registry-unsafe" | "registry-unreadable" | "registry-over-limit"
   | "registry-unstable" | "registry-index-missing" | "registry-busy"
   | "repositories-unavailable" | "repository-withheld"
-  | "event-time-missing" | "end-time-unknown";
+  | "event-time-missing" | "end-time-unknown"
+  | "source-not-read" | "ticket-record-missing"
+  | "run-attribution-unavailable" | "run-attribution-partial";
 
 export interface SourceCoverage {
   source: ActivitySource;
@@ -24,7 +26,9 @@ export interface SourceCoverage {
 export type ActivityCount =
   | { state: "known"; value: number }
   | { state: "partial"; value: number; reasons: CoverageReason[] }
-  | { state: "unknown"; value: null; reasons: CoverageReason[] };
+  | { state: "unknown"; value: null; reasons: CoverageReason[] }
+  /** The selected filter cannot be applied to this kind of record. */
+  | { state: "inapplicable"; value: null; reasons: CoverageReason[] };
 
 export type ActivityKind = "session-started" | "session-ended" | "session-settled" | "ticket-switched"
   | "ticket-changed" | "activity" | "commit" | "delivery";
@@ -70,8 +74,8 @@ export function countActivity(matches: number, coverage: readonly SourceCoverage
 
 /** Collapses repeated observations of one native event, then orders by instant.
  * Equal instants keep their source order. Undated events come last. */
-export function orderActivity(events: readonly ActivityEvent[]): ActivityEvent[] {
-  const unique = new Map<string, ActivityEvent>();
+export function orderActivity<Event extends ActivityEvent>(events: readonly Event[]): Event[] {
+  const unique = new Map<string, Event>();
   for (const event of events) {
     const { key, observedAt } = event;
     const known = unique.get(key);

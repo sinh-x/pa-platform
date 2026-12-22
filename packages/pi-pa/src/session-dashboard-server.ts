@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
-import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews } from "@pa-platform/pa-core";
+import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews, localTime, resolveLocalDay, NO_TICKET, SESSION_OUTCOMES,
+  type ActivityDayView, type ActivityFilters, type LocalDay } from "@pa-platform/pa-core";
+import { ACTIVITY_CSS, ACTIVITY_HTML, ACTIVITY_SCRIPT } from "./activity-dashboard-page.js";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
 import { DASHBOARD_RESPONSE_BYTES } from "./project-dashboard-sessions.js";
@@ -8,10 +10,12 @@ import { parseSessionsArgs } from "./session-cli.js";
 import { projectDashboardData, PROJECT_DATA_ROUTES, PROJECT_WORKTREES_ROUTE, type ProjectDashboardReaders } from "./project-dashboard-data.js";
 import { worktreesReader } from "./project-dashboard-worktrees.js";
 import { branchDetailsReader, parseBranchSelection, PROJECT_BRANCH_ROUTE } from "./project-dashboard-branch-details.js";
-import { PROJECT_HTML, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
+import { PROJECT_HTML, PROJECT_HTML_WITH_ACTIVITY, PROJECT_SCRIPT, PROJECT_CSS } from "./project-dashboard-page.js";
 import type { SessionFilters } from "./session-inventory.js";
 
 export const DASHBOARD_LIMITS = { sockets: 16, headerBytes: 8192, headerMs: 2000, overallMs: 15_000, responseBytes: DASHBOARD_RESPONSE_BYTES } as const;
+export interface ActivitySelection { day: LocalDay; filters: ActivityFilters }
+export type ActivityReader = (selection: ActivitySelection, current: () => boolean) => Promise<ActivityDayView>;
 export interface DashboardServerOptions {
   /** Zero is test-only; the CLI requires an explicit port from 1 through 65535. */
   port: number;
@@ -20,6 +24,8 @@ export interface DashboardServerOptions {
   projectReaders?: ProjectDashboardReaders;
   worktrees?: ReturnType<typeof worktreesReader>;
   branchDetails?: ReturnType<typeof branchDetailsReader>;
+  /** Without a reader, the Daily activity page and its routes do not exist. */
+  activity?: ActivityReader;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -35,6 +41,30 @@ export function parseDashboardQuery(raw: string): (SessionFilters & { all: boole
   if (!parsed || parsed === "help") return null;
   const { json: _json, ...filters } = parsed;
   return filters;
+}
+const ACTIVITY_SELECTORS: Record<string, (value: string) => boolean> = {
+  project: isDashboardProjectKey,
+  repo: isDashboardProjectKey,
+  ticket: value => value === NO_TICKET || /^[A-Z][A-Z0-9]{0,11}-\d{1,8}$/.test(value),
+  team: value => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value),
+  runtime: value => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value),
+  outcome: value => (SESSION_OUTCOMES as readonly string[]).includes(value),
+};
+/** Without a date, the day is today in the requested zone. The zone is always
+ * required: the host's own zone must never decide what belongs to a day. */
+export function parseActivityQuery(raw: string, now = new Date()): ActivitySelection | "date" | "timezone" | "filters" {
+  const values: Record<string, string> = {};
+  for (const [key, value] of new URLSearchParams(raw)) {
+    if (Object.hasOwn(values, key)) return "filters";
+    if (key !== "date" && key !== "timezone" && !(Object.hasOwn(ACTIVITY_SELECTORS, key) && ACTIVITY_SELECTORS[key]!(value))) return "filters";
+    values[key] = value;
+  }
+  const { date, timezone, ...filters } = values;
+  if (!timezone || !/^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(timezone)) return "timezone";
+  let resolved: ReturnType<typeof resolveLocalDay>;
+  try { resolved = resolveLocalDay({ date: date ?? localTime(now.getTime(), timezone).date, timezone, now }); } catch { return "timezone"; }
+  if (!resolved.ok) return resolved.reason.startsWith("zone") ? "timezone" : "date";
+  return { day: resolved.day, filters };
 }
 function headers(request: IncomingMessage, key: string): string[] {
   const values: string[] = [];
@@ -64,7 +94,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const branchDetails = options.branchDetails ?? branchDetailsReader();
   const sockets = new Set<Socket>();
   const expiresAt = new WeakMap<Socket, number>();
-  let factsActive = false, active = false, worktreesActive = false, branchActive = false;
+  let factsActive = false, active = false, worktreesActive = false, branchActive = false, activityActive = false;
   const server = createServer({ maxHeaderSize: DASHBOARD_LIMITS.headerBytes, headersTimeout: headerMs, requestTimeout: headerMs, keepAliveTimeout: 1 });
   server.maxHeadersCount = 0;
   server.maxRequestsPerSocket = 1;
@@ -108,12 +138,16 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
     const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE;
-    if (path !== "/v2/daily-facts" && !worktreesRoute && !projectRoute && !branchRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    const activity = options.activity, activityRoute = activity !== undefined && path === "/v2/activity";
+    if (path !== "/v2/daily-facts" && !worktreesRoute && !projectRoute && !branchRoute && !activityRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
-      if (path === "/" || path === "/projects") send(200, PROJECT_HTML, "text/html; charset=utf-8");
+      if (path === "/" || path === "/projects") send(200, activity ? PROJECT_HTML_WITH_ACTIVITY : PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(302, "", "text/plain; charset=utf-8", { Location: "/projects" });
       else if (path === "/projects.js") send(200, PROJECT_SCRIPT, "text/javascript; charset=utf-8");
       else if (path === "/projects.css") send(200, PROJECT_CSS, "text/css; charset=utf-8");
+      else if (activity && path === "/activity") send(200, ACTIVITY_HTML, "text/html; charset=utf-8");
+      else if (activity && path === "/activity.js") send(200, ACTIVITY_SCRIPT, "text/javascript; charset=utf-8");
+      else if (activity && path === "/activity.css") send(200, ACTIVITY_CSS, "text/css; charset=utf-8");
       else reject(404, "route");
       return;
     }
@@ -170,6 +204,23 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
           send(200, body);
         } catch { reject(503, "capture-unavailable"); }
         finally { branchActive = false; }
+      })();
+      return;
+    }
+    if (activityRoute) {
+      const selection = parseActivityQuery(query ?? "");
+      if (typeof selection === "string") { reject(400, selection); return; }
+      if (activityActive) { reject(503, "busy"); return; }
+      activityActive = true;
+      void (async () => {
+        try {
+          const view = await activity(selection, current);
+          if (!current()) return;
+          const body = JSON.stringify(view);
+          if (Buffer.byteLength(body) > DASHBOARD_LIMITS.responseBytes) { reject(503, "response-limit"); return; }
+          send(200, body);
+        } catch { reject(503, "capture-unavailable"); }
+        finally { activityActive = false; }
       })();
       return;
     }
