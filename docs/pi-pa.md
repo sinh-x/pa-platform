@@ -881,9 +881,11 @@ If the original lease is absent, use the exact `ppa worktree-return reconcile
 --lease` command and digest printed with the pending operation. This records
 the observed release without resubmitting it. Reconciliation and advanced
 `ppa worktree-return preview` require trusted observer coverage, which is
-unavailable in this build. An unresolved receipt also blocks later leases
-of that slot. Preserve the receipt and ask the PA maintainer to verify the
-lease and the ticket audit before any further action.
+unavailable in this build. Preserve the receipt and ask the PA maintainer
+to verify the original lease and ticket audit. A different lease in that
+slot can be returned only after PA verifies the new assignment, checks
+that the earlier lease is absent from the entire pool and obtains fresh
+confirmation. This leaves the old receipt unresolved and never retries it.
 
 Even after a successful rollback, PA retains the attempt record. Check the
 original files against the Trash IDs and ask the PA maintainer to investigate

@@ -115,8 +115,15 @@ export class InteractivePool {
     const { binding, identity, policy, subject, checkoutIdentity } = this.evidence(row, bulk);
     const { repoKey, ticket, leaseId, leaseHolder, path } = binding;
     const receipts = readQueue().filter(e => e.repo === repoKey && (e.lease === leaseId || e.path === path));
-    const unresolved = receipts.find(pending);
-    if (unresolved) throw new ManualBlock("An earlier return is unresolved. " + reconcileHint(leaseKey(unresolved)));
+    // Receipts follow the lease, even if a slot is later assigned to the same
+    // ticket. A new approval cannot reconcile or retry an earlier operation.
+    const prior = receipts.filter(pending);
+    if (prior.length) {
+      const pool = this.inventory();
+      const unresolved = prior.find(e => e.lease === leaseId || pool.some(s => s.leaseId === e.lease));
+      if (unresolved) throw new ManualBlock("An earlier return is unresolved. " + reconcileHint(leaseKey(unresolved)));
+      requireFact(isDeepStrictEqual(pool.find(s => s.path === path), row), "The selected lease changed during inspection.");
+    }
     const lease = digest([repoKey, this.repo.repoRoot, path, leaseId, leaseHolder]);
     requireFact(!subject.comments.some(c => ["ppa-worktree-return/v1 ", "pa-worktree-return/v2 "].some(p => c.content.startsWith(p + lease + " ")))
       && !receipts.some(e => e.lease === leaseId && (e.path !== path || e.ticket !== ticket || terminal(e) || e.operation || e.receipt)), "An earlier attempt needs operator review.");
@@ -140,6 +147,7 @@ export class InteractivePool {
       "Branch " + binding.branch + " · HEAD " + approval.tip,
       "Integrated into " + this.repo.targetBranch + " · " + approval.proof,
       "Lease " + leaseId + " · holder " + leaseHolder,
+      ...(prior.length ? ["An earlier return for this slot is unresolved. Confirm only the new lease. The earlier receipt will be kept."] : []),
       "Move to recoverable Trash " + (approval.generated.length ? JSON.stringify(approval.generated) : "nothing"),
     ].join("\n");
     requireFact(details.length <= 8000, "The full return plan cannot be displayed safely.");
@@ -161,6 +169,7 @@ export class InteractivePool {
       const rows = readQueue();
       const relevant = rows.filter(e => e.repo === repoKey && (e.lease === binding.leaseId || e.path === row.path));
       requireFact(isDeepStrictEqual(relevant, plan.receipts), "Prior return records changed during confirmation.");
+      const previous = new Set(relevant.filter(pending).map(e => e.lease));
       const verify = (moved: number) => {
         const current = this.evidence(row);
         requireFact(current.identity === approval.identity && isDeepStrictEqual(rows, readQueue()), "Checkout identity or return records changed.");
@@ -185,6 +194,7 @@ export class InteractivePool {
         },
         observe: () => {
           const pool = this.inventory();
+          if (pool.some(s => s.leaseId && previous.has(s.leaseId))) return undefined;
           const slot = pool.find(s => s.path === row.path);
           if (!slot || slot.leased && slot.leaseId === row.leaseId && !isDeepStrictEqual(slot, row)) return undefined;
           const registry = ownership(row.path);

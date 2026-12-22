@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { runCoreCommand } from "../cli/core-command.js";
 import { worktreePrompt } from "../cli/commands/worktree.js";
 import { TreehouseClient } from "../deploy/treehouse.js";
@@ -18,7 +18,7 @@ import { worktreeReturnStateDir } from "../worktree-return/state.js";
 import { withProcessorLock } from "../worktree-return/storage.js";
 import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
-test("manual PPA dispatch protects original leases and records each consent", async t => {
+function manualFixture(t: TestContext) {
   const pool = createTreehousePoolFixture(), saved = process.env, cwd = process.cwd();
   process.env = { ...pool.env, PA_PLATFORM_CONFIG: pool.dir, PA_AI_USAGE_HOME: pool.dir, NO_COLOR: "1",
     PA_PLATFORM_DATA: join(pool.dir, "data"), PA_REGISTRY_DB: join(pool.dir, "registry.db") };
@@ -41,6 +41,11 @@ test("manual PPA dispatch protects original leases and records each consent", as
     } else assert.deepEqual(err, []);
     return [...out, ...err].join("\n");
   }
+  return { pool, tickets, db, run };
+}
+
+test("manual PPA dispatch protects original leases and records each consent", async t => {
+  const { pool, tickets, db, run } = manualFixture(t);
   assert.match(await run(0, "--help"), /--all-done/);
   for (const args of [["return"], ["list","--json"], ["return","--slot","01"], ["return","--all-done","--yes"], ["return","TST-001","--force"]])
     await run(1, ...args);
@@ -245,6 +250,63 @@ test("manual PPA dispatch protects original leases and records each consent", as
   }
 });
 
+
+test("a new lease of the same slot needs independent consent and never retries a lost acknowledgement", async t => {
+  const { pool, tickets, run } = manualFixture(t);
+  const ticket = "TST-001", branch = "feature/TST-001-work";
+  const original = pool.lease(ticket);
+  pool.git(["checkout", "-qb", branch],original.path);
+  const tip = pool.git(["rev-parse","HEAD"],original.path);
+  writeFileSync(join(pool.dir,"tickets",ticket+".json"), JSON.stringify({ id:ticket, project:"fixture", status:"done",
+    linkedBranches:[{repo:"fixture",branch,state:"materialized",linkedAt:new Date().toISOString(),baseSha:tip,headSha:tip}] }));
+  const request = TreehouseClient.prototype.requestConditionalReturn;
+  const attempts: string[] = [];
+  t.mock.method(TreehouseClient.prototype,"requestConditionalReturn",function(this: TreehouseClient, ...args: Parameters<typeof request>) {
+    attempts.push(args[1].leaseId);
+    const result = request.apply(this,args);
+    return attempts.length === 1 ? "unknown" : result;
+  });
+  const prompt = t.mock.method(worktreePrompt,"confirm",async (_text: string) => true);
+  assert.match(await run(1,"return",ticket), /outcome unknown/);
+  const old = readQueue();
+  assert.equal(old.length,1);
+  assert.equal(old[0]?.state,"uncertain");
+  const audit = tickets.get(ticket)!.comments;
+  const next = pool.lease(ticket);
+  assert.equal(next.path,original.path);
+  assert.notEqual(next.leaseId,original.leaseId);
+  pool.git(["checkout",branch],next.path);
+  const other = pool.lease("TST-002");
+  const inventory = TreehouseClient.prototype.manualInventory;
+  let moved = true;
+  t.mock.method(TreehouseClient.prototype,"manualInventory",function(this: TreehouseClient, root: string) {
+    return inventory.call(this,root).map(row => moved && row.path === other.path ? {...row,leaseId:original.leaseId} : row);
+  });
+  assert.match(await run(1,"return",ticket), /earlier return is unresolved/);
+  assert.equal(prompt.mock.callCount(),1);
+  moved = false;
+  assert.match(await run(0,"list"), /TST-001 · ready for confirmation/);
+  prompt.mock.mockImplementation(async text => {
+    assert.ok(text.includes(next.leaseId) && text.includes("Confirm only the new lease"));
+    return false;
+  });
+  assert.match(await run(0,"return","--slot",basename(dirname(next.path))), /kept by operator/);
+  prompt.mock.mockImplementation(async () => { moved = true; return true; });
+  assert.match(await run(1,"return",ticket), /No return started.*ownership unproven/s);
+  assert.deepEqual(attempts,[original.leaseId]);
+  assert.deepEqual(readQueue(),old);
+  assert.deepEqual(tickets.get(ticket)!.comments,audit);
+  assert.equal(pool.inspect(next),"matches");
+  moved = false;
+  prompt.mock.mockImplementation(async () => true);
+  assert.match(await run(0,"return",ticket), /original lease returned/);
+  assert.equal(prompt.mock.callCount(),4);
+  assert.deepEqual(attempts,[original.leaseId,next.leaseId]);
+  assert.deepEqual(readQueue().slice(0,-1),old);
+  assert.equal(readQueue().at(-1)?.lease,next.leaseId);
+  assert.equal(readQueue().at(-1)?.state,"released");
+  assert.deepEqual(tickets.get(ticket)!.comments.slice(0,audit.length),audit);
+});
 
 test("manual inventory rejects duplicate keys and scheduled entrypoints stay absent", () => {
   const client = new TreehouseClient({ run(args) {

@@ -363,6 +363,6 @@
     "packages/pa-core/src/worktree-return/reconcile.ts": "a5ae8203831f2a98a4e53e14276e26da0a18b19cce818ea21b70195a37c07def",
     "packages/pa-core/src/worktree-return/run.ts": "361bf68df17717971bbd951970134afad13be041d5a5e03017990885cd94099f",
     "packages/pa-core/src/cli/commands/worktree.ts": "5fd7d445a7b252501f64045afdb59b2b159aede8e8ddb2897aa4f396461be281",
-    "packages/pa-core/src/worktree-return/interactive.ts": "b79dd13cda70d4f93c113688b980fb6dde4bda6cc0db067255b8e5d6b29759cc"
+    "packages/pa-core/src/worktree-return/interactive.ts": "b11281ba27085ddb35b4ad31ea6467a7d5e49aabf546f695a345576a5240307b"
   }
 }
