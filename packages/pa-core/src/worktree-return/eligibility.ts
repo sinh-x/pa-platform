@@ -55,6 +55,7 @@ export interface EligibilityInput {
   /** The same status read the slot came from. */
   readonly pool: readonly PoolSlotObservation[];
   readonly bindings: readonly WorktreeBinding[];
+  readonly manualNix?: boolean;
   readonly manifest: readonly string[];
   /** Returns the ticket status; throws or returns undefined when it cannot be read. */
   readonly ticketStatus: (ticket: string) => string | undefined;
@@ -74,7 +75,7 @@ export interface EligibilityResult {
   readonly proof?: string;
   readonly verdict: WorktreeReturnVerdict;
   readonly reason: string;
-  /** Manifest-covered ignored paths that a return would move reversibly. */
+  /** Covered ignored paths that a return would move reversibly. */
   readonly generated: readonly string[];
 }
 
@@ -265,16 +266,16 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   return generated.length ? `integrated; ${generated.length} generated path${generated.length === 1 ? "" : "s"} to move` : "integrated, clean and idle";
 }
 
-type CheckoutInput = Pick<EligibilityInput, "repoRoot" | "targetBranch" | "gitEnv" | "record" | "manifest"> & {
+type CheckoutInput = Pick<EligibilityInput, "repoRoot" | "targetBranch" | "gitEnv" | "record" | "manifest" | "manualNix"> & {
   readonly slot: Pick<PoolSlotObservation, "path" | "leased">;
 };
 
 /** Provider availability is an upper bound. Reuse the authenticated reads,
  * including nested checkouts, without granting permission to move any file. */
-export function checkUnleasedCheckout(input: Omit<CheckoutInput, "manifest">): "clean" | "dirty" | "unverified" | "changed" {
+export function checkUnleasedCheckout(input: Omit<CheckoutInput, "manifest" | "manualNix">): "clean" | "dirty" | "unverified" | "changed" {
   if (input.slot.leased) return "unverified";
   try {
-    const { primary, checkouts } = inspectCheckout({ ...input, manifest: [] }, observedGit(input), []);
+    const { primary, checkouts } = inspectCheckout({ ...input, manifest: [], manualNix: false }, observedGit(input), []);
     return [primary, ...checkouts.map(c => c.identity)].every(identityUnchanged) ? "clean" : "changed";
   } catch (error) {
     if (isInstance(error, Verdict)) {
@@ -398,7 +399,7 @@ function inspectCheckout(input: CheckoutInput, git: GitRead, generated: string[]
       throw new LocalChanges(kind === "?" ? `untracked file ${where}` : `uncommitted change ${where}`);
     }
   }
-  const budget = { left: MAX_COVERAGE_ENTRIES, record: input.record };
+  const budget = { left: MAX_COVERAGE_ENTRIES, record: input.record, manualNix: input.manualNix === true };
   for (const { checkout, record } of ignored) {
     const gap = ignoredPathGap(input.manifest, checkout.identity.dir, checkout.prefix, record, budget);
     if (gap?.kind === "unmatched") throw new LocalChanges(coverageGapReason(gap));

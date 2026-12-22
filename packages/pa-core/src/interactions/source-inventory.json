@@ -333,9 +333,9 @@
     "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
     "packages/pa-core/src/teams/team-instruction.ts": "b8ff6d19d9376aca5a5de4d7216ef263c1c3ca301cff271ba7673feba2b333a6",
     "packages/pa-core/src/worktree-return/checkout.ts": "13e4d8ffc622a1e0c2ec5301c5147875f2e8274d09732f5805c66134fbd89151",
-    "packages/pa-core/src/worktree-return/coverage.ts": "4191e7489bc2b01567d3e9d506300a4caca7edddf10719d6e6a1d4470c465d6e",
+    "packages/pa-core/src/worktree-return/coverage.ts": "8c1c51e6b3d75202b23fd928f6d5f68bb35522af54c742792c9cd41e2620f9bb",
     "packages/pa-core/src/worktree-return/diagnostics.ts": "04142fcd61750b955faecfe68e2b5be9f1d8c66edc91f9bc1bdb94468c275541",
-    "packages/pa-core/src/worktree-return/eligibility.ts": "994d498d398534184bdf35b541650de174a736b2c26e9342d30d3fbf20f7d092",
+    "packages/pa-core/src/worktree-return/eligibility.ts": "769d0b5455fb9d948cd0f5aafacfa1e2dd0220ee67cfb19af8d134dc0ecfd15e",
     "packages/pa-core/src/worktree-return/index.ts": "3c276185b0f3c57be1b6bfbef8f718e474038d0e38fc506b0081be7b3731951e",
     "packages/pa-core/src/worktree-return/observer-protocol.ts": "7d56539083f50b5b73e32b7fc60a52b1162049cdb2c3f0c5e51b7eff5a2ff0a6",
     "packages/pa-core/src/worktree-return/observer-selection.ts": "4a6651dad9f4aa2ce5ef280672012d61f1553b13d6607beb13b9cee248a77af2",
@@ -355,14 +355,14 @@
     "nix/treehouse-observe/observe_linux.go": "7db239b7be554c60d6918026948e7cf1aeda9d26c3cd334a7b188215c368f56e",
     "packages/pa-core/src/trash/store.ts": "615e072159e272225421e346ec74ba03dd102dc8d85a9967458b70a35044a1f7",
     "packages/pa-core/src/worktree-return/manual-return.ts": "20841ccf22198ac38abf2f0c035f281a1c0609ae2bddf19661246343fef89102",
-    "packages/pa-core/src/worktree-return/effect.ts": "ce1366013b81cd82f8c152ee7fc4f3fdf32f091d715cec70f75a93a7b456fa28",
+    "packages/pa-core/src/worktree-return/effect.ts": "f073d9e83bd68e4493a97e03bf92ca4ea71d561b5ae59534d8e64b103a5ed9b8",
     "packages/pa-core/src/worktree-return/adopt.ts": "0bdd0d3a4421bb88f8ca7d100f9c2dd771bb3698cafb7f0b91c6e69919bf28db",
     "packages/pa-core/src/worktree-return/binding.ts": "a9c9d1c18edeae41c5856d72838490389c1accae6fa91e5bf49e73cad1c274fe",
     "packages/pa-core/src/worktree-return/processor.ts": "98eef732bc7475e117aaa11428dde4c03a1b210134edc9149780ebcfbe96a3df",
     "packages/pa-core/src/worktree-return/queue.ts": "b1bd2ed564989c3f7eea2be6b31fbac1c105a94c84851c89c45a5c47a7c7c616",
     "packages/pa-core/src/worktree-return/reconcile.ts": "a5ae8203831f2a98a4e53e14276e26da0a18b19cce818ea21b70195a37c07def",
     "packages/pa-core/src/worktree-return/run.ts": "361bf68df17717971bbd951970134afad13be041d5a5e03017990885cd94099f",
-    "packages/pa-core/src/cli/commands/worktree.ts": "c57259955789041dc7f82fd8a1f91467513021c964051056a350f6fcc3f280f4",
-    "packages/pa-core/src/worktree-return/interactive.ts": "a0b9ab4ecf073cfeff8aecf155d9a82c947a59aba4e51e6da050ba347c521bd6"
+    "packages/pa-core/src/cli/commands/worktree.ts": "1390981e928bd81a3711730c41c76949e4ccd1085dce7cac179c4c66f6197fc9",
+    "packages/pa-core/src/worktree-return/interactive.ts": "d40bf7d1613a39a01114631c5b06d37471cf318b245be5054f85aa9e6f2adff4"
   }
 }

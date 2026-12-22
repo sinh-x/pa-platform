@@ -3,7 +3,7 @@
 // asserts the exact verdict and single reason. No operator pool is observed.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { TreehouseLeaseEvidence } from "../deploy/treehouse.js";
@@ -12,7 +12,7 @@ import { isManifestPattern, manifestMatches, parseWorktreeBindings, WorktreeRetu
 import { fixtureRows, createTreehousePoolFixture, POOL_REPO_KEY, type TreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
 const MANIFEST = ["dist/**", "node_modules/**"];
-const IGNORE = "dist/\nnode_modules/\n.env.local\n";
+const IGNORE = ".pre-commit-config.yaml\ndist/\nnode_modules/\n.env.local\n";
 
 describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", () => {
   let pool: TreehousePoolFixture;
@@ -76,6 +76,14 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     assert.equal(result.ticket, "PAP-1");
     assert.equal(result.branch, "feature/PAP-1-squash");
     assert.equal(result.tip, git(["rev-parse", "HEAD"], squashed.path));
+  });
+
+  it("ordinary eligibility still requires manifest coverage for the generated Nix link", () => {
+    const link = join(squashed.path, ".pre-commit-config.yaml");
+    symlinkSync("/nix/store/" + "a".repeat(32) + "-pre-commit-config.json", link);
+    try {
+      assert.equal(evaluate(squashed).reason, "unknown ignored path .pre-commit-config.yaml");
+    } finally { rmSync(link); }
   });
 
   it("AC4.2 unknown ignored path .env.local -> needs-review", () => {

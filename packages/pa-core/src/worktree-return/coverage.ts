@@ -3,7 +3,7 @@
 // record. A directory may be authorized as generated data only after every
 // descendant has been enumerated (no symlink is followed, names are decoded
 // losslessly) and each one matches the manifest. Anything else is unknown.
-import { lstatSync, readdirSync, type Dirent } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, type BigIntStats, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { manifestMatches } from "./state.js";
 
@@ -28,26 +28,45 @@ function decodeName(raw: Buffer): string | undefined {
   } catch { return undefined; }
 }
 
+export const NIX_CONFIG = ".pre-commit-config.yaml";
+
+// Only the interactive transaction can request this exception. Compare raw
+// link bytes without resolving the store path or turning a name into a glob.
+function generatedLink(root: string, relative: string): boolean {
+  try {
+    const target = readlinkSync(join(root, relative), { encoding: "buffer" }).toString("latin1");
+    return /^\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-pre-commit-config\.json$/.test(target);
+  } catch { return false; }
+}
+
+interface CoverageBudget {
+  left: number;
+  record?: ((value: string) => void) | undefined;
+  manualNix?: boolean;
+  visit?: (path: string, stat: BigIntStats) => void;
+}
+
 /**
  * Checks one ignored record from Git status. `record` is relative to `root`
  * (the checkout directory); `prefix` maps it to a repository-relative path.
  * Returns undefined when the record and, for a directory, every descendant
- * matches the manifest; otherwise the first gap in sorted byte order.
+ * has coverage; otherwise the first gap in sorted byte order.
  */
-interface CoverageBudget { left: number; record?: ((value: string) => void) | undefined }
 export function ignoredPathGap(manifest: readonly string[], root: string, prefix: string, record: string, budget: CoverageBudget = { left: MAX_COVERAGE_ENTRIES }): CoverageGap | undefined {
   const directory = record.endsWith("/");
   const relative = record.replace(/\/+$/, "");
   const where = `${prefix}${relative}`;
   if (!relative || relative.split("/").some(part => part === "" || part === "." || part === ".." || /[\0-\x1f\x7f]/.test(part))) return { kind: "unsupported-name", path: where };
   let stat;
-  try { stat = lstatSync(join(root, relative)); }
+  try { stat = budget.visit ? lstatSync(join(root, relative), { bigint: true }) : lstatSync(join(root, relative)); }
   catch { return { kind: "unreadable", path: where }; }
-  budget.record?.(JSON.stringify([where, stat.ino, stat.mode, stat.size, stat.ctimeMs]));
+  budget.record?.(JSON.stringify([where, ...[stat.ino, stat.mode, stat.size, stat.ctimeMs].map(Number)]));
+  if ("ctimeNs" in stat) budget.visit?.(where, stat);
   if (directory !== stat.isDirectory()) return { kind: "unsupported-type", path: where };
   if (!stat.isDirectory()) {
     if (!stat.isFile() && !stat.isSymbolicLink()) return { kind: "unsupported-type", path: where };
     if (relative.split("/").at(-1)!.toLowerCase() === ".git") return { kind: "nested-repository", path: where };
+    if (budget.manualNix && where === NIX_CONFIG && stat.isSymbolicLink() && generatedLink(root, relative)) return undefined;
     return manifestMatches(manifest, where) ? undefined : { kind: "unmatched", path: where };
   }
   if (!manifestMatches(manifest, `${where}/`)) return { kind: "unmatched", path: where };
@@ -72,6 +91,13 @@ function directoryGap(manifest: readonly string[], dir: string, where: string, b
       } catch { return { kind: "unreadable", path }; }
     }
     let isDirectory = entry.isDirectory(), isFile = entry.isFile(), isLink = entry.isSymbolicLink();
+    if (budget.visit) {
+      const stat = lstatSync(join(dir, name), { bigint: true });
+      budget.visit(path, stat);
+      isDirectory = stat.isDirectory();
+      isFile = stat.isFile();
+      isLink = stat.isSymbolicLink();
+    }
     if (!isDirectory && !isFile && !isLink && !entry.isFIFO() && !entry.isSocket() && !entry.isBlockDevice() && !entry.isCharacterDevice()) {
       // Unknown dirent type: ask lstat, never stat (no symlink is followed).
       try { const stat = lstatSync(join(dir, name)); isDirectory = stat.isDirectory(); isFile = stat.isFile(); isLink = stat.isSymbolicLink(); }

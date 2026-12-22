@@ -873,8 +873,10 @@ yourself because process visibility may be incomplete. Type the fresh code
 only if the checkout is idle. Enter keeps it leased. A terminal cannot establish
 human identity against another program controlling that same terminal.
 
-Only ignored paths covered by the repository manifest and confirmed in the
-prompt can move to recoverable Trash. See the ticket audit for recovery IDs.
+Before each confirmation, check the slot-relative list of directories, regular
+files (including hidden files) and symlinks. A directory moves as a unit to
+recoverable Trash. Symlink targets stay in place. An incomplete, unsafe or
+oversized list blocks confirmation. See the ticket audit for recovery IDs.
 If a request is interrupted, preserve the records and have the operator verify
 the original lease before proceeding. Never repeat an uncertain request.
 If the original lease is absent, use the exact `ppa worktree-return reconcile
@@ -896,7 +898,23 @@ units and saved policy records remain operator-managed.
 #### Generated files and Trash
 
 Use `ppa worktree-return policy show --repo <key>` to inspect the saved patterns.
-The default is empty. An ignored file outside those patterns blocks return.
+The default is empty. Manual return has one exception for the ignored root
+symlink `.pre-commit-config.yaml` pointing directly to
+`/nix/store/<32-character Nix hash>-pre-commit-config.json`. PA checks the link
+text without opening its target. For example, if `ppa worktree list` flags
+that link in slot 12, use `ppa worktree return --slot 12` to review it.
+The prompt includes a line like this one.
+
+```text
+symlink ".pre-commit-config.yaml" (one-time confirmation outside the manifest)
+```
+
+The code confirms this lease and the complete displayed inventory once.
+It saves no policy. Ordinary preview still requires manifest coverage.
+Other unlisted files, including a regular copy of that config, block return.
+PA also refuses recognizable private or local settings even under a listed
+directory. It checks names and filesystem identities without reading file
+contents, so review the list for sensitive data yourself.
 Keep any user data out of approved directories. Review each pattern and its
 contents with the repository owner before configuring it.
 

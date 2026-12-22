@@ -376,3 +376,89 @@ test("manual inventory rejects duplicate keys and scheduled entrypoints stay abs
   for (const source of ["cli/commands/ticket","deploy/tracked-run","deploy/tracked-worktree"])
     assert.doesNotMatch(readFileSync(new URL("../" + source + ".ts",import.meta.url),"utf8"), /kickDone|sweepFull|selectWithSweep|worktree-return\/triggers/);
 });
+
+function generatedFixture(t: TestContext) {
+  const fixture = readyFixture(t);
+  const { pool, original: { path }, branch } = fixture;
+  writeFileSync(join(path, ".gitignore"), ".pre-commit-config.yaml\ndist/\n.env\n");
+  pool.git(["add", ".gitignore"], path);
+  pool.git(["commit", "-qm", "ignore build outputs"], path);
+  pool.git(["merge", "--ff-only", branch], pool.repo);
+  return { ...fixture, path, policy: join(worktreeReturnStateDir(), "policy.json") };
+}
+
+test("manual confirmation covers only the exact Nix link once and never writes policy", async t => {
+  const { path, ticket, run, policy, tickets } = generatedFixture(t);
+  const link = join(path, ".pre-commit-config.yaml");
+  const target = "/nix/store/" + "a".repeat(32) + "-pre-commit-config.json";
+  const prompt = t.mock.method(worktreePrompt, "confirm", async () => false);
+  assert.match(await run(0, "return", "--help"), /symlink can be confirmed once/);
+  writeFileSync(link, "hand edited");
+  assert.match(await run(1, "return", ticket), /not a recognized generated Nix symlink/);
+  unlinkSync(link);
+  fs.symlinkSync(target + ".bak", link);
+  assert.match(await run(1, "return", ticket), /not a recognized/);
+  unlinkSync(link);
+  fs.symlinkSync(target, link);
+  assert.match(await run(0, "list"), /\.pre-commit-config.yaml symlink needs one-time confirmation/);
+  assert.equal(prompt.mock.callCount(), 0);
+  assert.match(await run(0, "return", "--all-done"), /kept/);
+  const details = prompt.mock.calls[0]!.arguments[0];
+  assert.match(details, /symlink ".pre-commit-config.yaml" \(one-time confirmation/);
+  assert.match(details, /recoverable Trash.*without following/);
+  assert.ok(!details.includes(target));
+  assert.equal(fs.readlinkSync(link), target);
+  prompt.mock.mockImplementation(async () => {
+    unlinkSync(link);
+    fs.symlinkSync(target.replace("aaaa", "bbbb"), link);
+    return true;
+  });
+  assert.match(await run(1, "return", ticket), /Generated files changed/);
+  assert.equal(tickets.get(ticket)!.comments.length, 0);
+  prompt.mock.mockImplementation(async () => true);
+  assert.match(await run(0, "return", ticket), /original lease returned/);
+  const entry = new TrashStore().get("T-001")!;
+  assert.equal(fs.readlinkSync(join(getTrashDir(), "files", entry.trashPath)), target.replace("aaaa", "bbbb"));
+  assert.equal(existsSync(policy), false);
+});
+
+test("manual directory inventory protects local files and detects late changes", async t => {
+  const { path, ticket, run, policy, pool } = generatedFixture(t);
+  const dir = join(path, "dist", "sub");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(dirname(policy), { recursive: true });
+  writeFileSync(policy, JSON.stringify({ repos: { fixture: { manifest: ["dist/**"] } } }));
+  const prompt = t.mock.method(worktreePrompt, "confirm", async () => false);
+  for (const name of [".env", "settings.local.json", "credentials.json", ".git", "bad\x1b[31m", "bad\u202e"]) {
+    writeFileSync(join(dir, name), "never print this");
+    assert.doesNotMatch(await run(1, "return", ticket), /never print|\x1b|\u202e/);
+    unlinkSync(join(dir, name));
+  }
+  const large = Array.from({length: 42}, (_, i) => join(dir, "x".repeat(200) + i));
+  for (const file of large) writeFileSync(file, "");
+  assert.match(await run(1, "return", ticket), /cannot be displayed safely/);
+  for (const file of large) unlinkSync(file);
+  assert.equal(prompt.mock.callCount(), 0);
+  const outside = join(pool.dir, "outside");
+  writeFileSync(outside, "untouched");
+  fs.symlinkSync(outside, join(dir, "link"));
+  writeFileSync(join(dir, ".hidden"), "data");
+  assert.match(await run(0, "return", "--all-done"), /kept/);
+  const details = prompt.mock.calls[0]!.arguments[0];
+  for (const line of ['directory "dist/"', 'directory "dist/sub/"', 'file "dist/sub/.hidden"', 'symlink "dist/sub/link"'])
+    assert.ok(details.includes(line));
+  assert.ok(!details.includes(outside));
+  prompt.mock.mockImplementation(async () => { unlinkSync(join(dir, ".hidden")); return true; });
+  assert.match(await run(1, "return", ticket), /Generated files changed/);
+  prompt.mock.mockImplementation(async () => true);
+  const move = TrashStore.prototype.moveRecoverable;
+  t.mock.method(TrashStore.prototype, "moveRecoverable", function(this: TrashStore, ...args: Parameters<typeof move>) {
+    writeFileSync(join(path, "late-source"), "preserve");
+    return move.apply(this, args);
+  });
+  assert.match(await run(1, "return", ticket), /Checkout safety checks no longer pass/);
+  assert.equal(readFileSync(join(path, "late-source"), "utf8"), "preserve");
+  assert.equal(fs.readlinkSync(join(dir, "link")), outside);
+  assert.equal(readFileSync(outside, "utf8"), "untouched");
+  assert.ok(!new TrashStore().get("T-001"));
+});
