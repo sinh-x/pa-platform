@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ACTIVITY_LIMITS, ActivityBudget } from "../daily-activity/budget.js";
+import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import { buildDayView, type ActivityFilters } from "../daily-activity/day-view.js";
 import { closeDb, getDb } from "../registry/index.js";
@@ -114,9 +114,16 @@ test("only a complete, dated branch link gives a ticket", t => {
   // An older record has no state, but it needs the same proof.
   assert.deepEqual(outcome({ state: undefined, headSha: undefined, sha: early }).sort(), ["before-link", "inferred WID-1"]);
   assert.deepEqual(outcome({}, "feature/WID-1-absent"), ["none", "none"]);
+  // Another branch with the same commits needs a real link too. A planned one of the same ticket is not enough.
+  git(widget, "branch", "-q", "feature/WID-1-y");
+  claim("WID-1", branch("feature/WID-1-x", base), branch("feature/WID-1-y", base, { state: "planned", headSha: undefined }));
+  assert.deepEqual(Object.values(read().found), ["shared-branch", "shared-branch"]);
+  claim("WID-1", branch("feature/WID-1-x", base), branch("feature/WID-1-y", base));
+  assert.deepEqual(Object.values(read().found).sort(), ["before-link", "inferred WID-1"]);
+  git(widget, "branch", "-q", "-D", "feature/WID-1-y");
   // A branch that is only another name for this one proves nothing itself.
   git(widget, "symbolic-ref", "refs/heads/alias", "refs/heads/feature/WID-1-x");
-  assert.deepEqual(outcome({}, "alias"), ["shared-branch", "shared-branch"]);
+  assert.deepEqual(outcome({}, "alias"), ["link-incomplete", "link-incomplete"]);
 });
 
 test("commits brought in by a rebase are not credited, even when only the remote branch shows them", t => {
@@ -129,7 +136,7 @@ test("commits brought in by a rebase are not credited, even when only the remote
   assert.deepEqual(read().found, { Upstream: "shared-branch", Own: "inferred WID-1" });
 });
 
-test("a claim on a branch that is gone still competes, unless its record is older than the commit", t => {
+test("a claim on a branch that is gone still competes, however old its record is", t => {
   const { git, widget, commit, read, head, branch, claim, ticket } = setup(t), base = head(widget);
   git(widget, "switch", "-q", "-c", "feature/WID-1-x"); commit(widget, "Own", ict(22, "10:00:00"));
   git(widget, "switch", "-q", "-c", "feature/WID-2-y"); const gone = commit(widget, "Gone", ict(22, "11:00:00"));
@@ -140,7 +147,12 @@ test("a claim on a branch that is gone still competes, unless its record is olde
   const pruned = branch("feature/WID-2-y", base, { headSha: "c".repeat(40) });
   claim("WID-2", pruned);
   assert.deepEqual(read().found, { Own: "evidence-incomplete" });
-  ticket("WID-2", "widget", { linkedBranches: [pruned], updatedAt: ict(22, "09:59:59") });
+  // The branch can have moved without a change to the ticket.
+  for (const updatedAt of [ict(20, "09:00:00"), ict(22, "10:00:00"), ict(22, "10:00:01")]) {
+    ticket("WID-2", "widget", { linkedBranches: [pruned], updatedAt });
+    assert.deepEqual(read().found, { Own: "evidence-incomplete" }, updatedAt);
+  }
+  claim("WID-2");
   assert.deepEqual(read().found, { Own: "inferred WID-1" });
 });
 
@@ -287,9 +299,11 @@ test("a time or size limit ends the Git process and is reported", t => {
   intercept(t, fixture, `case "$*" in *rev-list*--parents*) if [ -e ${root}/slow ]; then echo $$ > ${pid}; exec sleep 60; fi; if [ -e ${root}/large ]; then echo $$ > ${pid}; exec yes; fi;; esac`);
   for (const [mode, reason] of [["slow", "budget-time"], ["large", "budget-bytes"]] as const) {
     writeFileSync(join(root, mode), "");
-    const started = performance.now(), { git, records } = read(DAY, new ActivityBudget({ ...ACTIVITY_LIMITS, collectionMs: 2_500 }));
+    const started = performance.now(), budget = new ActivityBudget({ ...ACTIVITY_LIMITS, collectionMs: 2_500 }), { git, records } = read(DAY, budget);
     assert.ok(performance.now() - started < 4_000, mode);
     assert.deepEqual([git.reasons.includes(reason), git.state === "complete", records.commits], [true, false, []], mode);
+    // What was read before the limit counts, although nothing of it is used.
+    if (mode === "large") assert.ok(budget.used.bytes >= ACTIVITY_SHARES.git.inputBytes / 2 && budget.used.bytes <= ACTIVITY_SHARES.git.inputBytes + 1024 * 1024, String(budget.used.bytes));
     assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), { code: "ESRCH" }, mode);
     rmSync(join(root, mode));
   }

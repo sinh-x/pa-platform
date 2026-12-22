@@ -34,7 +34,7 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
   const access = { admission, patterns }, share = (reader: keyof typeof ACTIVITY_SHARES) => budget.share(ACTIVITY_SHARES[reader]);
 
   const registry = readRegistryDay(day, share("registry")), unread = registry.coverage.state === "unavailable";
-  const { sessions, reasons } = readSessions(day, registry, access, { progress: share("progress"), files: share("files") });
+  const { sessions, reasons } = readSessions(day, registry, access, { progress: share("progress"), files: () => share("files") });
   // Without the registry, nobody knows which logs, tasks and files to look for.
   const perRun = (source: "activity-log" | "task" | "file-time") => unread ? covered(source, ["source-not-read"], true) : covered(source, reasons[source]);
   const coverage = [
@@ -70,5 +70,7 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
       action: item.action, actor: { state: "withheld" }, detail: { state: "available", value: item.detail },
     }];
   });
-  return { records: { tickets: tickets.tickets(), sessions, commits: git.commits, events: [...tickets.events, ...approvals, ...git.events] }, coverage };
+  // Runs keep the ID that a ticket had. Show the one that its changes have now.
+  const current = sessions.map(run => ({ ...run, launchTicket: tickets.follow(run.launchTicket), currentTicket: tickets.follow(run.currentTicket) }));
+  return { records: { tickets: tickets.tickets(), sessions: current, commits: git.commits, events: [...tickets.events, ...approvals, ...git.events] }, coverage };
 }

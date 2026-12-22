@@ -22,8 +22,9 @@ const instant = (value: string | null | undefined): number | undefined => {
 };
 
 /** Turn registry rows into session records, and look for dated activity in the
- * folders of those runs that can matter to the day. */
-export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<FieldContext, "project">, budgets: { progress: ActivityBudget; files: ActivityBudget }): SessionRead {
+ * folders of those runs that can matter to the day. Files come last, and their
+ * time starts only then. */
+export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<FieldContext, "project">, budgets: { progress: ActivityBudget; files(): ActivityBudget }): SessionRead {
   const reasons: SessionRead["reasons"] = { registry: new Set(), "activity-log": new Set(), task: new Set(), "file-time": new Set() };
   const sessions = admittedRuns(read, access);
   let root: string;
@@ -32,6 +33,7 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
     for (const source of ["activity-log", "task", "file-time"] as const) if (sessions.length) reasons[source].add(gapReason(error));
     return { sessions, reasons };
   }
+  const silent: { run: ActivitySessionRecord; folder: string; from: number; to: number }[] = [];
   for (const run of sessions) {
     const { end } = run, start = instant(run.startedAt), exit = end?.kind === "exit" ? instant(end.occurredAt) : undefined;
     const closed = exit ?? instant(end?.kind === "administrative" ? end.settledAt : end?.kind === "unknown" ? end.recordedAt : null);
@@ -48,8 +50,11 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
 
     // File times are the last resort, for an earlier run that could be open and left nothing better.
     const couldBeOpen = end === null ? run.status === "running" : closed !== undefined && !(exit !== undefined && inLocalDay(day, exit));
-    if (!earlier || !couldBeOpen || run.activity.length) continue;
-    const files = latestFileTime(window.folder, window.from, window.to, budgets.files);
+    if (earlier && couldBeOpen && !run.activity.length) silent.push({ ...window, run });
+  }
+  const budget = budgets.files();
+  for (const { run, folder, from, to } of silent) {
+    const files = latestFileTime(folder, from, to, budget);
     for (const reason of files.reasons) reasons["file-time"].add(reason);
     if (files.at !== null) run.activity = [{ at: new Date(files.at).toISOString(), evidence: "possible" }];
     // A file keeps only its last time. For a past day, or after a newer write,

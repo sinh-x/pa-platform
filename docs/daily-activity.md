@@ -141,9 +141,9 @@ Finding no file change proves nothing about a past day, or when a file was writt
 
 ### Ticket changes
 
-- One change can write several entries. Neighbouring entries with the same ticket and actor, at most one second apart, are one write. A general `updated` entry leaves out the fields that a specific entry already describes.
+- One change can write several entries. Neighbouring entries with the same ticket and actor, at most one second apart, are one write. A general `updated` entry leaves out the fields that a specific entry already describes. A status or tag edit with other values stays a change of its own.
 - Entries that change nothing are left out.
-- A moved ticket keeps an alias file. Up to four moves are followed, and earlier events appear under the new ID.
+- A moved ticket keeps an alias file. Up to four moves are followed, and earlier events and runs appear under the new ID. When the new project is not registered, neither ID is shown.
 - Events use fixed wording and known values. Comment text, descriptions and paths never leave the reader.
 
 ### Commits
@@ -182,7 +182,7 @@ An unassigned commit that seemed to match says why:
 **Limits**
 
 - The rules prefer no ticket to a wrong one. After a fast-forward merge, or with a backup of the same commit on an unlinked branch, an inferred ticket is lost. Linking the commit restores it.
-- When another ticket's branch has changed or gone, its recorded head is used while Git still has that object. Otherwise the claim blocks every commit made up to the last change of that ticket.
+- When another ticket's branch has changed or gone, its recorded head is used while Git still has that object. Without that object no ticket is inferred in the whole repository, because the lost branch could have held any commit. Removing that branch link, or linking the commits, restores the tickets.
 - A run without a recorded end counts as still working in its checkout.
 - A run's worktree alone never gives a ticket, because PA does not record dated ticket intervals yet (PAP-451). It can only cast doubt.
 - A link to a commit that is not here gives `linked-commit-missing`, but only on days between its recorded author time and its link time.
@@ -246,13 +246,15 @@ The registry has no typed origin for terminal events. `classifySessionEnd` recog
 | Administrative | `registry sweep`, `registry clean`, stale process detection in `status --wait`, Pi supervisor recovery, Codex recovery | Shown as a later observation. Never an end time, a duration or progress |
 | Unknown | Anything else, such as an older record without an exit code | End time unknown, with a gap |
 
+A time without an offset is not used, because its meaning depends on the machine that reads it. It gives `event-time-missing`.
+
 The fallback flag alone proves nothing. Launchers and the sweep both set it.
 
 ## Limits
 
 One budget covers a whole observation, including retries: 12 seconds of collection, 512 MiB of input and 250,000 records. An idle registry may be at most 256 MiB. A page must stay under 2 MiB within the host's 15 seconds. Reaching a limit gives a gap, not a shortened list that looks complete.
 
-Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. The rest is left for admission. Git is read last, one repository after another, and one repository may use at most half of the time that is left, except the last one.
+Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. File times are read after all logs, and their time starts only then. The rest is left for admission. Git is read last, one repository after another, and one repository may use at most half of the time and output that is left, except the last one. Every entry of a listed folder counts as a record, and output that Git printed before a limit counts as input.
 
 | Reader | Time | Input | Records | Limit for one item |
 |---|---|---|---|---|

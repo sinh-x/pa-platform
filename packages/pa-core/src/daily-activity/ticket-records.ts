@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getTicketsDir } from "../paths.js";
 import { ACTIVE_STATUSES, STANDARD_DOC_REF_TYPES, TERMINAL_STATUSES } from "../tickets/types.js";
@@ -7,14 +6,14 @@ import { isCanonicalTicketId } from "../tickets/validate.js";
 import { admitFields, admitTicket, textOf, type Admission, type AdmittedField, type FieldContext } from "./admission.js";
 import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
 import type { ActivityEventRecord, ActivityTicketRecord } from "./day-view.js";
-import { gapReason, isRecord, readLines, readRecord, realFolder, sourceTime } from "./line-reader.js";
+import { gapReason, isRecord, listNames, readLines, readRecord, realFolder, sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import { activityKey, type CoverageReason } from "./model.js";
 
 const LARGEST_TICKET = 1024 * 1024, LARGEST_AUDIT = 96 * 1024 * 1024;
 
 /** A ticket's claim on a branch, as recorded. Nothing in it is proven yet. */
-export interface BranchLink { ticket: string; repo: string; branch: string; materialized: boolean; base?: string; head?: string; linkedAt?: number; updatedAt?: number }
+export interface BranchLink { ticket: string; repo: string; branch: string; materialized: boolean; base?: string; head?: string; linkedAt?: number }
 export interface CommitLink { ticket: string; repo: string; sha: string; authoredAt?: number; linkedAt?: number }
 /** `complete` is false when a ticket could not be read, so that a claim may be missing. */
 export interface TicketLinks { branches: BranchLink[]; commits: CommitLink[]; complete: boolean }
@@ -27,6 +26,9 @@ export interface TicketRead {
   reasons: Set<CoverageReason>;
   /** The admitted ticket that an ID leads to now. A moved ticket has a new ID. */
   resolve(id: string): ActivityTicketRecord | undefined;
+  /** The ID to show for a ticket: its present one, or the same one when its record
+   * cannot be read. Null when it now belongs to a project that is not admitted. */
+  follow(id: string | null): string | null;
 }
 
 interface AuditLine { nativeId: string; index: number; at: number; ticket: string; actor: unknown; action: string; changes: Record<string, unknown> }
@@ -34,10 +36,10 @@ interface AuditLine { nativeId: string; index: number; at: number; ticket: strin
 /** Read the day's entries from the ticket audit log, the records of the tickets
  * that the day needs, and the branch and commit links of all admitted tickets. */
 export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omit<FieldContext, "project">, budget: ActivityBudget): TicketRead {
-  const reasons = new Set<CoverageReason>(), found = new Map<string, ActivityTicketRecord | undefined>();
+  const reasons = new Set<CoverageReason>(), found = new Map<string, ActivityTicketRecord | undefined>(), foreign = new Set<string>();
   let root: string;
   try { root = realFolder(getTicketsDir()); }
-  catch (error) { return { tickets: () => [], links: { branches: [], commits: [], complete: false }, events: [], reasons: reasons.add(gapReason(error)), resolve: () => undefined }; }
+  catch (error) { return { tickets: () => [], links: { branches: [], commits: [], complete: false }, events: [], reasons: reasons.add(gapReason(error)), resolve: () => undefined, follow: id => id }; }
 
   const prefixes = new Set([...access.admission.projects.values()].map(project => project.prefix));
   const registered = (id: string) => isCanonicalTicketId(id) && prefixes.has(id.slice(0, id.lastIndexOf("-")));
@@ -46,19 +48,21 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
     if (!found.has(id)) found.set(id, load(id));
     return found.get(id);
   };
-  const load = (id: string): ActivityTicketRecord | undefined => {
+  const follow = (id: string | null) => id === null ? null : resolve(id)?.id ?? (registered(id) && !foreign.has(id) ? id : null);
+  const load = (asked: string): ActivityTicketRecord | undefined => {
+    let id = asked;
     try {
       let row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, budget);
       for (let moves = 0; row["_alias"] === true && moves < 4; moves++) {
         const next = row["movedTo"];
         // A move into a project that is not registered leaves nothing to show.
-        if (typeof next !== "string" || !registered(next)) return undefined;
+        if (typeof next !== "string" || !registered(next)) { foreign.add(asked); return undefined; }
         id = next;
         row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, budget);
       }
       if (row["id"] !== id || typeof row["project"] !== "string") { reasons.add("records-malformed"); return undefined; }
       const project = admitTicket(access.admission, { id, project: row["project"] });
-      if (project === undefined) return undefined;
+      if (project === undefined) { foreign.add(asked); return undefined; }
       const fields = admitFields("ticket", row, { ...access, project });
       return { id, project, title: fields.title, status: textOf(fields.status), statusObservedAt: new Date(day.cutoff).toISOString() };
     } catch (error) {
@@ -95,7 +99,7 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
   }));
   for (const id of wanted) resolve(id);
   const tickets = () => [...new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : [])).values()].sort((a, b) => a.id < b.id ? -1 : 1);
-  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons), events, reasons, resolve };
+  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons), events, reasons, resolve, follow };
 }
 
 /** Collect what every admitted ticket says about branches and commits. A claim
@@ -105,7 +109,7 @@ function readLinks(root: string, registered: (id: string) => boolean, admission:
   const missed = (reason: CoverageReason) => { links.complete = false; reasons.add(reason); };
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
   let names: string[] = [];
-  try { names = readdirSync(root).sort(); } catch (error) { missed(gapReason(error)); }
+  try { names = listNames(root, budget); } catch (error) { missed(gapReason(error)); }
   for (const name of names) {
     const ticket = basename(name, ".json");
     if (!name.endsWith(".json") || !registered(ticket)) continue;
@@ -126,7 +130,7 @@ function readLinks(root: string, registered: (id: string) => boolean, admission:
           else {
             // Older records have no state, and only one ID.
             const head = text(link["headSha"]) ?? sha, state = link["state"];
-            links.branches.push({ ticket, repo, branch: branch!, materialized: state === "materialized" || (state !== "planned" && head !== undefined), base: text(link["baseSha"]), head, linkedAt, updatedAt: sourceTime(row["updatedAt"]) });
+            links.branches.push({ ticket, repo, branch: branch!, materialized: state === "materialized" || (state !== "planned" && head !== undefined), base: text(link["baseSha"]), head, linkedAt });
           }
         }
       }
@@ -155,7 +159,7 @@ function groupWrites(lines: readonly AuditLine[]): AuditLine[][] {
 
 interface Change { action: string; detail?: string; delivery?: true; repo?: string }
 
-/** Fields that a more specific entry in the same write already describes. */
+/** Fields that a more specific entry in the same write can describe. */
 const COMPANIONS: Record<string, string> = {
   branch_link_added: "linkedBranches", branch_link_removed: "linkedBranches", commit_link_added: "linkedCommits", commit_link_removed: "linkedCommits",
   deleted: "status", archived: "tags", unarchived: "tags",
@@ -191,7 +195,11 @@ function describe(line: AuditLine, write: readonly AuditLine[]): Change | undefi
     case "deleted": return { action: "hard" in changes ? "ticket deleted" : "ticket cancelled" };
     case "archived": return { action: "ticket archived" };
     case "unarchived": return { action: "ticket restored from the archive" };
-    case "updated": return update(changes, new Set(write.map(other => COMPANIONS[other.action])));
+    case "updated": return update(changes, new Set(write.flatMap(other => {
+      const field = COMPANIONS[other.action];
+      // A status or tag change of its own can stand next to that entry. It has other values.
+      return field === undefined || (Object.hasOwn(other.changes, field) && !same(other.changes[field], changes[field])) ? [] : [field];
+    })));
     default: return { action: "ticket changed" };
   }
 }

@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync, type BigIntStats } from "node:fs";
 import { parseReviewEvidenceJson, readReviewEvidenceFile, ReviewContractError } from "../validation/review-contract.js";
 import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
 import type { CoverageReason } from "./model.js";
@@ -28,6 +28,15 @@ export function realFolder(path: string): string {
   const real = realpathSync(path);
   if (!lstatSync(real).isDirectory()) throw new SourceGap("source-unsafe");
   return real;
+}
+
+/** The names in one folder, sorted. Every entry is charged, wanted or not. */
+export function listNames(folder: string, budget: ActivityBudget): string[] {
+  const directory = opendirSync(folder), names: string[] = [];
+  try {
+    for (let entry = directory.readSync(); entry; entry = directory.readSync()) { budget.chargeRecords(); names.push(entry.name); }
+  } finally { directory.closeSync(); }
+  return names.sort();
 }
 
 /** An ordinary file with one name. A second name could change it from elsewhere. */

@@ -99,6 +99,17 @@ test("a budget that runs out in one reader is labelled there", t => {
   assert.ok(late.coverage.every(source => source.state !== "complete" || !source.reasons.length));
 });
 
+test("a slow log leaves the time for file changes untouched", t => {
+  const { log } = setup(t);
+  log("d-0000a1", Array.from({ length: 4000 }, () => ({ deployId: "d-0000a1", timestamp: ict(22, "09:30:00"), kind: "tool_use" })));
+  // Every look at this clock takes a moment, so the log takes between one and two and a half seconds.
+  let clock = 0;
+  const { records, coverage } = collectActivity(DAY, new ActivityBudget(ACTIVITY_LIMITS, () => (clock += 0.1)));
+  assert.ok(clock > 1_000, String(clock));
+  assert.deepEqual([states(coverage)["activity-log"], states(coverage)["file-time"]], [["complete"], ["complete"]]);
+  assert.deepEqual(records.sessions.find(run => run.id === "d-0000a2")?.activity, [{ at: ict(22, "12:00:00"), evidence: "possible" }]);
+});
+
 test("without Git, or with an unread ticket, the other sources stay complete and nothing is inferred", { skip: process.getuid?.() === 0 }, t => {
   const { root, all, git, commit, ticket } = setup(t), base = git(all.widget.path, "rev-parse", "HEAD").trim();
   git(all.widget.path, "switch", "-q", "-c", "feature/WID-1-x");

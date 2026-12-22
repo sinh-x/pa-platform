@@ -6,7 +6,7 @@ import { collectActivity } from "../daily-activity/collect.js";
 import { buildDayView } from "../daily-activity/day-view.js";
 import type { LocalDay } from "../daily-activity/local-day.js";
 import type { ActivitySource } from "../daily-activity/model.js";
-import { closeDb } from "../registry/index.js";
+import { closeDb, getDb } from "../registry/index.js";
 import type { RegistryEvent } from "../types.js";
 import { activityFixture, dayOf, ict } from "./daily-activity-fixture.js";
 
@@ -187,4 +187,18 @@ test("a withheld objective shows only its state, and unregistered runs show noth
   assert.deepEqual([read.run("d-000011")?.launchTicket, read.run("d-000011")?.currentTicket], ["WID-1", "WID-1"]);
   const text = JSON.stringify([read.records, read.coverage, read.view]);
   for (const secret of ["private.txt", "d-000013", "Unregistered", "STR-1", "stranger"]) assert.ok(!text.includes(secret), secret);
+});
+
+test("a start or end without an offset gives no time and no place in the day", t => {
+  const { start, exit } = setup(t);
+  start("d-000001", ict(22, "00:15:00")); start("d-000002", ict(22, "00:15:00"));
+  start("d-000003", ict(21, "09:00:00")); exit("d-000003", ict(22, "10:00:00"));
+  assert.equal(collect().view.sessions.length, 3);
+  // PA itself writes UTC. These rows come from somewhere else.
+  getDb().exec(`UPDATE deployments SET started_at = '2026-12-22T00:15:00' WHERE deployment_id = 'd-000001';
+    UPDATE registry_events SET timestamp = '2026-12-22T10:00:00' WHERE deployment_id = 'd-000003' AND event = 'completed'`);
+  const { view, records, reasons } = collect();
+  assert.deepEqual(view.sessions.map(run => [run.id, run.started?.time]), [["d-000002", "00:15:00"]]);
+  assert.deepEqual(reasons("registry"), ["event-time-missing"]);
+  assert.deepEqual(records.sessions.filter(run => run.id !== "d-000002").map(run => [run.id, run.startedAt, run.end?.kind === "exit" && run.end.occurredAt]).sort(), [["d-000001", null, false], ["d-000003", ict(21, "09:00:00"), null]]);
 });

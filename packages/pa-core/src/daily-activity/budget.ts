@@ -63,6 +63,12 @@ export class ActivityBudget {
     this.bytesUsed += count;
   }
 
+  /** Count input that was already read when a limit ended the read. Never refuses. */
+  spendBytes(count: number): void {
+    this.parent?.spendBytes(count);
+    this.bytesUsed += count;
+  }
+
   chargeRecords(count = 1): void {
     this.remainingMs();
     if (this.recordsUsed + count > this.limits.records) throw new ActivityBudgetError("budget-records");

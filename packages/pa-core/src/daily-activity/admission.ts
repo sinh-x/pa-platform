@@ -1,10 +1,11 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDashboardProjectKey, loadDashboardRepositoryEntries } from "../dashboard-projects.js";
 import { screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
 import type { SensitivePatternSet } from "../sensitive-patterns.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
 import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
+import { listNames, sourceTime } from "./line-reader.js";
 import type { CoverageReason } from "./model.js";
 
 /** Internal: holds private paths. Only `key` may reach a viewer. */
@@ -85,8 +86,9 @@ function isPrimaryRoot(path: string): boolean {
 function linkedWorktrees(root: string, budget: ActivityBudget): string[] {
   const common = join(root, ".git"), records = join(common, "worktrees");
   let names: string[];
-  try { names = readdirSync(records); } catch { return []; }
-  return names.sort().flatMap(name => {
+  try { names = listNames(records, budget); }
+  catch (error) { if (error instanceof ActivityBudgetError) throw error; return []; }
+  return names.flatMap(name => {
     try {
       const record = join(records, name);
       const pointer = (file: string) => {
@@ -141,7 +143,7 @@ export function admitFields<Kind extends keyof typeof FIELDS>(kind: Kind, record
       case "deployment": return /^d-[a-f0-9]{6}$/.test(value) ? available : withheld;
       case "ticket": return prefix && TICKET_ID.test(value) && value.startsWith(`${prefix}-`) ? available : withheld;
       case "sha": return /^[a-f0-9]{40}$/.test(value) ? available : withheld;
-      case "time": return Number.isNaN(Date.parse(value)) ? withheld : { state: "available", value: new Date(value).toISOString() };
+      case "time": { const at = sourceTime(value); return at === undefined ? withheld : { state: "available", value: new Date(at).toISOString() }; }
       case "label": return /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(value) && screenSessionObjective(value, context.patterns).state === "available" ? available : withheld;
       // A person, or a team and its role, such as builder/team-manager.
       case "actor": return value.split("/").length <= 2 && value.split("/").every(part => accept("label", part).state === "available") ? available : withheld;

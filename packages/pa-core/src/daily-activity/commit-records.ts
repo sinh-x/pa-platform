@@ -23,8 +23,9 @@ export function readCommitDay(day: LocalDay, access: Omit<FieldContext, "project
   let failed = 0;
   for (const [index, repository] of repositories.entries()) {
     try {
-      // One slow repository may use half of the time that is left.
-      const time = budget.remainingMs(), part = budget.share({ ...ACTIVITY_SHARES.git, collectionMs: index === repositories.length - 1 ? time : time / 2 });
+      // One slow or large repository may use half of the time and input that is left.
+      const divide = index === repositories.length - 1 ? 1 : 2;
+      const part = budget.share({ ...ACTIVITY_SHARES.git, collectionMs: budget.remainingMs() / divide, inputBytes: Math.floor(budget.remainingBytes() / divide) });
       const found = readRepository(day, repository, { ...access, project: repository.key }, evidence, part, read.reasons);
       read.commits.push(...found.commits);
       read.events.push(...found.events);
@@ -97,10 +98,10 @@ function attribute(history: GitHistory, claims: readonly BranchLink[], evidence:
     return { ids, based: base !== undefined && id === base };
   };
   for (const branch of branches) {
-    const own = claims.filter(claim => claim.branch === branch.name);
-    if (!own.length && !branch.symbolic) for (let id: string | undefined = branch.tip; id !== undefined && !shared.has(id); id = commits.get(id)?.parents[0]) shared.add(id);
-    for (const claim of own) {
-      const { ids, based } = line(branch.tip, claim.base);
+    const own = claims.filter(claim => claim.branch === branch.name).map(claim => ({ claim, ...line(branch.tip, claim.base) }));
+    // Only a real link that starts at its base explains why this branch has a commit.
+    if (!branch.symbolic && !own.some(({ claim, based }) => claim.materialized && based)) for (let id: string | undefined = branch.tip; id !== undefined && !shared.has(id); id = commits.get(id)?.parents[0]) shared.add(id);
+    for (const { claim, ids, based } of own) {
       const sound = claim.materialized && branch.local && !branch.symbolic && based && claim.linkedAt !== undefined && claim.head !== undefined && (claim.head === claim.base || ids.includes(claim.head));
       for (const id of ids) {
         if (!today.has(id)) continue;
@@ -115,15 +116,15 @@ function attribute(history: GitHistory, claims: readonly BranchLink[], evidence:
   const held = reachable(commits, branches.filter(branch => claims.some(claim => claim.branch === branch.name)).map(branch => branch.tip));
 
   return id => {
-    const tickets = touched.get(id), { at } = commits.get(id) as GitCommit;
+    const tickets = touched.get(id);
     if (!tickets) return held.has(id) ? { doubt: "imported" } : {};
     if (tickets.size > 1) return { doubt: "conflict" };
     const own = proven.get(id), [ticket] = tickets;
-    if (shared.has(id)) return { doubt: "shared-branch" };
+    if (shared.has(id) && (own || early.has(id))) return { doubt: "shared-branch" };
     if (!own) return { doubt: early.has(id) ? "before-link" : "link-incomplete" };
-    // A record that was last written before the commit cannot speak about it.
-    if (!evidence.complete || history.gaps.size || untraced.some(claim => claim.ticket !== ticket && !(claim.updatedAt !== undefined && claim.updatedAt < at))) return { doubt: "evidence-incomplete" };
-    const names = new Set([...own].map(claim => claim.branch));
+    // A branch can move without a change to its ticket, so the age of that record proves nothing.
+    if (!evidence.complete || history.gaps.size || untraced.some(claim => claim.ticket !== ticket)) return { doubt: "evidence-incomplete" };
+    const { at } = commits.get(id) as GitCommit, names = new Set([...own].map(claim => claim.branch));
     const rival = evidence.uses.some(use => names.has(history.checkouts.get(use.path) ?? "") && use.from <= at && at <= use.to && use.tickets.some(other => other !== ticket));
     return rival ? { doubt: "conflict" } : { ticket: ticket! };
   };

@@ -44,6 +44,7 @@ function git(root: string, budget: ActivityBudget, args: readonly string[], ids?
       GIT_GRAFT_FILE: "/dev/null", GIT_CEILING_DIRECTORIES: dirname(root) }, // Never a repository around this one.
   });
   const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ETIMEDOUT" || code === "ENOBUFS") budget.spendBytes((run.stdout?.length ?? 0) + (run.stderr?.length ?? 0));
   if (code === "ETIMEDOUT") throw new ActivityBudgetError("budget-time");
   if (code === "ENOBUFS") throw new ActivityBudgetError("budget-bytes");
   if (!run.stdout) throw new SourceGap("source-unreadable");

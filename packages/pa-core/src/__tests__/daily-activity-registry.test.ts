@@ -255,6 +255,15 @@ test("runs are selected by evidence, not only by their start date", t => {
   assert.deepEqual(result.events.filter(row => row.deployment_id === "d-000005").map(row => row.event), ["started", "completed", "amended"]);
   assert.equal("primer" in result.events[0]!, false);
 
+  // Without an offset, the time depends on the machine that reads it. It is a gap, not a time.
+  // PA writes every time in UTC, so only a foreign writer can leave one like this.
+  fixture.event("d-000004", "amended", INSIDE, { note: "later" });
+  getDb().exec("UPDATE registry_events SET timestamp = '2026-12-22T10:30:00' WHERE deployment_id = 'd-000004' AND event = 'amended'");
+  const unclear = read();
+  assert.deepEqual([ids(unclear), unclear.coverage.reasons], [ids(result), ["event-time-missing"]]);
+  getDb().exec("DELETE FROM registry_events WHERE timestamp = '2026-12-22T10:30:00'");
+  assert.equal(read().coverage.state, "complete");
+
   getDb().exec("UPDATE deployments SET started_at = 'unknown' WHERE deployment_id = 'd-000001'");
   const undated = read();
   assert.deepEqual([undated.coverage.state, undated.coverage.reasons], ["partial", ["event-time-missing"]]);

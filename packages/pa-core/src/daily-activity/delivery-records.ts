@@ -1,9 +1,8 @@
-import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentTeamsDir } from "../paths.js";
 import { admitTicket, type Admission } from "./admission.js";
 import type { ActivityBudget } from "./budget.js";
-import { gapReason, inspectFile, isRecord, readRecord, realFolder, sourceTime } from "./line-reader.js";
+import { gapReason, inspectFile, isRecord, listNames, readRecord, realFolder, sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import type { CoverageReason } from "./model.js";
 
@@ -31,15 +30,13 @@ export function readApprovals(day: LocalDay, admission: Admission, budget: Activ
   const attempt = (read: () => void) => { try { read(); } catch (error) { reasons.add(gapReason(error)); } };
   attempt(() => {
     const root = realFolder(join(getAgentTeamsDir(), "requirements", "artifacts", "approvals"));
-    for (const ticket of readdirSync(root).sort()) {
-      budget.chargeRecords();
+    for (const ticket of listNames(root, budget)) {
       // A folder for a project that is not registered is not even a gap.
       if (![...admission.projects.keys()].some(project => admitTicket(admission, { id: ticket, project }))) continue;
       attempt(() => {
         const folder = join(root, ticket);
         if (realFolder(folder) !== folder) return;
-        for (const name of readdirSync(folder).sort()) {
-          budget.chargeRecords();
+        for (const name of listNames(folder, budget)) {
           if (!name.endsWith(".json")) continue;
           attempt(() => {
             const path = join(folder, name);
@@ -72,6 +69,7 @@ function approval(row: Record<string, unknown>, ticket: string, id: string, admi
     deploymentId: typeof deploymentId === "string" ? deploymentId : null, at: new Date(at).toISOString(),
     action: operation === "capture" ? DECISIONS[decision]! : decision === "approved" ? "approval revoked" : "approval kept",
     detail: operation === "revoke" ? decision === "approved" ? "An earlier approval of a document package no longer applies." : "A request to revoke an approval was not confirmed."
-      : `Decision on a document package. ${scope["publish"] === true ? "It allows publishing the documents inside PA." : "It covers the content only."} It does not show that anything was merged, released or deployed.`,
+      : `Decision on a document package. ${decision !== "approved" ? `It gives no permission${scope["publish"] === true ? ". Publishing the documents inside PA was part of the request" : ""}.`
+        : scope["publish"] === true ? "It allows publishing the documents inside PA." : "It covers the content only."} It does not show that anything was merged, released or deployed.`,
   };
 }

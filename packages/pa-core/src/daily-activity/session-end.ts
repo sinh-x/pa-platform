@@ -1,3 +1,4 @@
+import { sourceTime } from "./line-reader.js";
 import type { RegistryEventRow } from "./registry-read.js";
 
 type TerminalFields = Pick<RegistryEventRow, "event" | "timestamp" | "status" | "summary" | "error" | "exit_code" | "fallback">;
@@ -28,7 +29,7 @@ const NO_NOTE_PI = "ppa foreground session exited without a staged completion pa
 /** Classify one registry event. Returns null when it is not a terminal event. */
 export function classifySessionEnd(row: TerminalFields): SessionEnd | null {
   if (row.event !== "completed" && row.event !== "crashed") return null;
-  const at = row.timestamp !== null && !Number.isNaN(Date.parse(row.timestamp)) ? new Date(row.timestamp).toISOString() : null;
+  const time = sourceTime(row.timestamp), at = time === undefined ? null : new Date(time).toISOString();
   const unknown: SessionEnd = { kind: "unknown", recordedAt: at };
   const exit = (cause: Extract<SessionEnd, { kind: "exit" }>["cause"]): SessionEnd => ({ kind: "exit", occurredAt: at, cause });
   const settled = (by: Administrative): SessionEnd => ({ kind: "administrative", settledAt: at, by });

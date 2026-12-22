@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
-import { ActivityBudget } from "../daily-activity/budget.js";
+import { ACTIVITY_LIMITS, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import { buildDayView } from "../daily-activity/day-view.js";
 import { readLines } from "../daily-activity/line-reader.js";
@@ -155,4 +155,53 @@ test("a log that is replaced or cut during the read is reported, and growth is n
   assert.deepEqual(during(() => change("WID-1", "commented", ict(22, "11:00:00"))), [3, []]);
   assert.deepEqual(during(() => { const copy = `${audit}.new`; writeFileSync(copy, readFileSync(audit)); renameSync(copy, audit); }), [3, ["source-changed"]]);
   assert.deepEqual(during(() => writeFileSync(audit, "")), [3, ["source-changed"]]);
+});
+
+test("a run follows its ticket to another project, and out of view with it", t => {
+  const { event, change, ticket, write, root, collect, register, all } = setup(t);
+  event("d-000001", "started", ict(22, "09:00:00"), { repo_root: all.widget.path, ticket_id: "WID-1" });
+  write(`${root}/usage/tickets/WID-1.json`, JSON.stringify({ _alias: true, id: "WID-1", movedTo: "GAD-7" }));
+  ticket("GAD-7", "gadget"); change("GAD-7", "commented", ict(22, "10:00:00"), { comments: [0, 1] });
+  const view = (filters = {}) => { const { records, coverage } = collect(); return buildDayView({ day: DAY, records, coverage, filters }); };
+  assert.deepEqual(view().rows.map(row => [row.ticketId, row.project, row.sessions.ids, row.events.length]), [["GAD-7", "gadget", ["d-000001"], 1]]);
+  assert.deepEqual([view().choices.ticket, view({ project: "gadget" }).totals.sessions.count.value], [["GAD-7"], 1]);
+
+  register({ widget: all.widget });
+  const without = view();
+  assert.deepEqual([without.rows.map(row => [row.ticketId, row.sessions.ids]), without.choices.ticket], [[[null, ["d-000001"]]], ["none"]]);
+  // A ticket that cannot be read keeps its ID, with a gap.
+  rmSync(`${root}/usage/tickets/WID-1.json`);
+  assert.deepEqual([view().rows.map(row => row.ticketId), collect().reasons("ticket")], [["WID-1"], ["ticket-record-missing"]]);
+});
+
+test("a tag edit next to an archive entry stays a change of its own", t => {
+  const { ticket, change, collect } = setup(t);
+  ticket("WID-1", "widget");
+  change("WID-1", "updated", ict(22, "10:00:00"), { tags: [["a"], ["a", "b"]] });
+  change("WID-1", "archived", ict(22, "10:00:00"), { tags: [["a", "b"], ["a", "b", "archived"]] });
+  // One update that archives writes the same values twice.
+  change("WID-1", "updated", ict(22, "11:00:00"), { tags: [["a"], ["a", "archived"]] });
+  change("WID-1", "archived", ict(22, "11:00:00"), { tags: [["a"], ["a", "archived"]] });
+  assert.deepEqual(collect().actions.map(([, action]) => action), ["details changed", "ticket archived", "ticket archived"]);
+});
+
+test("only an approval is described as permission", t => {
+  const { ticket, approval, collect } = setup(t);
+  ticket("WID-1", "widget");
+  const permits = /It allows publishing|It covers the content only/;
+  for (const [index, decision] of ["approved", "rejected", "changes-requested", "cancelled"].entries()) for (const publish of [true, false]) {
+    approval("WID-1", "widget", "decision-1", ict(22, "10:00:00"), { decision, scope: { content: true, publish, queue: false } });
+    const { detail } = collect().records.events[0]!, text = detail.state === "available" ? String(detail.value) : "";
+    assert.deepEqual([permits.test(text), /It gives no permission/.test(text), /was part of the request/.test(text)], [index === 0, index > 0, index > 0 && publish], `${decision} ${publish}`);
+  }
+});
+
+test("unrelated files in the ticket folder count against the limit", t => {
+  const { ticket, root, write, collect } = setup(t);
+  ticket("WID-1", "widget");
+  for (let i = 0; i < 60; i++) write(`${root}/usage/tickets/note-${i}.txt`, "");
+  collect();
+  const used = (records: number) => { const budget = new ActivityBudget({ ...ACTIVITY_LIMITS, records }), { coverage } = collectActivity(DAY, budget); return { records: budget.used.records, reasons: coverage.find(item => item.source === "ticket")!.reasons }; };
+  assert.ok(used(1000).records > 60);
+  assert.ok(used(40).reasons.includes("budget-records"));
 });

@@ -5,6 +5,7 @@ import { getRegistryDbPath } from "../paths.js";
 import { REGISTRY_NATIVE_BINDING_ENV } from "../registry/db.js";
 import { readReviewEvidenceFile, ReviewContractError } from "../validation/review-contract.js";
 import { ACTIVITY_LIMITS, ActivityBudgetError, type ActivityBudget } from "./budget.js";
+import { sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import type { CoverageReason, SourceCoverage } from "./model.js";
 
@@ -200,16 +201,11 @@ function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, 
     for (const row of db.prepare(sql).iterate(...values)) { charge(row as T); yield row as T; }
   }
   let undated = false;
-  const instant = (value: string | null): number | undefined => {
-    const at = value === null ? NaN : Date.parse(value);
-    return Number.isNaN(at) ? undefined : at;
-  };
-
   const selected = new Set<string>();
   // Runs that started earlier and may have been active in the day.
   for (const row of stream<{ id: string; started: string | null; completed: string | null }>(
     "SELECT deployment_id AS id, started_at AS started, completed_at AS completed FROM deployments")) {
-    const started = instant(row.started), completed = instant(row.completed);
+    const started = sourceTime(row.started), completed = sourceTime(row.completed);
     if ((started === undefined || started < day.until) && (completed === undefined || completed >= day.start)) selected.add(row.id);
   }
   // Runs with an event in the day. Text order can use the timestamp index, but
@@ -218,18 +214,19 @@ function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, 
   for (const row of stream<{ id: string; at: string }>(
     "SELECT deployment_id AS id, timestamp AS at FROM registry_events WHERE timestamp >= ? AND timestamp < ?",
     text(day.start - 86_400_000), text(day.until + 2 * 86_400_000))) {
-    const at = instant(row.at);
-    if (at !== undefined && inLocalDay(day, at)) selected.add(row.id);
+    const at = sourceTime(row.at);
+    // Without an offset the event may belong to this day or to another one.
+    if (at === undefined) undated = true; else if (inLocalDay(day, at)) selected.add(row.id);
   }
 
   const deployments: RegistryDeploymentRow[] = [], events: RegistryEventRow[] = [];
   for (const id of [...selected].sort()) {
     for (const row of stream<RegistryDeploymentRow>(`SELECT ${DEPLOYMENT_COLUMNS.join(", ")} FROM deployments WHERE deployment_id = ?`, id)) {
-      if (instant(row.started_at) === undefined) undated = true;
+      if (sourceTime(row.started_at) === undefined) undated = true;
       deployments.push(row);
     }
     for (const row of stream<RegistryEventRow>(`SELECT ${EVENT_COLUMNS.join(", ")} FROM registry_events WHERE deployment_id = ? ORDER BY id`, id)) {
-      if (instant(row.timestamp) === undefined) undated = true;
+      if (sourceTime(row.timestamp) === undefined) undated = true;
       events.push(row);
     }
   }
