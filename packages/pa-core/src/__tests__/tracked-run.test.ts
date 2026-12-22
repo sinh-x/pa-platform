@@ -562,3 +562,47 @@ test("PAP-469 saved agentless sections keep a repeated task marker separate and 
     }
   } finally { f.cleanup(); }
 });
+
+test("a denied saved start blocks dispatch on all three adapters without leaking the database error", async () => {
+  const f = builderFixture();
+  try {
+    const { getDb } = await import("../registry/db.js");
+    const db = getDb();
+    using cleanup = { [Symbol.dispose]() { db.exec("DROP TRIGGER IF EXISTS deny_receipt"); } };
+    db.exec("CREATE TEMP TRIGGER deny_receipt BEFORE INSERT ON tracked_launch_receipts BEGIN SELECT RAISE(ABORT, 'PRIVATE'); END");
+    for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "cxpa"]] as const) {
+      const errors: string[] = [];
+      let id = "";
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command(launch) { id = launch.deploymentId; return { binary: cli, args: [] }; } };
+      assert.equal(await runTrackedSession([], adapter, { cwd: f.repo, env: {}, run: assert.fail,
+        io: { stdout() {}, stderr(line) { errors.push(line); } } }), 1);
+      assert.equal(queryDeploymentStatus(id), null);
+      const message = errors.at(-1)!;
+      assert.match(message, /PA stopped before starting the runtime/);
+      assert.ok(message.includes(id) && message.length <= 2000);
+      assert.doesNotMatch(message, /PRIVATE|pa status|\x1b/);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("a changed primer invalidates a detached start before child entry", async () => {
+  const f = builderFixture();
+  try {
+    const errors: string[] = [];
+    const adapter: TrackedRuntime = { runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "fixture",
+      sessionFileName: "id", command: () => ({ binary: "pi", args: [] }) };
+    const deps = { cwd: f.repo, io: { stdout() {}, stderr(line: string) { errors.push(line); } }, run: assert.fail };
+    let env: NodeJS.ProcessEnv = {};
+    assert.equal(await runTrackedSession(["--headless", "--objective", "fixture"], adapter, { ...deps,
+      detach: async opts => {
+        env = { ...opts.env, [PA_HEADLESS_SUPERVISOR_ENV]: opts.deploymentId };
+        assert.equal(queryDeploymentStatus(opts.deploymentId)?.status, "running");
+        writeFileSync(join(env.PA_DEPLOYMENT_DIR!, "primer.md"), "changed");
+        return true;
+      } }), 0);
+    assert.equal(await runTrackedSession([], adapter, { ...deps, env }), 1);
+    assert.match(errors.at(-1)!, /could not verify the saved start/);
+  } finally { f.cleanup(); }
+});

@@ -10,7 +10,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
 import { evaluateRepositoryWriteGuardFromEnvironment, selectionChangesGitWorkspace } from "@pa-platform/pa-core/repository-write-guard";
-import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import { freshCheck, type Check } from "@pa-platform/pa-core/tracked-hooks";
+import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
 import { handleTaskEvent } from "./tasks.js";
@@ -94,24 +95,29 @@ function describeToolInput(payload: HookPayload): string {
   return bounded(`${payload.tool_name ?? "tool"}${main !== undefined ? `: ${typeof main === "string" ? main : JSON.stringify(main)}` : ""}`);
 }
 
-export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false): string | undefined {
+export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false, checked?: { reason?: string; deliver?: (output: string) => void }): string | undefined {
+  const duties = env.PA_HOOK_DUTIES?.split(",");
+  const tracking = !trackOnly || !duties || duties.includes("claudecode.launch-tracking");
+  if (!tracking && event !== "PreToolUse" && event !== "PostToolUse") return;
   const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
   if (event === "PreToolUse") {
     let reason: string | undefined;
     if (trackOnly) {
-      reason = checkTrackedToolCall(payload.tool_name, payload.tool_input, payload.cwd);
+      reason = checked ? checked.reason : trackedToolDenial("sensitive-policy-unavailable");
     } else {
       const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
       reason = safety.allow ? handleTaskEvent(event, payload, env, observe) : safety.reason ?? "PA denied this tool call.";
     }
     if (reason) {
+      const output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      checked?.deliver?.(output);
       try {
-        if (trackOnly) activity(env, "error", reason, "tool_denied");
+        if (trackOnly) { if (tracking) activity(env, "error", reason, "tool_denied"); }
         else activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${reason}`), "tool_denied", { tool: payload.tool_name });
       } catch { /* the denial stands */ }
-      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      return output;
     }
-    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
+    try { if (tracking) activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
     return undefined;
   }
   if (event === "SessionStart") {
@@ -127,15 +133,21 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
     // Also in a track-only session (PAP-423): task results are recorded for `status`, and nothing is denied.
-    handleTaskEvent(event, payload, env, observe);
-    activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
+    if (!trackOnly || !duties || duties.includes("claudecode.accepted-task-events")) handleTaskEvent(event, payload, env, observe);
+    if (tracking) activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
   else if (event === "SessionEnd") activity(env, "text", "Claude Code session ended", "session_end", { reason: payload.reason });
   return undefined;
 }
 
-function main(): void {
+export async function trackedPreTool(payload: HookPayload, env: NodeJS.ProcessEnv, check: Check = freshCheck(env), deliver?: (output: string) => void) {
+  const reason = await check({ name: payload.tool_name!, input: payload.tool_input!, cwd: payload.cwd! });
+  return handle("PreToolUse", payload, env, true, { reason, deliver });
+}
+
+async function main(): Promise<void> {
+  const entered = performance.now();
   const event = process.argv[2] ?? "";
   // Only the launcher-generated hook command selects tracking. An environment
   // marker inherited by a nested managed deployment cannot change its hook mode.
@@ -143,6 +155,10 @@ function main(): void {
   try {
     const raw = readFileSync(0, "utf8");
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
+    if (trackOnly && event === "PreToolUse") {
+      await trackedPreTool(payload, process.env, freshCheck(process.env, entered), output => process.stdout.write(output));
+      return;
+    }
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {

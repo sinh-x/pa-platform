@@ -1,3 +1,4 @@
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,7 @@ function fixture(t: TestContext) {
     `printf '%s\\n' --approve-for-me --no-daemon --json${config ? " '  -c, --config <key=value>'" : ""}\n`, { mode: 0o700 });
   help(binary);
   const stdout: string[] = [], stderr: string[] = [];
-  const deps = { cwd: root, env, io: { stdout: (line: string) => stdout.push(line), stderr: (line: string) => stderr.push(line) } };
+  const deps = { releaseOwner: fixtureOwner(root), cwd: root, env, io: { stdout: (line: string) => stdout.push(line), stderr: (line: string) => stderr.push(line) } };
   return { root, env, binary, help, witness, stdout, stderr, deps };
 }
 
@@ -180,7 +181,15 @@ test("Codex needs positive model stability and an exact active capability match 
   }
 });
 
-test("an inconclusive Codex effort help probe times out before registration", async t => {
+function assertFailedProbe(f: ReturnType<typeof fixture>) {
+  const id = /recorded (d-[a-f0-9]{6}) as failed/.exec(f.stderr.at(-1)!)?.[1];
+  assert.ok(id, f.stderr.at(-1));
+  assert.equal(queryDeploymentStatus(id)?.status, "failed");
+  assert.deepEqual(getDeploymentEvents(id).map(row => row.event), ["started", "completed"]);
+  assert.ok(existsSync(join(f.root, "deployments", id, "primer.md")));
+}
+
+test("an inconclusive Codex effort help probe times out and retains the failed deployment", async t => {
   const f = fixture(t);
   writeFileSync(f.binary, "#!/bin/sh\nexec sleep 20\n", { mode: 0o700 });
   const started = Date.now();
@@ -188,7 +197,7 @@ test("an inconclusive Codex effort help probe times out before registration", as
     { ...f.deps, run: assert.fail, detach: assert.fail }), 1);
   assert.ok(Date.now() - started < 15_000);
   assert.match(f.stderr.at(-1)!, /could not verify that this Codex executable accepts a reasoning effort override/);
-  assert.ok(!existsSync(f.env.PA_REGISTRY_DB!) && !existsSync(join(f.root, "deployments")));
+  assertFailedProbe(f);
 });
 
 test("only real Codex effort launches require the configuration switch in the selected binary's help", async t => {
@@ -203,7 +212,7 @@ test("only real Codex effort launches require the configuration switch in the se
     assert.equal(await runTrackedCodex([...args, "--dry-run"], { ...deps, run: assert.fail, detach: assert.fail }), 0);
     assert.equal(await runTrackedCodex(args, { ...deps, run: assert.fail, detach: assert.fail }), 1);
     assert.match(f.stderr.at(-1)!, /could not verify that this Codex executable accepts a reasoning effort override/);
-    assert.ok(!existsSync(f.env.PA_REGISTRY_DB!));
+    assertFailedProbe(f);
   }
   assert.deepEqual(readFileSync(f.witness, "utf8").trim().split("\n"), [`${unsupported} --help`, `${unsupported} exec --help`]);
   assert.equal(await runTrackedCodex(["--effort=high", "--model=chosen"], { ...deps, env: f.env, run: async (path, argv, { cwd }) => {
@@ -212,4 +221,24 @@ test("only real Codex effort launches require the configuration switch in the se
     assert.ok(argv.includes(effortArg("high")));
     return { exitCode: 0 };
   } }), 0);
+});
+
+test("each Codex probe observes one committed receipt before dispatch in both modes", async t => {
+  const f = fixture(t);
+  writeFileSync(f.binary, `#!${process.execPath}
+const db = new (require("node:sqlite").DatabaseSync)(process.env.PA_REGISTRY_DB, {readOnly:true});
+const rows = db.prepare("SELECT d.deployment_id AS id FROM deployments d JOIN tracked_launch_receipts USING(deployment_id) JOIN registry_events e USING(deployment_id) WHERE d.status='running' AND e.event='started'").all();
+if (rows.length !== 1) process.exit(1);
+require("node:fs").appendFileSync(process.env.HOME + "/probes", rows[0].id + " " + process.argv.at(-1) + "\\n");
+console.log("--approve-for-me\\n--no-daemon\\n--json");
+`, {mode: 0o700});
+  let foreground = "", background = "";
+  assert.equal(await runTrackedCodex([], { ...f.deps, run: async (_, __, { env }) => {
+    foreground = env.PA_DEPLOYMENT_ID!;
+    return { exitCode: 0 };
+  } }), 0);
+  assert.equal(await runTrackedCodex(["--headless", "--objective", "fixture"], { ...f.deps,
+    detach: async opts => { background = opts.deploymentId; return true; }, run: assert.fail }), 0);
+  assert.notEqual(foreground, background);
+  assert.equal(readFileSync(f.witness, "utf8"), `${foreground} --help\n${foreground} list\n${background} --help\n`);
 });

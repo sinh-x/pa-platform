@@ -1,3 +1,5 @@
+import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -50,7 +52,7 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
     opts.onPid?.(process.pid);
     return script(launch);
   };
-  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+  return { launches, stdout, stderr, deps: { releaseOwner: fixtureOwner(f.root), run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
 }
 
 test("ambiguous alias stops before checkout or recording; qualified retry uses the same intent throughout", async () => {
@@ -545,12 +547,12 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const log = join(root, "extension-activity.jsonl");
     const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
     const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
-    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log });
+    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log }, async call => checkTrackedToolCall(call.name, call.input, call.cwd));
     const ctx = { cwd: f.work, sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => session } };
     const results = [
       handlers.get("session_start")!({ reason: "startup" }, ctx),
       handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
-      handlers.get("tool_call")!({ toolName: "bash", input: { command: "pwd" } }, ctx),
+      await handlers.get("tool_call")!({ toolName: "bash", input: { command: "pwd" } }, ctx),
       handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
       // A broken context must not throw into Pi.
       handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
@@ -563,11 +565,12 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
       { toolName: "read", input: { path: "@.env.private-marker" } },
       { toolName: "edit", input: { path: 5 } },
     ]) {
-      const decision = handlers.get("tool_call")!(call, ctx) as { block: boolean; reason: string };
+      const decision = await handlers.get("tool_call")!(call, ctx) as { block: boolean; reason: string };
       assert.equal(decision.block, true);
       assert.match(decision.reason, /Tool call blocked before execution/);
       assert.doesNotMatch(decision.reason, /private-marker/);
     }
+    await new Promise(resolve => setImmediate(resolve));
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
     assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
@@ -579,8 +582,8 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
 
     // Logging is independent: both missing and unwritable logs retain the gate.
     for (const logPath of [undefined, root]) {
-      registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: logPath });
-      assert.equal((handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm fixture" } }, ctx) as { block: boolean }).block, true);
+      registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: logPath, PA_HOOK_DUTIES: "pi.tool-check" });
+      assert.equal((await handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm fixture" } }, ctx) as { block: boolean }).block, true);
     }
 
     // Outside a PA deployment the extension registers nothing.
@@ -698,4 +701,22 @@ test("PAP-469 selected field failures stay bounded at the tracked CLI", async ()
     await checkFieldFailures(f.root, (argv, io) => runTrackedPi(argv, { ...h.deps, io }));
     assert.deepEqual(h.launches, []);
   });
+});
+
+test("the Pi bridge registers only surviving duties and never invokes an omitted check", async () => {
+  for (const tracking of [false, true]) for (const check of [false, true]) {
+    const events = new Map<string, Function>();
+    let calls = 0;
+    registerPaTrackExtension({ on(event, handler) {
+      assert.ok(!events.has(event));
+      events.set(event, handler);
+    } }, { PA_DEPLOYMENT_ID: "d-abc123", PA_HOOK_DUTIES: [
+      ...(tracking ? ["pi.launch-tracking"] : []), ...(check ? ["pi.tool-check"] : []),
+    ].join(",") }, async () => { calls++; return "blocked"; });
+    assert.equal(events.has("session_start"), tracking);
+    assert.equal(events.has("tool_call"), tracking || check);
+    const result = await events.get("tool_call")?.({ toolName: "Read", input: { path: "ordinary" } }, { cwd: process.cwd() });
+    assert.equal(calls, Number(check));
+    assert.equal(!!result?.block, check);
+  }
 });

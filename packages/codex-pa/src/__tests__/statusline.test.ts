@@ -102,16 +102,21 @@ test("trusted SessionStart proves emptiness once and never binds the first foote
   const { dir, env } = taskFixture(t)("d-123abc", true);
   Object.assign(process.env, env);
   const read = (id: string) => footer({ thread: { id } }, () => true);
+  writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: env.PA_CODEX_LAUNCH, cwd: process.env.HOME, interactive: true, statusStart: true }), { mode: 0o600 });
   const start = () => handle(JSON.stringify({ hook_event_name: "SessionStart", session_id: "native-1", cwd: process.env.HOME }), env);
   assert.equal(await read("foreign"), "PA · Waiting for first task");
-  assert.ok(start());
+  assert.equal(await start(), undefined);
+  assert.equal(existsSync(deploymentTaskSnapshotPath(dir)), false);
+  const observe = () => observeStatusStart(JSON.stringify({ hook_event_name: "SessionStart", session_id: "native-1",
+    source: "startup", cwd: process.env.HOME }), { ...env, PA_REPO: process.env.HOME });
+  observe();
   assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
   assert.equal(await read("foreign"), "PA unavailable");
   sessionTask(["add", "Check startup"]);
-  assert.ok(start());
+  assert.equal(await start(), undefined);
   assert.match(await read("native-1"), /0\/1/);
   rmSync(deploymentTaskSnapshotPath(dir));
-  assert.ok(start());
+  assert.equal(await start(), undefined);
   assert.match(await read("native-1"), /Tasks unavailable/);
 });
 

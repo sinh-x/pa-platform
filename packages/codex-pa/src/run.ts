@@ -17,8 +17,8 @@ PA tracks the session. Review the optional PA bridge in /hooks. Hook
 enforcement is unverified and protected workflows are unavailable.
 
 Interactive sessions use the PA footer when Codex supports it.
-To show progress before the first task, launch with PA_RUN_SESSION_START=1
-and review the startup command in /hooks. Otherwise, adding the first
+Review the startup command in /hooks to show progress before the first task.
+Set PA_RUN_SESSION_START=0 to skip it. Otherwise, adding the first
 task from Codex links progress to that conversation.
 Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
@@ -105,6 +105,11 @@ function footerSettings(binary: string, env: NodeJS.ProcessEnv, dryRun: boolean)
   return { args, statusStart: false };
 }
 
+function interactiveArgs(launch: Parameters<TrackedRuntime["command"]>[0], footer: string[] = []) {
+  return ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, launch.effort?.level),
+    ...launch.request.passthrough, ...footer, ...(launch.prompt ? [kickoff(launch.primerPath)] : [])];
+}
+
 function backgroundArgs(path: string, model?: string, effort?: ReasoningEffort) {
   return ["exec", "--approve-for-me", "--json", ...selectionArgs(model, effort), kickoff(path)];
 }
@@ -147,16 +152,29 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
       events: (dir, observe) => new CodexEvents(dir, observe),
       validate: (path, args, context, selection) => validateBackground(binary, path, args, context, selection),
     },
-    preflight(request, effort) {
-      const path = effort ? effort.executable?.path : request.headless ? executable(binary, env) : binary;
+    probe(launch, confirm) {
+      const { request, effort } = launch;
+      confirm();
+      const path = effort ? launch.executable?.path : request.headless ? executable(binary, env) : binary;
       const probe = path ? spawnSync(path, request.headless ? ["exec", "--help"] : ["--help"], {
         env, encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
       }) : undefined;
       if (effort && (probe?.status !== 0 || !/^\s*-c(?:,\s*--config)?\s+<key=value>\s*$/m.test(probe.stdout))) {
-        return { effortIssue: "codex-config" };
+        return { error: "PA could not verify that this Codex executable accepts a reasoning effort override",
+          correction: "Ask the installation owner to check whether Codex help advertises -c or --config" };
       }
       if (probe?.status === 0 && /^\s*--approve-for-me\s*$/m.test(probe.stdout) &&
-          (request.headless ? /^\s*--json\s*$/m : /^\s*--no-daemon\s*$/m).test(probe.stdout)) return;
+          (request.headless ? /^\s*--json\s*$/m : /^\s*--no-daemon\s*$/m).test(probe.stdout)) {
+        confirm();
+        const footer = launch.hooks.selected.has("codex.context-view")
+          ? footerSettings(path!, { ...env, PA_RUN_SESSION_START: launch.hooks.selected.has("codex.startup-observation") ? "1" : "0" }, false)
+          : undefined;
+        writeFileSync(join(launch.deployDir, "codex-launch.json"),
+          JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !request.headless,
+            check: launch.hooks.selected.has("codex.tool-check"), statusStart: footer?.statusStart }), { flag: "wx", mode: 0o600 });
+        return { args: request.headless ? backgroundArgs(launch.primerPath, request.model, effort?.level)
+          : interactiveArgs(launch, footer?.args) };
+      }
       return request.headless ? { error: "PA could not verify Codex background support", correction: "Check codex exec --help for --approve-for-me and --json" }
         : { error: "PA could not verify local Codex with Auto-review and a dedicated process",
           correction: "Ask the installation owner to check codex --help for --approve-for-me and --no-daemon" };
@@ -164,16 +182,10 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
     command(launch) {
       const effort = launch.effort?.level;
       const launchBinary = launch.executable?.path ?? binary;
-      const args = ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, effort), ...launch.request.passthrough];
-      const footer = launch.request.headless ? undefined : footerSettings(launchBinary, env, launch.request.dryRun);
-      if (footer) args.push(...footer.args);
-      if (launch.prompt) args.push(kickoff(launch.primerPath));
-      // This nonce correlates hook calls. Task display uses a separate binding.
-      if (!launch.request.dryRun) writeFileSync(join(launch.deployDir, "codex-launch.json"),
-        JSON.stringify({ nonce: launch.sessionId, cwd: launch.cwd, interactive: !launch.request.headless,
-          statusStart: footer?.statusStart }), { flag: "wx", mode: 0o600 });
+      const args = interactiveArgs(launch, launch.request.dryRun && launch.hooks.selected.has("codex.context-view")
+        ? footerSettings(launchBinary, env, true)?.args : undefined);
       if (launch.request.headless) return {
-        binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env)!),
+        binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env) ?? binary),
         args: backgroundArgs(launch.primerPath, launch.request.model, effort), env: { PA_CODEX_LAUNCH: launch.sessionId },
       };
       return { binary: launchBinary, args, env: { PA_CODEX_LAUNCH: launch.sessionId } };

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed PAPC tracked tool check. Validate the expected direction at each boundary.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/reply" }
+  ],
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S", "not": { "pattern": "\\u0000" } },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "runtime", "mode", "cwd", "tool", "paths"],
+      "properties": {
+        "api": { "const": "pa-tool-check/v1" },
+        "runtime": { "enum": ["pi", "claudecode", "codex"] },
+        "mode": { "enum": ["interactive", "headless"] },
+        "cwd": { "type": "string", "pattern": "^/", "$ref": "#/$defs/text" },
+        "tool": { "enum": ["shell", "file", "patch", "other"] },
+        "paths": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+        "command": { "$ref": "#/$defs/text" },
+        "patch": { "$ref": "#/$defs/text" }
+      },
+      "oneOf": [
+        {
+          "properties": { "tool": { "const": "shell" } },
+          "required": ["command"]
+        },
+        {
+          "properties": { "tool": { "const": "file" }, "paths": { "type": "array", "minItems": 1 }, "command": false, "patch": false }
+        },
+        {
+          "properties": { "tool": { "const": "patch" }, "command": false },
+          "required": ["patch"]
+        },
+        {
+          "properties": { "tool": { "const": "other" }, "command": false, "patch": false }
+        }
+      ]
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "decision"],
+      "properties": {
+        "api": { "const": "pa-tool-check/v1" },
+        "decision": { "enum": ["pass", "deny"] },
+        "reason": {
+          "enum": [
+            "invalid-call", "sensitive-policy-unavailable", "protected-path",
+            "direct-deletion", "destructive-command", "arbitrary-output",
+            "ambiguous-output", "path-traversal", "symlink-escape"
+          ]
+        }
+      },
+      "if": { "properties": { "decision": { "const": "deny" } } },
+      "then": { "required": ["reason"] },
+      "else": { "properties": { "reason": false } }
+    }
+  }
+}

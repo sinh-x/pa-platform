@@ -39,8 +39,9 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
       "Set PA_RUN_TOOLS=0 to omit local PA tools.",
     ],
     command(launch) {
-      const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath, "--extension", deps.extensionPath ?? defaultTrackExtensionPath(),
-        ...(!utilities ? [] : ["--extension", deps.utilitiesExtensionPath ?? fileURLToPath(new URL("./session-utilities-extension.js", import.meta.url))]),
+      const args = ["--session-id", launch.sessionId, "--append-system-prompt", launch.primerPath,
+        ...(launch.hooks.resources.includes("pi.track@1") ? ["--extension", deps.extensionPath ?? defaultTrackExtensionPath()] : []),
+        ...(!launch.hooks.selected.has("pi.utilities") ? [] : ["--extension", deps.utilitiesExtensionPath ?? fileURLToPath(new URL("./session-utilities-extension.js", import.meta.url))]),
         ...launch.skills.flatMap(skill => ["--skill", skill.path]),
         ...(launch.request.model ? ["--model", launch.request.model] : []), ...(launch.request.provider ? ["--provider", launch.request.provider] : []),
         ...(launch.effort ? ["--thinking", launch.effort.level] : []),

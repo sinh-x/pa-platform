@@ -2,6 +2,11 @@
 
 `pa run pi` (`ppa run`), `pa run claude` (`cpa run`) and `pa run codex` (`cxpa run`) record a session; they do not admit it as a managed deployment. A Manager working in a linked worktree is still a tracked Manager. Do not infer a writer lease, phase owner or authorization to edit from a tool name, branch or team instruction. The [managed Builder reference](pa-capability-reference.md) describes a different launch route. Codex has more limits, described in [Tracked Codex sessions](codex-tracked-run.md).
 
+PA confirms the saved launch before running Codex, including help and feature checks.
+If a required check fails, PA keeps the failed deployment and any selected checkout.
+No session starts. An unavailable optional feature affects only that feature and its dependents.
+A dry run skips these checks and creates no launch record.
+
 ## Starting and delegating
 
 If the selected mode declares `require_ticket: true`, pass `--ticket <ID>` or set `PA_TICKET_ID`. This applies to the default mode too, including during `--dry-run`. The presence check does not look up the ticket. The separate `--ticket-worktree` option still needs an **explicit** ticket ID. It is optional, not a prerequisite for running Builder.
@@ -44,7 +49,7 @@ Exactly one `## Launch facts` section describes the launch observation, not curr
 
 | Label | Meaning and possible values |
 |---|---|
-| `Launch` | Tracked run and adapter (`ppa run` or `cpa run`); no managed admission, writer lease, custody, isolation or native Manager, phase, document or checkout owner. On Pi and Claude Code, PA checks tool commands and file paths before execution; the runtime's own permissions also apply. Codex shows “tracked Codex” and makes no claim that PA checks tool calls, because PA cannot prove that its hook is trusted. |
+| `Launch` | Tracked run and adapter (`ppa run` or `cpa run`); no managed admission, writer lease, custody, isolation or native Manager, phase, document or checkout owner. Pi and Claude Code report whether PA requested the tool check. Native permissions still apply. A request does not prove enforcement. Codex shows “tracked Codex” and makes no claim that PA checks tool calls, because PA cannot prove that its hook is trusted. |
 | `Working directory` | Directory selected for the child (or preview). |
 | `Checkout kind` | `primary checkout`, `linked worktree`, `not a Git repository`, `unknown`. |
 | `Primary repository root` | Main checkout path, or `unknown`. |

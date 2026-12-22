@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sinh-x.local/pa-platform-config/contracts/hook-selection-v2.schema.json",
+  "title": "PA ordinary tracked launch defaults v2",
+  "description": "Validate the trusted installation's defaults before selection. Apply the additional binding checks in hooks/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "scope", "lifetime", "unavailable", "handlers", "features", "routes"],
+  "properties": {
+    "schemaVersion": { "const": "pa-hook-selection/v2" },
+    "scope": { "const": "ordinary-tracked" },
+    "lifetime": { "const": "launch" },
+    "unavailable": { "const": "warn-and-continue" },
+    "handlers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shared.tool-check"],
+      "properties": {
+        "shared.tool-check": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["api", "entry", "enabled", "onError"],
+          "properties": {
+            "enabled": { "const": true },
+            "api": { "const": "pa-tool-check/v1" },
+            "entry": { "const": "hooks/shared/tool-check/index.mjs" },
+            "onError": { "const": "deny-call" }
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "object",
+      "minProperties": 11,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/feature" },
+      "properties": {
+        "codex.tool-check": { "const": { "adapter": "codex.security-bridge@1", "handler": "shared.tool-check" } },
+        "claudecode.tool-check": { "const": { "adapter": "claudecode.tracking-bridge@1", "handler": "shared.tool-check" } },
+        "pi.tool-check": { "const": { "adapter": "pi.track@1", "handler": "shared.tool-check" } }
+      }
+    },
+    "routes": {
+      "type": "object",
+      "required": [
+        "pi.interactive", "pi.headless", "claudecode.interactive",
+        "claudecode.headless", "codex.interactive", "codex.headless"
+      ],
+      "maxProperties": 6,
+      "patternProperties": {
+        "^pi\\.": { "$ref": "#/$defs/route", "items": { "pattern": "^pi\\." } },
+        "^claudecode\\.": { "$ref": "#/$defs/route", "items": { "pattern": "^claudecode\\." } },
+        "^codex\\.": { "$ref": "#/$defs/route", "items": { "pattern": "^codex\\." } }
+      }
+    }
+  },
+  "$defs": {
+    "route": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" },
+      "contains": { "enum": ["pi.tool-check", "claudecode.tool-check", "codex.tool-check"] },
+      "maxContains": 1
+    },
+    "id": {
+      "enum": [
+        "codex.context-view", "codex.startup-observation", "codex.tool-check",
+        "claudecode.launch-tracking", "claudecode.tool-check", "claudecode.accepted-task-events", "claudecode.context-view",
+        "pi.launch-tracking", "pi.tool-check", "pi.utilities", "pi.context-view"
+      ]
+    },
+    "feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter"],
+      "properties": {
+        "adapter": {
+          "enum": [
+            "codex.footer@1", "codex.status-start@1", "claudecode.tracking-bridge@1",
+            "claudecode.status@1", "pi.track@1", "pi.utilities@1"
+          ]
+        },
+        "optOut": { "enum": ["PA_RUN_CONTEXT", "PA_RUN_SESSION_START", "PA_RUN_UTILITIES"] },
+        "dependsOn": { "enum": ["codex.context-view", "pi.utilities"] }
+      }
+    }
+  }
+}

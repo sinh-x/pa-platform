@@ -21,7 +21,7 @@ function fixture(t: TestContext) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file(id), JSON.stringify({ id: String(id), subject: `Task ${id}`, status, blockedBy }));
   };
-  const hook = (event: string, tool_name: string, tool_input: Record<string, unknown>, tool_response?: unknown, session_id = session, trackOnly = false) => handle(event, { session_id, tool_name, tool_input, tool_response }, env, trackOnly);
+  const hook = (event: string, tool_name: string, tool_input: Record<string, unknown>, tool_response?: unknown, session_id = session, trackOnly = false) => handle(event, { session_id, tool_name, tool_input, tool_response }, env, trackOnly, { reason: undefined });
   const create = (id: number) => hook("PostToolUse", "TaskCreate", { subject: `Task ${id}` }, { task: { id: String(id), subject: `Task ${id}` } });
   const path = deploymentTaskSnapshotPath(root);
   return { root, session, id, file, seed, hook, create, path, snapshot: () => readDeploymentTaskSnapshot(path, id), log: () => readFileSync(log, "utf8") };

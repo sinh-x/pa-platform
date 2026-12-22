@@ -167,7 +167,9 @@ test("both runtime launches use the selected checkout and record canonical and e
     const primer = readFileSync(launch!.primerPath, "utf8");
     const facts = primer.split("## Launch facts")[1]!;
     assert.match(facts, /No managed admission, writer lease, custody or isolation/);
-    assert.match(facts, /PA checks tool commands and file paths; runtime permissions still apply/);
+    assert.match(facts, /PA tool protection is unavailable. Runtime permissions still apply/);
+    assert.doesNotMatch(facts, /PA checks tool commands/);
+    assert.equal(stderr.filter(line => line.includes("PA tool protection is unavailable")).length, 1);
     assert.match(primer, /Checkout kind: linked worktree/);
     assert.ok(primer.includes(`Primary repository root: ${f.repo}`));
     assert.ok(primer.includes(`Branch: ${branch}`));

@@ -1,3 +1,22 @@
+import { mapRequest } from "../../../pa-core/src/tracked-hooks/request.js";
+import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import type { Check } from "@pa-platform/pa-core/tracked-hooks";
+
+// Reference policy for the historical operand corpus only. Live callback
+// dispatch is exercised separately through the private socket and worker.
+const reference: Check = async call => {
+  const req = mapRequest({ runtime: "codex", mode: "interactive" }, call);
+  if ("patch" in req && req.patch) {
+    const reason = checkTrackedToolCall("apply_patch", { command: req.patch }, req.cwd);
+    if (reason) return reason;
+  }
+  if ("command" in req && req.command) {
+    const reason = checkTrackedToolCall("bash", { command: req.command }, req.cwd);
+    if (reason) return reason;
+  }
+  return checkTrackedToolCall("other", { path: req.paths }, req.cwd);
+};
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
@@ -10,7 +29,12 @@ import { codexRuntime, runTrackedCodex } from "../run.js";
 import { sessionTask, sessionReport, TaskLockConflict } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
-test("reject conflicting controls, hidden switches, prompts and invalid background options", async () => {
+test("reject conflicting controls, hidden switches, prompts and invalid background options", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-invalid-"));
+  const saved = process.env;
+  t.after(() => { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  process.env = { HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root,
+    PA_REGISTRY_DB: join(root, "registry.db") };
   for (const args of [["--headless"], ["--headless", "--objective", "work", "--", "-m", "native"], ["--ticket-worktree"], ["--provider", "openai"],
     ["--model", "a", "--", "-mb"], ["--model=a", "--model=b"], ["--", "--auto"], ["--", "--sandbox=read-only"],
     ["--", "-c", "model=x"], ["--", "--approve-for-me"], ["--", "--dangerously-bypass-hook-trust"],
@@ -20,7 +44,7 @@ test("reject conflicting controls, hidden switches, prompts and invalid backgrou
   const errors: string[] = [];
   const io = { stdout: assert.fail, stderr: (s: string) => errors.push(s) };
   for (const bin of ["/missing/secret", process.execPath]) {
-    assert.equal(await runTrackedCodex([], { env: { PA_CXPA_CODEX_BIN: bin }, io, run: assert.fail }), 1);
+    assert.equal(await runTrackedCodex([], { cwd: root, env: { ...process.env, PA_CXPA_CODEX_BIN: bin }, io, run: assert.fail }), 1);
   }
   assert.equal(await runTrackedCodex(["--" + "x".repeat(3000) + "secret"], { io, run: assert.fail }), 1);
   assert.equal(await runTrackedCodex([], { env: { PA_RUN_HEADLESS_SUPERVISOR: "d-111111" }, io, run: assert.fail }), 1);
@@ -53,10 +77,10 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     writeFileSync(join(root, "repos.yaml"), JSON.stringify({ repos: { demo: { path: root } } }));
     writeFileSync(join(root, "shared.md"), "Shared instructions");
     writeFileSync(join(root, "project.md"), "Selected project");
-    assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 1);
+    assert.equal(await runTrackedCodex([...args, "--dry-run"], { releaseOwner: fixtureOwner(root), cwd: root, io, run: assert.fail }), 1);
     assert.match(output.at(-1)!, /Required workflow guide #3/);
     writeFileSync(join(root, "review.md"), "Mode instructions for {{TICKET_ID}}");
-    assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { cwd: root, io, run: assert.fail }), 0);
+    assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { releaseOwner: fixtureOwner(root), cwd: root, io, run: assert.fail }), 0);
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
     assert.match(output.join(" "), /codex --approve-for-me --no-daemon --model mode-model --no-alt-screen/);
     assert.match(output.join(" "), /tui\.status_line_provider/);
@@ -73,13 +97,13 @@ else
   exit 1
 fi
 `, { mode: 0o700 });
-    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
+    assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
       run: async (_, argv) => {
         assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
         return { exitCode: 0 };
       } }), 0);
     for (const enabled of ["true", "false"]) {
-      assert.equal(await runTrackedCodex([], { cwd: root, io,
+      assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io,
         env: { ...process.env, PA_RUN_SESSION_START: "1", HOOKS_ENABLED: enabled },
         run: async (_, argv, { env }) => {
           const hook = argv.filter(arg => arg.startsWith("hooks."));
@@ -98,7 +122,7 @@ fi
     for (const explicit of [false, true]) {
       let id = "";
       const result = await runTrackedCodex(explicit ? [...args, "--", "--no-alt-screen", "-m=chosen"] : [], {
-        cwd: root, io, run: async (bin, argv, opts) => {
+        releaseOwner: fixtureOwner(root), cwd: root, io, run: async (bin, argv, opts) => {
           assert.equal(bin, binary);
           assert.equal(opts.cwd, root);
           assert.equal(argv.filter(s => s === "--approve-for-me").length, 1);
@@ -159,14 +183,14 @@ fi
           assert.ok(!existsSync(pointer));
           const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({
             hook_event_name: event, session_id: "thread-1", cwd: root, tool_name, tool_input: { command },
-          }), env);
-          assert.ok(hook("SessionStart"));
+          }), env, reference);
+          assert.equal(await hook("SessionStart"), undefined);
           assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
-          assert.equal(hook("PreToolUse", "Bash", "pwd"), undefined);
-          assert.match(JSON.stringify(hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
-          assert.match(JSON.stringify(hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
-          assert.match(JSON.stringify(handle("{", env)), /"deny"/);
-          assert.equal(handle("{}", {}), undefined);
+          assert.equal(await hook("PreToolUse", "Bash", "pwd"), undefined);
+          assert.match(JSON.stringify(await hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
+          assert.match(JSON.stringify(await hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
+          assert.match(JSON.stringify(await handle("{", env)), /"deny"/);
+          assert.equal(await handle("{}", {}), undefined);
           return explicit ? { exitCode: 130, signal: "SIGINT" } : { exitCode: 0 };
         },
       });
@@ -185,7 +209,7 @@ fi
   }
 });
 
-test("the native bridge checks the selected workdir, patch batches and malformed calls without activity logging", t => {
+test("the native bridge checks the selected workdir, patch batches and malformed calls without activity logging", async t => {
   const root = mkdtempSync(join(tmpdir(), "pa-codex-hook-"));
   const saved = process.env;
   t.after(() => { process.env = saved; rmSync(root, { recursive: true, force: true }); });
@@ -195,10 +219,11 @@ test("the native bridge checks the selected workdir, patch batches and malformed
     PA_DEPLOYMENT_ID: "d-111111", PA_CODEX_LAUNCH: "test", PA_TRACK_ONLY: "1", PA_ACTIVITY_LOG: dir };
   writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "test", cwd: root }));
   const base = { cwd: root, session_id: "session" };
-  assert.ok(handle(JSON.stringify({ ...base, hook_event_name: "SessionStart" })));
+  assert.equal(await handle(JSON.stringify({ ...base, hook_event_name: "SessionStart" })), undefined);
+  let check = reference;
   const call = (tool_name: string, tool_input: unknown, overrides = {}) =>
-    handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name, tool_input, ...overrides }));
-  const denied = (reply: ReturnType<typeof handle>) => {
+    handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name, tool_input, ...overrides }), process.env, check);
+  const denied = (reply: Awaited<ReturnType<typeof handle>>) => {
     assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
     assert.doesNotMatch(JSON.stringify(reply), /private-marker|\.env/);
   };
@@ -206,46 +231,46 @@ test("the native bridge checks the selected workdir, patch batches and malformed
   writeFileSync(join(root, "other", ".env"), "private-marker");
   symlinkSync(".env", join(root, "other", "alias"));
   const patch = "*** Begin Patch\n*** Add File: a\n+hello\n*** Update File: b\n*** Move to: alias\n@@\n-old\n+new\n*** End Patch";
-  assert.equal(call("apply_patch", { command: patch }), undefined);
+  assert.equal(await call("apply_patch", { command: patch }), undefined);
   const context = "*** Begin Patch\n*** Update File: a\n@@\n one\n\n-three\n+four\n*** End Patch";
-  assert.equal(call("apply_patch", { command: context }), undefined);
-  assert.equal(call("Bash", { command: "apply_patch <<'END'\n" + context + "\nEND" }), undefined);
-  assert.equal(call("exec_command", { cmd: "applypatch '" + context + "'" }), undefined);
-  denied(call("exec_command", { cmd: "apply_patch <<'PATCH'\n" + patch + "\nPATCH", workdir: "other" }));
-  denied(call("shell_command", { command: "applypatch '" + patch + "'", cwd: "other" }));
+  assert.equal(await call("apply_patch", { command: context }), undefined);
+  assert.equal(await call("Bash", { command: "apply_patch <<'END'\n" + context + "\nEND" }), undefined);
+  assert.equal(await call("exec_command", { cmd: "applypatch '" + context + "'" }), undefined);
+  denied(await call("exec_command", { cmd: "apply_patch <<'PATCH'\n" + patch + "\nPATCH", workdir: "other" }));
+  denied(await call("shell_command", { command: "applypatch '" + patch + "'", cwd: "other" }));
   for (const command of ["apply_patch < patch.txt", "apply_patch <<EOF\n" + patch + "\nEOF",
     "cd other && apply_patch '" + patch + "'", "apply_patch <<'X'\n" + context + "\nX\npwd\nX"]) {
-    denied(call("Bash", { command }));
+    denied(await call("Bash", { command }));
   }
-  denied(call("functions.apply_patch", { command: patch, workdir: "other" }));
-  denied(call("Bash", { command: "cat alias", cwd: "other" }));
-  denied(call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));
-  denied(call("Bash", { command: "printf private-marker > .env" }));
-  denied(call("Bash", { command: "pwd", cmd: "pwd" }));
-  denied(call("Bash", { command: "pwd", workdir: 12 }));
-  denied(call("Bash", { command: "pwd", workdir: "missing" }));
+  denied(await call("functions.apply_patch", { command: patch, workdir: "other" }));
+  denied(await call("Bash", { command: "cat alias", cwd: "other" }));
+  denied(await call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));
+  denied(await call("Bash", { command: "printf private-marker > .env" }));
+  denied(await call("Bash", { command: "pwd", cmd: "pwd" }));
+  denied(await call("Bash", { command: "pwd", workdir: 12 }));
+  denied(await call("Bash", { command: "pwd", workdir: "missing" }));
   mkdirSync(join(root, "other", "nested"));
   symlinkSync("other/nested", join(root, "linked"));
-  denied(call("Bash", { command: "cat alias", workdir: "linked/.." }));
-  denied(call("apply_patch", { command: patch, cmd: patch }));
-  denied(call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
-  const switched = call("Bash", { command: "pwd" }, { session_id: "wrong" });
+  denied(await call("Bash", { command: "cat alias", workdir: "linked/.." }));
+  denied(await call("apply_patch", { command: patch, cmd: patch }));
+  denied(await call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
+  const switched = await call("Bash", { command: "pwd" }, { session_id: "wrong" });
   denied(switched);
   const reason = switched?.hookSpecificOutput.permissionDecisionReason ?? "";
   assert.match(reason, /bound to a different Codex conversation/);
   assert.ok(reason.length <= 2000);
   for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(reason.split(key + ":").length, 2);
   assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8").trim(), "session");
-  denied(call("Bash", { command: "pwd" }, { cwd: "relative" }));
-  denied(call("mcp__fixture__write", { path: ".env" }));
-  denied(call("mcp__fixture__write", { path: "alias", workdir: "other" }));
-  denied(call("Write", { file_path: "alias", cwd: "other" }));
-  denied(call("Read", { path: "alias", cwd: ".", workdir: "other" }));
-  assert.equal(call("Write", { file_path: "notes", cwd: "other" }), undefined);
-  assert.equal(call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
-  writeFileSync(join(root, "sensitive-patterns.yaml"), "filenames: ['[']");
-  denied(call("apply_patch", { command: patch }));
-  const unavailable = call("Bash", { command: "pwd" });
+  denied(await call("Bash", { command: "pwd" }, { cwd: "relative" }));
+  denied(await call("mcp__fixture__write", { path: ".env" }));
+  denied(await call("mcp__fixture__write", { path: "alias", workdir: "other" }));
+  denied(await call("Write", { file_path: "alias", cwd: "other" }));
+  denied(await call("Read", { path: "alias", cwd: ".", workdir: "other" }));
+  assert.equal(await call("Write", { file_path: "notes", cwd: "other" }), undefined);
+  assert.equal(await call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
+  check = async () => trackedToolDenial("sensitive-policy-unavailable");
+  denied(await call("apply_patch", { command: patch }));
+  const unavailable = await call("Bash", { command: "pwd" });
   denied(unavailable);
   assert.match(JSON.stringify(unavailable), /could not evaluate its security rules/);
 });
@@ -338,7 +363,7 @@ test("PAP-469 Codex preview saves selected team content without dispatch", async
         io: { stdout: assert.fail, stderr: line => errors.push(line) } }), 1);
       assert.match(errors[0]!, /docs\/team.md.*missing/);
     }
-    assert.equal(readFileSync(join(root, "probes"), "utf8"), "--help\nexec --help\n");
+    assert.ok(!existsSync(join(root, "probes")));
     writeMarkers(root);
     for (const mode of ["b", "a", undefined]) {
       const output: string[] = [];
@@ -353,4 +378,31 @@ test("PAP-469 Codex preview saves selected team content without dispatch", async
       checkSavedPrimer(text, mode ?? "a", "pa");
     }
   } finally { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("catalog loss preserves the original conversation without publishing or evaluating", async t => {
+  const root = mkdtempSync(join(tmpdir(), "codex-guard-"));
+  const old = process.env.PA_AI_USAGE_HOME;
+  process.env.PA_AI_USAGE_HOME = root;
+  t.after(() => {
+    if (old === undefined) delete process.env.PA_AI_USAGE_HOME;
+    else process.env.PA_AI_USAGE_HOME = old;
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const interactive of [true, false]) {
+    const id = interactive ? "d-111aaa" : "d-222bbb";
+    const dir = join(root, "deployments", id);
+    mkdirSync(dir, { recursive: true });
+    const env = { PA_DEPLOYMENT_DIR: dir, PA_DEPLOYMENT_ID: id, PA_CODEX_LAUNCH: "L", PA_TRACK_ONLY: "1" };
+    writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "L", cwd: root, interactive, check: false, startup: false }));
+    let calls = 0;
+    const send = (hook_event_name: string, session_id: string) =>
+      handle(JSON.stringify({ hook_event_name, session_id, cwd: root }), env, async () => { calls++; return undefined; });
+    for (const thread of ["first", "second"]) assert.equal(await send("SessionStart", thread), undefined);
+    assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8"), "first\n");
+    assert.equal(await send("PreToolUse", "first"), undefined);
+    assert.equal((await send("PreToolUse", "second"))?.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(calls, 0);
+    assert.ok(!existsSync(join(dir, "deployment-tasks.json")));
+  }
 });

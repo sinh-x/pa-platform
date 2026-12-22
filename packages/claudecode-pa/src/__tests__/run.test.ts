@@ -1,3 +1,4 @@
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -8,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runCoreCommand, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import { CLAUDE_SESSION_FILE, type ClaudeRunner } from "../adapter.js";
-import { handle } from "../bridge/hook.js";
+import { handle, trackedPreTool } from "../bridge/hook.js";
 import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime, runTrackedClaude } from "../run.js";
 
 const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
@@ -57,7 +58,7 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
     opts.onPid?.(process.pid);
     return script(launch);
   };
-  return { launches, ...out, deps: { run, cwd: f.work, binary: "claude-fake", hookScriptPath: hookSource, io: out.io } };
+  return { launches, ...out, deps: { releaseOwner: fixtureOwner(f.root), run, cwd: f.work, binary: "claude-fake", hookScriptPath: hookSource, io: out.io } };
 }
 
 function readSettings(launch: Launch): Settings {
@@ -357,10 +358,9 @@ test("a session ID file write failure does not strand a started registry row", a
     assert.equal(await runTrackedSession([], { ...runtime, command(launch) {
       mkdirSync(join(launch.deployDir, runtime.sessionFileName));
       return runtime.command(launch);
-    } }, h.deps), 0);
-    const { env } = h.launches[0]!;
-    assert.deepEqual(getDeploymentEvents(env["PA_DEPLOYMENT_ID"]!).map(row => row.event), ["started", "pid", "completed"]);
-    assert.match(h.stderr.join("\n"), /session ID could not be saved.*continue tracking/);
+    } }, h.deps), 1);
+    assert.equal(h.launches.length, 0);
+    assert.match(h.stderr.join("\n"), /could not confirm the session identity/);
     assert.doesNotMatch(h.stderr.join("\n"), /Session not recorded|EISDIR/);
   });
 });
@@ -429,7 +429,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
 
     for (const chosen of ["0", ""]) {
       const env = { ...unset, [CLAUDE_TASK_TOOLS_ENV]: chosen };
-      const launch = { deploymentId: "d-123456", deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
+      const launch = { hooks: { valid: true, selected: new Map() }, deploymentId: "d-123456", deployDir: join(f.root, `deploy-${chosen || "empty"}`), sessionId: "session-a", primerPath: join(f.root, "primer.md"), skills: [], request: { passthrough: [] } };
       mkdirSync(launch.deployDir, { recursive: true });
       const command = claudeTrackedRuntime({ env, hookScriptPath: hookSource }).command(launch as never);
       assert.equal(Object.hasOwn(command.env ?? {}, CLAUDE_TASK_TOOLS_ENV), false, `operator value ${JSON.stringify(chosen)}`);
@@ -441,15 +441,15 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
   });
 });
 
-test("the tracked hook applies per-call safety, not session or checkout gates", () => {
+test("the tracked hook applies per-call safety, not session or checkout gates", async () => {
   const root = mkdtempSync(join(tmpdir(), "cpa-run-hook-"));
   try {
     const log = join(root, "activity.jsonl");
     const base = { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: log, PA_CPA_SESSION_ID: "session-a", [PA_TRACK_ONLY_ENV]: "1" };
     const payload = { session_id: "another-session", tool_name: "EnterWorktree", tool_input: {} };
     assert.match(handle("PreToolUse", payload, base) ?? "", /"permissionDecision":"deny"/);
-    assert.equal(handle("PreToolUse", payload, base, true), undefined);
-    assert.equal(handle("PreToolUse", { session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, true), undefined);
+    assert.equal(await trackedPreTool(payload, base, async () => undefined), undefined);
+    assert.equal(await trackedPreTool({ session_id: "session-a", tool_name: "Bash", tool_input: { command: "git checkout -b feature/x" } }, base, async () => undefined), undefined);
     const failedLog = { ...base, PA_ACTIVITY_LOG: root };
     assert.match(handle("PreToolUse", { tool_name: "Read", tool_input: { file_path: ".env" } }, failedLog, true) ?? "", /"permissionDecision":"deny"/);
     const script = ["--import=tsx", hookSource, "PreToolUse"];
@@ -492,5 +492,46 @@ test("PAP-469 selected field failures stay bounded at the tracked CLI", async ()
     const h = harness(f);
     await checkFieldFailures(f.root, (argv, io) => runTrackedClaude(argv, { ...h.deps, io }));
     assert.deepEqual(h.launches, []);
+  });
+});
+
+test("Claude catalog settings, omissions and restoration precede both kinds of handoff", async () => {
+  await withFixture(async f => {
+    for (const headless of [false, true]) for (const value of [undefined, "", "0", "1"]) {
+      for (const state of ["healthy", "context-off", "missing-check", "absent", "restored"]) {
+        const h = harness(f);
+        const env = { ...process.env, PA_RUN_CONTEXT: state === "context-off" ? "0" : "1",
+          PA_HOOK_SOCKET: "/inherited", PA_HOOK_OWNER: "123", PA_HOOK_GENERATION: "foreign" };
+        if (value === undefined) delete env[CLAUDE_TASK_TOOLS_ENV];
+        else env[CLAUDE_TASK_TOOLS_ENV] = value;
+        const owner = h.deps.releaseOwner;
+        if (state === "missing-check") rmSync(join(owner().root, "hooks/shared/tool-check/rules.mjs"));
+        const missing = state === "absent";
+        const warnings = missing || state === "missing-check" ? 1 : 0;
+        const deps = { ...h.deps, env, releaseOwner: missing ? undefined : owner };
+        let handoff: NodeJS.ProcessEnv | undefined;
+        const args = headless ? ["--headless", "--objective", "Check the fixture"] : [];
+        assert.equal(await runTrackedClaude(args, { ...deps, detach: async opts => {
+          assert.equal(h.stderr.length, warnings);
+          assert.equal(opts.env.PA_HOOK_SOCKET, undefined);
+          handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+          return true;
+        } }), 0, h.stderr.join("\n"));
+        if (headless) assert.equal(await runTrackedClaude([], { ...deps, env: handoff }), 0);
+        assert.equal(h.stderr.length, warnings);
+        assert.doesNotMatch(h.stdout.join(" "), /PA tool protection is unavailable/);
+        const [launch] = h.launches;
+        const settings = readSettings(launch!);
+        assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? (missing ? undefined : "1"));
+        assert.equal(launch!.env.PA_CPA_SESSION_ID, launch!.env.CLAUDE_CODE_TASK_LIST_ID);
+        const plugin = launch!.args[launch!.args.indexOf("--plugin-dir") + 1]!;
+        assert.equal(existsSync(join(plugin, "commands/context.md")), !missing);
+        assert.equal(!!settings.statusLine, !missing && !headless && state !== "context-off");
+        assert.equal(!!settings.hooks.PreToolUse, !missing && state !== "missing-check");
+        assert.equal(!!settings.hooks.PostToolUse, !missing);
+        assert.equal(!!settings.hooks.SessionStart, !missing);
+        assert.notEqual(launch!.env.PA_HOOK_GENERATION, "foreign");
+      }
+    }
   });
 });

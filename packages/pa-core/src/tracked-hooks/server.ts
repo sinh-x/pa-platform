@@ -1,0 +1,118 @@
+import { mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { fileURLToPath } from "node:url";
+import { readProcessFingerprint } from "../deploy/repository-admission.js";
+import { launchMembership } from "./membership.js";
+import { nativeSocket, receive, frames } from "./channel.js";
+import type { HookBinding, ReleaseLease } from "./release.js";
+import type { NativeCall } from "./request.js";
+import { evaluator } from "./supervisor.js";
+
+export interface HeldRelease { binding: HookBinding; lease: ReleaseLease }
+
+// Admit only the launched Pi process or a direct, reviewed Node hook child.
+// A shell wrapper or an ambiguous process tree needs separate qualification.
+function parentPid(pid: number) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+}
+
+function hookChild(pid: number, parent: number, runtime: string) {
+  const hook = parentPid(pid);
+  const worker = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+  if (worker[1] !== fileURLToPath(new URL("../../dist/tracked-hooks/fresh-worker.js", import.meta.url)) ||
+      realpathSync(`/proc/${pid}/exe`) !== realpathSync(process.execPath)) return false;
+  const ppid = parentPid(hook);
+  const argv = readFileSync(`/proc/${hook}/cmdline`, "utf8").split("\0");
+  return ppid === parent && realpathSync(`/proc/${hook}/exe`) === realpathSync(process.execPath) &&
+    argv[1] === fileURLToPath(new URL(`../../../${runtime}-pa/dist/bridge/hook.js`, import.meta.url)) &&
+    (runtime === "codex" || (argv[2] === "PreToolUse" && argv[3] === "--track-only"));
+}
+
+export async function serveChecks(held: HeldRelease, generation: string, cwd: string) {
+  const { binding, lease } = held;
+  const role = binding.runtime === "pi" ? "runtime" : "hook";
+  const open = nativeSocket();
+  let membership: ReturnType<typeof launchMembership> | undefined;
+  let previous: ReturnType<typeof readProcessFingerprint>;
+  const active = new Set<Socket>();
+  const service = evaluator(binding, generation, () => lease.eligible());
+  const dir = mkdtempSync("/tmp/pa-hook-");
+  const path = dir + "/peer";
+  const server = createServer({ allowHalfOpen: true }, socket => {
+    active.add(socket);
+    socket.setTimeout(2500, () => socket.destroy());
+    const attachment = membership?.attach(socket, role);
+    socket.once("close", () => { active.delete(socket); attachment?.dispose(); });
+    if (!attachment) { socket.destroy(); return; }
+    if (role === "hook") {
+      let callId: string | undefined;
+      frames(socket, async request => {
+        if (!attachment.valid() || !lease.eligible() || request.generation !== generation ||
+            typeof request.id !== "string" || request.id.length !== 36) throw Error();
+        if (!callId && Object.keys(request).length === 2) {
+          // Keep the quarantine beyond socket close. Only observed worker
+          // retirement permits another fresh callback for this launch.
+          if (previous) {
+            const current = readProcessFingerprint(previous.pid);
+            if (current?.bootId === previous.bootId && current.startTimeTicks === previous.startTimeTicks) throw Error();
+            if (!current) {
+              try { process.kill(previous.pid, 0); throw Error(); }
+              catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+            }
+          }
+          const peer = open.credentials((socket as unknown as { _handle: { fd: number } })._handle.fd);
+          const birth = readProcessFingerprint(peer.pid);
+          if (!birth || !attachment.valid()) throw Error();
+          previous = birth;
+          callId = request.id;
+          socket.write(JSON.stringify({ id: callId, generation, binding }) + "\n");
+        } else if (request.id === callId && request.done === true && Object.keys(request).length === 3 && socket.writable && !socket.writableEnded) {
+          socket.end(JSON.stringify({ id: callId, generation, valid: true }) + "\n");
+        } else throw Error();
+      });
+      return;
+    }
+    receive(socket, request => {
+      if (request.generation !== generation || !attachment.valid() || typeof request.id !== "string" ||
+          request.id.length !== 36 || !request.call) return socket.destroy();
+      void service.check(request.call as NativeCall).then(reason => {
+        if (!attachment.valid() || !lease.eligible()) return socket.destroy();
+        socket.end(JSON.stringify({ id: request.id, generation, reason: reason ?? null }));
+      }).catch(() => socket.destroy());
+    });
+  });
+  function close() {
+    membership?.dispose();
+    for (const socket of active) socket.destroy();
+    service.dispose();
+    server.close();
+    try { unlinkSync(path); } catch { /* already closed */ }
+    try { rmdirSync(dir); } catch { /* retain unexpected contents */ }
+  }
+  try {
+    const fd = open(path, 0);
+    if (!Number.isInteger(fd) || fd < 0) throw Error();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen({ fd }, resolve);
+    });
+  } catch (error) { close(); throw error; }
+  return {
+    env: { PA_HOOK_GENERATION: generation, PA_HOOK_SOCKET: path, PA_HOOK_OWNER: String(process.pid) },
+    attach(pid: number) {
+      const runtime = readProcessFingerprint(pid);
+      if (!runtime || membership) return;
+      membership = launchMembership(generation, cwd, runtime, channel => {
+        const socket = channel as Socket & { _handle?: { fd: number } };
+        if (socket.destroyed || !socket._handle) return;
+        const peer = open.credentials(socket._handle.fd);
+        if (!peer || peer.uid !== process.getuid?.()) return;
+        const birth = readProcessFingerprint(peer.pid);
+        if (!birth || (role === "runtime" ? peer.pid !== pid : !hookChild(peer.pid, pid, binding.runtime))) return;
+        return { channel, generation, runtime, role, process: birth, checkout: realpathSync(`/proc/${pid}/cwd`) };
+      });
+    },
+    [Symbol.dispose]: close,
+  };
+}

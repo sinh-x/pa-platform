@@ -56,11 +56,15 @@ export function publishInitialTasks(env: NodeJS.ProcessEnv, displayThread?: stri
   try {
     if (lstatSync(path, { throwIfNoEntry: false }) || lstatSync(join(dir, taskThreadFile), { throwIfNoEntry: false })) return;
     if (displayThread !== undefined) {
-      // The full bridge owns its own pointer and initial publication. Never
-      // turn a display subscription into authority over tools or transcripts.
-      if (lstatSync(join(dir, "session-id-codex.txt"), { throwIfNoEntry: false })) return;
-      writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, displayThread),
-        { flag: "wx", mode: 0o600 });
+      // Either delivery may arrive first. A display observation never
+      // creates or changes a transcript or tool binding.
+      const pointer = join(dir, "session-id-codex.txt");
+      if (lstatSync(pointer, { throwIfNoEntry: false })) {
+        if (readFileSync(pointer, "utf8").trim() !== displayThread) return;
+      } else {
+        writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, displayThread),
+          { flag: "wx", mode: 0o600 });
+      }
     }
     writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId: id, tasks: [], nextId: 1 }));
   } finally { unlinkSync(lock); }

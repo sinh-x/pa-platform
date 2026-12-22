@@ -46,6 +46,10 @@
       "types": "./dist/deploy/task-snapshot.d.ts",
       "import": "./dist/deploy/task-snapshot.js"
     },
+    "./tracked-hooks": {
+      "types": "./dist/tracked-hooks/channel.d.ts",
+      "default": "./dist/tracked-hooks/channel.js"
+    },
     "./tracked-session-start": {
       "types": "./dist/tracked-session-start.d.ts",
       "default": "./dist/tracked-session-start.js"

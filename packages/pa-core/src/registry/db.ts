@@ -190,6 +190,7 @@ function migrate(db: Database.Database): void {
       rogue_one INTEGER DEFAULT 0,
       invocation_channel TEXT
     );
+    CREATE TABLE IF NOT EXISTS tracked_launch_receipts (deployment_id TEXT PRIMARY KEY, digest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS deployments (
       deployment_id TEXT PRIMARY KEY,
       team TEXT NOT NULL,

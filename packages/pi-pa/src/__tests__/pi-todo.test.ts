@@ -485,6 +485,6 @@ test("tracked Pi confirms only successful publications from its active session",
 
 test("V3 disabled tracked utilities omit the task extension", () => {
   const runtime = piTrackedRuntime({ env: { PA_RUN_UTILITIES: "0" }, utilitiesExtensionPath: "task-extension" });
-  const command = runtime.command({ sessionId: "session", primerPath: "primer", skills: [], request: { passthrough: [] } } as unknown as Parameters<typeof runtime.command>[0]);
+  const command = runtime.command({ hooks: { resources: ["pi.track@1"], selected: new Map() }, sessionId: "session", primerPath: "primer", skills: [], request: { passthrough: [] } } as unknown as Parameters<typeof runtime.command>[0]);
   assert.ok(!command.args.includes("task-extension"));
 });

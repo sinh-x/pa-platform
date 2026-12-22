@@ -25,9 +25,11 @@ test("V14: a connected peer must be the pinned child, including after a crash", 
   const path = join(root, "task-current.sock");
   const open = createRequire(import.meta.url)(addon);
   const child = spawn(process.execPath, ["-e", `
-    const fd = require(process.argv[1])(process.argv[2], 0);
+    const open = require(process.argv[1]);
+    const fd = open(process.argv[2], 0);
+    if (open.credentials(fd) !== undefined) throw Error("accepted listener");
     require("node:net").createServer(s => {
-      s.on("data", data => { process.send(data.toString()); s.end("confirmed"); });
+      s.on("data", data => { process.send({ data: data.toString(), peer: open.credentials(s._handle.fd) }); s.end("confirmed"); });
     }).listen({fd}, () => process.send("ready"));
   `, addon, path], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill(); rmSync(root, { recursive: true, force: true }); });
@@ -36,10 +38,15 @@ test("V14: a connected peer must be the pinned child, including after a crash", 
   assert.equal(open(path, process.pid), undefined, "same user, wrong process");
   assert.equal(open(path, 0), undefined, "cannot replace another listener");
   const socket = new Socket({ fd: open(path, child.pid), readable: true, writable: true });
+  const fd = (socket as unknown as { _handle: { fd: number } })._handle.fd;
+  for (const invalid of [-1, NaN, Infinity, fd + 0.5, fd + 2 ** 32, String(fd), null]) {
+    assert.equal(open.credentials(invalid), undefined);
+  }
+  assert.deepEqual(open.credentials(fd), { pid: child.pid, uid: process.getuid!() });
   const reply = once(socket, "data");
   const received = once(child, "message");
   socket.write("challenge");
-  assert.equal((await received)[0], "challenge");
+  assert.deepEqual((await received)[0], { data: "challenge", peer: { pid: process.pid, uid: process.getuid!() } });
   assert.equal((await reply)[0].toString(), "confirmed");
   socket.destroy();
   const exited = once(child, "exit");

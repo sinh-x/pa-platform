@@ -37,8 +37,35 @@ reject:
     return NULL;
 }
 
+// Inspect a borrowed connected stream. The caller retains ownership even on error.
+static napi_value credentials(napi_env env, napi_callback_info info) {
+    napi_value args[2], result, pid, uid;
+    size_t argc = 2;
+    double number;
+    int type;
+    struct sockaddr_un address;
+    struct ucred peer;
+    socklen_t size = sizeof(address), typesize = sizeof(type), length = sizeof(peer);
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 1 ||
+        napi_get_value_double(env, args[0], &number) != napi_ok ||
+        !(number >= 0 && number <= INT32_MAX) || (int)number != number) return NULL;
+    int fd = (int)number;
+    if (getpeername(fd, (struct sockaddr *)&address, &size) || address.sun_family != AF_UNIX ||
+        getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &typesize) || typesize != sizeof(type) || type != SOCK_STREAM ||
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) ||
+        length != sizeof(peer) || peer.pid <= 0 || peer.uid != getuid()) return NULL;
+    if (napi_create_object(env, &result) != napi_ok ||
+        napi_create_int32(env, peer.pid, &pid) != napi_ok ||
+        napi_create_uint32(env, peer.uid, &uid) != napi_ok ||
+        napi_set_named_property(env, result, "pid", pid) != napi_ok ||
+        napi_set_named_property(env, result, "uid", uid) != napi_ok) return NULL;
+    return result;
+}
+
 NAPI_MODULE_INIT() {
-    napi_value fn;
+    napi_value fn, inspect;
     if (napi_create_function(env, "openTaskSocket", NAPI_AUTO_LENGTH, open_socket, NULL, &fn) != napi_ok) return NULL;
+    if (napi_create_function(env, "credentials", NAPI_AUTO_LENGTH, credentials, NULL, &inspect) != napi_ok ||
+        napi_set_named_property(env, fn, "credentials", inspect) != napi_ok) return NULL;
     return fn;
 }

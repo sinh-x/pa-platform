@@ -1,6 +1,7 @@
 // Pi extension for `ppa run`. Only tool_call can block execution; activity
 // recording is best effort and never changes tool results.
-import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import { callback, type Check } from "@pa-platform/pa-core/tracked-hooks";
+import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -51,17 +52,21 @@ function policyInput(event: Record<string, unknown>): unknown {
   return path === raw ? input : { ...input, path: [raw, path] };
 }
 
-export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.ProcessEnv = process.env): void {
+export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.ProcessEnv = process.env, check?: Check): void {
   const deployId = env["PA_DEPLOYMENT_ID"], logPath = env["PA_ACTIVITY_LOG"];
   if (!deployId) return;
+  const duties = env.PA_HOOK_DUTIES?.split(",");
+  const tracking = duties?.includes("pi.launch-tracking") ?? false;
+  const checking = duties?.includes("pi.tool-check") ?? false;
   const record = (kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>): void => {
-    if (!logPath) return;
+    if (!tracking || !logPath) return;
     try {
       mkdirSync(dirname(logPath), { recursive: true });
       appendFileSync(logPath, `${JSON.stringify({ deployId, timestamp: new Date().toISOString(), kind, source: SOURCE, body, partType, ...(metadata ? { metadata } : {}) })}\n`);
     } catch { /* observation only */ }
   };
   const observe = (event: string, handler: (event: Record<string, unknown>, ctx: TrackContext) => void): void => {
+    if (!tracking) return;
     // Observational handlers cannot block or rewrite an event.
     pi.on(event, (payload, ctx) => { try { handler(payload ?? {}, ctx ?? {}); } catch { /* observation only */ } });
   };
@@ -78,12 +83,17 @@ export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.Proces
     record("text", "Pi session started", "session_start", { session_id: sessionId, start_reason: event["reason"] });
   });
   observe("input", event => { if (typeof event["text"] === "string") record("text", bounded(event["text"]), "user_prompt"); });
-  pi.on("tool_call", (event, ctx) => {
+  if (checking || tracking) pi.on("tool_call", async (event, ctx) => {
     let reason: string | undefined;
-    try { reason = checkTrackedToolCall(event.toolName, policyInput(event), ctx?.cwd); }
+    try {
+      if (checking) reason = await (check ?? callback(env))({
+        name: event.toolName as string, input: policyInput(event) as Record<string, unknown>, cwd: ctx?.cwd as string,
+      });
+    }
     catch { reason = trackedToolDenial("invalid-call"); }
     if (reason) {
-      record("error", reason, "tool_denied");
+      const denial = reason;
+      setImmediate(() => record("error", denial, "tool_denied"));
       return { block: true, reason };
     }
     try { record("tool_use", describeInput(event), "tool_call", { tool: event.toolName }); } catch { /* observation only */ }

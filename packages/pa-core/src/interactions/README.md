@@ -1,5 +1,20 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-463 tracked launch selection
+
+The existing operator forms and effect classes remain unchanged. Help reads
+only. Preview can prepare private files and resolve a catalog without running
+a host. Foreground and headless launches reserve a private directory and bind
+the start event, projection and launch receipt together. The final arguments
+after Codex probes belong to that same generation. A failed required probe
+retains the deployment and checkout. The supervisor checks the receipt before
+dispatch. No new managed, native or delegation entry point is granted.
+
+The Pi extensions, Claude envelope and Codex display settings depend on the
+selected route. The inventory includes the selection, release, membership
+and evaluator sources. Pi uses a persistent worker. Each trusted Claude Code or Codex check owns a fresh child. The launch supervisor verifies the connected peer before releasing a snapshot and before delivery. The Codex security bridge retains the original conversation independently. Only the display observer publishes startup state. An inventory entry does not establish connection to
+a trusted peer, an eligible installation or effective host enforcement.
+
 ## PAP-456 status lines
 
 The three display adapters read the configured Git comparison and separate
@@ -10,8 +25,8 @@ under the existing task lock. The read-only provider cannot bind a new thread.
 
 The shared tracked-session-start entry checks native IDs and private launch
 evidence for the Pi and Claude transcript pointers and the opt-in Codex
-display hook. With PA_RUN_SESSION_START=1, interactive Codex can register
-the packaged startup observer through session flags. It writes only the
+display hook. With a selected catalog and supported hooks, interactive Codex can register
+the packaged startup observer through session flags unless PA_RUN_SESSION_START=0. It writes only the
 display digest and initial task snapshot. Existing tool gates, managed
 admission, transcript authority and the first-task fallback stay separate.
 
