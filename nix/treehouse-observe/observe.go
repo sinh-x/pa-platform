@@ -42,6 +42,7 @@ type observation struct {
 	Scope    string         `json:"visibilityScopeId"`
 }
 type observedSlot struct {
+	evidence  string   // compared within a sample, hashed into snapshotIdentity
 	Name      string   `json:"name"`
 	Path      string   `json:"path"`
 	Checkout  string   `json:"checkoutIdentity"`
@@ -279,12 +280,14 @@ func authenticate(repo string, row *observedSlot) bool {
 		return false
 	}
 	ids := []string{identity(repo), identity(filepath.Join(repo, ".git")), identity(row.Path), identity(admin), admin, id, bid, cid, hid}
-	for _, id := range ids {
+	stable := []string{directoryID(repo), directoryID(filepath.Join(repo, ".git")), directoryID(row.Path), directoryID(admin), admin, id, bid, cid}
+	for _, id := range append(ids, stable...) {
 		if id == "" {
 			return false
 		}
 	}
-	row.Checkout = hashObservation(ids)
+	row.evidence = hashObservation(ids)
+	row.Checkout = hashObservation(stable)
 	return true
 }
 
@@ -336,11 +339,13 @@ func observe(owner scopeOwner, now func() time.Time, proc string) (observation, 
 	if !ok || proof != end {
 		return empty, invisible
 	}
+	evidence := []string{hashObservation(first)}
 	for i, n := range counts {
+		evidence = append(evidence, slots[i].evidence)
 		slots[i].Count = n
 		if n > 0 {
 			slots[i].State = StatusInUse
 		}
 	}
-	return observation{"pa-treehouse-observation/v1", "v3.1.8", repo, pool, true, hashObservation(first), slots, held.total.Nanoseconds(), true, proof.ID}, ""
+	return observation{"pa-treehouse-observation/v1", "v3.1.8", repo, pool, true, hashObservation(evidence), slots, held.total.Nanoseconds(), true, proof.ID}, ""
 }

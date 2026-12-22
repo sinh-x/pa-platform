@@ -38,7 +38,7 @@ export async function processReturns(load: () => PreviewInput, ticket?: string) 
     saveQueue(data, rows);
     processorFile(data, "cursor.json", audit.length);
     const policy = readPolicy(view.repoKey);
-    let returnedVerified = 0, availableNow = view.preview.totals.availableNow;
+    let returnedVerified = 0;
     if (policy.mode === "auto") {
       const effect = new ReturnEffect({
         tickets, treehouse: new TreehouseClient({ protocol: "validated-json" }),
@@ -57,17 +57,21 @@ export async function processReturns(load: () => PreviewInput, ticket?: string) 
         const row = rows.find(e => e.repo === view.repoKey && e.lease === binding.leaseId)!;
         if (row.state !== "ready") continue;
         const result = effect.run(view.repoRoot, view.targetBranch, binding);
-        if (result.outcome === "released") {
-          returnedVerified++;
-          if (result.availableNow) availableNow++;
-        }
+        if (result.outcome === "released") returnedVerified++;
         row.state = result.outcome;
         row.reason = result.outcome === "needs-review" ? result.reason : result.outcome;
+        // A pre-submit rollback invalidates the prepared receipt. Only a
+        // submitted or ambiguous outcome may retain a submission record.
+        if (result.outcome === "needs-review") delete row.receipt;
         if ("operation" in result) row.operation = result.operation;
         saveQueue(data, rows);
       }
     }
-    return {mode: policy.mode, returnedVerified, availableNow, preview: view.preview, entries: rows.filter(e => e.repo === view.repoKey), unresolved: outstanding(view.repoKey, rows)};
+    // Never add a later release to an earlier capacity sample. A fresh
+    // paired observation is mandatory after any possible submission.
+    const { preview } = policy.mode === "auto" && work.length ? await snapshot(load) : view;
+    const { availableNow } = preview.totals;
+    return {mode: policy.mode, returnedVerified, availableNow, preview, entries: rows.filter(e => e.repo === view.repoKey), unresolved: outstanding(view.repoKey, rows)};
   });
 }
 
@@ -79,7 +83,7 @@ export function intake(rows: Entry[], view: Awaited<ReturnType<typeof snapshot>>
     const slot = pool.find(s => s.path === row.path);
     if (slot && slot.leaseId !== row.lease && !pool.some(s => s.leaseId === row.lease)) {
       row.state = "superseded";
-      row.reason = "Original lease replaced";
+      row.reason = "Original lease no longer present";
     } else {
       row.state = "needs-review";
       row.reason = "Binding or slot missing";

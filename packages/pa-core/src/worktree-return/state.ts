@@ -1,3 +1,4 @@
+import { isCanonicalTicketId } from "../tickets/validate.js";
 // PAP-433 P1: read-only views of worktree-return state. P1 never writes these
 // files. The binding recorder (P4) and the policy store (P3) own the writers;
 // until they exist, absent files mean "no binding" and "empty manifest", which
@@ -82,7 +83,7 @@ export function parseWorktreeBindings(content: string): WorktreeBinding[] {
     try { value = JSON.parse(line) as Record<string, unknown>; }
     catch { throw malformed(); }
     if (!value || typeof value !== "object" || Array.isArray(value) || value["schema"] !== WORKTREE_BINDING_SCHEMA
-      || !["repoKey", "ticket", "leaseId", "leaseHolder", "path"].every(key => text(value[key]))
+      || !isCanonicalTicketId(value["ticket"]) || !["repoKey", "leaseId", "leaseHolder", "path"].every(key => text(value[key]))
       || (value["branch"] !== undefined && !text(value["branch"]))) throw malformed();
     rows.push(Object.freeze({
       repoKey: value["repoKey"] as string, ticket: value["ticket"] as string, leaseId: value["leaseId"] as string,

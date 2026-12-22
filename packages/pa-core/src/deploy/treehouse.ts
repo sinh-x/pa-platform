@@ -1,3 +1,4 @@
+import { isCanonicalTicketId } from "../tickets/validate.js";
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, resolve } from "node:path";
@@ -42,7 +43,7 @@ export interface TreehouseClientOptions {
 }
 
 export function deriveTreehouseLeaseHolder(repoKey: string, ticketId: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repoKey) || !/^[A-Z]+-\d+$/.test(ticketId)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repoKey) || !isCanonicalTicketId(ticketId)) {
     throw treehouseError("deterministic lease holder inputs are malformed", "use the canonical registered repository key and exact ticket ID");
   }
   return `pa:${repoKey}:${ticketId}`;
@@ -102,7 +103,7 @@ export class TreehouseClient {
 
   /** Internal effect port. Caller owns the operator approval and PA exclusion.
    * stdin is closed; never inherit the operator's reply or approve cleaning. */
-  requestConditionalReturn(canonicalRepoRoot: string, lease: TreehouseLeaseEvidence): "released" | "unknown" {
+  requestConditionalReturn(canonicalRepoRoot: string, lease: TreehouseLeaseEvidence, proof: "vacant" | "absent" = "vacant"): "released" | "unknown" {
     const root = absolutePath(canonicalRepoRoot, "canonical repository root");
     const path = absolutePath(lease.path, "worktree path");
     const id = requiredField(lease.leaseId, "lease ID");
@@ -114,12 +115,19 @@ export class TreehouseClient {
       const result = this.run(["return", `--if-lease-id=${id}`, `--if-lease-holder=${holder}`, "--", path], root);
       if (result.error || result.status !== 0) return "unknown";
       const { entries, states, processCounts } = this.readStatus(root);
+      // Pi's foreground prompt promises a vacant target. Automation tracks
+      // the original lease separately from the pool's current capacity.
+      if (proof === "vacant") {
+        const index = entries.findIndex(row => row.path === path && !row.leased);
+        return index >= 0 && states[index] === "available" ? "released" : "unknown";
+      }
+      const unleasedStates = new Set<unknown>(["available", "in-use", "dirty", "you're here", "damaged", "locked", "unverified"]);
       // A successor can acquire immediately. Verify absence across the whole
       // inventory and continuity of the physical slot, independently of vacancy.
       const after = statSync(path, { bigint: true });
       if (realpathSync.native(path) !== path || before.dev !== after.dev || before.ino !== after.ino
         || !entries.some(row => row.path === path)
-        || entries.some((row, i) => row.leaseId === id || processCounts[i] === undefined || states[i] !== (row.leased ? "leased" : "available")
+        || entries.some((row, i) => row.leaseId === id || processCounts[i] === undefined || (row.leased ? states[i] !== "leased" : !unleasedStates.has(states[i]))
           || (row.leased && (!row.leaseId?.trim() || !row.leaseHolder?.trim()
             || /[\p{Cc}\p{Cf}]/u.test(row.leaseId + row.leaseHolder))))) return "unknown";
       return "released";

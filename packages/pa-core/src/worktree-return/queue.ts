@@ -1,3 +1,4 @@
+import { isCanonicalTicketId } from "../tickets/validate.js";
 import { createHash } from "node:crypto";
 import { getDataDir } from "../paths.js";
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
@@ -32,7 +33,7 @@ export function readQueue(data = getDataDir()): Entry[] {
     if (!Array.isArray(rows)) throw new Error();
     for (const row of rows) {
       if (!validRepoKey(row.repo) || !states.includes(row.state) || typeof row.lease !== "string" || !row.lease
-        || typeof row.path !== "string" || !row.path.startsWith("/") || !/^[A-Z]+-\d+$/.test(row.ticket)
+        || typeof row.path !== "string" || !row.path.startsWith("/") || !isCanonicalTicketId(row.ticket)
         || typeof row.reason !== "string" || ids.has(leaseKey(row))
         || ((pending(row) || row.operation !== undefined) && !/^[a-f0-9-]{36}$/.test(row.operation ?? ""))
         || (row.receipt && row.receipt.operation !== row.operation)) throw new Error();
@@ -45,6 +46,7 @@ export function readQueue(data = getDataDir()): Entry[] {
 }
 
 export function saveQueue(data: string, rows: Entry[]) {
+  if (rows.some(row => !isCanonicalTicketId(row.ticket))) throw new Error("Invalid queue ticket");
   processorFile(data, "queue.json", {version:1, rows});
   return readQueue(data);
 }

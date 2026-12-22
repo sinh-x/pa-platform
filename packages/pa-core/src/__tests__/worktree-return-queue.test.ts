@@ -78,6 +78,14 @@ test("V7 audit, scan, merge, durable one-shot submission and reconciliation", as
   assert.equal(tickets.get(ticket)?.comments.length,0);
   transition("enable");
   assert.equal((await run()).entries[0]?.reason,"ownership unproven");
+  assert.equal(await cli(["run", "--ticket", "A2-001"]), 0);
+  assert.equal(await cli(["run"]), 0);
+  assert.match(out.join("\n"), /Automatic returns remain disabled.*host operator/);
+  const entries = readQueue();
+  assert.equal(saveQueue(data, [{...entries[0]!, ticket:"A2-001"}])[0]!.ticket, "A2-001");
+  assert.throws(() => saveQueue(data, [{...entries[0]!, ticket:"bad"}]));
+  assert.equal(readQueue()[0]!.ticket, "A2-001");
+  saveQueue(data, entries);
   assert.equal(tickets.get(ticket)?.comments.length,0);
   t.mock.method(ReturnEffect.prototype,"observe",()=>({slots:observer.snapshot.slots,registry:"clear"}));
   const move = TrashStore.prototype.moveRecoverable;
@@ -133,10 +141,38 @@ test("V7 audit, scan, merge, durable one-shot submission and reconciliation", as
   assert.equal(final.returnedVerified,1,JSON.stringify(final.entries));
   assert.equal(final.availableNow,0);
   assert.equal((await run()).returnedVerified,0);
+  // The initially free second slot is taken during the return. Only the
+  // original slot is available on the final paired observation.
+  const other = pool.lease("PAP-002");
+  const last = "last-lease";
+  writeFileSync(join(dir,"bindings.jsonl"),JSON.stringify({schema:WORKTREE_BINDING_SCHEMA,repoKey,leaseId:last,leaseHolder,ticket,path,branch}));
+  const before = fixtureObserver(pool, [
+    {path, leased:true, leaseId:last, leaseHolder, state:"leased", processes:0},
+    {path:other.path, leased:false, state:"available", processes:0},
+  ]);
+  const after = fixtureObserver(pool, [
+    {path, leased:false, state:"available", processes:0},
+    {path:other.path, leased:true, leaseId:other.leaseId, leaseHolder:other.leaseHolder, state:"leased", processes:0},
+  ]);
+  selection = before.install();
+  t.mock.restoreAll();
+  released = false;
+  t.mock.method(ReturnEffect.prototype,"observe",()=>({slots:(released ? after : before).snapshot.slots,registry:"clear"}));
+  t.mock.method(TreehouseClient.prototype,"requestConditionalReturn",()=>{
+    released = true;
+    selection = after.install();
+    return "released";
+  });
+  const capacity = await run();
+  assert.equal(capacity.returnedVerified, 1, JSON.stringify(capacity.entries));
+  assert.equal(capacity.availableNow, 1);
+  assert.equal(capacity.preview.slots[0]?.kind, "free");
   const historical = {...row, lease:"older", state:"waiting" as const};
   saveQueue(data,[...readQueue(),historical]);
   selection = successor.install();
-  assert.equal((await run()).entries.at(-1)?.state,"superseded");
+  const stale = (await run()).entries.at(-1)!;
+  assert.equal(stale.state,"superseded");
+  assert.equal(stale.reason,"Original lease no longer present");
   selection = successor.install("process.exit(1)");
   assert.equal(await cli(["run"]),1);
   assert.equal(out.length,0);

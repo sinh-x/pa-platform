@@ -1,6 +1,6 @@
 import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { performance } from "node:perf_hooks";
 import { MAX_TREEHOUSE_JSON_BYTES, TREEHOUSE_TIMEOUT_MS } from "../deploy/treehouse.js";
@@ -31,8 +31,12 @@ export async function runObserver(
 
     // Node otherwise propagates ambient coverage even with an explicit env.
     const env = Object.assign(Object.create(null), input.env, { NODE_V8_COVERAGE: undefined });
+    // A detached sweep has a surviving group supervisor. Never create
+    // a second session that can outlive the shorter launch deadline.
+    const supervised = process.connected && process.platform === "linux" &&
+      readFileSync("/proc/self/stat", "utf8").split(") ").at(-1)?.split(" ")[3] === String(process.pid);
     const child = spawn(input.executable, ["--json"], {
-      cwd: input.cwd, env, detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"],
+      cwd: input.cwd, env, detached: !supervised, shell: false, stdio: ["ignore", "pipe", "pipe"],
     });
     return await new Promise<ObserverResult>((resolve) => {
       let settled = false;
@@ -49,7 +53,7 @@ export async function runObserver(
         // A detached Linux child leads a fresh session. Its group survives while
         // descendants hold pipes. Never retry a signal against a recycled ID.
         if (pid && pid > 1 && pid !== process.pid && !(exited && existsSync(`/proc/${pid}`))) {
-          try { process.kill(-pid, "SIGKILL"); } catch { /* Already gone or cleanup unavailable. */ }
+          try { process.kill(supervised ? pid : -pid, "SIGKILL"); } catch { /* Already gone or cleanup unavailable. */ }
         }
         child.stdout.destroy();
         child.stderr.destroy();

@@ -54,7 +54,11 @@ export async function runPolicyCommand(args: string[], io: Required<CliIo>, host
     if (!canTransition(policy, action))
       return blocked(io, `Cannot ${action} in ${policy.mode} mode.`, "Check the current mode with policy show.");
     try {
-      if (!await confirmOperatorAction(`Confirm policy action ${action} for ${key} (currently ${policy.mode}, revision ${policy.revision}). Automatic returns remain disabled.`, key, host.terminal))
+      const paths = action === "enable" ? "\nGenerated paths eligible for Trash after all checks · " +
+        (policy.manifest.length ? JSON.stringify(policy.manifest) : "none") : "";
+      if (/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x7f-\x9f]/u.test(paths) || paths.length > 1600)
+        return blocked(io, "The generated path list cannot be shown safely.", "Review the saved manifest before enabling.");
+      if (!await confirmOperatorAction(`Confirm policy action ${action} for ${key} (currently ${policy.mode}, revision ${policy.revision}). Automatic returns remain disabled.${paths}`, key, host.terminal))
         return blocked(io, "The typed key did not match.", "Check the selected repository key.");
     } catch {
       return blocked(io, "Confirmation requires an unmanaged operator terminal.", "Check the operator session and interactive terminal.");

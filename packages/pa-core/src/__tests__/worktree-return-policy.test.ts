@@ -90,12 +90,15 @@ test("manifest preserved and concurrent confirmation cannot overwrite a newer re
   const { dir, snapshot, run, terminal, data, history } = fixture(t);
   mkdirSync(dir);
   writeFileSync(snapshot, '{"repos":{"sample":{"manifest":["dist/**"]}}}');
+  const shown: string[] = [];
+  terminal.display = line => { shown.push(line); };
   terminal.confirm = async () => {
     terminal.confirm = async () => true;
     await run("enable");
     return true;
   };
   await run("enable", "sample", false);
+  assert.ok(shown.some(line => line.includes('["dist/**"]')));
   assert.deepEqual(readPolicy("sample", data), { revision: 1, mode: "auto", manifest: ["dist/**"] });
   assert.equal(readFileSync(history, "utf8").trim().split("\n").length, 1);
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
-import { runTrackedSession, type TrackedRuntime } from "../deploy/tracked-run.js";
+import { PA_HEADLESS_SUPERVISOR_ENV, runTrackedSession, type TrackedRuntime } from "../deploy/tracked-run.js";
 import { closeDb } from "../registry/index.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
@@ -33,7 +33,7 @@ function fixture(t: TestContext) {
   const worktree = { treehouse: pool.treehouse };
   const run = (child: (cwd: string) => number) => runTrackedSession(["--ticket", ticket, "--ticket-worktree"], adapter,
     { cwd: pool.repo, worktree, io, run: async (_, _args, opts) => ({ exitCode: child(opts.cwd) }) });
-  return { pool, store, file, run, err, out, io, worktree };
+  return { pool, store, file, run, err, out, io, worktree, adapter };
 }
 
 test("V6 tracked acquisition, later feature branch and idempotent reuse", async t => {
@@ -130,3 +130,36 @@ test("V6 agent and noninteractive calls cannot adopt or bypass confirmation", as
     }
   }
 });
+
+for (const tampered of [false, true]) {
+  test("V6 headless lease handoff " + (tampered ? "rejects a changed path" : "records the exit branch"), async t => {
+    const { adapter, pool, store, io, err, worktree, file } = fixture(t);
+    pool.lease(ticket);
+    let env: NodeJS.ProcessEnv = {};
+    const launch = await runTrackedSession(["--headless", "--objective", "fixture", "--ticket", ticket, "--ticket-worktree"],
+      adapter, { cwd: pool.repo, worktree, io, runningSessions: () => [], detach: async opts => {
+        env = { ...opts.env, [PA_HEADLESS_SUPERVISOR_ENV]: opts.deploymentId };
+        return true;
+      } });
+    assert.equal(launch, 0, err.join("\n"));
+    const before = readFileSync(file);
+    const path = join(env.PA_DEPLOYMENT_DIR!, "headless-launch.json");
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(record.lease.ticket, ticket);
+    if (tampered) {
+      record.lease.path += "-other";
+      writeFileSync(path, JSON.stringify(record));
+    }
+    let ran = false;
+    const result = await runTrackedSession([], adapter, {env, io, worktree, run: async (_, _args, opts) => {
+      ran = true;
+      pool.git(["checkout", "-qb", branch], opts.cwd);
+      return {exitCode: 0};
+    }});
+    assert.equal(result, tampered ? 1 : 0, err.join("\n"));
+    assert.equal(ran, !tampered);
+    if (tampered) assert.deepEqual(readFileSync(file), before);
+    assert.equal(store.get(ticket)?.linkedBranches[0]?.branch, tampered ? undefined : branch, err.join("\n"));
+    assert.equal(readWorktreeBindings()[0]?.branch, tampered ? undefined : branch);
+  });
+}

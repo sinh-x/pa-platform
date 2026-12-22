@@ -2,7 +2,7 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
-import { writeFileSync, readFileSync } from "node:fs";
+import { existsSync, unlinkSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runTicketCommand } from "../cli/commands/ticket.js";
@@ -10,8 +10,8 @@ import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
 import { selectWithSweep, trackedWorktreeNotStarted } from "../deploy/tracked-worktree.js";
 import { TicketStore } from "../tickets/store.js";
 import { changePolicy, readPolicy } from "../worktree-return/policy.js";
-import { timerFiles } from "../worktree-return/timer.js";
-import { Installation } from "../worktree-return/triggers.js";
+import { timerFiles, updateTimerUnits } from "../worktree-return/timer.js";
+import { Installation, superviseSweep, kickDone } from "../worktree-return/triggers.js";
 import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
 test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-pool fallback", async t => {
@@ -33,9 +33,9 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
   t.mock.method(childProcess,"spawn",(file:string,args:string[],opts:any)=>{
     if (file !== binary) return spawn(file,args,opts);
     requests.push(args);
-    if (opts.detached) throw new Error("kick unavailable");
-    assert.equal(opts.timeout,5000);
-    assert.equal(opts.killSignal,"SIGKILL");
+    if (args.includes("--ticket")) throw new Error("kick unavailable");
+    assert.equal(opts.detached, true);
+    assert.equal(opts.stdio[3], "ipc");
     const child = new EventEmitter();
     queueMicrotask(()=>child.emit("exit",exit));
     return child;
@@ -81,7 +81,26 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
   assert.equal(await full(),before);
   assert.equal(scans,7);
   assert.equal(requests.length,5);
+  kickDone("fixture", "A2-001");
+  assert.equal(requests.at(-1)?.at(-1), "A2-001");
   const files = timerFiles(binary,["fixture"],"15m");
+  const user = join(pool.dir, "units");
+  mkdirSync(user);
+  const service = join(user, "pa-worktree-return.service");
+  const timer = join(user, "pa-worktree-return.timer");
+  const calls: string[] = [];
+  const apply = (install: boolean) => updateTimerUnits(user, process.getuid!(), install ? files : undefined,
+    (...args) => calls.push(args[0]!));
+  writeFileSync(service, files.service);
+  apply(true);
+  assert.equal(readFileSync(timer, "utf8"), files.timer);
+  unlinkSync(service);
+  apply(false);
+  assert.equal(existsSync(timer), false);
+  assert.deepEqual(calls, ["daemon-reload", "enable", "disable", "daemon-reload"]);
+  writeFileSync(service, "foreign");
+  assert.throws(() => apply(false));
+  assert.equal(readFileSync(service, "utf8"), "foreign");
   for (const [name,body] of Object.entries(files)) {
     const path = join(pool.dir,"inspection."+name);
     writeFileSync(path,body);
@@ -94,5 +113,30 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
     assert.equal(await runWorktreeReturnCommand(args,io,"ppa"),1);
     assert.ok(lines.join("\n").length<=2000);
     assert.equal(lines.filter(s=>s.startsWith("Condition:")).length,1);
+  }
+});
+
+test("the launch deadline terminates a blocked observer and its subprocess", async t => {
+  const pool = createTreehousePoolFixture();
+  t.after(() => pool.cleanup());
+  const executable = join(pool.dir, "blocked.cjs");
+  writeFileSync(executable, `#!${process.execPath}
+    const nested = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"]);
+    require("node:fs").writeFileSync("pids", JSON.stringify([process.pid, nested.pid]));
+    setInterval(()=>{},1000);
+  `, {mode: 0o700});
+  const src = new URL("../worktree-return/observer-transport.ts", import.meta.url).href;
+  const input = {cwd: pool.dir, executable, env: {}};
+  const code = `import {runObserver} from ${JSON.stringify(src)}; await runObserver(${JSON.stringify(input)})`;
+  const result = await superviseSweep(process.execPath, ["--import=tsx", "--input-type=module", "-e", code],
+    process.cwd(), {PATH: process.env.PATH}, 4000);
+  assert.equal(result, "blocked");
+  for (const pid of JSON.parse(readFileSync(join(pool.dir, "pids"), "utf8"))) {
+    const alive = () => {
+      try { return !readFileSync("/proc/" + pid + "/stat", "utf8").includes(") Z "); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return false; }
+    };
+    for (let i = 0; i < 30 && alive(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(alive(), false);
   }
 });

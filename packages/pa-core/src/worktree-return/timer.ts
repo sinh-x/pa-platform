@@ -30,20 +30,33 @@ export async function changeTimer(action: "install" | "remove", every: string) {
   const control = (...args: string[]) => execFileSync(systemctl, ["--user", ...args], {
     env: {HOME: homedir, XDG_RUNTIME_DIR: "/run/user/" + uid}, stdio: "ignore", timeout: 10000,
   });
+  updateTimerUnits(dir, uid, files, control);
+  return true;
+}
+
+// A previous install or removal may have stopped between the two files.
+// Validate both before changing either. Never adopt a foreign unit.
+export function updateTimerUnits(dir: string, uid: number, files: ReturnType<typeof timerFiles> | undefined,
+  control: (...args: string[]) => void): void {
   if (files) mkdirSync(dir, {recursive:true});
   if (realpathSync(dir) !== dir || lstatSync(dir).uid !== uid) throw new Error();
   const names = ["service", "timer"] as const;
   const file = (name: string) => join(dir, unit + "." + name);
+  const existing = new Set<string>();
   for (const name of names) {
     const stat = lstatSync(file(name), {throwIfNoEntry:false});
-    if (files ? stat : !stat?.isFile() || stat.uid !== uid || !readFileSync(file(name), "utf8").startsWith(marker)) throw new Error();
+    if (!stat) continue;
+    if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || stat.size > 1024 * 1024) throw new Error();
+    const body = readFileSync(file(name), "utf8");
+    if (!body.startsWith(marker + (name === "timer" ? "[Timer]\n" : "[Service]\n"))
+      || (files && body !== files[name])) throw new Error();
+    existing.add(name);
   }
-  if (!files) control("disable", "--now", unit + ".timer");
+  if (!files && existing.has("timer")) control("disable", "--now", unit + ".timer");
   for (const name of names) {
-    if (files) writeFileSync(file(name), files[name], {flag:"wx", mode:0o600});
-    else unlinkSync(file(name));
+    if (files && !existing.has(name)) writeFileSync(file(name), files[name], {flag:"wx", mode:0o600, flush:true});
+    if (!files && existing.has(name)) unlinkSync(file(name));
   }
   control("daemon-reload");
   if (files) control("enable", "--now", unit + ".timer");
-  return true;
 }

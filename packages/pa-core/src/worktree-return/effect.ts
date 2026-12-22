@@ -88,9 +88,15 @@ export class ReturnEffect {
         if (!row || row.id !== ticket || row.project !== repoKey || row.status !== "done") throw new Stop("ticket changed");
         return row;
       };
-      const prior = current().comments.find(row => row.content.startsWith(marker));
+      const history = current().comments.filter(row => row.content.startsWith(marker));
+      const prior = history.at(-1);
       if (prior) {
         const id = prior.content.slice(marker.length).split(" ")[0]!;
+        // A verified rollback is a pre-submit failure. Keep it for manual
+        // review without creating a fictitious submitted operation or retry.
+        if (prior.content.startsWith(marker + id + ' {"stage":"restored",'))
+          return { outcome: "needs-review", operation: id,
+            reason: "Preparation was rolled back. The operator should inspect the audit and retained lease." };
         return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
           ? { outcome: "uncertain", operation: id } : review("prior audit unverified");
       }
@@ -153,7 +159,7 @@ export class ReturnEffect {
         if (!isDeepStrictEqual(receipt, intent)) throw new Stop("submission unverified");
         recheck();
         submitted = true;
-        if (treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }) !== "released") return uncertain();
+        if (treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }, "absent") !== "released") return uncertain();
         const after = inventory(true);
         if (after.slot.checkoutIdentity !== first.slot.checkoutIdentity || after.leases.includes(leaseId)) return uncertain();
         const row = after.slot;
@@ -169,6 +175,9 @@ export class ReturnEffect {
               throw new Error();
             trash.restore(entry.id, { actor, atomic: true });
           } catch { restored = false; }
+        }
+        if (restored && current().comments.some(row => row.content.startsWith(marker + operation + " "))) {
+          audit("restored");
         }
         return review(!restored ? "restore unverified" : error instanceof Stop ? error.message : "preparation failed");
       }

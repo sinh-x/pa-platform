@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, openSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { getTrashDir } from "../paths.js";
 import { nowUtc, parseTimestamp } from "../time.js";
 import type { TrashEntry, TrashFileType, TrashStatus } from "./types.js";
 
-// Ported from PA trash/store.ts at frozen PA source on 2026-04-26; locking is delegated to adapter/CLI call sites for now.
+// Both ordinary CLI and automatic operations own the same counter and
+// manifest. Hold the directory inode across allocation, movement and publication.
 
 export class TrashStore {
   private readonly filesDir: string;
@@ -19,7 +21,20 @@ export class TrashStore {
     mkdirSync(this.filesDir, { recursive: true });
   }
 
+  private withWriter<T>(action: () => T): T {
+    const fd = openSync(dirname(this.manifestPath), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      if (spawnSync("flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
+        throw new Error("Trash is busy or locking is unavailable. Check the current operation before retrying.");
+      return action();
+    } finally { closeSync(fd); }
+  }
+
   move(opts: { path: string; reason: string; actor: string; fileType?: TrashFileType }): TrashEntry {
+    return this.withWriter(() => this.moveLocked(opts));
+  }
+
+  private moveLocked(opts: { path: string; reason: string; actor: string; fileType?: TrashFileType }): TrashEntry {
     const originalPath = resolve(opts.path);
     if (!existsSync(originalPath)) throw new Error(`File not found: ${originalPath}`);
     const id = this.allocateId();
@@ -32,13 +47,17 @@ export class TrashStore {
     mkdirSync(targetDir, { recursive: true });
     movePath(originalPath, targetPath);
     const entry: TrashEntry = { id, trashedAt, actor: opts.actor, reason: opts.reason, originalPath, fileType: opts.fileType ?? "other", trashPath, status: "trashed" };
-    this.writeManifest([...this.readManifest(), entry]);
+    this.writeRecoveryManifest([...this.readManifest(), entry]);
     return entry;
   }
 
   /** Under the processor lock. Only atomic same-device moves are admitted.
    * Record the exact recovery coordinates before touching the checkout. */
   moveRecoverable(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void): TrashEntry {
+    return this.withWriter(() => this.moveRecoverableLocked(path, actor, reason, record));
+  }
+
+  private moveRecoverableLocked(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void): TrashEntry {
     const originalPath = resolve(path);
     const entries = this.readManifest();
     const id = this.allocateId();
@@ -77,6 +96,10 @@ export class TrashStore {
   }
 
   restore(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean } = {}): TrashEntry {
+    return this.withWriter(() => this.restoreLocked(id, opts));
+  }
+
+  private restoreLocked(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean } = {}): TrashEntry {
     const entries = this.readManifest();
     const index = entries.findIndex((entry) => entry.id === id);
     if (index === -1) throw new Error(`Trash entry not found: ${id}`);
@@ -89,12 +112,15 @@ export class TrashStore {
     if (opts.atomic) renameSync(trashFilePath, entry.originalPath);
     else movePath(trashFilePath, entry.originalPath, opts.force);
     entries[index] = { ...entry, status: "restored", restoredAt: nowUtc() };
-    if (opts.atomic) this.writeRecoveryManifest(entries);
-    else this.writeManifest(entries);
+    this.writeRecoveryManifest(entries);
     return entries[index];
   }
 
   purge(opts: { days?: number; dryRun?: boolean; actor?: string } = {}): TrashEntry[] {
+    return this.withWriter(() => this.purgeLocked(opts));
+  }
+
+  private purgeLocked(opts: { days?: number; dryRun?: boolean; actor?: string } = {}): TrashEntry[] {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - (opts.days ?? 30));
     const entries = this.readManifest();
@@ -107,7 +133,7 @@ export class TrashStore {
       const index = entries.findIndex((candidate) => candidate.id === entry.id);
       if (index !== -1) entries[index] = { ...entries[index], status: "purged", purgedAt };
     }
-    this.writeManifest(entries);
+    this.writeRecoveryManifest(entries);
     return toPurge;
   }
 
@@ -135,9 +161,6 @@ export class TrashStore {
     }
   }
 
-  private writeManifest(entries: TrashEntry[]): void {
-    writeFileSync(this.manifestPath, entries.map((entry) => JSON.stringify(entry)).join("\n") + (entries.length > 0 ? "\n" : ""));
-  }
 }
 
 function movePath(source: string, target: string, overwrite = false): void {

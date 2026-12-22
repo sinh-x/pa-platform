@@ -72,6 +72,29 @@ func (f fixture) refuse(t *testing.T, code string) {
 	}
 }
 
+func TestObservePACheckoutContinuity(t *testing.T) {
+	f := setupObserve(t)
+	generated := filepath.Join(f.w.Path, "node_modules")
+	mustObserve(t, os.Mkdir(generated, 0700))
+	before, c := f.read(simulated)
+	if c != "" {
+		t.Fatal(c)
+	}
+	mustObserve(t, os.Rename(generated, filepath.Join(t.TempDir(), "saved")))
+	after, c := f.read(simulated)
+	if c != "" || before.Slots[0].Checkout != after.Slots[0].Checkout || before.Identity == after.Identity {
+		t.Fatal("generated move must change evidence, not physical identity", c)
+	}
+	old := f.w.Path + "-old"
+	mustObserve(t, os.Rename(f.w.Path, old))
+	mustObserve(t, os.Mkdir(f.w.Path, 0700))
+	mustObserve(t, os.Rename(filepath.Join(old, ".git"), filepath.Join(f.w.Path, ".git")))
+	slot := after.Slots[0]
+	if !authenticate(before.Repo, &slot) || slot.Checkout == after.Slots[0].Checkout {
+		t.Fatal("replacement directory retained checkout identity")
+	}
+}
+
 func TestObservePAInventory(t *testing.T) {
 	f := setupObserve(t)
 	before := fingerprint(t, f)

@@ -1,3 +1,4 @@
+import { isCanonicalTicketId } from "../tickets/validate.js";
 import type { CliIo } from "../cli/utils.js";
 import { renderBlocker } from "./diagnostics.js";
 import { validRepoKey } from "./policy.js";
@@ -45,14 +46,17 @@ export async function runInspection(command: string, args: string[], io: Require
     for (let i = 0; i < args.length; i += 2) {
       const value = args[i + 1];
       if (args[i] === "--repo" && !repo && validRepoKey(value)) repo = value;
-      else if (args[i] === "--ticket" && !ticket && value && /^[A-Z]+-[0-9]{1,32}$/.test(value)) ticket = value;
+      else if (args[i] === "--ticket" && !ticket && isCanonicalTicketId(value)) ticket = value;
       else return invalid();
     }
     const result = await processReturns(() => load(repo), ticket);
     io.stdout("Inspection recorded for " + displaySafe(result.preview.repoKey) + " in " + result.mode + " mode.");
     for (const line of formatInspectionRows(result.preview)) io.stdout(line);
     for (const row of result.entries) {
-      io.stdout("Queue · " + row.ticket + " · " + displaySafe(row.path) + " · " + row.state + " · " + displaySafe(row.reason));
+      const reason = row.reason === "ownership unproven"
+        ? "Automatic returns remain disabled. The host operator must verify process visibility and PA ownership before retrying."
+        : row.reason;
+      io.stdout("Queue · " + row.ticket + " · " + displaySafe(row.path) + " · " + row.state + " · " + displaySafe(reason));
     }
     io.stdout(formatReturnTotals(result));
     for (const row of result.unresolved) io.stdout(row.operation + " · " + row.action);

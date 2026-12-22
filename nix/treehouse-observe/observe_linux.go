@@ -26,6 +26,17 @@ func fileID(info os.FileInfo) string {
 	stat := info.Sys().(*syscall.Stat_t)
 	return fmt.Sprintf("%d:%d:%d:%d", stat.Dev, stat.Ino, stat.Ctim.Sec, stat.Ctim.Nsec)
 }
+
+// Directory ctime changes on an authorized child rename. Keep it in
+// the per-sample evidence, separate from physical checkout continuity.
+func directoryID(p string) string {
+	info, err := os.Lstat(p)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
+}
 func identity(p string) string {
 	info, err := os.Lstat(p)
 	if err != nil {

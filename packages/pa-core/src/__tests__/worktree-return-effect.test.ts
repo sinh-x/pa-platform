@@ -55,6 +55,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
   const available = { path, leased: false, status: "available", processes: [] };
   await t.test("AC5.2 complete inventory, original absent and physical slot required", () => {
     for (const [rows, outcome] of [
+      [[available, { path: pool.repo, leased: false, status: "in-use", processes: [42] }], "released"],
       [[replacement], "released"], [[available], "released"], [[], "unknown"], [[original], "unknown"],
       [[available, { ...original, path: pool.repo }], "unknown"], [[replacement, replacement], "unknown"],
       [[available, { path: pool.repo }], "unknown"], [[{ ...replacement, lease_id: "" }], "unknown"],
@@ -64,7 +65,10 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
         commands.push(["treehouse", ...args]);
         return { status: 0, stdout: Buffer.from(args[0] === "--version" ? "v3.1.8\n" : JSON.stringify(rows)), stderr: Buffer.alloc(0) };
       } });
-      assert.equal(client.requestConditionalReturn(pool.repo, binding), outcome);
+      assert.equal(client.requestConditionalReturn(pool.repo, binding, "absent"), outcome);
+      if (rows[0] === replacement || (rows[0] === available && (rows as readonly { status?: string }[])[1]?.status === "in-use")) {
+        assert.equal(client.requestConditionalReturn(pool.repo, binding), rows[0] === replacement ? "unknown" : "released");
+      }
     }
   });
 
@@ -152,6 +156,11 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
         for (const name of files) assert.equal(readFileSync(join(path, name, "output"), "utf8"), name);
         assert.ok(trash.list().every(row => row.status === "restored"));
         if (["partial", "owner", "lease", "policy"].includes(fault)) assert.equal(trash.list().length, 1);
+        if (["partial", "lease", "policy", "final audit"].includes(fault)) {
+          const beforeReplay = [...events];
+          assert.equal(run().outcome, "needs-review");
+          assert.deepEqual(events, beforeReplay);
+        }
         return;
       }
       assert.deepEqual(events, ["audit", "audit", "move", "audit", "move", "audit", "submitting", "return"]);
@@ -176,4 +185,22 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
     if (bin === "treehouse" && args[0] === "return")
       assert.deepEqual(args, ["return", "--if-lease-id=" + leaseId, "--if-lease-holder=" + leaseHolder, "--", path]);
   }
+});
+
+test("an ordinary Trash writer cannot overwrite a recoverable move", t => {
+  const pool = createTreehousePoolFixture();
+  t.after(() => pool.cleanup());
+  const root = join(pool.dir, "trash");
+  const first = new TrashStore(root), second = new TrashStore(root);
+  const a = join(pool.dir, "a"), b = join(pool.dir, "b");
+  writeFileSync(a, "first");
+  writeFileSync(b, "second");
+  const ordinary = () => second.move({path: b, reason: "fixture", actor: "test"});
+  const moved = first.moveRecoverable(a, "test", "fixture", () => assert.throws(ordinary, /busy/));
+  const other = ordinary();
+  assert.notEqual(moved.id, other.id);
+  first.restore(moved.id);
+  second.restore(other.id);
+  assert.equal(readFileSync(a, "utf8"), "first");
+  assert.equal(readFileSync(b, "utf8"), "second");
 });

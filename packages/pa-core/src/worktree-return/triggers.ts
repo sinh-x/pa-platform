@@ -1,5 +1,6 @@
+import { isCanonicalTicketId } from "../tickets/validate.js";
 import { spawn } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ export class Installation {
 
 export function kickDone(repo: string, ticket: string) {
   try {
-    if (!validRepoKey(repo) || !/^[A-Z]+-[0-9]{1,32}$/.test(ticket)) return;
+    if (!validRepoKey(repo) || !isCanonicalTicketId(ticket)) return;
     const {binary, env} = Installation.command();
     const child = spawn(binary, ["worktree-return", "run", "--repo", repo, "--ticket", ticket],
       {env, cwd: env.HOME, detached: true, stdio: "ignore"});
@@ -41,11 +42,31 @@ export async function sweepFull(repo: string, root: string): Promise<"skip" | "i
     if (!validRepoKey(repo) || readPolicy(repo).mode !== "auto") return "skip";
     if (resolveRepoExecutionPath(repo).repoRoot !== root) return "blocked";
     const {binary, env} = Installation.command();
-    return await new Promise(resolve => {
-      const child = spawn(binary, ["worktree-return", "run", "--repo", repo],
-        {env, cwd: root, stdio: "ignore", timeout: 5000, killSignal: "SIGKILL"});
-      child.once("error", () => resolve("blocked"));
-      child.once("exit", code => resolve(code === 0 ? "inspect" : "blocked"));
-    });
+    return await superviseSweep(binary, ["worktree-return", "run", "--repo", repo], root, env);
   } catch { return "blocked"; }
+}
+
+// The launch process owns a dedicated session. Its IPC child keeps the
+// observer and Git in this group so a deadline also stops nested readers.
+export function superviseSweep(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
+  timeoutMs = 5000): Promise<"inspect" | "blocked"> {
+  return new Promise(resolve => {
+    const child = spawn(binary, args, { env, cwd, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    let expired = false;
+    function stopGroup(exited: boolean) {
+      const pid = child.pid;
+      if (!pid || pid <= 1 || (exited && existsSync("/proc/" + pid))) return;
+      try { process.kill(-pid, "SIGKILL"); } catch { /* Already gone. */ }
+    }
+    const timer = setTimeout(() => {
+      expired = true;
+      stopGroup(false);
+    }, timeoutMs);
+    child.once("error", () => { clearTimeout(timer); resolve("blocked"); });
+    child.once("exit", code => {
+      clearTimeout(timer);
+      if (!expired) stopGroup(true);
+      resolve(!expired && code === 0 ? "inspect" : "blocked");
+    });
+  });
 }

@@ -8,7 +8,7 @@ import { TicketStore } from "../tickets/store.js";
 import { deriveTreehouseLeaseHolder, TreehouseClient, type TreehouseLeaseEvidence } from "./treehouse.js";
 
 // Match the holder grammar used by the managed Builder without invoking its admission.
-export const trackedWorktreeTicket = /^[A-Z]+-[0-9]+$/;
+export { CANONICAL_TICKET_ID_PATTERN as trackedWorktreeTicket } from "../tickets/validate.js";
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 
 type Failure = "sweep" | "repository" | "key" | "treehouse" | "full" | "duplicates" | "checkout" | "allocation";
