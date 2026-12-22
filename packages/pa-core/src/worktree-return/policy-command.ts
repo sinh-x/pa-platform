@@ -70,5 +70,12 @@ export async function runPolicyCommand(args: string[], io: Required<CliIo>, host
     }
   }
   io.stdout(`${action === "show" ? "Return policy" : "Saved return policy"} for ${key}: ${policy.mode}, revision ${policy.revision}. Automatic returns remain disabled.`);
+  if (action === "show") {
+    const patterns = JSON.stringify(policy.manifest);
+    io.stdout(!policy.manifest.length ? "No generated paths approved for Trash."
+      : patterns.length > 1600 || /[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x7f-\x9f]/u.test(patterns)
+        ? "Generated patterns omitted. Inspect the saved policy.json with the repository owner."
+        : "Generated path patterns for Trash · " + patterns);
+  }
   return 0;
 }

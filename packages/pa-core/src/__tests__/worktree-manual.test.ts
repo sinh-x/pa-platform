@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -13,6 +15,7 @@ import { TrashStore } from "../trash/store.js";
 import { ReturnEffect } from "../worktree-return/effect.js";
 import { leaseKey, readQueue } from "../worktree-return/queue.js";
 import { worktreeReturnStateDir } from "../worktree-return/state.js";
+import { withProcessorLock } from "../worktree-return/storage.js";
 import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
 test("manual PPA dispatch protects original leases and records each consent", async t => {
@@ -95,7 +98,7 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.match(await run(1,"return",ticket), /Branch integration/);
   pool.git(["merge","--ff-only",branch],pool.repo);
   prompt.mock.mockImplementation(async () => { pool.git(["commit","--allow-empty","-qm","changed"],path); return true; });
-  assert.match(await run(1,"return",ticket), /No return started.*eligibility changed/s);
+  assert.match(await run(1,"return",ticket), /No return started.*approved HEAD changed/s);
   assert.equal(tickets.get(ticket)!.comments.length,0);
   assert.equal(pool.inspect(lease),"matches");
   writeFileSync(join(path,".gitignore"),"dist/\ncache/\n");
@@ -112,6 +115,11 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.equal(tickets.get(ticket)!.comments.length,0);
   const refs = pool.git(["for-each-ref"],pool.repo);
   prompt.mock.mockImplementation(async text => { assert.ok(text.includes(head()) && text.includes("dist/") && text.includes(lease.leaseId)); return true; });
+  await withProcessorLock(join(pool.dir,"data"), async () => {
+    assert.match(await run(1,"return",ticket), /No return started.*holds the lock/s);
+    assert.equal(tickets.get(ticket)!.comments.length,0);
+    assert.deepEqual(readQueue(),[]);
+  });
   const refusal = t.mock.method(ReturnEffect.prototype,"run",() => ({
     outcome:"needs-review" as const, preparationStarted:false, reason:"checkout reserved", operation:"test",
   }));
@@ -121,6 +129,11 @@ test("manual PPA dispatch protects original leases and records each consent", as
   }));
   assert.match(await run(1,"return",ticket), /Do not repeat.*Restore unverified.*T-012/s);
   refusal.mock.restore();
+  db.exec("CREATE TABLE large_history(payload BLOB); INSERT INTO large_history VALUES (zeroblob(68000000))");
+  closeDb();
+  assert.equal(existsSync(join(pool.dir,"registry.db-wal")),false);
+  assert.match(await run(0,"list"),/ready for confirmation/);
+  assert.equal(existsSync(join(pool.dir,"registry.db-wal")),false);
   assert.match(await run(0,"return",ticket), /original lease returned/);
   assert.equal(pool.git(["for-each-ref"],pool.repo),refs);
   assert.equal(existsSync(join(path,"dist")),false);
@@ -195,6 +208,41 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.match(tickets.get("TST-003")!.comments.at(-1)!.content, /"stage":"restored"/);
   assert.equal(pool.inspect(third),"matches");
   assert.equal(attempt.mock.callCount(),1);
+  for (const fault of ["policy","queue"]) {
+    const newId = fault === "policy" ? "TST-004" : "TST-005";
+    const target = pool.lease(newId);
+    const feature = "feature/" + newId + "-restore";
+    pool.git(["checkout","-qb",feature,"develop"],target.path);
+    writeFileSync(join(pool.dir,"tickets",newId+".json"),JSON.stringify({id:newId,project:"fixture",status:"done",
+      linkedBranches:[{repo:"fixture",branch:feature,state:"materialized",linkedAt:new Date().toISOString(),baseSha,headSha:head()}]}));
+    for (const name of ["cache","dist"]) {
+      mkdirSync(join(target.path,name));
+      writeFileSync(join(target.path,name,"file"),name);
+    }
+    const policyPath = join(worktreeReturnStateDir(),"policy.json");
+    const policy = readFileSync(policyPath);
+    const rename = fs.renameSync;
+    let injected = false;
+    const mock = t.mock.method(fs,"renameSync", (from:fs.PathLike,to:fs.PathLike) => {
+      if (fault === "queue" && basename(String(to)) === "queue.json") {
+        injected = true;
+        throw new Error("receipt publication failed");
+      }
+      rename(from,to);
+      if (fault === "policy" && from === join(target.path,"cache")) {
+        injected = true;
+        writeFileSync(policyPath,JSON.stringify({repos:{fixture:{manifest:[]}}}));
+      }
+    });
+    syncBuiltinESMExports();
+    try { await run(1,"return",newId); }
+    finally { mock.mock.restore(); syncBuiltinESMExports(); writeFileSync(policyPath,policy); }
+    assert.ok(injected);
+    for (const name of ["cache","dist"]) assert.equal(readFileSync(join(target.path,name,"file"),"utf8"),name);
+    assert.match(tickets.get(newId)!.comments.at(-1)!.content, /"stage":"restored"/);
+    assert.equal(pool.inspect(target),"matches");
+    assert.equal(attempt.mock.callCount(),1);
+  }
 });
 
 

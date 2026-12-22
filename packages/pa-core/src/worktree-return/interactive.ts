@@ -17,9 +17,9 @@ import { checkUnleasedCheckout, evaluateWorktreeReturn, type EligibilityResult }
 import { readPolicy, validRepoKey } from "./policy.js";
 import { checkRepository } from "./preview.js";
 import { leaseKey, pending, readQueue, saveQueue, terminal } from "./queue.js";
-import { gitReader, treehouseObserverEnv } from "./read-env.js";
+import { gitReader, isInstance, treehouseObserverEnv } from "./read-env.js";
 import { readWorktreeBindings } from "./state.js";
-import { withProcessorLock } from "./storage.js";
+import { PolicyLockUnavailable, ProcessorBusy, withProcessorLock } from "./storage.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class ManualBlock extends ReturnCheckFailure {}
@@ -108,11 +108,11 @@ export class InteractivePool {
     const target = git(["rev-parse", "--verify", "--end-of-options", "refs/heads/" + targetBranch + "^{commit}"], repoRoot).toString().trim();
     const policy = readPolicy(repoKey);
     const identity = digest([row, primary.fingerprint, checkout.fingerprint, link, saved, target, policy, subject.status]);
-    return { binding, identity, policy, subject };
+    return { binding, identity, policy, subject, checkoutIdentity: digest([primary.fingerprint, checkout.fingerprint]) };
   }
 
   plan(row: Slot, bulk: boolean) {
-    const { binding, identity, policy, subject } = this.evidence(row, bulk);
+    const { binding, identity, policy, subject, checkoutIdentity } = this.evidence(row, bulk);
     const { repoKey, ticket, leaseId, leaseHolder, path } = binding;
     const receipts = readQueue().filter(e => e.repo === repoKey && (e.lease === leaseId || e.path === path));
     const unresolved = receipts.find(pending);
@@ -121,7 +121,10 @@ export class InteractivePool {
     requireFact(!subject.comments.some(c => ["ppa-worktree-return/v1 ", "pa-worktree-return/v2 "].some(p => c.content.startsWith(p + lease + " ")))
       && !receipts.some(e => e.lease === leaseId && (e.path !== path || e.ticket !== ticket || terminal(e) || e.operation || e.receipt)), "An earlier attempt needs operator review.");
     const registry = ownership(path);
-    requireFact(registry.kind === "clear", registry.kind === "busy" ? "A PA deployment uses this checkout." : "PA ownership is unverified.");
+    requireFact(registry.kind === "clear", registry.kind === "busy" ? "A PA deployment uses this checkout."
+      : registry.kind === "unproven" && registry.reason === "registry-over-limit"
+        ? "The idle PA registry exceeds the 256 MiB manual inspection limit. Ask the PA maintainer to inspect it."
+        : "PA ownership is unverified.");
     const slot = { path, leased: row.leased, leaseId, leaseHolder, state: row.state, processes: row.processes };
     const result = evaluateWorktreeReturn({ ...this.repo, slot, pool: [slot], bindings: [binding], manifest: policy.manifest,
       owners: () => registry.owners, ticketStatus: () => subject.status, explicitSelection: !bulk });
@@ -140,7 +143,7 @@ export class InteractivePool {
       "Move to recoverable Trash " + (approval.generated.length ? JSON.stringify(approval.generated) : "nothing"),
     ].join("\n");
     requireFact(details.length <= 8000, "The full return plan cannot be displayed safely.");
-    return { row, binding, approval, files, details, receipts };
+    return { row, binding, approval, files, details, receipts, checkoutIdentity };
   }
 
   private generated(row: Slot, name: string, manifest: string[]) {
@@ -153,6 +156,7 @@ export class InteractivePool {
     const { row, binding, approval } = plan;
     const { repoKey, repoRoot, targetBranch } = this.repo;
     const data = getDataDir();
+    let entered = false;
     return withProcessorLock(data, async () => {
       const rows = readQueue();
       const relevant = rows.filter(e => e.repo === repoKey && (e.lease === binding.leaseId || e.path === row.path));
@@ -160,12 +164,25 @@ export class InteractivePool {
       const verify = (moved: number) => {
         const current = this.evidence(row);
         requireFact(current.identity === approval.identity && isDeepStrictEqual(rows, readQueue()), "Checkout identity or return records changed.");
+        requireFact(gitReader(process.env)(["rev-parse", "--verify", "HEAD"], row.path).toString().trim() === approval.tip,
+          "The approved HEAD changed.");
         for (let i = moved; i < approval.generated.length; i++)
           requireFact(plan.files[i] === this.generated(row, approval.generated[i]!, current.policy.manifest), "Generated files changed during confirmation.");
       };
       const effect = new ReturnEffect({
         tickets: this.tickets, treehouse: this.treehouse, get trash() { return new TrashStore(); },
         approval, verify, policy: readPolicy, bindings: () => [binding],
+        verifyRollback() {
+          // A changed target, manifest or receipt stops submission. None of
+          // them identifies the checkout that must get its own files back.
+          const git = gitReader(process.env);
+          const primary = authenticatePrimaryRepository(git, repoRoot);
+          const checkout = authenticateLinkedCheckout(git, primary, row.path);
+          requireFact(digest([primary.fingerprint, checkout.fingerprint]) === plan.checkoutIdentity
+            && git(["symbolic-ref", "--quiet", "HEAD"], row.path).toString().trim() === "refs/heads/" + binding.branch
+            && git(["rev-parse", "--verify", "HEAD"], row.path).toString().trim() === approval.tip,
+          "Checkout changed before rollback.");
+        },
         observe: () => {
           const pool = this.inventory();
           const slot = pool.find(s => s.path === row.path);
@@ -190,6 +207,7 @@ export class InteractivePool {
           return saveQueue(data, rows).find(e => e.operation === receipt.operation)!.receipt!;
         },
       });
+      entered = true;
       const result = effect.run(repoRoot, targetBranch, binding);
       if (result.outcome === "released" || result.outcome === "uncertain") {
         const entry = rows.find(e => e.repo === repoKey && e.lease === binding.leaseId);
@@ -200,11 +218,15 @@ export class InteractivePool {
         }
       }
       return result;
+    }).catch(error => {
+      if (!entered && (isInstance(error, ProcessorBusy) || isInstance(error, PolicyLockUnavailable)))
+        throw new ManualBlock("Another return or policy operation holds the lock. Wait for it to finish before inspecting again.");
+      throw error;
     });
   }
 }
 
 export function reconcileHint(key: string) {
-  return "Preserve the records. Only after verifying the original lease is absent, the operator can confirm " +
-    "ppa worktree-return reconcile --lease " + key + ". This records release only with trusted observer coverage.";
+  return "Preserve the receipt and ask the PA maintainer to verify the original lease. This build lacks trusted observer coverage. " +
+    "Only with coverage and verified absence can an operator record release using ppa worktree-return reconcile --lease " + key + ".";
 }

@@ -32,6 +32,7 @@ interface Owners {
   observe(): Observation | undefined;
   approval: { status: string; tip: string; proof: string; generated: readonly string[]; identity: string };
   verify(moved: number): void;
+  verifyRollback(): void;
   treehouse: TreehouseClient;
   trash: TrashStore;
   policy(repo: string): { mode: string; revision: number; manifest: readonly string[] };
@@ -81,7 +82,11 @@ export class ReturnEffect {
       return { rows, slot, leases, registry: observation.registry, owners: observation.owners };
     };
 
-    const execute = (): Result => {
+    const execute = (db: ReturnType<typeof openDurableRegistryDatabase>): Result => {
+      // Keep capacity, checkout and ticket custody across the operation, but
+      // serialize registry START with each individual change. Any new owner
+      // between changes vetoes both the next move and unsafe restoration.
+      const fenced = <T>(action: () => T) => db.transaction(action).immediate();
       const first = structuredClone(inventory());
       const current = () => {
         const row = tickets.get(ticket);
@@ -137,11 +142,8 @@ export class ReturnEffect {
       if (initial.tip !== approval.tip || initial.proof !== approval.proof || !isDeepStrictEqual(initial.generated, approval.generated))
         throw new Stop("approval changed");
       const trash = this.owners.trash;
-      // A failed publication can also rename the in-flight item back, changing
-      // its ctime. Only compare original fingerprints for untouched entries.
-      let inFlightRollback = false;
       const beforeRestore = (original: string) => {
-        this.owners.verify(moved.length + Number(inFlightRollback));
+        this.owners.verifyRollback();
         if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original))
           throw new Stop("restore unverified");
       };
@@ -166,16 +168,17 @@ export class ReturnEffect {
           const source = resolve(path, name);
           if (!source.startsWith(path + "/") || realpathSync.native(dirname(source)) !== dirname(source)) throw new Stop("unsafe path");
           const before = lstatSync(source, { bigint: true });
-          const entry = trash.moveRecoverable(source, actor, operation, planned => {
+          // Run the expensive tree walk outside the registry lock. Recheck
+          // approval, actual path contents, lease and owners inside the fence.
+          recheck();
+          const entry = fenced(() => trash.moveRecoverable(source, actor, operation, planned => {
             audit("moving", [{ path: name, id: planned.id }]);
-            recheck();
+            this.owners.verify(moved.length);
+            if (!isDeepStrictEqual(inventory().slot, first.slot)) throw new Stop("lease or process state changed");
             const after = lstatSync(source, { bigint: true });
             if (realpathSync.native(dirname(source)) !== dirname(source) || before.dev !== after.dev || before.ino !== after.ino)
               throw new Stop("generated path changed");
-          }, () => {
-            inFlightRollback = true;
-            beforeRestore(source);
-          });
+          }, () => beforeRestore(source)));
           moved.push({ path: name, id: entry.id });
           if (!isDeepStrictEqual(trash.get(entry.id), entry)) throw new Stop("Trash record unverified");
         }
@@ -185,9 +188,11 @@ export class ReturnEffect {
         const receipt = this.owners.submitting(repoKey, leaseId, structuredClone(intent));
         if (!isDeepStrictEqual(receipt, intent)) throw new Stop("submission unverified");
         audit("prepared");
-        recheck();
-        submitted = true;
-        const outcome = treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }, "absent");
+        const outcome = fenced(() => {
+          recheck();
+          submitted = true;
+          return treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }, "absent");
+        });
         if (outcome === "refused") {
           submitted = false;
           throw new Stop("Checkout path changed before the return request.");
@@ -207,7 +212,7 @@ export class ReturnEffect {
             const original = resolve(path, entry.path);
             if (trash.get(entry.id)?.originalPath !== original || realpathSync.native(dirname(original)) !== dirname(original))
               throw new Error();
-            trash.restore(entry.id, { actor, atomic: true, beforeRestore: () => beforeRestore(original) });
+            fenced(() => trash.restore(entry.id, { actor, atomic: true, beforeRestore: () => beforeRestore(original) }));
           } catch { restored = false; }
         }
         let auditFailed = false;
@@ -236,7 +241,7 @@ export class ReturnEffect {
           tickets.assertHandoffSettled(ticket);
           // Serialize START without inventing a foreground Pi deployment.
           const db = openDurableRegistryDatabase();
-          try { return db.transaction(execute).immediate(); }
+          try { return execute(db); }
           finally { db.close(); }
         }));
       });

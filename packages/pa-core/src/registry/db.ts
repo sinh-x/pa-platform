@@ -65,11 +65,11 @@ export function readonlyRegistryFailure(error: unknown): RegistryReadError {
 }
 
 /** Existing registry only: no directory creation, migrations, or writable PRAGMAs. */
-export function openReadonlyRegistryDatabase(existingFilesOnly: boolean | "checkpoint" = false, timeout?: number): Database.Database {
+export function openReadonlyRegistryDatabase(existingFilesOnly: boolean | "checkpoint" | "manual" = false, timeout?: number): Database.Database {
   try { return openReadonlyRegistryImage(existingFilesOnly, timeout); }
   catch (error) { if (existingFilesOnly) throw readonlyRegistryFailure(error); throw error; }
 }
-function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint", timeout?: number): Database.Database {
+function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint" | "manual", timeout?: number): Database.Database {
   const nativeBinding = process.env[REGISTRY_NATIVE_BINDING_ENV]?.trim();
   const options = { readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}), ...(timeout !== undefined ? { timeout } : {}) };
   const path = getRegistryDbPath();
@@ -87,7 +87,11 @@ function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint", ti
       // SQLite's ordinary readonly opener can allocate missing WAL/SHM files.
       // A bounded, stable checkpoint image can instead be deserialized in memory.
       // Never ignore an existing WAL (it may contain newer committed authority).
-      const bytes = Buffer.from(readReviewEvidenceFile(path, 64 * 1024 * 1024, "checkpointed registry"));
+      // An idle operator registry can exceed the preview budget. Retain the
+      // same stable no-sidecar read, allocating only the observed file size.
+      const limit = existingFilesOnly === "manual" ? Math.min(lstatSync(path).size, 256 * 1024 * 1024) : 64 * 1024 * 1024;
+      const imageBytes = readReviewEvidenceFile(path, limit, "checkpointed registry");
+      const bytes = Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
       if (present(`${path}-wal`) || present(`${path}-journal`) || (checkpoint && present(`${path}-shm`))) throw new RegistryReadError("registry-unstable");
       if (bytes.length < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\0"
         || ![1, 2].includes(bytes[18]!) || ![1, 2].includes(bytes[19]!)) throw new RegistryReadError("registry-unreadable");

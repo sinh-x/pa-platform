@@ -20,7 +20,7 @@ function invalid(): never { throw new RegistryReadError("registry-unsafe"); }
 // The general deployment projection coerces PID values and can discard the
 // entire correlation group. Neither behavior is safe for checkout ownership.
 function readOwners(manual: boolean): Owner[] {
-  const db = openReadonlyRegistryDatabase(manual ? true : "checkpoint");
+  const db = openReadonlyRegistryDatabase(manual ? "manual" : "checkpoint");
   try {
     if (manual) assertCurrentRegistrySchema(db);
     if (db.pragma("integrity_check", { simple: true }) !== "ok"

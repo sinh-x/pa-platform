@@ -880,15 +880,39 @@ the original lease before proceeding. Never repeat an uncertain request.
 If the original lease is absent, use the exact `ppa worktree-return reconcile
 --lease` command and digest printed with the pending operation. This records
 the observed release without resubmitting it. Reconciliation and advanced
-`ppa worktree-return preview` require trusted observer coverage. If coverage
-is unavailable or the original lease remains, preserve the receipt and ask
-the PA maintainer to verify the lease and the ticket audit.
+`ppa worktree-return preview` require trusted observer coverage, which is
+unavailable in this build. An unresolved receipt also blocks later leases
+of that slot. Preserve the receipt and ask the PA maintainer to verify the
+lease and the ticket audit before any further action.
 
 Even after a successful rollback, PA retains the attempt record. Check the
 original files against the Trash IDs and ask the PA maintainer to investigate
 the interrupted preparation. Do not clear the audit or retry the same lease.
 No Done update, launch or built-in timer schedules a return. Existing user
 units and saved policy records remain operator-managed.
+
+#### Generated files and Trash
+
+Use `ppa worktree-return policy show --repo <key>` to inspect the saved patterns.
+The default is empty. An ignored file outside those patterns blocks return.
+Keep any user data out of approved directories. Review each pattern and its
+contents with the repository owner before configuring it.
+
+The policy file is `$PA_PLATFORM_DATA/worktree-return/policy.json`. The data
+directory defaults to `~/.local/share/pa-platform`. Use operator-owned real
+directories (mode 0700) and a regular file (mode 0600), without symlinks or
+hard links. For a new policy only, this example allows ignored files under
+the top-level `dist` directory of the illustrative repository `sample`.
+
+```json
+{"repos":{"sample":{"manifest":["dist/**"]}}}
+```
+
+Patterns are repository-relative. A single `*` matches within one component.
+Use `**` as a whole component for descendants. Avoid broad patterns.
+Preserve existing repositories, revisions and audit history. Ask the policy
+owner to coordinate any edits while no other operation is running. Always
+check the paths in the confirmation prompt before agreeing.
 
 ### Conditional return requires Sinh's fresh approval
 

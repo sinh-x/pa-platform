@@ -143,7 +143,7 @@ test("PAP-433 V3/V4 fenced manual return on a disposable pool", async t => {
         return { owners: [], slots: fault === "empty" ? [] : [slot], registry: (fault === "owner" && changed) || (fault === "reuse" && successor) ? "busy" as const : "clear" as const };
       }
       const owners: ConstructorParameters<typeof ReturnEffect>[0] = {
-        observe, verify() {}, approval: { status: "done", tip, proof, generated: files.map(f => f + "/"), identity: "fixture" },
+        observe, verify() {}, verifyRollback() {}, approval: { status: "done", tip, proof, generated: files.map(f => f + "/"), identity: "fixture" },
         tickets, treehouse, trash, bindings: () => [binding],
         policy: () => ({ mode: fault === "policy" && events.includes("move") ? "paused" : "auto",
           revision: 2, manifest: ["dist/**", "node_modules/**"] }),

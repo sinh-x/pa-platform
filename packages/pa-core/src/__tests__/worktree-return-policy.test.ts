@@ -56,6 +56,17 @@ test("read-only default, fresh typed confirmations and independent audited revis
   assert.equal(readFileSync(history, "utf8"), rows);
 });
 
+test("policy show describes the repository's generated-file allowance safely", async t => {
+  const {run,dir,snapshot} = fixture(t);
+  assert.match(await run("show"), /No generated paths/);
+  mkdirSync(dir,{recursive:true});
+  const save = (pattern:string) => writeFileSync(snapshot,JSON.stringify({repos:{sample:{manifest:[pattern]}}}));
+  save("dist/**");
+  assert.ok((await run("show")).includes('["dist/**"]'));
+  save("unsafe\u202e/**");
+  assert.match(await run("show"), /patterns omitted/);
+});
+
 test("invalid keys, absent terminal and mismatched answers never start a write", async t => {
   const { legacy, run, terminal, dir } = fixture(t);
   for (const key of ["unknown", "../path", "secret\n" + "x".repeat(2001)])
