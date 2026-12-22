@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -82,7 +82,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
   });
   const files = ["dist", "node_modules"];
   for (const fault of ["unknown", "empty", "prior replacement", "audit", "final audit", "partial", "manifest", "rollback", "lost audit", "refused", "policy", "owner", "lease", "receipt",
-    "timeout", "failed", "ambiguous", "lost proof", "reuse", "real"]) {
+    "timeout", "failed", "ambiguous", "lost proof", "reuse", "dirty release", "real"]) {
     await t.test("AC5 " + fault, () => {
       const root = join(pool.dir, fault);
       const dir = join(root, "tickets");
@@ -118,7 +118,10 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
       });
       const treehouse = new TreehouseClient({ run(args) {
         commands.push(["treehouse", ...args]);
-        if (args[0] === "return") events.push("return");
+        if (args[0] === "return") {
+          events.push("return");
+          if (fault === "dirty release") writeFileSync(join(path, "local-change"), "keep");
+        }
         if (fault === "real") {
           const result = pool.runTreehouse(args);
           return { status: result.status, stdout: Buffer.from(result.stdout), stderr: Buffer.from(result.stderr) };
@@ -154,9 +157,9 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
       };
       const run = () => new (fault === "unknown" ? ReturnEffect : Fixture)(owners).run(pool.repo, "develop", binding);
       const result = run();
-      const submitted = ["timeout", "failed", "ambiguous", "lost proof", "reuse", "real"].includes(fault);
+      const submitted = ["timeout", "failed", "ambiguous", "lost proof", "reuse", "dirty release", "real"].includes(fault);
       const expected = fault === "prior replacement" ? "superseded" : !submitted ? "needs-review"
-        : ["reuse", "real"].includes(fault) ? "released" : "uncertain";
+        : ["reuse", "dirty release", "real"].includes(fault) ? "released" : "uncertain";
       assert.equal(result.outcome, expected, JSON.stringify({ result, events }));
       if (fault === "audit" || fault === "final audit") {
         assert.ok(result.outcome === "needs-review");
@@ -207,6 +210,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
       if (result.outcome === "uncertain" && fault !== "lost proof") assert.deepEqual(replay, result);
       assert.deepEqual(events, prior);
       assert.equal(refs(), before);
+      if (fault === "dirty release") unlinkSync(join(path, "local-change"));
       if (fault === "real") assert.ok(pool.status().every(row => row.leaseId !== leaseId));
     });
   }

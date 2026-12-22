@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { observePair, type ObserverInputs, type ObserverSlot } from "./observer-protocol.js";
 import type { WorktreeRegistryObservation } from "../registry/worktree-observation.js";
 import { authenticatePrimaryRepository, CheckoutIdentityError } from "./checkout.js";
-import { evaluateWorktreeReturn, type EligibilityInput, type EligibilityResult, type PoolSlotObservation, type WorktreeReturnVerdict } from "./eligibility.js";
+import { checkUnleasedCheckout, evaluateWorktreeReturn, type EligibilityInput, type EligibilityResult, type PoolSlotObservation, type WorktreeReturnVerdict } from "./eligibility.js";
 import { assertControlledGitConfigTree, gitReader, isInstance, ReadEnvironmentError } from "./read-env.js";
 
 export const WORKTREE_RETURN_PREVIEW_SCHEMA = "pa-worktree-return-preview/v1";
@@ -117,9 +117,12 @@ function evaluate(input: PreviewInput, pool: readonly PoolSlotObservation[]) {
   const slots = pool.map((slot, index): PreviewSlot => {
     const active = ownership[index] === "busy" || !!slot.processes;
     if (!slot.leased) {
-      const available = !active && slot.state === "available" && slot.processes === 0 && !slot.attention?.length;
-      if (available) availableNow += 1;
-      const reason = available ? "available" : active ? "unleased, checkout in use" : slot.attention?.length ? `unleased, Treehouse reports ${slot.attention[0]}`
+      const candidate = !active && slot.state === "available" && slot.processes === 0 && !slot.attention?.length;
+      const checkout = candidate ? checkUnleasedCheckout({ repoRoot: input.repoRoot, targetBranch: input.targetBranch, slot, gitEnv, record }) : undefined;
+      if (checkout === "changed") throw new PoolObservationError("STATE_CHANGED");
+      if (checkout === "clean") availableNow += 1;
+      const reason = checkout === "clean" ? "available" : checkout === "dirty" ? "unleased, checkout has local changes"
+        : checkout === "unverified" ? "unleased, checkout cleanliness unverified" : active ? "unleased, checkout in use" : slot.attention?.length ? `unleased, Treehouse reports ${slot.attention[0]}`
         : `unleased, Treehouse state ${slot.state && /^[a-z][a-z-]{0,31}$/.test(slot.state) ? slot.state : "unknown"}`;
       return Object.freeze({ kind: "free", path: slot.path, verdict: "free" as const, reason, generated: [] });
     }

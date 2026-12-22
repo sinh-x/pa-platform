@@ -92,6 +92,9 @@ class Verdict extends Error {
   constructor(readonly verdict: WorktreeReturnVerdict, readonly reason: string) { super(reason); }
 }
 const review = (reason: string) => new Verdict("needs-review", reason);
+class LocalChanges extends Verdict {
+  constructor(reason: string) { super("needs-review", reason); }
+}
 
 type Git = GitRead;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -172,15 +175,19 @@ export function evaluateWorktreeReturn(input: EligibilityInput): EligibilityResu
   }
 }
 
-function check(input: EligibilityInput, facts: { ticket?: string; branch?: string; tip?: string; proof?: string }, generated: string[]): string {
-  const { slot, repoKey } = input;
+function observedGit(input: Pick<EligibilityInput, "gitEnv" | "record">): GitRead {
   const read = observe("the Git read environment", () => gitReader(input.gitEnv ?? process.env));
-  const git: GitRead = (args, cwd) => {
+  return (args, cwd) => {
     const result = read(args, cwd);
     input.record?.(JSON.stringify([cwd, args]));
     input.record?.(result);
     return result;
   };
+}
+
+function check(input: EligibilityInput, facts: { ticket?: string; branch?: string; tip?: string; proof?: string }, generated: string[]): string {
+  const { slot, repoKey } = input;
+  const git = observedGit(input);
 
   // 1. Binding recorded while the checkout was in use (never inferred here).
   if (!slot.leased || !slot.leaseId || !slot.leaseHolder) throw review("slot is not leased");
@@ -203,6 +210,16 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   if (holders.length !== 1) throw review(`the bound ticket's lease holder has ${holders.length} leases`);
   if (input.pool.filter(row => row.path === slot.path).length !== 1) throw review("Treehouse reports this path more than once");
   if (holders[0]!.path !== binding.path || holders[0]!.leaseId !== binding.leaseId) throw review("stale lease: lease ID at the bound path changed");
+  // LOCKED also covers an administrative lock. Name a Git lock only
+  // when independently observed in this authenticated slot's gitdir.
+  if (slot.state === "locked" && slot.attention?.includes("locked")) {
+    const primary = observe("the repository root", () => authenticatePrimaryRepository(git, input.repoRoot));
+    const identity = observe("the checkout", () => authenticateLinkedCheckout(git, primary, slot.path));
+    input.record?.(identity.fingerprint);
+    const lock = observe("Git lock", () => LOCKS.find(name => exists(join(identity.gitDir, name))));
+    if (!identityUnchanged(identity)) throw review("checkout changed during inspection");
+    if (lock) throw review("Git lock " + lock);
+  }
   if (slot.state !== "leased") throw review(`Treehouse reports state ${slot.state && KNOWN_STATE.test(slot.state) ? slot.state : "unknown"} for a leased slot`);
   if (slot.attention?.length) throw review(`Treehouse reports ${slot.attention[0]} for the slot`);
 
@@ -211,6 +228,65 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   if (status === undefined) throw review(`could not observe ticket ${binding.ticket}`);
   if (!TERMINAL.has(status)) throw new Verdict("wait", `ticket is ${KNOWN_STATE.test(status) ? status : "in an unrecognized status"}`);
 
+  const { primary, checkouts, tip } = inspectCheckout(input, git, generated, binding.branch, facts);
+
+  // 10. Integration against the local target branch: ancestry or strict squash.
+  if (binding.branch === input.targetBranch) throw review("bound branch is the integration target");
+  const target = observe(`target branch ${input.targetBranch}`, () => text(git(["rev-parse", "--verify", "--end-of-options", `refs/heads/${input.targetBranch}^{commit}`], input.repoRoot)).trim());
+  if (!SHA.test(target)) throw review(`could not observe target branch ${input.targetBranch}`);
+  const proof = observe("integration", () => integrationProof(git, input.repoRoot, tip, target));
+  if (proof.kind === "proven") facts.proof = proof.proof;
+  else if (proof.kind === "tree-without-parent") throw review("exact tree without matching parent");
+  else if (status === "done") throw new Verdict("wait", `done, not integrated into ${input.targetBranch}`);
+  else throw review(`${status}, not integrated`);
+
+  if (status !== "done") throw review(`${status}, integrated`);
+
+  // 11. Idle: Treehouse reports zero processes and no deployment uses the checkout.
+  if (slot.processes === undefined) throw review("Treehouse did not report processes");
+  if (slot.processes > 0) throw new Verdict("in-use", `${slot.processes} process${slot.processes === 1 ? "" : "es"} running in the checkout`);
+  const owners = observe("deployment registry", () => input.owners());
+  const alive = input.processAlive ?? defaultProcessAlive;
+  const deployments = new Set<string>();
+  for (const owner of owners) {
+    if (!owner || typeof owner.deployId !== "string" || !TOKEN.test(owner.deployId) || typeof owner.status !== "string" || !Array.isArray(owner.paths)
+      || (owner.pid !== undefined && (!Number.isSafeInteger(owner.pid) || owner.pid <= 0))) throw review("a deployment registry row is malformed");
+    if (deployments.has(owner.deployId)) throw review(`deployment ${owner.deployId} appears more than once in the registry`);
+    deployments.add(owner.deployId);
+    if (!observe(`deployment ${owner.deployId} checkout`, () => owner.paths.some(path => usesCheckout(path, slot.path)))) continue;
+    if (!FINISHED_DEPLOYMENT.has(owner.status)) throw new Verdict("in-use", `deployment ${owner.deployId} is ${KNOWN_STATE.test(owner.status) ? owner.status : "in an unrecognized state"} in the checkout`);
+    if (owner.pid !== undefined && observe(`process ${owner.pid}`, () => alive(owner.pid!))) throw new Verdict("in-use", `deployment ${owner.deployId} process ${owner.pid} is still running`);
+  }
+
+  // Every identity observed above must still be the same physical directory.
+  if (![primary, ...checkouts.map(c => c.identity)].every(identityUnchanged)) throw review("checkout changed during inspection");
+
+  return generated.length ? `integrated; ${generated.length} generated path${generated.length === 1 ? "" : "s"} to move` : "integrated, clean and idle";
+}
+
+type CheckoutInput = Pick<EligibilityInput, "repoRoot" | "targetBranch" | "gitEnv" | "record" | "manifest"> & {
+  readonly slot: Pick<PoolSlotObservation, "path" | "leased">;
+};
+
+/** Provider availability is an upper bound. Reuse the authenticated reads,
+ * including nested checkouts, without granting permission to move any file. */
+export function checkUnleasedCheckout(input: Omit<CheckoutInput, "manifest">): "clean" | "dirty" | "unverified" | "changed" {
+  if (input.slot.leased) return "unverified";
+  try {
+    const { primary, checkouts } = inspectCheckout({ ...input, manifest: [] }, observedGit(input), []);
+    return [primary, ...checkouts.map(c => c.identity)].every(identityUnchanged) ? "clean" : "changed";
+  } catch (error) {
+    if (isInstance(error, Verdict)) {
+      input.record?.(error.reason);
+      if (error.reason === "checkout changed during inspection") return "changed";
+      if (isInstance(error, LocalChanges)) return "dirty";
+    }
+    return "unverified";
+  }
+}
+
+function inspectCheckout(input: CheckoutInput, git: GitRead, generated: string[], branch?: string, facts?: { tip?: string }) {
+  const { slot } = input;
   // Authenticate the physical checkout before trusting any Git observation from it.
   const primary = observe("the repository root", () => authenticatePrimaryRepository(git, input.repoRoot));
   const top: Checkout = { prefix: "", identity: observe("the checkout", () => authenticateLinkedCheckout(git, primary, slot.path)) };
@@ -226,16 +302,18 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   vetConfig(primary, "the repository");
   vetConfig(top.identity, "the checkout");
 
-  // 4. Symbolic HEAD on the bound branch.
-  const head = observe("HEAD", () => {
-    try { return text(git(["symbolic-ref", "--quiet", "HEAD"], slot.path)).trim(); }
-    catch (error) { if (status1(error)) return undefined; throw error; }
-  });
-  if (head === undefined) throw review("detached HEAD; binding expects a branch");
-  if (head !== `refs/heads/${binding.branch}`) throw review("branch differs from binding");
+  // A returned slot may be detached. A lease must match its binding.
+  if (branch) {
+    const head = observe("HEAD", () => {
+      try { return text(git(["symbolic-ref", "--quiet", "HEAD"], slot.path)).trim(); }
+      catch (error) { if (status1(error)) return undefined; throw error; }
+    });
+    if (head === undefined) throw review("detached HEAD; binding expects a branch");
+    if (head !== `refs/heads/${branch}`) throw review("branch differs from binding");
+  }
   const tip = observe("HEAD commit", () => text(git(["rev-parse", "--verify", "HEAD^{commit}"], slot.path)).trim());
   if (!SHA.test(tip)) throw review("could not observe HEAD commit");
-  facts.tip = tip;
+  if (facts) facts.tip = tip;
 
   // Discover the slot and its initialized submodules (read-only) for checks 5-9.
   // Each checkout's operation state and locks are checked before its index is read,
@@ -247,8 +325,10 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
     for (const name of LOCKS) if (exists(join(gitDir, name))) throw review(`Git lock ${name}${label(checkout)}`);
     for (const name of COMMON_LOCKS) if (exists(join(commonDir, name))) throw review(`Git lock ${name}${label(checkout)}`);
     if (!checkout.prefix) {
+      if (exists(join(gitDir, "locked"))) throw review("Treehouse reports locked for the slot");
       // Pending updates of the bound branch or the integration target.
-      for (const ref of [binding.branch!, input.targetBranch]) {
+      const refs = branch ? [branch, input.targetBranch] : [input.targetBranch];
+      for (const ref of refs) {
         if (exists(join(commonDir, "refs", "heads", `${ref}.lock`))) throw review(`Git lock refs/heads/${ref}.lock`);
       }
     }
@@ -313,49 +393,19 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
       if (kind === "2") i += 1; // rename/copy carries the original path as the next record
       const path = kind === "?" ? record.slice(2) : record.split(" ").slice(kind === "1" ? 8 : kind === "2" ? 9 : 10).join(" ");
       const where = `${checkout.prefix}${path}`;
-      if (checkout.prefix) throw review(`submodule ${checkout.prefix.slice(0, -1)} has changes (${where})`);
-      throw review(kind === "?" ? `untracked file ${where}` : `uncommitted change ${where}`);
+      if (checkout.prefix) throw new LocalChanges(`submodule ${checkout.prefix.slice(0, -1)} has changes (${where})`);
+      throw new LocalChanges(kind === "?" ? `untracked file ${where}` : `uncommitted change ${where}`);
     }
   }
   const budget = { left: MAX_COVERAGE_ENTRIES, record: input.record };
   for (const { checkout, record } of ignored) {
     const gap = ignoredPathGap(input.manifest, checkout.identity.dir, checkout.prefix, record, budget);
+    if (gap?.kind === "unmatched") throw new LocalChanges(coverageGapReason(gap));
     if (gap) throw review(coverageGapReason(gap));
     generated.push(`${checkout.prefix}${record}`);
   }
 
-  // 10. Integration against the local target branch: ancestry or strict squash.
-  if (binding.branch === input.targetBranch) throw review("bound branch is the integration target");
-  const target = observe(`target branch ${input.targetBranch}`, () => text(git(["rev-parse", "--verify", "--end-of-options", `refs/heads/${input.targetBranch}^{commit}`], input.repoRoot)).trim());
-  if (!SHA.test(target)) throw review(`could not observe target branch ${input.targetBranch}`);
-  const proof = observe("integration", () => integrationProof(git, input.repoRoot, tip, target));
-  if (proof.kind === "proven") facts.proof = proof.proof;
-  else if (proof.kind === "tree-without-parent") throw review("exact tree without matching parent");
-  else if (status === "done") throw new Verdict("wait", `done, not integrated into ${input.targetBranch}`);
-  else throw review(`${status}, not integrated`);
-
-  if (status !== "done") throw review(`${status}, integrated`);
-
-  // 11. Idle: Treehouse reports zero processes and no deployment uses the checkout.
-  if (slot.processes === undefined) throw review("Treehouse did not report processes");
-  if (slot.processes > 0) throw new Verdict("in-use", `${slot.processes} process${slot.processes === 1 ? "" : "es"} running in the checkout`);
-  const owners = observe("deployment registry", () => input.owners());
-  const alive = input.processAlive ?? defaultProcessAlive;
-  const deployments = new Set<string>();
-  for (const owner of owners) {
-    if (!owner || typeof owner.deployId !== "string" || !TOKEN.test(owner.deployId) || typeof owner.status !== "string" || !Array.isArray(owner.paths)
-      || (owner.pid !== undefined && (!Number.isSafeInteger(owner.pid) || owner.pid <= 0))) throw review("a deployment registry row is malformed");
-    if (deployments.has(owner.deployId)) throw review(`deployment ${owner.deployId} appears more than once in the registry`);
-    deployments.add(owner.deployId);
-    if (!observe(`deployment ${owner.deployId} checkout`, () => owner.paths.some(path => usesCheckout(path, slot.path)))) continue;
-    if (!FINISHED_DEPLOYMENT.has(owner.status)) throw new Verdict("in-use", `deployment ${owner.deployId} is ${KNOWN_STATE.test(owner.status) ? owner.status : "in an unrecognized state"} in the checkout`);
-    if (owner.pid !== undefined && observe(`process ${owner.pid}`, () => alive(owner.pid!))) throw new Verdict("in-use", `deployment ${owner.deployId} process ${owner.pid} is still running`);
-  }
-
-  // Every identity observed above must still be the same physical directory.
-  if (![primary, ...checkouts.map(c => c.identity)].every(identityUnchanged)) throw review("checkout changed during inspection");
-
-  return generated.length ? `integrated; ${generated.length} generated path${generated.length === 1 ? "" : "s"} to move` : "integrated, clean and idle";
+  return { primary, checkouts, tip };
 }
 
 /** A registry path uses the checkout when it is the checkout or inside it, physically.

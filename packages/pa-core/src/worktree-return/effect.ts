@@ -11,7 +11,7 @@ import type { TreehouseClient } from "../deploy/treehouse.js";
 import { openDurableRegistryDatabase } from "../registry/db.js";
 import type { TicketStore } from "../tickets/store.js";
 import { TrashRollbackUnverified, type TrashStore } from "../trash/store.js";
-import { evaluateWorktreeReturn } from "./eligibility.js";
+import { checkUnleasedCheckout, evaluateWorktreeReturn } from "./eligibility.js";
 import type { ObserverSlot } from "./observer-protocol.js";
 import type { WorktreeBinding } from "./state.js";
 
@@ -183,7 +183,8 @@ export class ReturnEffect {
         if (after.slot.checkoutIdentity !== first.slot.checkoutIdentity || after.leases.includes(leaseId)) return uncertain();
         const row = after.slot;
         return { outcome: "released", operation, availableNow: after.registry === "clear" && !row.leased && row.state === "available"
-          && row.ownerState === "none" && row.processCount === 0 && !row.attention.length };
+          && row.ownerState === "none" && row.processCount === 0 && !row.attention.length
+          && checkUnleasedCheckout({repoRoot, targetBranch, slot: row}) === "clean" };
       } catch (error) {
         if (submitted) return uncertain();
         let restored = !(error instanceof TrashRollbackUnverified);

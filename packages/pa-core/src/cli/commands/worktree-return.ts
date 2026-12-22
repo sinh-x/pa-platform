@@ -11,7 +11,7 @@ import { packagedObserver } from "../../worktree-return/observer-selection.js";
 import { resolveRepoExecutionPath } from "../../repos.js";
 import { TicketStore } from "../../tickets/store.js";
 import { previewFailureBlocker, repositoryBlocker, usageBlocker } from "../../worktree-return/diagnostics.js";
-import { formatWorktreeReturnPreview, previewWorktreeReturns, type PreviewInput, type WorktreeReturnPreview } from "../../worktree-return/preview.js";
+import { PoolObservationError, formatWorktreeReturnPreview, previewWorktreeReturns, type PreviewInput, type WorktreeReturnPreview } from "../../worktree-return/preview.js";
 import { readGeneratedPathManifest, readWorktreeBindings } from "../../worktree-return/state.js";
 import type { CliIo } from "../utils.js";
 
@@ -105,7 +105,19 @@ export async function runWorktreeReturnCommand(argv: string[], io: Required<CliI
   let preview: WorktreeReturnPreview;
   let unresolved;
   try {
-    preview = await previewWorktreeReturns(() => host.input(repo));
+    let first = true;
+    preview = await previewWorktreeReturns(() => {
+      if (first) {
+        first = false;
+        return host.input(repo);
+      }
+      let current: PreviewRepository;
+      try { current = host.resolveRepository(parsed.repo); }
+      catch { throw new PoolObservationError("STATE_CHANGED"); }
+      if (current.repoKey !== repo.repoKey || current.repoRoot !== repo.repoRoot || current.targetBranch !== repo.targetBranch)
+        throw new PoolObservationError("STATE_CHANGED");
+      return host.input(current);
+    });
     unresolved = outstanding(repo.repoKey);
   }
   catch (error) { writeLines(previewFailureBlocker(error, repo.repoKey), io.stderr); return 1; }

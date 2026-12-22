@@ -362,3 +362,96 @@ it("OC15 and OC9: preserve unrecognized content and distinguish activity, bindin
     await run(true);
   }
 });
+
+it("OC11 public preview counts only verified clean unleased checkouts", async t => {
+  const pool = createTreehousePoolFixture();
+  t.after(() => pool.cleanup());
+  const clean = pool.lease("PAP-501"), dirty = pool.lease("PAP-502");
+  for (const lease of [clean, dirty]) assert.equal(pool.returnConditionally(lease), "released");
+  const selection = fixtureObserver(pool, [clean, dirty].map(({path}) =>
+    ({path, leased: false, state: "available", processes: 0}))).install();
+  const run = async (json: boolean) => {
+    const out: string[] = [], err: string[] = [];
+    const code = await runWorktreeReturnCommand(json ? ["preview", "--json"] : ["preview"],
+      {stdout: s => out.push(s), stderr: s => err.push(s)}, "ppa", {
+        resolveRepository: () => ({repoRoot: pool.repo, repoKey: POOL_REPO_KEY, targetBranch: "develop"}),
+        input: repo => ({...repo, selection, bindings: [], manifest: [], ticketStatus: () => undefined,
+          registry: () => ({kind: "clear", owners: []})}),
+      });
+    assert.equal(code, 0, err.join("\n"));
+    assert.deepEqual(err, []);
+    return out.join("\n");
+  };
+  assert.equal(JSON.parse(await run(true)).totals.availableNow, 2);
+  const path = join(dirty.path, "README.md");
+  writeFileSync(path, "uncommitted\n");
+  const snapshot = () => [pool.repo, pool.poolRoot].map(dir => sha(fileList(dir, true)));
+  const before = snapshot();
+  const result = JSON.parse(await run(true)) as WorktreeReturnPreview;
+  assert.deepEqual(result.slots.map(row => [row.kind, row.verdict, row.reason]),
+    [["free", "free", "available"], ["free", "free", "unleased, checkout has local changes"]]);
+  assert.equal(result.totals.availableNow, 1);
+  assert.match(await run(false), /Returned 0 \(verified\) · Available now 1$/);
+  assert.deepEqual(snapshot(), before);
+  writeFileSync(join(clean.path, "mods/alpha/README.md"), "nested edit\n");
+  assert.equal(JSON.parse(await run(true)).totals.availableNow, 0);
+});
+
+it("OC10 and OC4 public preview distinguishes provider locks and revalidates the configured target", async t => {
+  const pool = createTreehousePoolFixture();
+  t.after(() => pool.cleanup());
+  const ticket = "PAP-503", branch = "feature/PAP-503-preview";
+  const lease = pool.lease(ticket);
+  pool.git(["branch", "other-target"], pool.repo);
+  pool.git(["checkout", "-qb", branch], lease.path);
+  writeFileSync(join(lease.path, "README.md"), "integrated\n");
+  pool.git(["commit", "-qam", "change"], lease.path);
+  pool.git(["merge", "--ff-only", branch], pool.repo);
+  const admin = pool.git(["rev-parse", "--absolute-git-dir"], lease.path);
+  const check = async (locked: boolean, json: boolean, changed = false) => {
+    const helper = fixtureObserver(pool, [{...lease, leased: true, state: locked ? "locked" : "leased", processes: 0}]);
+    const selection = helper.install(locked ? 'snapshot.slots[0].attention=["LOCKED"]; process.stdout.write(JSON.stringify(snapshot))' : undefined);
+    const out: string[] = [], err: string[] = [];
+    let calls = 0;
+    const code = await runWorktreeReturnCommand(json ? ["preview", "--json"] : ["preview"],
+      {stdout: s => out.push(s), stderr: s => err.push(s)}, "cpa", {
+        resolveRepository: () => ({repoRoot: pool.repo, repoKey: POOL_REPO_KEY,
+          targetBranch: ++calls > 1 && changed ? "other-target" : "develop"}),
+        input: repo => ({...repo, selection, bindings: [{...lease, ticket, branch, repoKey: POOL_REPO_KEY}],
+          manifest: [], ticketStatus: () => "done", registry: () => ({kind: "clear", owners: []})}),
+      });
+    assert.equal(calls, 2);
+    if (changed) {
+      assert.deepEqual([code, out], [1, []]);
+      assert.match(err.join("\n"), /Evidence changed/);
+      assert.equal(err.filter(s => s.startsWith("Condition:")).length, 1);
+      return;
+    }
+    assert.equal(code, 0, err.join("\n"));
+    assert.deepEqual(err, []);
+    if (json) {
+      const [slot] = (JSON.parse(out.join("")) as WorktreeReturnPreview).slots;
+      assert.equal(slot!.verdict, locked ? "needs-review" : "ready");
+      return slot!.reason;
+    }
+    return out.join("\n");
+  };
+  await check(false, true);
+  for (const json of [true, false]) {
+    for (const name of ["index.lock", "HEAD.lock", "locked"]) {
+      const file = join(admin, name);
+      writeFileSync(file, "");
+      try {
+        const reason = await check(true, json);
+        if (name === "locked") {
+          assert.match(reason!, /Treehouse reports state locked/);
+          assert.doesNotMatch(reason!, /Git lock/);
+        } else {
+          assert.ok(reason!.includes("Git lock " + name));
+          assert.match(reason!, /Leave the lock in place/);
+        }
+      } finally { unlinkSync(file); }
+    }
+    await check(false, json, true);
+  }
+});
