@@ -9,7 +9,8 @@ import { TreehouseClient } from "../deploy/treehouse.js";
 import { closeDb, getDb } from "../registry/db.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
-import { readQueue } from "../worktree-return/queue.js";
+import { ReturnEffect } from "../worktree-return/effect.js";
+import { leaseKey, readQueue } from "../worktree-return/queue.js";
 import { worktreeReturnStateDir } from "../worktree-return/state.js";
 import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
 
@@ -39,7 +40,9 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.match(await run(0, "--help"), /--all-done/);
   for (const args of [["return"], ["list","--json"], ["return","--slot","01"], ["return","--all-done","--yes"], ["return","TST-001","--force"]])
     await run(1, ...args);
-  for (const prefix of ["ppa", "env ppa", "command ppa"]) assert.equal(classifyShellCommand(prefix + " worktree return --slot 1").allowed, false);
+  for (const prefix of ["ppa", "env ppa", "command ppa", "sudo -- ppa", "/bin/ppa"])
+    assert.equal(classifyShellCommand(prefix + " worktree return --slot 1").allowed, false);
+  assert.equal(classifyShellCommand("bash -lc 'ppa worktree return --slot 1'").allowed, false);
   const ticket = "TST-001", branch = "feature/TST-001-work";
   const lease = pool.lease(ticket), path = lease.path, slot = basename(dirname(path));
   pool.git(["checkout", "-qb", branch], path);
@@ -64,11 +67,12 @@ test("manual PPA dispatch protects original leases and records each consent", as
     return inventory.call(this,root).map(r => ({...r, processes:1}));
   });
   assert.match(await run(1,"return",ticket), /reservation/);
+  assert.match(await run(0,"return","--all-done"), /not Done/);
   probe.mock.mockImplementation(function(this: TreehouseClient, root: string) {
     const rows = inventory.call(this,root);
     return [...rows,...rows];
   });
-  await run(1,"return",ticket);
+  assert.match(await run(1,"return",ticket), /Multiple slots/);
   probe.mock.restore();
   const leaseDigest = createHash("sha256").update(JSON.stringify(["fixture",pool.repo,path,lease.leaseId,lease.leaseHolder])).digest("hex");
   tickets.comment(ticket,"test","ppa-worktree-return/v1 " + leaseDigest + " prior");
@@ -76,13 +80,13 @@ test("manual PPA dispatch protects original leases and records each consent", as
   save("implementing");
   const dirty = join(path,"local");
   writeFileSync(dirty,"keep");
-  await run(1,"return",ticket);
+  assert.match(await run(1,"return",ticket), /Clean files/);
   unlinkSync(dirty);
   pool.git(["commit","--allow-empty","-qm","unmerged"],path);
-  await run(1,"return",ticket);
+  assert.match(await run(1,"return",ticket), /integration/);
   pool.git(["merge","--ff-only",branch],pool.repo);
   prompt.mock.mockImplementation(async () => { pool.git(["commit","--allow-empty","-qm","changed"],path); return true; });
-  await run(1,"return",ticket);
+  assert.match(await run(1,"return",ticket), /No return started.*eligibility changed/s);
   assert.equal(tickets.get(ticket)!.comments.length,0);
   assert.equal(pool.inspect(lease),"matches");
   writeFileSync(join(path,".gitignore"),"dist/\n");
@@ -94,11 +98,20 @@ test("manual PPA dispatch protects original leases and records each consent", as
   mkdirSync(worktreeReturnStateDir(),{recursive:true});
   writeFileSync(join(worktreeReturnStateDir(),"policy.json"),JSON.stringify({repos:{fixture:{manifest:["dist/**"]}}}));
   prompt.mock.mockImplementation(async () => { writeFileSync(join(path,"dist","output"),"replacement"); return true; });
-  await run(1,"return",ticket);
+  assert.match(await run(1,"return",ticket), /No return started.*Generated files changed/s);
   assert.equal(readFileSync(join(path,"dist","output"),"utf8"),"replacement");
   assert.equal(tickets.get(ticket)!.comments.length,0);
   const refs = pool.git(["for-each-ref"],pool.repo);
   prompt.mock.mockImplementation(async text => { assert.ok(text.includes(head()) && text.includes("dist/") && text.includes(lease.leaseId)); return true; });
+  const refusal = t.mock.method(ReturnEffect.prototype,"run",() => ({
+    outcome:"needs-review" as const, preparationStarted:false, reason:"checkout reserved", operation:"test",
+  }));
+  assert.match(await run(1,"return",ticket), /No return started.*checkout reserved/s);
+  refusal.mock.mockImplementation(() => ({
+    outcome:"needs-review", preparationStarted:true, reason:"Restore unverified. Check Trash T-012.", operation:"test",
+  }));
+  assert.match(await run(1,"return",ticket), /Do not repeat.*Restore unverified.*T-012/s);
+  refusal.mock.restore();
   assert.match(await run(0,"return",ticket), /original lease returned/);
   assert.equal(pool.git(["for-each-ref"],pool.repo),refs);
   assert.equal(existsSync(join(path,"dist")),false);
@@ -121,9 +134,18 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.equal(prompts.length,2);
   for (const id of [next.leaseId,second.leaseId]) assert.equal(prompts.filter(p => p.includes(id)).length,1);
   prompt.mock.mockImplementation(async () => true);
+  const secondFile = join(second.path,"unsaved");
+  writeFileSync(secondFile,"preserve");
+  assert.match(await run(1,"return","--all-done"), /original lease returned.*Already returned 1/s);
+  assert.equal(readFileSync(secondFile,"utf8"),"preserve");
+  assert.equal(pool.inspect(second),"matches");
+  unlinkSync(secondFile);
   const attempt = t.mock.method(TreehouseClient.prototype,"requestConditionalReturn",() => "unknown" as const);
-  assert.match(await run(1,"return","--all-done"),/unknown/);
-  await run(1,"return",ticket);
+  const unknown = await run(1,"return","--all-done");
+  const command = "ppa worktree-return reconcile --lease " + leaseKey(readQueue().at(-1)!);
+  assert.match(unknown,/unknown/);
+  assert.ok(unknown.includes(command));
+  assert.ok((await run(1,"return","TST-002")).includes(command));
   assert.equal(attempt.mock.callCount(),1);
   assert.equal(readQueue().at(-1)?.state,"uncertain");
 });

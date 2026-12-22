@@ -21,7 +21,7 @@ export interface Entry {
 }
 export const pending = (e: Entry) => e.state === "submitting" || e.state === "uncertain";
 export const terminal = (e: Entry) => pending(e) || e.state === "released" || e.state === "superseded";
-export const leaseKey = (e: Entry) => createHash("sha256").update(JSON.stringify([e.repo, e.lease])).digest("hex");
+export const leaseKey = (e: Pick<Entry, "repo" | "lease">) => createHash("sha256").update(JSON.stringify([e.repo, e.lease])).digest("hex");
 
 export function readQueue(data = getDataDir()): Entry[] {
   try {

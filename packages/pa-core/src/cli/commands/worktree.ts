@@ -3,7 +3,8 @@ import { fstatSync, readFileSync } from "node:fs";
 import { operatorTerminal } from "../../operator-terminal.js";
 import { isCanonicalTicketId } from "../../tickets/validate.js";
 import { renderBlocker } from "../../worktree-return/diagnostics.js";
-import { InteractivePool, ManualBlock, OutsideDoneSelection } from "../../worktree-return/interactive.js";
+import { InteractivePool, ManualBlock, OutsideDoneSelection, reconcileHint } from "../../worktree-return/interactive.js";
+import { leaseKey } from "../../worktree-return/queue.js";
 import { isInstance } from "../../worktree-return/read-env.js";
 import type { CliIo } from "../utils.js";
 
@@ -43,16 +44,16 @@ export async function runWorktreeCommand(args: string[], io: Required<CliIo>) {
     io.stdout("  ppa worktree return --all-done    Confirm each eligible Done ticket separately");
     return 0;
   }
-  let submitted = false, released = 0;
+  let started = false, released = 0;
   const fail = (reason: string, usage = false) => {
     const lines = renderBlocker({
-      headline: submitted ? "Worktree return incomplete. Preserve the checkout and audit records." : "Worktree request blocked.",
-      condition: (released ? "Already returned " + released + ". " : "") + (submitted ? "Files or lease state may have changed. Do not repeat the request." : "No return started for the blocked selection."),
+      headline: started ? "Worktree return incomplete. Preserve the checkout and audit records." : "Worktree request blocked.",
+      condition: (released ? "Already returned " + released + ". " : "") + (started ? "Files or lease state may have changed. Do not repeat the request." : "No return started for the blocked selection."),
       source: usage ? "Command arguments." : "Worktree selection, ownership and operator approval checks.",
       reason,
       correction: [{ action: usage ? "Check ppa worktree --help." : "Inspect the ticket audit, Trash records and pool status.",
         actor: "operator", impact: "read-only", approval: "none", prerequisite: usage ? "PPA installed" : "Access to the original repository" }],
-      resumeAction: submitted ? "Have the operator reconcile the original operation before proceeding."
+      resumeAction: started ? "Have the operator verify the original operation and file recovery before proceeding."
         : "After correcting the selection or resolving the blocker, inspect again. A return rechecks admission and requires fresh consent.",
     });
     lines.forEach(line => io.stderr(line));
@@ -101,17 +102,35 @@ export async function runWorktreeCommand(args: string[], io: Required<CliIo>) {
         skipped++;
         continue;
       }
-      submitted = true;
+      started = true;
       const result = await pool.submit(plan);
-      if (result.outcome !== "released") return fail(label + (result.outcome === "uncertain"
-        ? " · Return outcome unknown. Operation " + result.operation
-        : " · Return not verified. Check for changed evidence, reserved capacity or incomplete file recovery."));
+      if (result.outcome === "uncertain") {
+        const key = leaseKey({ repo: plan.binding.repoKey, lease: plan.binding.leaseId });
+        return fail(label + " · Return outcome unknown. Operation " + result.operation + ". " + reconcileHint(key));
+      }
+      if (result.outcome === "superseded") {
+        started = false;
+        return fail(label + " · The original lease is no longer in this slot.");
+      }
+      if (result.outcome === "needs-review") {
+        started = result.preparationStarted;
+        // Only the effect's own diagnostics, never thrown subprocess or storage text.
+        const detail = result.reason.length <= 700 ? result.reason
+          : result.reason.slice(0, 640).replace(/\s+\S*$/, "") + " … Check the full ticket audit.";
+        return fail(label + " · " + detail);
+      }
       io.stdout(label + " · original lease returned. See the ticket for any Trash recovery IDs. Operation " + result.operation);
       released++;
-      submitted = false;
+      started = false;
     }
     if (list) io.stdout(pool.repo.repoKey + " · " + free + " free of " + all.length + " total. Final ownership checks run after confirmation.");
     if (bulk) io.stdout("Returned " + released + " · skipped " + skipped + " · blocked " + blocked);
     return blocked ? fail("Some leases could not be verified. See the skipped slots above.") : 0;
-  } catch { return fail("The repository, Treehouse inventory or durable operation records could not be verified."); }
+  } catch (error) {
+    if (isInstance(error, ManualBlock)) {
+      started = false;
+      return fail(error.message);
+    }
+    return fail("The repository, Treehouse inventory or durable operation records could not be verified.");
+  }
 }

@@ -41,13 +41,14 @@ interface Owners {
 }
 
 type Result =
-  | { outcome: "needs-review"; reason: string; operation: string }
+  | { outcome: "needs-review"; reason: string; operation: string; preparationStarted: boolean }
   | { outcome: "superseded" }
   | { outcome: "uncertain"; operation: string }
   | { outcome: "released"; operation: string; availableNow: boolean };
 
 const actor = "pa-worktree-return";
 class Stop extends Error {}
+export { Stop as ReturnCheckFailure };
 
 export class ReturnEffect {
   constructor(private readonly owners: Owners) {}
@@ -59,7 +60,8 @@ export class ReturnEffect {
     const leaseDigest = createHash("sha256").update(JSON.stringify([repoKey, repoRoot, path, leaseId, leaseHolder])).digest("hex");
     const marker = "pa-worktree-return/v2 " + leaseDigest + " ";
     const operation = randomUUID();
-    const review = (reason: string): Result => ({ outcome: "needs-review", reason, operation });
+    let preparationStarted = false;
+    const review = (reason: string): Result => ({ outcome: "needs-review", reason, operation, preparationStarted });
     const uncertain = (): Result => ({ outcome: "uncertain", operation });
     let submitted = false;
     const inventory = (afterReturn = false) => {
@@ -98,12 +100,12 @@ export class ReturnEffect {
         const prefix = marker + id + " ";
         const stage = prior.content.slice(prefix.length);
         if (stage.startsWith('{"stage":"restored",'))
-          return { outcome: "needs-review", operation: id,
+          return { outcome: "needs-review", operation: id, preparationStarted: true,
             reason: "Preparation was rolled back. The operator should inspect the audit and retained lease." };
         if (/^\{"stage":"(intent|moving|staged|restore-unverified)",/.test(stage)) {
           const ids = new Set(history.filter(row => row.content.startsWith(prefix))
             .flatMap(row => [...row.content.matchAll(/"id":"(T-[0-9]+)"/g)].map(match => match[1])));
-          return { outcome: "needs-review", operation: id,
+          return { outcome: "needs-review", operation: id, preparationStarted: true,
             reason: "Preparation interrupted. The operator should inspect the ticket audit and verify recovery" +
               (ids.size ? " for Trash " + [...ids].join(", ") : "") + " before any further action." };
         }
@@ -155,6 +157,7 @@ export class ReturnEffect {
           !isDeepStrictEqual(now.generated, initial.generated.slice(moved.length))) throw new Stop("checkout changed");
       };
       try {
+        preparationStarted = true;
         audit("intent");
         for (const name of initial.generated) {
           const source = resolve(path, name);
@@ -201,14 +204,19 @@ export class ReturnEffect {
             trash.restore(entry.id, { actor, atomic: true, beforeRestore: () => beforeRestore(original) });
           } catch { restored = false; }
         }
-        if (current().comments.some(row => row.content.startsWith(marker + operation + " "))) {
-          audit(restored ? "restored" : "restore-unverified");
-        }
+        let auditFailed = false;
+        try {
+          if (current().comments.some(row => row.content.startsWith(marker + operation + " "))) {
+            audit(restored ? "restored" : "restore-unverified");
+          }
+        } catch { auditFailed = true; }
         if (!restored) {
           const ids = moved.map(entry => entry.id);
           if (error instanceof TrashRollbackUnverified) ids.push(error.id);
-          return review("Restore unverified. The operator should check the ticket audit and Trash " + ids.join(", ") + ".");
+          return review("Restore unverified. " + (auditFailed ? "Audit update failed. " : "") +
+            "The operator should check Trash " + ids.join(", ") + " and the ticket audit.");
         }
+        if (auditFailed) return review("Recovery audit update failed. Check the ticket and Trash records.");
         return review(error instanceof Stop ? error.message : "preparation failed");
       }
     };

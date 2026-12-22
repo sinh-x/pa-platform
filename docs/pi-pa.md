@@ -877,7 +877,16 @@ Only ignored paths covered by the repository manifest and confirmed in the
 prompt can move to recoverable Trash. See the ticket audit for recovery IDs.
 If a request is interrupted, preserve the records and have the operator verify
 the original lease before proceeding. Never repeat an uncertain request.
-The advanced `ppa worktree-return preview` still requires observer coverage.
+If the original lease is absent, use the exact `ppa worktree-return reconcile
+--lease` command and digest printed with the pending operation. This records
+the observed release without resubmitting it. Reconciliation and advanced
+`ppa worktree-return preview` require trusted observer coverage. If coverage
+is unavailable or the original lease remains, preserve the receipt and ask
+the PA maintainer to verify the lease and the ticket audit.
+
+Even after a successful rollback, PA retains the attempt record. Check the
+original files against the Trash IDs and ask the PA maintainer to investigate
+the interrupted preparation. Do not clear the audit or retry the same lease.
 No Done update, launch or built-in timer schedules a return. Existing user
 units and saved policy records remain operator-managed.
 

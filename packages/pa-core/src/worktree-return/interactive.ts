@@ -12,17 +12,17 @@ import { isCanonicalTicketId } from "../tickets/validate.js";
 import { TrashStore } from "../trash/store.js";
 import { authenticateLinkedCheckout, authenticatePrimaryRepository } from "./checkout.js";
 import { ignoredPathGap, MAX_COVERAGE_ENTRIES } from "./coverage.js";
-import { ReturnEffect } from "./effect.js";
+import { ReturnCheckFailure, ReturnEffect } from "./effect.js";
 import { checkUnleasedCheckout, evaluateWorktreeReturn } from "./eligibility.js";
 import { readPolicy, validRepoKey } from "./policy.js";
 import { checkRepository } from "./preview.js";
-import { pending, readQueue, saveQueue, terminal } from "./queue.js";
+import { leaseKey, pending, readQueue, saveQueue, terminal } from "./queue.js";
 import { gitReader, treehouseObserverEnv } from "./read-env.js";
 import { readWorktreeBindings } from "./state.js";
 import { withProcessorLock } from "./storage.js";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export class ManualBlock extends Error {}
+export class ManualBlock extends ReturnCheckFailure {}
 export class OutsideDoneSelection extends ManualBlock {}
 function requireFact(value: unknown, reason: string): asserts value {
   if (!value) throw new ManualBlock(reason);
@@ -73,14 +73,16 @@ export class InteractivePool {
       && ownership(row.path).kind === "clear" && checkUnleasedCheckout({ ...this.repo, slot: row }) === "clean";
   }
 
-  private evidence(row: Slot) {
+  private evidence(row: Slot, bulk = false) {
     const { repoKey, repoRoot, targetBranch } = this.repo;
     const { ticket, path, leaseId, leaseHolder } = row;
+    if (bulk && !ticket) throw new OutsideDoneSelection("Outside this repository's PA ticket leases.");
     requireFact(ticket && leaseId && leaseHolder && /^[\w.:-]{1,128}$/.test(leaseId), "No verified PA ticket lease.");
-    requireFact(!row.attention && !row.processes && row.state === "leased" && !row.detached, "Treehouse reports use or a reservation.");
     const summary = TicketStore.readSummary(repoKey, ticket);
     const subject = this.tickets.get(ticket);
     requireFact(subject?.id === ticket && subject.project === repoKey && summary?.status === subject.status, "Ticket ownership is unverified.");
+    if (bulk && subject.status !== "done") throw new OutsideDoneSelection("Ticket is not Done.");
+    requireFact(!row.attention && !row.processes && row.state === "leased" && !row.detached, "Treehouse reports use or a reservation.");
     const link = requireTicketLinkedBranch(subject, repoKey);
     requireFact(link.state === "materialized" && /^[a-f0-9]{40}$/.test(link.headSha ?? "")
       && (!row.branch || row.branch === link.branch), "The materialized ticket branch is unverified.");
@@ -97,13 +99,14 @@ export class InteractivePool {
   }
 
   plan(row: Slot, bulk: boolean) {
-    const { binding, identity, policy, subject } = this.evidence(row);
+    const { binding, identity, policy, subject } = this.evidence(row, bulk);
     const { repoKey, ticket, leaseId, leaseHolder, path } = binding;
-    if (bulk && subject.status !== "done") throw new OutsideDoneSelection("Ticket is not Done.");
     const receipts = readQueue().filter(e => e.repo === repoKey && (e.lease === leaseId || e.path === path));
+    const unresolved = receipts.find(pending);
+    if (unresolved) throw new ManualBlock("An earlier return is unresolved. " + reconcileHint(leaseKey(unresolved)));
     const lease = digest([repoKey, this.repo.repoRoot, path, leaseId, leaseHolder]);
     requireFact(!subject.comments.some(c => ["ppa-worktree-return/v1 ", "pa-worktree-return/v2 "].some(p => c.content.startsWith(p + lease + " ")))
-      && !receipts.some(e => pending(e) || e.lease === leaseId && (e.path !== path || e.ticket !== ticket || terminal(e) || e.operation || e.receipt)), "An earlier attempt needs operator review.");
+      && !receipts.some(e => e.lease === leaseId && (e.path !== path || e.ticket !== ticket || terminal(e) || e.operation || e.receipt)), "An earlier attempt needs operator review.");
     const registry = ownership(path);
     requireFact(registry.kind === "clear", registry.kind === "busy" ? "A PA deployment uses this checkout." : "PA ownership is unverified.");
     const slot = { path, leased: row.leased, leaseId, leaseHolder, state: row.state, processes: row.processes };
@@ -140,12 +143,12 @@ export class InteractivePool {
     return withProcessorLock(data, async () => {
       const rows = readQueue();
       const relevant = rows.filter(e => e.repo === repoKey && (e.lease === binding.leaseId || e.path === row.path));
-      if (!isDeepStrictEqual(relevant, plan.receipts)) throw new Error();
+      requireFact(isDeepStrictEqual(relevant, plan.receipts), "Prior return records changed during confirmation.");
       const verify = (moved: number) => {
         const current = this.evidence(row);
-        if (current.identity !== approval.identity || !isDeepStrictEqual(rows, readQueue())) throw new Error();
+        requireFact(current.identity === approval.identity && isDeepStrictEqual(rows, readQueue()), "Checkout identity or return records changed.");
         for (let i = moved; i < approval.generated.length; i++)
-          if (plan.files[i] !== this.generated(row, approval.generated[i]!, current.policy.manifest)) throw new Error();
+          requireFact(plan.files[i] === this.generated(row, approval.generated[i]!, current.policy.manifest), "Generated files changed during confirmation.");
       };
       const effect = new ReturnEffect({
         tickets: this.tickets, treehouse: this.treehouse, get trash() { return new TrashStore(); },
@@ -186,4 +189,9 @@ export class InteractivePool {
       return result;
     });
   }
+}
+
+export function reconcileHint(key: string) {
+  return "Preserve the records. Only after verifying the original lease is absent, the operator can confirm " +
+    "ppa worktree-return reconcile --lease " + key + ". This records release only with trusted observer coverage.";
 }
