@@ -302,6 +302,13 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.match(await page.locator("#coverage").innerText(), /2 of 7 sources incomplete/);
     gaps = {};
 
+    // Two quick steps go two days back.
+    await setDate(page, "2026-12-18");
+    delay = 600;
+    await page.click("#previous"); await page.click("#previous"); await ready(page);
+    assert.equal(await page.inputValue("#date"), "2026-12-16");
+    assert.match(await page.locator("#day").innerText(), /16 December 2026/);
+
     // Navigation, and a rejected date.
     await page.fill("#date", "2999-01-01");
     await page.getByText("That date is in the future").waitFor();
@@ -455,9 +462,11 @@ async function rehearse() {
       const start = Date.parse(ict(22, "00:00")) / 1000, first = start - (shared + 10) * 1800;
       const stream = [...Array.from({ length: shared }, (_, i) => entry("develop", first + i * 1800, `Sample ${name} ${i}`)),
         ...Array.from({ length: 10 - own }, (_, i) => entry("older", start - 7200 + i, `Older ${name} ${i}`, i ? undefined : "develop")),
-        ...Array.from({ length: own }, (_, i) => entry(branch, start + 8 * 3600 + i * 1200, `Scale ${name} ${i}`, i ? undefined : "develop"))].join("");
+        `reset refs/heads/${branch}\nfrom refs/heads/develop\n\n`].join("");
       execFileSync("git", ["fast-import", "--quiet"], { cwd: path, input: stream, env: { PATH: process.env.PATH, HOME: base } });
       git(path, ["worktree", "add", "-q", join(base, `${name}-one`), branch]);
+      // Only a commit made on the branch is in the branch's own log, which an inferred ticket needs.
+      for (let i = 0; i < own; i++) change(join(base, `${name}-one`), `Scale ${name} ${i}`, new Date((start + 8 * 3600 + i * 1200) * 1000).toISOString());
       git(path, ["worktree", "add", "-q", "--detach", join(base, `${name}-two`), branch]);
       writeTicket(100 + r, link(name, branch, git(path, ["rev-parse", "develop"]).trim()));
       repos[name] = { path, prefix: `SC${r}` };

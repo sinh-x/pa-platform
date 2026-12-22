@@ -46,15 +46,19 @@ export function inspectFile(path: string): BigIntStats {
   return stat;
 }
 
-/** Read one small JSON record. */
-export function readRecord(path: string, limit: number, budget: ActivityBudget): Record<string, unknown> {
+/** Read one small file whole. */
+export function readWhole(path: string, limit: number, budget: ActivityBudget): Uint8Array {
   const size = Number(inspectFile(path).size);
   if (size > limit) throw new SourceGap("source-over-limit");
   budget.chargeRecords();
   budget.chargeBytes(size);
-  let bytes: Uint8Array;
-  try { bytes = readReviewEvidenceFile(path, size, "activity source"); }
+  try { return readReviewEvidenceFile(path, size, "activity source"); }
   catch (error) { throw new SourceGap(error instanceof ReviewContractError && error.code !== "REVIEW_IO" ? "source-changed" : "source-unreadable"); }
+}
+
+/** Read one small JSON record. */
+export function readRecord(path: string, limit: number, budget: ActivityBudget): Record<string, unknown> {
+  const bytes = readWhole(path, limit, budget);
   let value: unknown;
   try { value = parseReviewEvidenceJson(bytes, "activity source", limit); } catch { throw new SourceGap("records-malformed"); }
   if (!isRecord(value)) throw new SourceGap("records-malformed");

@@ -365,8 +365,8 @@ function drawSession(run,row){
 }
 const LINKS={linked:['Linked','The ticket records this commit.'],inferred:['Inferred','The ticket was inferred from its recorded branch link. No one linked this commit itself.'],unassigned:['No ticket link','No ticket is known for this commit.']};
 const DOUBTS={
- conflict:'More than one ticket claims it, or a session of another ticket worked in that checkout.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
- imported:'A linked branch contains it, but it came from before the branch started or through a merge.','before-link':'It was made before the ticket was linked to an existing branch.',
+ conflict:'More than one ticket claims it, or it was made in a checkout where a session of another ticket worked.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
+ imported:'A linked branch contains it, but it was not made on that branch. It came from before the branch started, or through a merge, a rebase or a fast-forward.','before-link':'It was made before the ticket was linked to an existing branch.',
  'link-incomplete':'A ticket is linked to its branch, but the link does not prove when or where the work started.','evidence-incomplete':'Some tickets, sessions or Git history could not be checked, so no ticket was inferred.',
  'link-not-exact':'A ticket links a shortened commit ID, which is not enough to be sure.','message-only':'Its message names a ticket, but no link or branch confirms it.',
 };
@@ -411,9 +411,11 @@ for(const [key,name,all] of FILTERS){
 }
 const clear=node('button','Clear filters');clear.type='button';clear.id='clear';clear.disabled=true;
 clear.onclick=()=>{for(const select of Object.values(selects))select.value='';void load();};el('filters').append(clear);
-function pick(date){chosenDate=date;void load();}
+// The field shows the asked date at once, so that the next step starts from there.
+function pick(date){chosenDate=date;el('date').value=date;void load();}
+const todayHere=()=>new Intl.DateTimeFormat('en-CA',{timeZone:override||detected||undefined}).format(new Date());
 el('date').onchange=event=>{if(event.target.value)pick(event.target.value);};
-const step=days=>{const from=el('date').value;if(from)pick(new Date(Date.parse(from+'T00:00:00Z')+days*86400000).toISOString().slice(0,10));};
+const step=days=>{pick(new Date(Date.parse((el('date').value||todayHere())+'T00:00:00Z')+days*86400000).toISOString().slice(0,10));};
 el('previous').onclick=()=>step(-1);el('next').onclick=()=>step(1);el('today').onclick=()=>pick('');
 zoneSelect.onchange=()=>changeZone(zoneSelect.value);el('automatic').onclick=()=>changeZone('');
 el('refresh').onclick=()=>void load();

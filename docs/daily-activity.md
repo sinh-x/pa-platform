@@ -18,7 +18,7 @@ The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A
 | `file-times.ts` | Finds the newest file change of a run, from metadata only |
 | `ticket-records.ts` | Reads ticket changes from the audit log, and the tickets they belong to |
 | `delivery-records.ts` | Reads document approvals |
-| `git-read.ts` | Runs Git safely, and reads the local history of one repository |
+| `git-read.ts` | Runs Git safely, and reads the local history of one repository and Git's own logs of its branches and checkouts |
 | `commit-records.ts` | Picks the commits and tags of the day, and decides which ticket a commit belongs to |
 | `line-reader.ts` | Opens single source files safely, and streams JSON lines |
 | `day-view.ts` | Turns admitted records into totals, attention items and ticket rows |
@@ -112,7 +112,7 @@ The system may already have cached the files for a cold read.
 | Source | Reader | Native identity | Event time | Known gaps |
 |---|---|---|---|---|
 | Registry runs and events | `readRegistryDay` | Event row `id`, `deployment_id` | `timestamp` on the event | See [Run ends](#run-ends). A stronger terminal record can replace an earlier one, which removes the earlier row |
-| Ticket switches | Read with the registry (`ticket-associated`), but not shown as events | Event row `id` | `timestamp` | Holds the previous and new ticket, not complete time intervals. A run shows its launch and current ticket |
+| Ticket switches | Read with the registry (`ticket-associated`), but not shown as events. They cast doubt on inferred commit tickets | Event row `id` | `timestamp` | Holds the previous and new ticket, not complete time intervals. A run shows its launch and current ticket |
 | Ticket changes | `readTickets`, from the ticket audit log | Byte position of the line, then the first 16 characters of its SHA-256 | `timestamp` on the entry. File order breaks ties | The log is the only history. A rewritten log gives new identities |
 | Ticket records | `readTickets`, only for tickets that the day needs | Ticket ID | None. Title and status are as they were at the read | An earlier title or status is not reconstructed |
 | Tasks | `readProgress`, from the deployment task list | None. A run keeps only its latest task time | `startedAt` and `endedAt`. `updatedAt` dates the file, so it is not used | Holds the latest state only. Earlier transitions are lost |
@@ -165,32 +165,36 @@ Finding no file change proves nothing about a past day, or when a file was writt
 3. The commit is on the same path, after the base, and was made at or after the link time.
 4. No other admitted ticket claims it. This compares all tickets, whatever the filter shows.
 5. No other branch without a proven link has it on its own first-parent path. This includes remote-tracking branches, because a rebase or fast-forward can bring in other people's commits. The branch's own pushed copy does not count against it.
-6. No run of another ticket was recorded in the same checkout at that time. A ticket that is withheld counts too.
-7. All tickets, the ticket audit log, the registry, the worktree lists and the history of that repository were read completely.
+6. The branch's own Git log shows that the commit was made on it, by a commit, amend, cherry-pick, revert, applied patch or merge. This keeps out work that a fast-forward, reset or rebase brought in from a branch that may be gone.
+7. No run of another ticket can have made it. Every ticket that a run ever had counts, also a withheld one. A run that was open at that time is ruled out only when the Git log of its checkout covers that time without a break and does not show the commit. The branch that the checkout has now proves nothing.
+8. All tickets, the ticket audit log, the registry, the worktree lists and the history of that repository were read completely.
 
 An unassigned commit that seemed to match says why:
 
 | Reason | Meaning |
 |---|---|
-| `conflict` | More than one ticket claims it, or a run of another ticket worked in that checkout at that time |
+| `conflict` | More than one ticket claims it, or it was made in a checkout where a run of another ticket was open at that time |
 | `shared-branch` | Another branch that is not linked to the ticket has it too |
-| `imported` | A linked branch contains it, but from before the base or through a merge |
+| `imported` | A linked branch contains it, but it was not made on that branch. It comes from before the base, or through a merge, rebase or fast-forward |
 | `before-link` | It was made before the ticket was linked to an existing branch |
 | `link-incomplete` | The link is planned, or its base, head or time is missing or no longer fits |
-| `evidence-incomplete` | A ticket, the registry or the history could not be read completely, or another ticket's old branch cannot be traced |
-| `link-not-exact` | A ticket links a shortened ID that fits it |
+| `evidence-incomplete` | A ticket, the registry or the history could not be read completely, another ticket's old branch cannot be traced, or a Git log that rule 6 or 7 needs is missing or has a gap |
+| `link-not-exact` | A ticket links a shortened ID that fits it. From another ticket, this also stops an inference |
 | `message-only` | Its message names a ticket, and nothing else does |
 
 **Limits**
 
 - The rules prefer no ticket to a wrong one. After a fast-forward merge, or with a backup of the same commit on an unlinked branch, an inferred ticket is lost. Linking the commit restores it.
+- Git keeps the logs of rules 6 and 7 only in the local repository, and removes entries after 30 to 90 days by default. An older day, a clone made later, a removed checkout or a branch that was rebased can therefore lose inferred tickets. Linking the commit restores them.
+- A run that commits in a checkout other than the one in its record is not noticed when another ticket's branch is there.
 - When another ticket's branch has changed or gone, its recorded head is used while Git still has that object. Without that object no ticket is inferred in the whole repository, because the lost branch could have held any commit. Removing that branch link, or linking the commits, restores the tickets.
 - A run without a real exit counts as still working in its checkout, also after PA closed its record.
+- A run counts under each ticket that it had for its whole time, because PA does not record dated intervals yet.
 - A ticket keeps the planning time of a link when the branch is made. The ticket audit log shows when that happened, and the link counts from then. Without a whole audit log no ticket is inferred.
 - A run's worktree alone never gives a ticket, because PA does not record dated ticket intervals yet (PAP-451). It can only cast doubt.
 - A link to a commit that is not here gives `linked-commit-missing`, but only on days between its recorded author time and its link time.
 
-**How Git is run.** Git starts without a shell, with fixed arguments, and receives full IDs on its standard input. A branch name is never an argument. User and system settings, inherited `GIT_*` variables, hooks, the file system monitor, replaced objects, grafts, network protocols and lazy fetching are all off. Only commands that write nothing are used. Each call ends at the remaining time or output limit. Branches, tags and worktree heads are read again at the end, and a difference gives `source-changed`.
+**How Git is run.** Git starts without a shell, with fixed arguments, and receives full IDs on its standard input. A branch name is never an argument. User and system settings, inherited `GIT_*` variables, hooks, the file system monitor, replaced objects, grafts, network protocols and lazy fetching are all off. Only commands that write nothing are used. Each call ends at the remaining time or output limit. Git's own logs are read as files, at most 4 MiB each. Only the IDs, the time and the kind of change are kept, not the person or the message. Branches, tags and worktree heads are read again at the end, and a difference gives `source-changed`.
 
 A partial clone is complete as long as every commit is there, because files are never read.
 
@@ -201,7 +205,7 @@ Only typed records with a time are read. Prose is never searched for links or cl
 | Record | Used | Why |
 |---|---|---|
 | Approval files for document packages | Yes | Typed, with a decision ID and `recordedAt`. No person is named, because the record says its principal is not a proven identity. No caller of their writer was found outside its own module and tests, so a real store may hold none |
-| Document and commit links in the ticket audit log | Yes, as ticket events | Typed and dated. A commit link is only a report that a commit exists, and the event says so |
+| Document and commit links in the ticket audit log | Yes, as ticket events | Typed and dated. A commit link is only a report that a commit exists, and the event says so. It shows the ID only while the linked repository is registered |
 | Approval rows inside the registry | No | An approval whose file was never written is missed |
 | Handoff approval files | No | A later revocation is stored only in the registry, so the file alone could mislead |
 | Worktree return queue | No | It holds no times |
@@ -237,7 +241,7 @@ Eligibility comes from the current registration, and is worked out again for eve
 - A linked worktree counts as its primary repository when the Git records on both sides agree.
 - Another registered name counts as an alias when it leads to an eligible repository now and does not have a different ticket prefix. A redirected alias is dropped, and so are the records that depend on it.
 - A run is eligible when its recorded root is registered and its recorded worktree belongs to that root. It may have started in a subfolder of either, unless another repository lies between. A worktree that no longer exists cannot disagree, because PA returns worktrees after use.
-- A run that started on the day in a root that is gone could belong to any project. It gives `run-project-unknown`, and nothing else about it is shown. A root that exists but is not registered stays silent.
+- A run that started or really ended on the day in a root that is gone could belong to any project. It gives `run-project-unknown`, and nothing else about it is shown. A root that exists but is not registered stays silent.
 - A ticket is eligible when its project, its ID prefix and the registration agree.
 
 ## Run ends
@@ -285,7 +289,7 @@ Runs are read newest first, so a limit first leaves out old runs without a recor
 | `file-history-unknown` | No file change was found, but later writes may have hidden one |
 | `history-incomplete` | The Git history is shallow or damaged, or a commit is missing. The commits that were read still count |
 | `linked-commit-missing` | A ticket links a commit that is not in the local repository |
-| `run-project-unknown` | A run of the day started in a folder that is gone |
+| `run-project-unknown` | A run that started or ended on the day has a folder that is gone |
 | `screening-unavailable` | The privacy patterns could not be loaded, so nothing was read |
 
 ## Reading the registry safely

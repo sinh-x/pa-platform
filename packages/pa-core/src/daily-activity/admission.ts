@@ -73,7 +73,7 @@ export function admitDeployment(admission: Admission, row: RecordedPaths): strin
   const key = root === null ? undefined : admission.paths.get(root);
   if (key === undefined) return undefined;
   const agrees = (path: string | null) => path === null || admission.paths.get(path) === key || isAbsent(path);
-  return agrees(row.worktree_root) && (agrees(row.repo) || projectAround(admission, row.repo!) === key) ? key : undefined;
+  return agrees(row.worktree_root) && (agrees(row.repo) || admission.paths.get(checkoutAround(admission, row.repo!) ?? "") === key) ? key : undefined;
 }
 
 /** True when the folder of a run is gone, so that nothing shows its project any more. */
@@ -83,12 +83,19 @@ export function lostRoot(admission: Admission, row: RecordedPaths): boolean {
 }
 
 /** The registered repository or worktree that holds a folder, unless another repository lies between. */
-function projectAround(admission: Admission, path: string): string | undefined {
+function checkoutAround(admission: Admission, path: string): string | undefined {
   try {
     for (let folder = realpathSync(path); ; folder = dirname(folder)) {
-      if (admission.paths.has(folder) || existsSync(join(folder, ".git")) || folder === dirname(folder)) return admission.paths.get(folder);
+      if (admission.paths.has(folder)) return folder;
+      if (existsSync(join(folder, ".git")) || folder === dirname(folder)) return undefined;
     }
   } catch { return undefined; }
+}
+
+/** The checkout that an admitted run worked in, or undefined when it is gone. Internal: a private path. */
+export function checkoutOf(admission: Admission, row: RecordedPaths): string | undefined {
+  const path = row.worktree_root ?? row.repo ?? row.repo_root;
+  return path === null ? undefined : checkoutAround(admission, path);
 }
 
 /** The project of a ticket, when its record, its ID and the registration agree. */

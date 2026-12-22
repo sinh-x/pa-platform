@@ -233,11 +233,16 @@ test("work that a run logs after PA closed its record still counts, on that day 
 });
 
 test("a run in a folder that is gone is a gap on its own day, without a name", t => {
-  const { start, log, repository, root } = setup(t);
+  const { start, event, log, repository, root } = setup(t);
   start("d-0000b1", ict(22, "09:00:00"), { repo_root: `${root}/gone/private`, ticket_id: "WID-1" });
   assert.deepEqual([collect().records.sessions, collect().reasons("registry")], [[], ["run-project-unknown"]]);
   assert.deepEqual(collect(dayOf(23, ict(23, "12:00:00"))).reasons("registry"), []);
   assert.doesNotMatch(JSON.stringify(collect()), /private|d-0000b1/);
+  // Its real end places it in a day too. A closing by PA does not.
+  start("d-0000b3", ict(19, "09:00:00"), { repo_root: `${root}/gone/private` }); event("d-0000b3", "completed", ict(21, "08:00:00"), { status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" });
+  assert.deepEqual(collect(dayOf(21, CUTOFF)).reasons("registry"), []);
+  event("d-0000b1", "completed", ict(23, "08:00:00"), { status: "success", exit_code: 0 });
+  assert.deepEqual([23, 24].map(day => collect(dayOf(day, ict(25, "12:00:00"))).reasons("registry")), [["run-project-unknown"], []]);
   // A folder that is there but not registered stays silent.
   start("d-0000b2", ict(20, "09:00:00"), { repo_root: repository("stranger") }); log("d-0000b2", []);
   assert.deepEqual(collect(dayOf(20, CUTOFF)).reasons("registry"), []);

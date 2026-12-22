@@ -26,9 +26,12 @@ const instant = (value: string | null | undefined): number | undefined => {
  * time starts only then. */
 export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<FieldContext, "project">, budgets: { progress: ActivityBudget; files(): ActivityBudget }): SessionRead {
   const reasons: SessionRead["reasons"] = { registry: new Set(), "activity-log": new Set(), task: new Set(), "file-time": new Set() };
-  const sessions = admittedRuns(read, access);
-  // Without its folder, a run of the day could belong to any project. Say so, and nothing else.
-  if (read.deployments.some(row => { const at = sourceTime(row.started_at); return at !== undefined && inLocalDay(day, at) && lostRoot(access.admission, row); })) reasons.registry.add("run-project-unknown");
+  const events = eventsByRun(read.events), sessions = admittedRuns(read, events, access);
+  // Without its folder, a run that started or ended on the day could belong to any project. Say so, and nothing else.
+  if (read.deployments.some(row => {
+    const end = endOf(events.get(row.deployment_id) ?? []), times = [sourceTime(row.started_at), end?.kind === "exit" ? instant(end.occurredAt) : undefined];
+    return times.some(at => at !== undefined && inLocalDay(day, at)) && lostRoot(access.admission, row);
+  })) reasons.registry.add("run-project-unknown");
   let root: string;
   try { root = realFolder(getDeploymentsDir()); }
   catch (error) {
@@ -67,12 +70,17 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
   return { sessions, reasons };
 }
 
-function admittedRuns(read: RegistryDayRead, access: Omit<FieldContext, "project">): ActivitySessionRecord[] {
-  const events = new Map<string | null, RegistryEventRow[]>();
-  for (const event of read.events) {
-    const own = events.get(event.deployment_id);
-    if (own) own.push(event); else events.set(event.deployment_id, [event]);
+/** The registry events of each run, in recorded order. */
+export function eventsByRun(events: readonly RegistryEventRow[]): Map<string | null, RegistryEventRow[]> {
+  const runs = new Map<string | null, RegistryEventRow[]>();
+  for (const event of events) {
+    const own = runs.get(event.deployment_id);
+    if (own) own.push(event); else runs.set(event.deployment_id, [event]);
   }
+  return runs;
+}
+
+function admittedRuns(read: RegistryDayRead, events: ReadonlyMap<string | null, RegistryEventRow[]>, access: Omit<FieldContext, "project">): ActivitySessionRecord[] {
   const sessions = read.deployments.flatMap((row): ActivitySessionRecord[] => {
     const project = admitDeployment(access.admission, row);
     if (project === undefined) return [];

@@ -120,9 +120,13 @@ test("a foreign or unregistered project never appears, not even in a gap", t => 
   assert.deepEqual([both.reasons("ticket"), both.reasons("delivery")], [[], ["hosted-facts-unavailable"]]);
   assert.doesNotMatch(JSON.stringify([both.records, both.coverage]), /STR|stranger|WID-9/);
 
+  // A link to a commit of a repository that is not registered now keeps no part of its ID.
+  change("WID-1", "commit_link_added", ict(22, "11:00:00"), { commit: [null, { repo: "gadget", sha: "abcdef0123".repeat(4) }] });
+  assert.match(JSON.stringify(collect().records), /to commit abcdef0123\./);
   register({ widget: all.widget });
+  assert.doesNotMatch(JSON.stringify(collect().records), /abcdef0123|gadget/);
   const one = collect();
-  assert.deepEqual([one.actions, one.records.tickets.map(item => item.id), one.reasons("ticket")], [[["WID-1", "comment added"]], ["WID-1"], []]);
+  assert.deepEqual([one.actions, one.records.tickets.map(item => item.id), one.reasons("ticket")], [[["WID-1", "comment added"], ["WID-1", "commit link recorded"]], ["WID-1"], []]);
 });
 
 test("a torn, corrupt or untimed entry leaves the good ones and a gap", t => {

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import { buildDayView, type ActivityFilters } from "../daily-activity/day-view.js";
-import { closeDb, getDb } from "../registry/index.js";
+import { associateDeploymentTicket, closeDb, getDb } from "../registry/index.js";
 import { activityFixture, AUTHOR, dayOf, ict } from "./daily-activity-fixture.js";
 
 const DAY = dayOf(22, ict(22, "23:59:59")), PAST = dayOf(22, ict(24, "12:00:00"));
@@ -212,6 +212,87 @@ test("a run of another ticket in the same checkout at that time competes", t => 
   assert.doesNotMatch(JSON.stringify(hidden.records), /GAD/);
 });
 
+test("what a checkout has now does not hide who made a commit in it", t => {
+  const { root, git, gitAt, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), [one, two] = [join(root, "one"), join(root, "two")];
+  const add = (path: string, ...args: string[]) => gitAt(ict(22, "08:00:00"), widget, "worktree", "add", "-q", ...args, path);
+  add(one, "-b", "feature/WID-1-x"); add(two, "--detach");
+  commit(one, "Own", ict(22, "10:00:00"));
+  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
+  const run = (id: string, path: string, fields: object = {}) => {
+    getDb().exec("DELETE FROM registry_events; DELETE FROM deployments");
+    event(id, "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: path, ticket_id: "WID-2", ...fields });
+    event(id, "completed", ict(22, "11:00:00"), { status: "success", exit_code: 0 });
+  };
+  // The other run worked elsewhere, and the log of that checkout shows it.
+  run("d-0000a2", two);
+  assert.deepEqual(read().found, { Own: "inferred WID-1" });
+  // Looking at the commit there is not making it.
+  gitAt(ict(22, "10:30:00"), two, "switch", "-q", "--detach", "feature/WID-1-x");
+  assert.deepEqual(read().found, { Own: "inferred WID-1" });
+  // A run in a subfolder uses the checkout around it.
+  mkdirSync(join(one, "deep"));
+  for (const path of [one, join(one, "deep")]) {
+    run("d-0000a2", path === one ? path : one, path === one ? {} : { worktree_root: undefined, repo: path });
+    assert.deepEqual(read().found, { Own: "conflict" }, path);
+  }
+  gitAt(ict(22, "12:00:00"), one, "switch", "-q", "--detach", base);
+  assert.deepEqual(read().found, { Own: "conflict" }, "the checkout is detached now");
+  gitAt(ict(22, "12:10:00"), one, "switch", "-q", "-c", "other");
+  assert.deepEqual(read().found, { Own: "conflict" }, "the checkout has another branch now");
+
+  // Without a log that covers the time, nobody knows.
+  const log = join(widget, ".git", "worktrees", "one", "logs", "HEAD"), lines = readFileSync(log, "utf8").split("\n");
+  const own = lines.findIndex(line => line.includes("\tcommit: ")), all = [...lines.keys()].slice(0, -1);
+  for (const [kept, expected] of [[all, "conflict"], [all.filter(index => index !== own), "evidence-incomplete"], [all.slice(own + 1), "evidence-incomplete"], [[], "evidence-incomplete"]] as const) {
+    writeFileSync(log, kept.map(index => `${lines[index]}\n`).join(""));
+    assert.deepEqual(read().found, { Own: expected }, JSON.stringify(kept));
+  }
+  git(widget, "worktree", "remove", "--force", one);
+  assert.deepEqual(read().found, { Own: "evidence-incomplete" }, "the checkout is gone");
+  add(one, "--detach");
+  assert.deepEqual(read().found, { Own: "evidence-incomplete" }, "a new checkout has the old place");
+});
+
+test("a run that had another ticket for a while competes", t => {
+  const { root, git, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
+  git(widget, "worktree", "add", "-q", "-b", "feature/WID-1-x", checkout); commit(checkout, "Own", ict(22, "10:00:00"));
+  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
+  event("d-0000a1", "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: "WID-1" });
+  assert.deepEqual(read().found, { Own: "inferred WID-1" });
+  for (const [expectedTicketId, ticketId] of [["WID-1", "WID-2"], ["WID-2", "WID-1"]] as const) associateDeploymentTicket({ deploymentId: "d-0000a1", expectedTicketId, ticketId, actor: "sinh", reason: "Invented" });
+  const back = read();
+  assert.deepEqual([back.found, back.records.sessions.map(run => [run.launchTicket, run.currentTicket])], [{ Own: "conflict" }, [["WID-1", "WID-1"]]]);
+});
+
+test("work of a lost branch gains no ticket from the branch that took it over", t => {
+  const { git, gitAt, widget, commit, read, head, branch, claim, write } = setup(t), base = head(widget);
+  gitAt(ict(22, "08:00:00"), widget, "branch", "-q", "feature/WID-1-x");
+  git(widget, "switch", "-q", "-c", "feature/WID-2-y"); commit(widget, "First", ict(22, "10:00:00")); commit(widget, "Second", ict(22, "10:10:00"));
+  git(widget, "switch", "-q", "feature/WID-1-x"); gitAt(ict(22, "10:30:00"), widget, "merge", "-q", "--ff-only", "feature/WID-2-y"); commit(widget, "Own", ict(22, "11:00:00"));
+  git(widget, "branch", "-q", "-D", "feature/WID-2-y");
+  claim("WID-1", branch("feature/WID-1-x", base));
+  const expected = { First: "imported", Second: "imported", Own: "inferred WID-1" };
+  // The lost branch may have a link that nobody refreshed, or none at all.
+  assert.deepEqual(read().found, expected);
+  claim("WID-2", branch("feature/WID-2-y", base));
+  assert.deepEqual(read().found, expected);
+  // A reset and a rebase bring in work in the same way.
+  git(widget, "switch", "-q", "--detach", base); const loose = commit(widget, "Loose", ict(22, "12:00:00"));
+  git(widget, "switch", "-q", "feature/WID-1-x"); gitAt(ict(22, "12:30:00"), widget, "reset", "-q", "--hard", loose);
+  assert.deepEqual(read().found, { Loose: "imported" });
+  // Each way to create a commit in place counts.
+  git(widget, "switch", "-q", "-c", "side", base); const side = commit(widget, "Picked", ict(20, "10:00:00"));
+  git(widget, "switch", "-q", "feature/WID-1-x"); git(widget, "branch", "-q", "-D", "side");
+  gitAt(ict(22, "13:00:00"), widget, "cherry-pick", "--allow-empty", side);
+  commit(widget, "Draft", ict(22, "13:10:00")); write(join(widget, "note"), "invented"); git(widget, "add", "note"); gitAt(ict(22, "13:20:00"), widget, "commit", "-q", "--amend", "-m", "Amended");
+  gitAt(ict(22, "13:30:00"), widget, "revert", "--no-edit", "HEAD");
+  assert.deepEqual(read().found, { Loose: "imported", Picked: "inferred WID-1", Amended: "inferred WID-1", 'Revert "Amended"': "inferred WID-1" });
+
+  // Without the branch's own log, nobody knows where they were made.
+  rmSync(join(widget, ".git", "logs", "refs", "heads", "feature", "WID-1-x"));
+  assert.deepEqual(Object.values(read().found), Array(4).fill("evidence-incomplete"));
+});
+
 test("a backup, its rebase and its squash are three commits of their committer day", t => {
   const { git, gitAt, widget, commit, read, head, ticket } = setup(t), base = head(widget);
   const rewrite = (branch: string, time: string) => {
@@ -237,7 +318,7 @@ test("a backup, its rebase and its squash are three commits of their committer d
 });
 
 test("a short or missing linked ID confirms nothing", t => {
-  const { git, widget, read, head, ticket, root } = setup(t);
+  const { git, widget, commit, branch, read, head, ticket, root } = setup(t);
   // Enough commits that some share the first four characters. The IDs are the same in every run.
   const at = Date.parse(ict(22, "10:00:00")) / 1000, who = `${AUTHOR} <${AUTHOR}@example.invalid> ${at} +0700`;
   const stream = Array.from({ length: 1200 }, (_, i) => `commit refs/heads/many\ncommitter ${who}\ndata 0\n${i ? "" : `from ${head(widget)}\n`}\n`).join("");
@@ -249,6 +330,15 @@ test("a short or missing linked ID confirms nothing", t => {
   const short = read();
   assert.equal(short.records.commits.length, 1200, "distinct IDs stay distinct");
   assert.deepEqual([short.records.commits.filter(item => item.ticketId !== null), short.records.commits.filter(item => item.doubt === "link-not-exact").map(item => item.sha), short.reasons], [[], [...twins].sort(), []]);
+
+  // A short link of another ticket competes with a guess. One of the same ticket does not.
+  const own = commit(widget, "Own", ict(22, "14:00:00")), base = head(widget, "HEAD~1"), linkedBranches = [branch("develop", base)];
+  for (const [other, expected] of [["WID-1", "inferred WID-1"], ["WID-2", "link-not-exact"]] as const) {
+    ticket("WID-1", "widget", { linkedBranches }); ticket("WID-2", "widget");
+    ticket(other, "widget", { linkedBranches: other === "WID-1" ? linkedBranches : [], linkedCommits: [{ repo: "widget", sha: own.slice(0, 8), linkedAt: ict(22, "15:00:00") }] });
+    assert.equal(read().found["Own"], expected);
+  }
+  ticket("WID-2", "widget");
 
   // An ID that leads nowhere is a gap only on days when that commit could have been made.
   link("d".repeat(40), ict(22, "10:00:00"), ict(23, "11:00:00"));

@@ -92,7 +92,7 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
 
   const events = groupWrites(lines).flatMap(write => write.flatMap((line): ActivityEventRecord[] => {
     if (!inLocalDay(day, line.at)) return [];
-    const change = describe(line, write), ticket = change && resolve(line.ticket);
+    const change = describe(line, write, access.admission), ticket = change && resolve(line.ticket);
     if (!ticket) return [];
     const { actor } = admitFields("ticket-change", { actor: line.actor }, { ...access, project: ticket.project });
     const repo = change.repo === undefined ? undefined : access.admission.projects.get(change.repo)?.key;
@@ -193,7 +193,7 @@ const pair = (value: unknown): [unknown, unknown] => Array.isArray(value) ? [val
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Undefined when the entry repeats another one or changes nothing that a reader can use. */
-function describe(line: AuditLine, write: readonly AuditLine[]): Change | undefined {
+function describe(line: AuditLine, write: readonly AuditLine[], admission: Admission): Change | undefined {
   const { changes } = line;
   switch (line.action) {
     case "created": return { action: "movedFrom" in changes ? "ticket moved" : "ticket created" };
@@ -205,9 +205,9 @@ function describe(line: AuditLine, write: readonly AuditLine[]): Change | undefi
     }
     case "branch_link_removed": return { action: "branch link removed" };
     case "commit_link_added": {
-      const [before, after] = pair(changes["commit"]), commit = isRecord(after) ? after : {}, { sha, repo } = commit;
+      const [before, after] = pair(changes["commit"]), commit = isRecord(after) ? after : {}, { sha, repo } = commit, admitted = typeof repo === "string" && admission.projects.has(repo);
       return { action: before === null ? "commit link recorded" : "commit link updated", delivery: true, ...(typeof repo === "string" ? { repo } : {}),
-        detail: `Reported link${typeof sha === "string" && /^[a-f0-9]{40}$/.test(sha) ? ` to commit ${sha.slice(0, 10)}` : ""}. It does not show that the commit was merged.` };
+        detail: `Reported link${admitted && typeof sha === "string" && /^[a-f0-9]{40}$/.test(sha) ? ` to commit ${sha.slice(0, 10)}` : ""}. It does not show that the commit was merged.` };
     }
     case "commit_link_removed": return { action: "commit link removed", delivery: true };
     case "deleted": return { action: "hard" in changes ? "ticket deleted" : "ticket cancelled" };
