@@ -2,7 +2,8 @@ import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hook
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -126,7 +127,89 @@ test("cpa run supplies verified context and the configured Claude status callbac
 
     const ticket = "TST-1";
     const h = harness(f);
-    assert.equal(await runTrackedClaude(["--team", "builder", "--ticket", ticket], h.deps), 0, h.stderr.join("\n"));
+    let line = "", restored = false;
+    const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
+    const deps: Parameters<typeof runTrackedClaude>[1] = { ...h.deps, hookScriptPath: join(dist, "bridge/hook.js"),
+      nativeObserver(list, session, operation) {
+        const sequence = ["create-1", "delete-1", "create-2", "edit-2", "delete-2"].indexOf(operation) + 1;
+        if (session !== "new-chat" || !sequence) return;
+        const expected = [["Fresh"], ["Fresh"], ["Fresh", "Fresh"], ["Fresh", "Revised"], ["Fresh"]][sequence - 1]!;
+        return { stamp: () => ({ source: list, generation: list, operation, sequence }),
+          restored: operation === "delete-1" && restored,
+          matches: snapshot => snapshot.tasks.length === expected.length &&
+            snapshot.tasks.every((task, index) => task.text === expected[index]) &&
+            (sequence === 1 || snapshot.tasks[0]?.status === "cancelled") };
+      },
+      run: async (binary, args, opts) => {
+        const launch = { binary, args, cwd: opts.cwd, env: opts.env };
+        h.launches.push(launch);
+        const host = spawn(process.execPath, ["-e", `
+          process.on("message", ({ argv, input }) => {
+            const start = performance.now();
+            const { status, stdout, stderr } = require("node:child_process").spawnSync(process.execPath, argv,
+              { input, encoding: "utf8", timeout: 4000 });
+            process.send({ status, stdout, stderr, elapsed: performance.now() - start });
+          });
+        `], { cwd: f.work, env: opts.env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        opts.onPid!(host.pid!);
+        const call = async (argv: string[], payload: object, success = true) => {
+          const result = once(host, "message");
+          host.send({ argv, input: JSON.stringify({ cwd: f.work, ...payload }) });
+          const [reply] = await result;
+          assert.equal(reply.status, success ? 0 : 1, reply.stderr);
+          if (success) assert.equal(reply.stderr, "");
+          else {
+            assert.equal(reply.stdout, "");
+            assert.doesNotMatch(reply.stderr, /Fresh|private-marker|622ff|\x1b/);
+          }
+          return reply;
+        };
+        try {
+          const hook = join(dist, "bridge/hook.js");
+          const start = await call([hook, "SessionStart", "--track-only"], { session_id: opts.env.PA_CPA_SESSION_ID });
+          assert.equal(start.stdout, "");
+          const status = await call([join(dist, "bridge/statusline.js")], { model: { display_name: "Claude Test" },
+            effort: { level: "high" }, context_window: { used_percentage: 20 } });
+          line = status.stdout;
+          assert.ok(status.elapsed < 500, "status took " + status.elapsed + " ms");
+          const add = { session_id: "new-chat", tool_name: "TaskCreate", tool_use_id: "create-1",
+            tool_input: { subject: "Fresh" }, tool_response: { task: { id: "1", subject: "Fresh" } } };
+          for (let i = 0; i < 2; i++) assert.equal((await call([hook, "PostToolUse", "--track-only"], add)).stdout, "");
+          const cancelled = await call([join(dist, "cli.js"), "task", "cancel", "1"], {});
+          assert.match(cancelled.stdout, /PA cancelled task #1/);
+          const cli = join(dist, "cli.js");
+          const bad = await call([cli, "task", "cancel", "private-marker"], {}, false);
+          assert.ok(bad.stderr.length <= 2000);
+          for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"])
+            assert.equal(bad.stderr.split(label + ":").length, 2);
+          const context = async () => JSON.parse((await call([cli, "context", "--json"], {})).stdout);
+          const current = await context();
+          assert.equal(current.todo.tasks[0].status, "cancelled");
+          assert.doesNotMatch(JSON.stringify(current.todo), /generation|token|createdAt|startedAt/);
+          const nested = ["-e", 'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1)); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status', cli];
+          await call([...nested, "context", "--json"], {}, false);
+          const named = await call([...nested, "context", "--deployment", opts.env.PA_DEPLOYMENT_ID!, "--json"], {});
+          assert.deepEqual(JSON.parse(named.stdout).todo, current.todo);
+          await call([...nested, "context", "--deployment", "d-622fff", "--json"], {}, false);
+          const change = (operation: string, id: string, input: object) => call([hook, "PostToolUse", "--track-only"], {
+            session_id: "new-chat", tool_use_id: operation, tool_name: "TaskUpdate",
+            tool_input: { taskId: id, ...input }, tool_response: { taskId: id, success: true },
+          });
+          await change("delete-1", "1", { status: "deleted" });
+          const stale = await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {});
+          assert.match(stale.stdout, /Native tasks differ/);
+          restored = true;
+          await change("delete-1", "1", { status: "deleted" });
+          await call([hook, "PostToolUse", "--track-only"], { ...add, tool_use_id: "create-2",
+            tool_response: { task: { id: "2", subject: "Fresh" } } });
+          await change("edit-2", "2", { subject: "Revised" });
+          assert.equal((await context()).todo.tasks[1].text, "Revised");
+          await change("delete-2", "2", { status: "deleted" });
+          assert.deepEqual((await context()).todo, current.todo);
+          return { exitCode: 0 };
+        } finally { host.kill(); }
+      } };
+    assert.equal(await runTrackedClaude(["--team", "builder", "--ticket", ticket], deps), 0, h.stderr.join("\n"));
     const launch = h.launches[0]!;
     const id = launch.env["PA_DEPLOYMENT_ID"]!;
     assert.equal(getDeploymentEvents(id)[0]?.runtime, "claudecode");
@@ -148,12 +231,11 @@ test("cpa run supplies verified context and the configured Claude status callbac
 
     const { statusLine } = readSettings(launch);
     assert.ok(statusLine);
-    const line = runCallback(launch, statusLine.command, JSON.stringify({ cwd: f.work, model: { display_name: "Claude Test" }, effort: { level: "high" }, context_window: { used_percentage: 20 } }));
     const plain = (text: string) => text.replace(/\u001b\[\d+m/g, "").trimEnd();
     const [first, identity] = plain(line).split("\n");
     assert.match(first!, /^Claude Test high · .* · develop · .*ctx 20%$/);
     assert.match(identity!, new RegExp(`^builder/implement · ${id} · ${ticket} · No task added yet`));
-    assert.equal(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1], identity);
+    assert.equal(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1], "PA unavailable");
 
     // The wrong origin exists but its root is not registered. An explicit read
     // must not fall back to the current session's valid context.

@@ -1,3 +1,5 @@
+import { getDeploymentDir } from "../paths.js";
+import { hasTaskOwner, observeTasks, type TaskDelivery } from "../tracked-hooks/task-client.js";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import type { Readable } from "node:stream";
@@ -94,6 +96,10 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   const id = selectedId && /^d-[a-zA-Z0-9_-]{1,120}$/.test(selectedId) ? selectedId : undefined;
   if (selectedId && !id) return unavailableStatusLine();
   const tracked = !explicitId && env.PA_TRACK_ONLY === "1";
+  let proof: TaskDelivery | undefined;
+  try {
+    if (!explicitId && id && (env.PA_TASK_SOCKET || hasTaskOwner(getDeploymentDir(id)))) proof = await observeTasks(env, undefined, 90);
+  } catch { return unavailableStatusLine(); }
   let payload: StatusInput = {};
   let record: DisplayCacheRecord | undefined;
   let git: GitDisplaySummary | undefined;
@@ -109,7 +115,7 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, STATUSLINE_MS - RENDER_RESERVE_MS); });
+    const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - performance.now() - RENDER_RESERVE_MS - (proof ? 130 : 0))); });
     const deployment = id ? observeDisplayContext(id, explicitId ? {} : env, deadline, controller.signal, { fallback: value => { record = value; } }) : undefined;
     const readInput = readStatusInput(stdin, controller.signal).then(value => { payload = value; });
     const gitRead = (async () => {
@@ -127,6 +133,11 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   finally { clearTimeout(timer); controller.abort(); }
   try {
     const { snapshot, taskSnapshotAvailable } = collectInput();
+    if (proof) {
+      const remaining = deadline - performance.now() - RENDER_RESERVE_MS;
+      if (remaining <= 0) return unavailableStatusLine();
+      await observeTasks(env, proof, remaining);
+    }
     // A tracked launch without a task file has no task surface; elsewhere a
     // missing or unreadable list is unavailable, never an empty one.
     const hidden = !snapshot.deployment.available || (tracked && !taskSnapshotAvailable && !snapshot.todo.notice);

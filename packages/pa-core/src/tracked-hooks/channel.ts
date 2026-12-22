@@ -20,17 +20,17 @@ export function nativeSocket() {
   return connector;
 }
 
-export function receive(socket: Socket, accept: (value: Record<string, unknown>) => void) {
+export function receive(socket: Socket, accept: (value: Record<string, unknown>) => void, maximum = limit) {
   const chunks: Buffer[] = [];
   let bytes = 0;
   socket.on("error", () => socket.destroy());
   socket.on("data", (chunk: Buffer) => {
     bytes += chunk.length;
-    if (bytes > limit) socket.destroy();
+    if (bytes > maximum) socket.destroy();
     else chunks.push(chunk);
   });
   socket.once("end", () => {
-    try { if (bytes <= limit) accept(JSON.parse(Buffer.concat(chunks).toString())); }
+    try { if (bytes <= maximum) accept(JSON.parse(Buffer.concat(chunks).toString())); }
     catch { socket.destroy(); }
   });
 }

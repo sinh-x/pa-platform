@@ -18,8 +18,10 @@ export function launchTasks(receipt: LaunchReceipt, membership: ReturnType<typeo
     requireProof(attachment.valid());
   });
   return {
+    valid: attachment.valid,
     dispose: attachment.dispose,
     read: journal.read,
+    submit: role === "tasks" ? journal.submit : undefined,
     reserveNative: role === "tasks" ? journal.reserveNative : undefined,
     reconcile: role === "tasks" ? journal.reconcile : undefined,
     apply(request: TaskRequest, native?: NativeSource): Outcome {

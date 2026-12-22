@@ -38,6 +38,10 @@
       "types": "./dist/tickets/planned-actual.d.ts",
       "import": "./dist/tickets/planned-actual.js"
     },
+    "./task-client": {
+      "types": "./dist/tracked-hooks/task-client.d.ts",
+      "import": "./dist/tracked-hooks/task-client.js"
+    },
     "./launch-tasks": {
       "types": "./dist/tracked-hooks/tasks.d.ts",
       "import": "./dist/tracked-hooks/tasks.js"

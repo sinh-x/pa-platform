@@ -1,3 +1,4 @@
+import { taskCall, type NativeEvent } from "@pa-platform/pa-core/task-client";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -296,4 +297,40 @@ export function recoverClaudePublication(dir: string, deploymentId: string, sess
       throw error;
     }
   });
+}
+
+// The native response supplies correlation only. Independent state and
+// sequence checks run under the owner lock, outside this callback process.
+export async function trackedTaskEvent(event: string, payload: TaskPayload & { tool_use_id?: string; cwd?: string },
+  env: NodeJS.ProcessEnv, timeout = 1000) {
+  const session = payload.session_id;
+  const list = env.CLAUDE_CODE_TASK_LIST_ID;
+  if (!session || !list || list !== env.PA_CPA_SESSION_ID || payload.cwd !== env.PA_REPO) return;
+  if (event === "SessionStart" || event === "SessionEnd") {
+    await taskCall(env, { action: "invalidate" }, { timeout });
+    if (event === "SessionStart" && session === list) await taskCall(env, { action: "initialize" }, { timeout });
+    return;
+  }
+  const operation = payload.tool_use_id;
+  const create = payload.tool_name === "TaskCreate";
+  if (!operation || (!create && payload.tool_name !== "TaskUpdate") ||
+      (event !== "PreToolUse" && event !== "PostToolUse")) return;
+  const input = record(payload.tool_input);
+  const change: NativeEvent["change"] = create ? { action: "add", text: subject(input["subject"]), ...metadata(input) }
+    : input["status"] === "deleted" ? { action: "delete", id: taskId(input["taskId"]) }
+    : { action: "external", ...update(input) };
+  let resultId;
+  if (event === "PostToolUse") {
+    const response = record(payload.tool_response);
+    if (create) {
+      const task = record(response["task"]);
+      if (response["success"] === false || task["subject"] !== input["subject"]) throw Error();
+      resultId = taskId(task["id"]);
+    } else {
+      resultId = taskId(response["taskId"]);
+      if (response["success"] !== true || resultId !== taskId(input["taskId"])) throw Error();
+    }
+  }
+  await taskCall(env, { action: "native", phase: event === "PreToolUse" ? "reserve" : "result",
+    session, list, change, resultId }, { operation, timeout });
 }

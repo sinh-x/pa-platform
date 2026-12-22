@@ -49,6 +49,16 @@ function fixture(t: TestContext) {
   return { ...journal, root, current, request, commit, reject };
 }
 
+test("V3 owner resolves a repeated tool intent against its original predecessor", t => {
+  const x = fixture(t);
+  const first = x.submit("a", add);
+  assert.equal(first.state, "committed");
+  assert.equal(x.submit("b", add).state, "committed");
+  assert.deepEqual(x.submit("a", add), { ...first, state: "replay" });
+  assert.equal(x.submit("a", { action: "add", text: "changed" }).state, "conflict");
+  assert.equal(x.current().snapshot.nextId, 3);
+});
+
 test("V3 empty startup, identical additions, 3/8 to 4/8, delayed and foreign frames", t => {
   const x = fixture(t);
   assert.equal(x.read().state, "unavailable");
@@ -141,6 +151,15 @@ test("V3 mixed, foreign, missing and protected native evidence freezes until sta
   source.matches = s => s.tasks.length === 1;
   assert.equal(x.reconcile(deletion, source).state, "replay");
   assert.equal(x.current().snapshot.tasks[0].status, "in_progress");
+  const restored = x.current();
+  assert.equal(x.reconcile(deletion, source).state, "replay");
+  assert.equal(x.apply(deletion, source).state, "conflict");
+  assert.deepEqual(x.current(), restored);
+  const next = x.request({ action: "complete", id: 1 });
+  stamp = { ...stamp, sequence: 3, operation: next.operation };
+  source.matches = s => s.tasks[0].status === "completed";
+  assert.equal(x.apply(next, source).state, "committed");
+  assert.equal(x.current().snapshot.tasks[0].status, "completed");
 });
 
 test("V3 injected failures preserve evidence and exactly one successor", t => {

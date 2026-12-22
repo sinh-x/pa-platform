@@ -14,7 +14,7 @@ import { decisionTime, freshCheck, recordActivity, type Check } from "@pa-platfo
 import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
-import { handleTaskEvent } from "./tasks.js";
+import { handleTaskEvent, trackedTaskEvent } from "./tasks.js";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "claudecode";
@@ -135,7 +135,7 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
     // Also in a track-only session (PAP-423): task results are recorded for `status`, and nothing is denied.
-    if (!trackOnly || !duties || duties.includes("claudecode.accepted-task-events")) handleTaskEvent(event, payload, env, observe);
+    if (!trackOnly || (!env.PA_TASK_SOCKET && (!duties || duties.includes("claudecode.accepted-task-events")))) handleTaskEvent(event, payload, env, observe);
     if (tracking) activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
@@ -171,10 +171,20 @@ async function main(): Promise<void> {
   try {
     const raw = readFileSync(0, "utf8");
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
+    const tasks = trackOnly && process.env.PA_TASK_SOCKET &&
+      process.env.PA_HOOK_DUTIES?.split(",").includes("claudecode.accepted-task-events");
     if (trackOnly && event === "PreToolUse") {
-      if (!await trackedPreTool(payload, process.env, undefined, finish, time)) finish();
+      if (!await trackedPreTool(payload, process.env, undefined, finish, time)) {
+        if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
+        if (time.expired()) handle(event, payload, process.env, true,
+          { reason: trackedToolDenial("sensitive-policy-unavailable"), deliver: finish });
+        else finish();
+      }
       return;
     }
+    if (tasks) await trackedTaskEvent(event, payload, process.env).catch(() => {
+      activity(process.env, "error", "PA could not verify native task history. Ask the session owner to reconcile the last change.", "task_snapshot_persistence");
+    });
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {
@@ -187,6 +197,7 @@ async function main(): Promise<void> {
       if (trackOnly) try { activity(process.env, "error", reason, "tool_denied", undefined, true); } catch { /* the denial stands */ }
       return;
     }
+    if (trackOnly) return;
     process.stderr.write(`cpa hook ${event}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 }

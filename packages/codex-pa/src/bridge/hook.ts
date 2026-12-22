@@ -4,7 +4,7 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { bindCodexThread } from "../events.js";
 import { fileURLToPath } from "node:url";
-import { formatBoundedFiveFieldDiagnostic, getDeploymentDir } from "@pa-platform/pa-core";
+import { formatBoundedFiveFieldDiagnostic, getDeploymentDir } from "@pa-platform/pa-core/tracked-session-start";
 import { decisionTime, freshCheck, type Check } from "@pa-platform/pa-core/tracked-hooks";
 import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 

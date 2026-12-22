@@ -25,6 +25,7 @@ import {
   type ActivityEvent,
   type DeploymentTaskSnapshot,
 } from "@pa-platform/pa-core";
+import { hasTaskOwner, taskCall, type TaskCommand } from "@pa-platform/pa-core/task-client";
 import { resolve } from "node:path";
 import { auditPiValueFromEnvironment } from "../diagnostics.js";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -42,15 +43,18 @@ export type { TodoAction, TodoDetails, TodoInput, TodoStatus, TodoTask } from "@
 
 const childGuidance = "Before switching tasks, finish or cancel the active task unless starting its child. On add, use optional parentId and estimateSeconds. Start the parent first and close it separately after all children.";
 
-export const TodoParams: TSchema = Type.Object({
-  action: StringEnum(TODO_ACTIONS),
-  id: Type.Optional(Type.Integer({ minimum: 1, description: "Task ID for update, start, complete, cancel, or reorder" })),
-  text: Type.Optional(Type.String({ description: "Task text for add or update" })),
-  dependencies: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description: "Task IDs that must be completed first" })),
-  parentId: Type.Optional(Type.Integer({ minimum: 1, description: "Open root task ID for add" })),
-  estimateSeconds: Type.Optional(Type.Integer({ minimum: 1, description: "Estimated seconds for add" })),
-  beforeId: Type.Optional(Type.Integer({ minimum: 1, description: "For reorder, place the task before this task; omit to move it last" })),
-});
+function todoParams(tracked: boolean): TSchema {
+  return Type.Object({
+    action: StringEnum(tracked ? [...TODO_ACTIONS, "delete"] : TODO_ACTIONS),
+    id: Type.Optional(Type.Integer({ minimum: 1, description: tracked ? "Task ID for update, start, complete, cancel, reorder or delete" : "Task ID for update, start, complete, cancel, or reorder" })),
+    text: Type.Optional(Type.String({ description: "Task text for add or update" })),
+    dependencies: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description: "Task IDs that must be completed first" })),
+    parentId: Type.Optional(Type.Integer({ minimum: 1, description: "Open root task ID for add" })),
+    estimateSeconds: Type.Optional(Type.Integer({ minimum: 1, description: "Estimated seconds for add" })),
+    beforeId: Type.Optional(Type.Integer({ minimum: 1, description: "For reorder, place the task before this task; omit to move it last" })),
+  });
+}
+export const TodoParams = todoParams(false);
 
 export interface TodoModuleOptions {
   /** Use the lighter guidance for an unmanaged session. Without publishSnapshot, tasks also stay in Pi's session branch. */
@@ -131,6 +135,41 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
     const close = () => { peer?.close(); peer = undefined; };
     const env = options.env ?? process.env;
     const tracked = options.sessionLocalOnly && options.publishSnapshot && env.PA_TRACK_ONLY === "1" && !options.writeSnapshot;
+    if (tracked && (env.PA_TASK_SOCKET || (env.PA_DEPLOYMENT_DIR && hasTaskOwner(env.PA_DEPLOYMENT_DIR)))) {
+      let selection = 0;
+      let epoch: number | undefined;
+      let disposed = false;
+      const detach = async () => {
+        const selected = ++selection;
+        epoch = undefined;
+        const result = await taskCall(env, { action: "invalidate" }).catch(() => undefined);
+        if (selected === selection && !disposed) epoch = result?.epoch;
+      };
+      for (const event of ["session_before_tree", "session_before_switch", "session_before_fork", "session_tree"]) pi.on?.(event, detach);
+      pi.on?.("session_start", async () => {
+        disposed = false;
+        await detach();
+        if (epoch !== undefined) await taskCall(env, { action: "initialize" }, { epoch }).catch(() => undefined);
+      });
+      pi.on?.("session_shutdown", async () => { disposed = true; await detach(); });
+      const tool = createTodoTool(store);
+      pi.registerTool?.({
+        ...tool, parameters: todoParams(true),
+        description: "Manage launch tasks. Update edits a task. Delete removes only an unstarted, unreferenced plan. Cancel retains its history.",
+        async execute(operation: string, input: TodoInput) {
+          const selected = selection;
+          if (disposed || epoch === undefined) throw Error("Task list unavailable. Check the current session before changing tasks.");
+          const result = await taskCall(env, input as TaskCommand, { operation, epoch }).catch(() => undefined);
+          if (!result || selected !== selection || disposed || result.view.state !== "current") {
+            throw Error("PA could not confirm this task operation. Inspect the list before retrying.");
+          }
+          const details = { ...result.view.snapshot, action: input.action };
+          const text = String(input.action) === "delete" ? "Plan deleted\n" + formatTasks(details.tasks) : describeMutation(details);
+          return { content: [{ type: "text", text: boundTodoText(text) }], details };
+        },
+      });
+      return;
+    }
     const publish = options.sessionLocalOnly && !options.publishSnapshot ? undefined
       : createTodoSnapshotPublisher(store, options, snapshot => peer?.published(snapshot));
     const restore = (rawContext: unknown): void => {

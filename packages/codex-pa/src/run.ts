@@ -18,8 +18,8 @@ enforcement is unverified and protected workflows are unavailable.
 
 Interactive sessions use the PA footer when Codex supports it.
 Review the startup command in /hooks to show progress before the first task.
-Set PA_RUN_SESSION_START=0 to skip it. Otherwise, adding the first
-task from Codex links progress to that conversation.
+Set PA_RUN_SESSION_START=0 to wait for the first task instead.
+The scoped footer follows the same verified launch across chats.
 Set PA_RUN_CONTEXT=0 to keep your usual footer.
 
   --headless          Run in the background with --team or --objective
@@ -146,7 +146,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
   return {
     runtime: "codex", cli: "cxpa", label: "Codex", defaultModel,
     effort: { binary, evidence },
-    sessionHelpers: "Use cxpa task list, add <text> [--parent <id>] [--estimate-seconds <seconds>], start <id>, complete <id> or cancel <id> in the shell. Start the parent before transferring to a child. Finish or cancel each child before starting a sibling and close the parent separately. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
+    sessionHelpers: "Use cxpa task list, add <text> [--parent <id>] [--estimate-seconds <seconds>], update <id> <text>, delete <id> for an unstarted plan, start <id>, complete <id> or cancel <id> in the shell. Start the parent before transferring to a child. Finish or cancel each child before starting a sibling and close the parent separately. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
     sessionFileName: "session-id-codex.txt", help, validate,
     background: {
       events: (dir, observe) => new CodexEvents(dir, observe),

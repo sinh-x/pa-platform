@@ -69,8 +69,10 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   entry("run.preview", ["run --dry-run", "run codex --dry-run", "run --dry-run --effort"], "write", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "tracked launch preview", { reason: "Writes a private primer and may prepare runtime launch files. An effort request in the preview does not verify effective effort. Does not start a child or write a registry event; this is not a read-only command." }),
   entry("run.launch", ["run", "run pi", "run claude", "run codex", "run codex --auto", "run --team", "run --mode", "run --ticket", "run --objective", "run --model", "run --effort", "run --provider", "run -- <runtime arguments>"], "launch", "operator", "packages/pa-core/src/deploy/tracked-run.ts", "foreground tracked launch", { reason: "pa run selects Pi, Claude Code or explicit interactive Codex. Only Pi accepts --provider. Codex uses Auto-review by default. Requires a confirmed saved start before runtime probes or dispatch. Failed Codex compatibility checks retain a failed deployment and any selected checkout. Missing catalog duties and unsupported selected Codex display features produce one caller warning. No managed admission or isolation. The optional Codex hook requires native trust and its enforcement is unverified. Native permissions still apply." }),
   entry("run.ticket-worktree", ["run --ticket --ticket-worktree", "run codex --ticket --ticket-worktree"], "launch", "operator", "packages/pa-core/src/deploy/tracked-worktree.ts", "tracked checkout selection", { reason: "An explicit ticket selects its existing Treehouse lease or requests an available slot before launch. May switch a clean checkout to the linked branch. Dry-run leaves leases and branches unchanged. The lease is retained on exit; this grants no PA write custody or managed deployment admission." }),
+  entry("claudecode.task-cancel", ["cpa task cancel"], "write", "owner", "packages/claudecode-pa/src/cli.ts", "tracked Claude PA task history"),
+  entry("codex.task-delete", ["cxpa task delete"], "destructive", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex unstarted plans"),
   entry("codex.task-read", ["cxpa task list"], "read", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex task snapshot"),
-  entry("codex.task-write", ["cxpa task add", "cxpa task add --parent", "cxpa task add --estimate-seconds", "cxpa task start", "cxpa task complete", "cxpa task cancel"], "write", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex task snapshot"),
+  entry("codex.task-write", ["cxpa task add", "cxpa task add --parent", "cxpa task add --estimate-seconds", "cxpa task start", "cxpa task complete", "cxpa task cancel", "cxpa task update"], "write", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex task snapshot"),
   entry("codex.statusline", ["pa-codex-statusline"], "resource", "operator", "packages/codex-pa/src/statusline.ts", "selected PA status line", {
     reason: "Interactive PA launches select this read-only provider on supported hosts unless PA_RUN_CONTEXT=0. It verifies the displayed thread before reading tasks and bounded read-only Git, rechecks it before replying, and leaves saved settings unchanged.",
   }),
@@ -376,6 +378,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "ticket.status.inspect": "read", "ticket.status.set": "write",
   "ticket.report.capabilities": "read", "ticket.report.list": "read", "ticket.report.resolve": "read", "ticket.report.add-if-missing": "write",
   "ticket.branch.capabilities": "read", "ticket.branch.inspect": "read",
+  "codex.task-delete": "destructive", "claudecode.task-cancel": "write",
   "private-release.create": "write", "private-release.verify": "read",
   "phase-report.attach-actual": "write", "phase-report.observe-actual": "write", "ticket.planned-actual": "read", "resource.selected.read": "read",
 });

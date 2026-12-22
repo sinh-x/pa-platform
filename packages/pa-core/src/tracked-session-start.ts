@@ -42,3 +42,7 @@ export function trackedSessionStart(env: NodeJS.ProcessEnv, { runtime, sessionId
     return { deploymentId: id, dir, sessionId, runtime };
   } catch { return; } // Missing evidence cannot interrupt a native session.
 }
+
+// One-shot hooks must not load the CLI and registry graph before entry.
+export { getDeploymentDir };
+export { formatBoundedFiveFieldDiagnostic } from "./repos.js";

@@ -1,0 +1,59 @@
+# PAP-464 launch signal contract v1
+
+This contract covers ordinary tracked launches in interactive and headless modes.
+A row describes what a consumer may conclude when evidence arrives. Registration
+alone proves no delivery. The local trials use host doubles. Installed host
+versions, trust, timing and actual signal delivery still need qualification.
+
+## Identity and order
+
+The supervisor owns the saved start and the runtime process identity. A channel
+belongs to one deployment and launch generation. The owner verifies the socket
+peer, process birth, runtime, role and physical checkout each time it admits or
+delivers work. A new launch has a new owner even when the transcript is reused.
+Nested launches discard the inherited channel. Shell helpers must connect
+through a supported process chain. An unknown wrapper cannot establish identity.
+
+The consumer invalidates its pending selection before a switch. A new selection
+needs fresh proof even when the selected text or branch is identical. A display
+can request a projection. It cannot change tasks, confer tool access or update
+a transcript pointer. Named same-user inspection with `pa status <id>` or
+`pa context --deployment <id>` grants no automatic access.
+
+| Signal | Pi | Claude Code | Codex | What the reader can use |
+| --- | --- | --- | --- | --- |
+| Start | session_start | SessionStart on original list | Trusted startup observation when selected | An authenticated initialization can establish an empty list once. A later one preserves the committed list. |
+| Refresh | Todo list and context refresh | Status command and context | Scoped footer and context | Require the current owner and recheck after delayed work. A missing startup leaves Codex waiting for the first add. |
+| Mutation | Todo operation ID | Successful correlated TaskCreate or TaskUpdate with independent source sequence | Tracked task CLI | The writer resolves the predecessor under lock. Exact retries retain one committed effect. A changed payload conflicts. |
+| Switch, resume or fork | Before-tree, before-switch and before-fork invalidate. Tree or session start refreshes. | SessionStart or SessionEnd invalidates. Verify list identity independently of conversation ID. | The scoped provider supersedes the prior read and rechecks the live launch. | Only a verified same-launch selection can reuse current history. Returning to X after Y cannot revive an old X response. |
+| Turn end | turn_end | Stop | End of a response | No settlement authority. |
+| Unload and exit | session_shutdown | SessionEnd when delivered | Provider close when delivered | Retire old work. Only the supervisor records termination and disposes owned endpoints. A crash may omit every end signal. |
+
+## Missing evidence
+
+* **Absent** means no callback was selected or delivered. Skip the duty. Never
+  infer a new empty list, a deletion or a cancellation from absence.
+* **Rejected** means there is a known conflict such as another launch, invalid
+  role, wrong checkout, terminal edit or protected deletion. Preserve history.
+* **Unverifiable** includes unavailable credentials, an unknown native sequence,
+  a mixed scan, a lost reply or an expired callback. Hide private information
+  when ownership is unknown. With verified ownership a stale save may show its
+  save time with a stopped clock. Resolve the outstanding operation before retry.
+* **Unsupported** includes unobserved native resume and fork signals and hosts
+  without stable source revisions. An adapter test establishes only the local
+  mapping. It does not qualify a native host.
+
+Claude needs an independent owner observation spanning identity, membership,
+operation and ordered revision. A directory scan or a successful tool response
+alone cannot supply that guarantee. A restored source consumes its sequence
+while preserving the PA snapshot. A separate `cpa task cancel <id>` changes PA
+history only. The installed source provider remains unqualified.
+
+## Tool decisions
+
+An active check must produce a timely native decision before effects. An
+expired, malformed, lost or revoked result denies the operation. A subsequent
+call needs a fresh decision after worker retirement. The synthetic 1,500 ms
+window reserves 200 ms for startup and 300 ms for response, leaving 1,000 ms
+from entry. Measure the complete invocation separately. The Claude status
+command has its own 500 ms target.

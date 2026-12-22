@@ -74,6 +74,8 @@ export function verifyStart(launch: LaunchReceipt, claim = false) {
     .all(launch.deploymentId, launch.startedAt, launch.team, launch.cwd, launch.runtimeName,
       `deployments/${launch.deploymentId}/primer.md`, digest);
   if (rows.length !== 1) throw Error();
+  if (claim && launch.runtimeName === "codex" &&
+      readFileSync(join(launch.deployDir, "codex-outcome"), "utf8") !== launch.generation) throw Error();
   if (claim) writeFileSync(join(launch.deployDir, "runtime.started"), digest, { flag: "wx", mode: 0o600 });
 }
 

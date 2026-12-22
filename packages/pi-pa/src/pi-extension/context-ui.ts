@@ -12,6 +12,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type 
 import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "./context-text.js";
+import { hasTaskOwner, taskCall } from "@pa-platform/pa-core/task-client";
 import type { TodoDetails } from "./todo.js";
 import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
@@ -24,6 +25,7 @@ import {
   initialContextSnapshot,
   initialFooterContextSnapshot,
   requestDisplayCacheRefresh,
+  todoContext,
   todoDetailsFromBranch,
   type ContextCollectorDependencies,
   type ContextRefreshInput,
@@ -149,6 +151,9 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader({ nodeExecutable: options.readerNode });
   const detailNativeReader = new ContextNativeReader({ nodeExecutable: options.readerNode });
   const collector = { ...options.collector, nativeReader, persistDisplay: true };
+  const taskEnv = collector.env ?? process.env;
+  const owned = taskEnv.PA_TRACK_ONLY === "1" &&
+    (!!taskEnv.PA_TASK_SOCKET || !!taskEnv.PA_DEPLOYMENT_DIR && hasTaskOwner(taskEnv.PA_DEPLOYMENT_DIR));
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
   let refreshPending = false;
@@ -210,6 +215,11 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
           collectContext(snapshot, input, { ...collector, skipRegistry: !due }).finally(() => { registryInFlight = false; }),
           readGitSummary?.(input.cwd, gitController.signal).catch(() => undefined),
         ]);
+        if (owned && !disposed && generation === observationGeneration) {
+          const result = await taskCall(taskEnv, { action: "observe" }).catch(() => undefined);
+          next.todo = todoContext(result?.view.state === "current" ? { ...result.view.snapshot, action: "list" }
+            : { ...emptyTodoDetails(), notice: "Task state unavailable" });
+        }
         if (!disposed && generation === observationGeneration) {
           snapshot = next;
           // A summary for another directory is never shown; an absent read is unknown.
@@ -460,7 +470,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     refreshInput = {
       cwd: context.cwd,
       model: context.model ? { provider: context.model.provider, id: context.model.id } : undefined,
-      todo: todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
+      todo: owned ? undefined : todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
     };
     refreshInput.thinking = pi.getThinkingLevel?.();
     snapshot = initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
@@ -487,11 +497,21 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   pi.on?.("tool_result", (rawEvent, rawContext) => {
     currentContext = rawContext as ExtensionContext;
     const event = rawEvent as { toolName?: string; details?: unknown };
+    if (owned && event.toolName === "todo") { observationGeneration++; requestRefresh(); return; }
     if (event.toolName === "todo" && isTodoDetails(event.details)) requestRefresh({ todo: event.details });
   });
 
+  if (owned) for (const event of ["session_before_tree", "session_before_switch", "session_before_fork"]) {
+    pi.on?.(event, () => {
+      observationGeneration++;
+      gitController?.abort();
+      snapshot.todo = todoContext({ ...emptyTodoDetails(), notice: "Task state unavailable" });
+      publish();
+    });
+  }
   pi.on?.("session_tree", (_event, rawContext) => {
     currentContext = rawContext as ExtensionContext;
+    if (owned) { observationGeneration++; requestRefresh(); return; }
     requestRefresh({ todo: todoDetailsFromBranch(currentContext.sessionManager.getBranch()) ?? emptyTodoDetails() });
   });
 

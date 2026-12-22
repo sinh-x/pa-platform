@@ -1,3 +1,4 @@
+import { taskJournal } from "./task-journal.js";
 import { existsSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -605,6 +606,18 @@ export function unverifiedSaveNotice(savedAt: string, now: Date): string {
 export function readTaskPublication(path: string, id: string, runtime?: string,
   confirmsPi?: (snapshot: DeploymentTaskSnapshot, sha256: string) => boolean, now: Date = new Date()): TaskPublication {
   try {
+    const dir = dirname(path);
+    const owner = resolve(dir, "task-owner.json");
+    if (existsSync(owner)) {
+      const record = JSON.parse(readFileSync(owner, "utf8"));
+      if (record.deployment !== id || (runtime && record.runtime !== runtime) || !record.generation) throw Error();
+      const view = taskJournal(dir, id, record.generation, () => {}).read();
+      if (view.state === "unavailable") return { notice: TASK_TIMING_UNAVAILABLE };
+      if (view.state === "stale") return { snapshot: view.snapshot, frozenAt: view.frozenAt,
+        notice: view.reason === "divergence" ? "Native tasks differ from the PA save. Timer stopped. Ask the session owner to reconcile the change."
+          : "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
+      return { snapshot: view.snapshot };
+    }
     if (claudeTaskLaunch(path, id)) {
       const marker = path + ".publication";
       const before = readFileSync(marker, "utf8");

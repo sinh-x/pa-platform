@@ -3,7 +3,7 @@
 // Claude Code command line and names the transcript.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { initializeClaudeTasks, runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
+import { runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
 import { CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
 
@@ -38,7 +38,6 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
     effort: { binary, evidence: deps.effortEvidence ?? directClaudeEffort },
     helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
-      if (!launch.request.dryRun && launch.hooks.selected.has("claudecode.accepted-task-events")) initializeClaudeTasks(launch.deployDir, launch.deploymentId, launch.sessionId);
       // Use per-call safety, not the managed sandbox, task gate or MCP replacement.
       const envelope = writeClaudeEnvelope({ deployDir: launch.deployDir, plan: { skills: launch.skills.map(skill => ({ ...skill, injectAs: "global-skill" as const })) },
         hookScriptPath: deps.hookScriptPath, trackOnly: true, trackStatusLine: launch.hooks.selected.has("claudecode.context-view"),

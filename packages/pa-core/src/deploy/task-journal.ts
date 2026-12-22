@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants as fs, fstatSync, fsyncSync, openSync, readFileSync, readdirSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { readProcessFingerprint, type ProcessFingerprint } from "./repository-admission.js";
+import { readProcessFingerprint, type ProcessFingerprint } from "./process-fingerprint.js";
 import { advance, digest, requireProof, validateRequest, type History, type TaskRequest } from "./task-history.js";
 import type { DeploymentTaskSnapshot } from "./task-snapshot.js";
 
@@ -16,6 +16,7 @@ interface Intent {
   nativeSequence: number;
   nativeSource?: string;
   result: History;
+  restored?: true;
 }
 
 export type Projection = { state: "unavailable" } |
@@ -105,6 +106,11 @@ function load(disk: Disk, deploymentId: string, generation: string) {
       holder.pid > 0 && holder.bootId && holder.startTimeTicks && request.predecessor === token &&
       !operations.has(request.operation) && entry.payload === digest(request));
     validateRequest(request);
+    if (entry.restored) {
+      requireProof(entry.restored === true && latest && entry.nativeSequence === previousSequence + 1 &&
+        digest(latest.result) === digest(result));
+      return;
+    }
     requireProof(digest(advance(deploymentId, latest?.result, request.change, result.snapshot.updatedAt)) === digest(result));
   }
   for (let i = 1; i <= (head?.revision ?? 0); i++) {
@@ -205,20 +211,47 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
   // owner restores the exact PA state and proves the next ordered event.
   function reconcile(input: TaskRequest, native: NativeSource): Outcome {
     return locked<Outcome>(disk => {
-      const { latest, pending } = load(disk, deploymentId, generation);
+      const request: TaskRequest = structuredClone(input);
+      validateRequest(request);
+      const payload = digest(request);
+      let log = load(disk, deploymentId, generation);
+      if (log.pending) {
+        finish(disk, log.pending, log.head);
+        log = load(disk, deploymentId, generation);
+      }
+      const { latest, head, operations } = log;
+      const old = operations.get(request.operation);
       const dirty = disk.read("native");
-      requireProof(!pending && latest && dirty?.generation === generation && dirty.payload === digest(input));
+      if (old?.restored && old.payload === payload && !dirty) return receipt(old, "replay");
+      requireProof(latest && head && dirty?.generation === generation && dirty.payload === payload);
       const before = structuredClone(native.stamp());
-      requireProof(before.generation === generation && before.operation === input.operation && before.source &&
+      requireProof(before.generation === generation && before.operation === request.operation && before.source &&
         (!latest.nativeSource || latest.nativeSource === before.source) &&
-        before.sequence === latest.nativeSequence + 1 && native.matches(structuredClone(latest.result.snapshot)) &&
-        digest(before) === digest(native.stamp()));
+        before.sequence === latest.nativeSequence + (old ? 0 : 1) &&
+        native.matches(structuredClone(latest.result.snapshot)) && digest(before) === digest(native.stamp()));
+      if (old) {
+        requireProof(old === latest && old.restored && old.payload === payload);
+        disk.clear("native");
+        return receipt(old, "replay");
+      }
+      // Restoration consumes the native event but leaves every PA row and
+      // timestamp intact. Persist its sequence before removing divergence.
+      requireProof(request.predecessor === head.token);
+      const holder = readProcessFingerprint(process.pid);
+      requireProof(holder);
+      const entry: Intent = { version: 2, generation, holder, revision: head.revision + 1,
+        request, payload, result: latest.result, restored: true,
+        nativeSequence: before.sequence, nativeSource: before.source };
+      const pointer = { revision: entry.revision, token: digest(entry) };
+      disk.write("intent", entry);
+      disk.write("pending", pointer);
+      finish(disk, pointer, head);
       disk.clear("native");
-      return receipt(latest, "replay");
+      return receipt(entry, "replay");
     });
   }
 
-  function apply(input: TaskRequest, native?: NativeSource): Outcome {
+  function apply(input: TaskRequest, native?: NativeSource, resolveOperation = false): Outcome {
     return locked<Outcome>(disk => {
       let log = load(disk, deploymentId, generation);
       if (log.pending) {
@@ -226,10 +259,14 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
         log = load(disk, deploymentId, generation);
       }
       const request: TaskRequest = JSON.parse(JSON.stringify(input));
-      const payload = digest(request);
       const old = log.operations.get(request.operation);
+      // Local tools submit an intent. Resolve its original predecessor under
+      // this same lock, including after an acknowledgement was lost.
+      if (resolveOperation) request.predecessor = old ? old.request.predecessor : log.head?.token ?? null;
+      const payload = digest(request);
       const dirty = disk.read("native");
       if (dirty && (!native || dirty.payload !== payload || dirty.generation !== generation)) return { state: "divergence" };
+      if (old?.restored) return { state: "conflict" };
       if (old && old.payload === payload && !dirty) return receipt(old, "replay");
       if (native && !dirty) markNative(disk, request, payload);
       const reject = (state: "conflict" | "rejected"): Outcome => ({ state: native ? "divergence" : state });
@@ -273,5 +310,8 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       return receipt(entry, "committed");
     });
   }
-  return { read, apply, reconcile, reserveNative };
+  function submit(operation: string, change: TaskRequest["change"]) {
+    return apply({ operation, change, predecessor: null }, undefined, true);
+  }
+  return { read, apply, submit, reconcile, reserveNative };
 }

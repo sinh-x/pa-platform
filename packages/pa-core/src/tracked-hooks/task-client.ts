@@ -1,0 +1,64 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { Socket } from "node:net";
+import { nativeSocket, receive } from "./channel.js";
+import type { Projection, TaskChange } from "./tasks.js";
+
+export type NativeEvent = {
+  action: "native";
+  phase: "reserve" | "result";
+  session: string;
+  list: string;
+  change: TaskChange;
+  resultId?: number;
+};
+export type TaskCommand = NativeEvent | TaskChange | { action: "list" | "observe" | "invalidate" };
+export interface TaskDelivery {
+  view: Projection;
+  epoch: number;
+  waiting?: boolean;
+}
+
+// Never retry an uncertain write. A caller retaining an operation identifier
+// can ask the same launch owner to reconcile it.
+export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, options: {
+  operation?: string; epoch?: number; timeout?: number;
+} = {}): Promise<TaskDelivery> {
+  const { PA_TASK_SOCKET: path, PA_TASK_OWNER: owner, PA_DEPLOYMENT_ID: deployment } = env;
+  const pid = Number(owner);
+  if (!path || !/^\/tmp\/pa-tasks-[\w-]{6}\/peer$/.test(path) || !Number.isSafeInteger(pid) || pid <= 0 || !deployment) throw Error();
+  const id = randomUUID();
+  const message = JSON.stringify({ id, deployment, command, operation: options.operation ?? id, epoch: options.epoch });
+  const deadline = performance.now() + (options.timeout ?? 2000);
+  const fd = nativeSocket()(path, pid);
+  if (!Number.isInteger(fd) || fd < 0) throw Error();
+  const socket = new Socket({ fd, readable: true, writable: true, allowHalfOpen: true });
+  try {
+    return await new Promise<TaskDelivery>((resolve, reject) => {
+      const timer = setTimeout(() => socket.destroy(), Math.max(1, deadline - performance.now()));
+      socket.once("close", () => { clearTimeout(timer); reject(Error()); });
+      receive(socket, reply => {
+        if (reply.id !== id || performance.now() >= deadline || !reply.delivery) return reject(Error());
+        resolve(reply.delivery as TaskDelivery);
+      }, 6 * 1024 * 1024); // Snapshot limit plus the reply envelope.
+      socket.end(message);
+    });
+  } finally { socket.destroy(); }
+}
+
+export function hasTaskOwner(dir: string) {
+  // A legacy publisher can be handed a non-directory destination. Leave
+  // that error to its existing best-effort write diagnostic.
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isFile()) return false;
+  return ["task-owner.json", "codex-generation", "tasks-v2-current"].some(name =>
+    !!lstatSync(join(dir, name), { throwIfNoEntry: false }));
+}
+
+export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelivery, timeout?: number) {
+  const result = await taskCall(env, { action: "observe" }, { epoch: previous?.epoch, timeout });
+  if (previous && (previous.view.state !== result.view.state ||
+      (previous.view.state !== "unavailable" && result.view.state !== "unavailable" &&
+        previous.view.token !== result.view.token))) throw Error();
+  return result;
+}

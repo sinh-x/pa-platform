@@ -18,7 +18,9 @@ const reference: Check = async call => {
 };
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +29,7 @@ import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import test from "node:test";
 import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
-import { sessionTask, sessionReport, TaskLockConflict } from "../session-tools.js";
+import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
 test("reject conflicting controls, hidden switches, prompts and invalid background options", async t => {
@@ -135,13 +137,16 @@ fi
     }
     for (const explicit of [false, true]) {
       let id = "";
+      let hostPid: number | undefined;
+      process.env.HOOKS_ENABLED = "true";
+      process.env.PA_RUN_SESSION_START = explicit ? "1" : "0";
       const result = await runTrackedCodex(explicit ? [...args, "--", "--no-alt-screen", "-m=chosen"] : [], {
         releaseOwner: fixtureOwner(root), cwd: root, io, run: async (bin, argv, opts) => {
           assert.equal(bin, binary);
           assert.equal(opts.cwd, root);
           assert.equal(argv.filter(s => s === "--approve-for-me").length, 1);
           const settings = argv.filter((_, index) => argv[index - 1] === "-c");
-          assert.equal(settings.length, 2);
+          assert.equal(settings.length, explicit ? 3 : 2);
           assert.match(settings[0]!, /^mcp_servers\.pa-task-status=/);
           assert.ok(settings[0]!.includes(JSON.stringify(process.execPath)));
           assert.match(settings[0]!, /codex-pa\/dist\/statusline\.js/);
@@ -153,58 +158,84 @@ fi
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
           } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon", "-c", settings[0], "-c", settings[1]]);
           const env = opts.env;
-          const lock = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.lock");
-          writeFileSync(lock, "another writer");
-          assert.throws(() => sessionTask(["add", "blocked"], env),
-            (error: unknown) => error instanceof TaskLockConflict && error.deployment === env.PA_DEPLOYMENT_ID);
-          if (explicit) {
-            const conflict = spawnSync(process.execPath, ["--import=tsx", "src/cli.ts", "task", "add", "private-marker"],
-              { env: { ...env, NO_COLOR: "1" }, encoding: "utf8", timeout: 15000 });
-            assert.equal(conflict.status, 1);
-            assert.equal(conflict.stdout, "");
-            assert.ok(conflict.stderr.startsWith("Task update blocked.") && conflict.stderr.includes(env.PA_DEPLOYMENT_ID!));
-            assert.ok(conflict.stderr.length <= 2000);
-            assert.doesNotMatch(conflict.stderr, /private-marker|another writer|\x1b/);
-            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(conflict.stderr.split(label + ":").length, 2);
-          }
-          assert.equal(readFileSync(lock, "utf8"), "another writer");
-          assert.deepEqual(sessionTask(["list"], env).tasks, []);
-          rmSync(lock);
-          assert.equal(sessionTask(["add", "Review"], env).tasks[0]?.status, "pending");
-          assert.equal(sessionTask(["start", "1"], env).tasks[0]?.status, "in_progress");
-          sessionTask(["add", "Other"], env);
-          assert.throws(() => sessionTask(["start", "2"], env));
-          assert.throws(() => sessionTask(["cancel", "1"], { ...env, PA_CODEX_LAUNCH: "foreign" }));
-          assert.throws(() => sessionReport(["resolve", "../other.html"], env));
-          assert.throws(() => sessionReport(["add-if-missing", "reports/a.html"], env));
-          sessionTask(["complete", "1"], env);
-          sessionTask(["cancel", "2"], env);
-          assert.deepEqual(sessionTask(["list"], env).tasks.map(t => t.status), ["completed", "cancelled"]);
-          id = env.PA_DEPLOYMENT_ID!;
-          opts.onPid!(process.pid);
-          const dir = env.PA_DEPLOYMENT_DIR!;
-          const primer = join(dir, "primer.md");
-          assert.equal(statSync(primer).mode & 0o777, 0o600);
-          if (explicit) {
-            const text = readFileSync(primer, "utf8");
-            assert.match(text, /Skill demo: .*SKILL.md/);
-            assert.equal(text.split("Shared instructions").length, 2);
-            assert.ok(text.includes(join(root, "review.md")));
-            assert.match(text, /Mode instructions for PAP-1/);
-            assert.match(text, /Selected project/);
-          }
-          const pointer = join(dir, "session-id-codex.txt");
-          assert.ok(!existsSync(pointer));
-          const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({
-            hook_event_name: event, session_id: "thread-1", cwd: root, tool_name, tool_input: { command },
-          }), env, reference);
-          assert.equal(await hook("SessionStart"), undefined);
-          assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
-          assert.equal(await hook("PreToolUse", "Bash", "pwd"), undefined);
-          assert.match(JSON.stringify(await hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
-          assert.match(JSON.stringify(await hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
-          assert.match(JSON.stringify(await handle("{", env)), /"deny"/);
-          assert.equal(await handle("{}", {}), undefined);
+          // The launcher itself is not the Codex child. Copied environment
+          // values alone cannot authorize any implicit task operation.
+          assert.throws(() => sessionTask(["add", "blocked"], env));
+          const host = spawn(process.execPath, ["-e", `
+            process.on("message", ({ args, cli, overrides, input, startup }) => {
+              const child = require("node:child_process");
+              if (startup) child.spawn(process.execPath, [startup], { stdio: ["pipe", "ignore", "ignore"] })
+                .stdin.end(JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "thread-1", cwd: process.cwd() }));
+              const r = child.spawnSync(process.execPath, [cli, ...args],
+                { input, encoding: "utf8", env: { ...process.env, ...overrides }, timeout: 8000 });
+              process.send({ status: r.status, out: r.stdout, err: r.stderr });
+            });
+          `], { cwd: root, env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+          const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+          const footer = async (id: string) => {
+            const reply = once(host, "message");
+            const input = JSON.stringify({ id: 1, method: "resources/read", params: { uri: "ui://pa-task-status/footer",
+              _meta: { "com.openai/codex-statusline-state": { thread: { id, workspace: { cwd: root } } } } } });
+            host.send({ args: [], cli: fileURLToPath(new URL("../../dist/statusline.js", import.meta.url)), input });
+            const [result] = await reply;
+            assert.equal(result.status, 0, result.err);
+            return JSON.parse(result.out).result.contents[0].text;
+          };
+          const task = async (args: string[], ok = true, overrides = {}, race = false) => {
+            const reply = once(host, "message");
+            host.send({ args: ["task", ...args], cli, overrides,
+              startup: race ? fileURLToPath(new URL("../../dist/bridge/status-start.js", import.meta.url)) : undefined });
+            const [result] = await reply;
+            assert.equal(result.status, ok ? 0 : 1, result.err);
+            if (ok) {
+              assert.equal(result.err, "");
+              return JSON.parse(result.out);
+            }
+            assert.equal(result.out, "");
+            assert.doesNotMatch(result.err, /private-marker|\x1b/);
+            assert.ok(result.err.length <= 2000);
+            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(result.err.split(label + ":").length, 2);
+          };
+          opts.onPid!(host.pid!);
+          hostPid = host.pid;
+          try {
+            await task(["add", "private-marker"], false, { PA_CODEX_LAUNCH: "foreign" });
+            assert.match(await footer("thread-1"), /Waiting for first task/);
+            assert.equal((await task(["add", "Review"], true, {}, explicit)).tasks[0].id, 1);
+            await task(["add", "Review"]);
+            await task(["update", "2", "Revised"]);
+            assert.equal((await task(["delete", "2"])).nextId, 3);
+            await task(["start", "1"]);
+            await task(["delete", "1"], false);
+            id = env.PA_DEPLOYMENT_ID!;
+            const dir = env.PA_DEPLOYMENT_DIR!;
+            const primer = join(dir, "primer.md");
+            assert.equal(statSync(primer).mode & 0o777, 0o600);
+            if (explicit) {
+              const text = readFileSync(primer, "utf8");
+              assert.match(text, /Skill demo: .*SKILL.md/);
+              assert.equal(text.split("Shared instructions").length, 2);
+              assert.ok(text.includes(join(root, "review.md")));
+              assert.match(text, /Mode instructions for PAP-1/);
+              assert.match(text, /Selected project/);
+            }
+            const pointer = join(dir, "session-id-codex.txt");
+            assert.ok(!existsSync(pointer));
+            const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({
+              hook_event_name: event, session_id: "thread-1", cwd: root, tool_name, tool_input: { command },
+            }), env, reference);
+            assert.equal(await hook("SessionStart"), undefined);
+            assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
+            assert.equal(await hook("PreToolUse", "Bash", "pwd"), undefined);
+            assert.match(JSON.stringify(await hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
+            assert.match(JSON.stringify(await hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
+            assert.match(JSON.stringify(await handle("{", env)), /"deny"/);
+            assert.equal(await handle("{}", {}), undefined);
+            assert.match(await footer("new-thread"), /Review/);
+            assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
+            assert.equal((await task(["complete", "1"])).tasks[0].status, "completed");
+            assert.equal((await task(["list"])).nextId, 3);
+          } finally { host.kill(); }
           return explicit ? { exitCode: 130, signal: "SIGINT" } : { exitCode: 0 };
         },
       });
@@ -212,7 +243,7 @@ fi
       const events = getDeploymentEvents(id);
       assert.equal(events[0].runtime, "codex");
       assert.equal(events[0].ticket_id, explicit ? "PAP-1" : "PAP-2");
-      assert.equal(events.find(e => e.event === "pid")?.pid, process.pid);
+      assert.equal(events.find(e => e.event === "pid")?.pid, hostPid);
       assert.equal(events.filter(e => ["completed", "crashed"].includes(e.event)).length, 1);
       assert.equal(events.at(-1)?.event, explicit ? "crashed" : "completed");
     }

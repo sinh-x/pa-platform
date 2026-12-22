@@ -742,3 +742,61 @@ test("Pi rejects late decisions and does not wait for activity writes", async t 
     assert.equal(JSON.parse(readFileSync(log, "utf8")).partType, end === 999 ? "tool_call" : "tool_denied");
   }
 });
+
+test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shutdown", async t => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const { spawn } = await import("node:child_process");
+    const { once } = await import("node:events");
+    const module = new URL("../../dist/pi-extension/todo.js", import.meta.url).href;
+    const run: TrackedRunner = async (_binary, _args, opts) => {
+      const host = spawn(process.execPath, ["--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import { createTodoModule } from ${JSON.stringify(module)};
+        const handlers = {};
+        let tool;
+        createTodoModule({ sessionLocalOnly: true, publishSnapshot: true })({
+          on(event, handler) { handlers[event] = handler; },
+          registerTool(value) { tool = value; },
+        });
+        let id = 0;
+        const call = async input => (await tool.execute(String(++id), input)).details;
+        await handlers.session_start();
+        for (let i = 0; i < 8; i++) await call({ action: "add", text: "same" });
+        for (let i = 1; i <= 3; i++) {
+          await call({ action: "start", id: i });
+          await call({ action: "complete", id: i });
+        }
+        const original = await call({ action: "start", id: 7 });
+        const count = data => data.tasks.filter(t => t.status === "completed").length;
+        assert.equal(count(original), 3);
+        await handlers.session_before_tree();
+        await handlers.session_tree();
+        assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
+        await call({ action: "complete", id: 7 });
+        await handlers.session_before_fork();
+        await handlers.session_start();
+        const back = await call({ action: "list" });
+        assert.equal(count(back), 4);
+        assert.equal(back.tasks[6].startedAt, original.tasks[6].startedAt);
+        await assert.rejects(call({ action: "delete", id: 7 }));
+        await call({ action: "update", id: 8, text: "edited" });
+        await call({ action: "delete", id: 8 });
+        assert.equal((await call({ action: "add", text: "next" })).tasks.at(-1).id, 9);
+        await handlers.session_shutdown();
+        await assert.rejects(call({ action: "list" }));
+        console.log(JSON.stringify({ progress: count(back), total: back.tasks.length }));
+      `], { env: opts.env, cwd: f.work, stdio: ["ignore", "pipe", "pipe"] });
+      opts.onPid!(host.pid!);
+      let stderr = "", output = "";
+      host.stderr.on("data", chunk => { stderr += chunk; });
+      host.stdout.on("data", chunk => { output += chunk; });
+      const [exitCode] = await once(host, "close");
+      assert.equal(exitCode, 0, stderr);
+      assert.deepEqual(JSON.parse(output), { progress: 4, total: 8 });
+      t.diagnostic(output);
+      return { exitCode };
+    };
+    assert.equal(await runTrackedPi([], { ...h.deps, run }), 0, h.stderr.join("\n"));
+  });
+});

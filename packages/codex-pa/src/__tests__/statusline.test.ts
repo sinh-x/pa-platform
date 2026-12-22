@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { closeDb, emitTrackedStart, deploymentTaskSnapshotPath, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core";
-import { sessionTask } from "../session-tools.js";
+import { spawnSync } from "node:child_process";
+import { sessionTask, sessionReport, TaskLockConflict } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 import { observeStatusStart } from "../bridge/status-start.js";
 import { bindCodexThread, taskThreadFile } from "../events.js";
@@ -251,4 +252,37 @@ test("resource reads require advertised UI styling and respect NO_COLOR", async 
   assert.doesNotMatch(await read(0), /"color"/);
   assert.doesNotMatch(await read(1, "1"), /"color"/);
   assert.match(await read(1), /"color":"status-mode"/);
+});
+
+test("legacy task writers keep their lock and error contracts", t => {
+  const fixture = taskFixture(t)("d-123abc", true);
+  const env = { ...process.env, ...fixture.env };
+  const explicit = true;
+  const lock = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.lock");
+  writeFileSync(lock, "another writer");
+  assert.throws(() => sessionTask(["add", "blocked"], env),
+    (error: unknown) => error instanceof TaskLockConflict && error.deployment === env.PA_DEPLOYMENT_ID);
+  if (explicit) {
+    const conflict = spawnSync(process.execPath, ["--import=tsx", "src/cli.ts", "task", "add", "private-marker"],
+      { env: { ...env, NO_COLOR: "1" }, encoding: "utf8", timeout: 15000 });
+    assert.equal(conflict.status, 1);
+    assert.equal(conflict.stdout, "");
+    assert.ok(conflict.stderr.startsWith("Task update blocked.") && conflict.stderr.includes(env.PA_DEPLOYMENT_ID!));
+    assert.ok(conflict.stderr.length <= 2000);
+    assert.doesNotMatch(conflict.stderr, /private-marker|another writer|\x1b/);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(conflict.stderr.split(label + ":").length, 2);
+  }
+  assert.equal(readFileSync(lock, "utf8"), "another writer");
+  assert.deepEqual(sessionTask(["list"], env).tasks, []);
+  rmSync(lock);
+  assert.equal(sessionTask(["add", "Review"], env).tasks[0]?.status, "pending");
+  assert.equal(sessionTask(["start", "1"], env).tasks[0]?.status, "in_progress");
+  sessionTask(["add", "Other"], env);
+  assert.throws(() => sessionTask(["start", "2"], env));
+  assert.throws(() => sessionTask(["cancel", "1"], { ...env, PA_CODEX_LAUNCH: "foreign" }));
+  assert.throws(() => sessionReport(["resolve", "../other.html"], env));
+  assert.throws(() => sessionReport(["add-if-missing", "reports/a.html"], env));
+  sessionTask(["complete", "1"], env);
+  sessionTask(["cancel", "2"], env);
+  assert.deepEqual(sessionTask(["list"], env).tasks.map(t => t.status), ["completed", "cancelled"]);
 });
