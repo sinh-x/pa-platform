@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,7 +10,7 @@ import { TicketStore } from "../tickets/store.js";
 import { TrashStore } from "../trash/store.js";
 import { ReturnEffect } from "../worktree-return/effect.js";
 import type { ObserverSlot } from "../worktree-return/observer-protocol.js";
-import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
+import { createTreehousePoolFixture, overlapDirectoryWriter } from "./treehouse-pool-fixture.js";
 
 test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
   const old = { ...process.env };
@@ -42,10 +42,10 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
   const tip = pool.git(["rev-parse", "HEAD"], path);
   const proof = "squash " + pool.git(["rev-parse", "HEAD"], pool.repo);
   const commands: string[][] = [];
-  for (const method of ["execFileSync", "spawnSync"] as const) {
+  for (const method of ["execFileSync", "spawnSync", "spawn"] as const) {
     const real = childProcess[method];
     t.mock.method(childProcess, method, (binary: string, args: string[], options: object) => {
-      commands.push([binary, ...args]);
+      commands.push([binary, ...(Array.isArray(args) ? args : [])]);
       return Reflect.apply(real, childProcess, [binary, args, options]);
     });
   }
@@ -72,8 +72,16 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
     }
   });
 
+  await t.test("path refusal happens before any Treehouse request", () => {
+    const alias = join(pool.dir, "alias");
+    symlinkSync(path, alias);
+    let invoked = false;
+    const client = new TreehouseClient({ run() { invoked = true; throw new Error(); } });
+    assert.equal(client.requestConditionalReturn(pool.repo, { ...binding, path: alias }), "refused");
+    assert.equal(invoked, false);
+  });
   const files = ["dist", "node_modules"];
-  for (const fault of ["unknown", "empty", "prior replacement", "audit", "final audit", "partial", "policy", "owner", "lease", "receipt",
+  for (const fault of ["unknown", "empty", "prior replacement", "audit", "final audit", "partial", "manifest", "rollback", "lost audit", "refused", "policy", "owner", "lease", "receipt",
     "timeout", "failed", "ambiguous", "lost proof", "reuse", "real"]) {
     await t.test("AC5 " + fault, () => {
       const root = join(pool.dir, fault);
@@ -89,11 +97,18 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
       const events: string[] = [];
       const comment = tickets.comment.bind(tickets);
       t.mock.method(tickets, "comment", (...args: Parameters<typeof comment>) => {
+        if (fault === "lost audit" && /"stage":"(staged|restored)"/.test(args[2])) throw new Error();
         if (fault === "audit" || (fault === "final audit" && args[2].includes('"stage":"prepared"'))) throw new Error();
         const result = comment(...args);
         events.push("audit");
         return result;
       });
+      if (fault === "manifest" || fault === "rollback") {
+        Object.defineProperty(trash, "writeRecoveryManifest", {value: () => {
+          if (fault === "rollback") mkdirSync(join(path, files[0]!)); // Replacement prevents rollback.
+          throw new Error("manifest");
+        }});
+      }
       const move = trash.moveRecoverable.bind(trash);
       t.mock.method(trash, "moveRecoverable", (...args: Parameters<typeof move>) => {
         if (fault === "partial" && events.includes("move")) throw new Error();
@@ -112,6 +127,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
         return { status: fault === "timeout" ? null : fault === "failed" ? 1 : 0,
           stdout: Buffer.from(args[0] === "--version" ? "v3.1.8\n" : JSON.stringify(rows)), stderr: Buffer.alloc(0) };
       } });
+      if (fault === "refused") t.mock.method(treehouse, "requestConditionalReturn", () => "refused");
       class Fixture extends ReturnEffect {
         protected override observe() {
           if (fault === "unknown" || (fault === "lost proof" && events.includes("return"))) return undefined;
@@ -153,17 +169,32 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
       } else assert.equal(events[0], "audit");
       if (!submitted) {
         assert.ok(!events.includes("return"));
+        if (["rollback", "owner", "lease"].includes(fault)) {
+          assert.ok(result.outcome === "needs-review" && /Restore unverified.*T-001/.test(result.reason), JSON.stringify(result));
+          assert.equal(existsSync(join(path, files[0]!, "output")), false);
+          assert.ok(!comments().some(c => c.content.includes('"stage":"restored"')));
+          assert.ok(comments().at(-1)?.content.includes('"stage":"restore-unverified"'));
+          if (fault !== "owner") {
+            const replay = run();
+            assert.ok(replay.outcome === "needs-review" && replay.reason.includes("T-001"));
+          }
+          return;
+        }
+        if (fault === "lost audit") {
+          const replay = run();
+          assert.ok(replay.outcome === "needs-review" && replay.reason.includes("T-001") && replay.reason.includes("T-002"));
+        }
         for (const name of files) assert.equal(readFileSync(join(path, name, "output"), "utf8"), name);
         assert.ok(trash.list().every(row => row.status === "restored"));
-        if (["partial", "owner", "lease", "policy"].includes(fault)) assert.equal(trash.list().length, 1);
-        if (["partial", "lease", "policy", "final audit"].includes(fault)) {
+        if (["partial", "policy"].includes(fault)) assert.equal(trash.list().length, 1);
+        if (["partial", "manifest", "refused", "policy", "final audit"].includes(fault)) {
           const beforeReplay = [...events];
           assert.equal(run().outcome, "needs-review");
           assert.deepEqual(events, beforeReplay);
         }
         return;
       }
-      assert.deepEqual(events, ["audit", "audit", "move", "audit", "move", "audit", "submitting", "return"]);
+      assert.deepEqual(events, ["audit", "audit", "move", "audit", "move", "audit", "submitting", "audit", "return"]);
       assert.ok(result.outcome === "released" || result.outcome === "uncertain");
       const content = comments().at(-1)!.content;
       assert.match(content, /^pa-worktree-return\/v2 [0-9a-f]{64} /);
@@ -187,7 +218,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
   }
 });
 
-test("an ordinary Trash writer cannot overwrite a recoverable move", t => {
+test("an ordinary Trash writer waits for contention and preserves a recoverable move", async t => {
   const pool = createTreehousePoolFixture();
   t.after(() => pool.cleanup());
   const root = join(pool.dir, "trash");
@@ -196,8 +227,9 @@ test("an ordinary Trash writer cannot overwrite a recoverable move", t => {
   writeFileSync(a, "first");
   writeFileSync(b, "second");
   const ordinary = () => second.move({path: b, reason: "fixture", actor: "test"});
-  const moved = first.moveRecoverable(a, "test", "fixture", () => assert.throws(ordinary, /busy/));
-  const other = ordinary();
+  const moved = first.moveRecoverable(a, "test", "fixture", () => assert.throws(ordinary, /busy/), () => {});
+  let other!: ReturnType<typeof ordinary>;
+  await overlapDirectoryWriter(root, () => { other = ordinary(); });
   assert.notEqual(moved.id, other.id);
   first.restore(moved.id);
   second.restore(other.id);

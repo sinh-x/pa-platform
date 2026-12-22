@@ -4,13 +4,14 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
 import { PA_HEADLESS_SUPERVISOR_ENV, runTrackedSession, type TrackedRuntime } from "../deploy/tracked-run.js";
+import { assertUnmanagedOperator } from "../operator-origin.js";
 import { closeDb } from "../registry/index.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
 import { runAdoptCommand } from "../worktree-return/adopt.js";
 import { recordBinding } from "../worktree-return/binding.js";
 import { readWorktreeBindings, worktreeReturnStateDir } from "../worktree-return/state.js";
-import { createTreehousePoolFixture, fixtureObserver } from "./treehouse-pool-fixture.js";
+import { createTreehousePoolFixture, fixtureObserver, overlapDirectoryWriter } from "./treehouse-pool-fixture.js";
 
 const repoKey = "fixture", ticket = "TST-001", branch = "feature/TST-001-work";
 function fixture(t: TestContext) {
@@ -54,6 +55,14 @@ test("V6 tracked acquisition, later feature branch and idempotent reuse", async 
   assert.doesNotMatch(err.join(" "), /binding/);
 });
 
+test("a binding append survives brief contention from another process", async t => {
+  const { pool, worktree } = fixture(t);
+  const lease = { ...pool.lease(ticket), repoKey, ticket };
+  mkdirSync(worktreeReturnStateDir(), {recursive: true});
+  await overlapDirectoryWriter(worktreeReturnStateDir(), () => recordBinding(lease, "start", pool.env, worktree));
+  assert.equal(readWorktreeBindings()[0]?.leaseId, lease.leaseId);
+});
+
 test("V6 successor and unsafe storage cannot redirect writes or change child status", async t => {
   const { run, pool, store, file, err, worktree } = fixture(t);
   const lease = { ...pool.lease(ticket), repoKey, ticket };
@@ -70,7 +79,7 @@ test("V6 successor and unsafe storage cannot redirect writes or change child sta
 
 test("V6 exit refuses a conflicting ticket link and keeps the original outcome", async t => {
   const { run, pool, store, err } = fixture(t);
-  pool.lease(ticket);
+  assert.equal(pool.returnConditionally(pool.lease("TST-900")), "released");
   assert.equal(await run(cwd => {
     pool.git(["checkout", "-qb", branch], cwd);
     store.update(ticket, { add_linked_branch: { repo: repoKey, branch: branch + "-other" } }, "fixture");
@@ -79,6 +88,16 @@ test("V6 exit refuses a conflicting ticket link and keeps the original outcome",
   assert.match(err.join(" "), /final branch binding/);
   assert.equal(readWorktreeBindings()[0]?.branch, undefined);
   assert.equal(store.get(ticket)?.linkedBranches[0]?.branch, branch + "-other");
+});
+
+test("AC2.3 reuse cannot silently adopt a previously unbound lease", async t => {
+  const { pool, run, file, err, store } = fixture(t);
+  const lease = pool.lease(ticket);
+  pool.git(["checkout", "-qb", branch], lease.path);
+  assert.equal(await run(() => 0), 0);
+  assert.equal(existsSync(file), false);
+  assert.equal(store.get(ticket)?.linkedBranches.length, 0);
+  assert.match(err.join(" "), /could not verify the saved lease binding/);
 });
 
 test("V6 adoption needs two qualified observations, exact operator approval and the original lease", async t => {
@@ -118,6 +137,19 @@ test("V6 adoption needs two qualified observations, exact operator approval and 
   assert.equal(store.get(ticket)?.linkedBranches[0]?.branch, branch);
 });
 
+test("managed origin blocks adoption even with a terminal that could confirm", async t => {
+  const { io, file } = fixture(t);
+  process.env.PA_DEPLOYMENT_ID = "d-aaaaaa";
+  let checked = false;
+  const result = await runAdoptCommand(["--ticket", ticket], io, () => assert.fail(), {
+    assertAvailable() { checked = true; assertUnmanagedOperator(); },
+    display() { assert.fail(); }, async confirm() { assert.fail(); },
+  });
+  assert.ok(checked);
+  assert.equal(result, 1);
+  assert.equal(existsSync(file), false);
+});
+
 test("V6 agent and noninteractive calls cannot adopt or bypass confirmation", async () => {
   for (const cli of ["cpa", "ppa", "pa", "cxpa"]) {
     assert.equal(classifyShellCommand(`${cli} worktree-return adopt --ticket TST-001`).allowed, false);
@@ -134,7 +166,7 @@ test("V6 agent and noninteractive calls cannot adopt or bypass confirmation", as
 for (const tampered of [false, true]) {
   test("V6 headless lease handoff " + (tampered ? "rejects a changed path" : "records the exit branch"), async t => {
     const { adapter, pool, store, io, err, worktree, file } = fixture(t);
-    pool.lease(ticket);
+    assert.equal(pool.returnConditionally(pool.lease("TST-900")), "released");
     let env: NodeJS.ProcessEnv = {};
     const launch = await runTrackedSession(["--headless", "--objective", "fixture", "--ticket", ticket, "--ticket-worktree"],
       adapter, { cwd: pool.repo, worktree, io, runningSessions: () => [], detach: async opts => {

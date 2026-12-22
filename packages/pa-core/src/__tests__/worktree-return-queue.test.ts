@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
@@ -14,7 +14,7 @@ import { leaseKey, readQueue, saveQueue } from "../worktree-return/queue.js";
 import { reconcile } from "../worktree-return/reconcile.js";
 import { readWorktreeBindings, WORKTREE_BINDING_SCHEMA, worktreeReturnStateDir } from "../worktree-return/state.js";
 import { processorFile, withProcessorLock, ProcessorBusy } from "../worktree-return/storage.js";
-import { createTreehousePoolFixture, fixtureObserver } from "./treehouse-pool-fixture.js";
+import { createTreehousePoolFixture, fixtureObserver, overlapDirectoryWriter } from "./treehouse-pool-fixture.js";
 
 test("V7 audit, scan, merge, durable one-shot submission and reconciliation", async t => {
   const pool = createTreehousePoolFixture(), saved = process.env;
@@ -56,8 +56,16 @@ test("V7 audit, scan, merge, durable one-shot submission and reconciliation", as
     await assert.rejects(processReturns(load), ProcessorBusy);
     assert.equal(await cli(["run"]),1);
     assert.match(err.join(" "),/already running/);
+    assert.match(err.join(" "),/no queue changes or return attempts/);
+    assert.match(err.join(" "),/ppa worktree-return preview/);
     assert.equal(out.length,0);
   });
+  writeFileSync(join(dir, "policy.json"), "{");
+  assert.equal(await cli(["run"]), 1);
+  assert.match(err.join(" "), /policy or its history/);
+  for (const name of ["cursor.json", "queue.json"]) assert.equal(existsSync(join(dir,name)), false);
+  writeFileSync(join(dir, "policy.json"), JSON.stringify({repos:{fixture:{manifest}}}));
+  await overlapDirectoryWriter(dir, () => saveQueue(data, []));
   assert.equal((await processReturns(load)).entries[0]?.state, "waiting");
   assert.equal(processorFile(data,"cursor.json"), "2");
   writeFileSync(log,event);
@@ -109,6 +117,10 @@ test("V7 audit, scan, merge, durable one-shot submission and reconciliation", as
   assert.equal(result.entries.length,1);
   assert.equal(result.entries[0]?.state,"uncertain");
   const row = readQueue()[0]!;
+  writeFileSync(log, "");
+  assert.equal((await run()).entries[0]?.state, "uncertain");
+  assert.equal(processorFile(data, "cursor.json"), "0");
+  assert.equal(calls, 1);
   assert.equal(await cli(["preview","--json"]),0);
   assert.match(JSON.parse(out.join("\n")).unresolved[0].action,/reconcile --lease/);
   saveQueue(data,[{...row,state:"submitting"}]);

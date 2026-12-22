@@ -7,7 +7,7 @@ import { resolveTrustedTicketMutationContext, TicketStore } from "../tickets/sto
 import { parseWorktreeBindings, WORKTREE_BINDING_SCHEMA, type WorktreeBinding } from "./state.js";
 import { updateBindingLog } from "./storage.js";
 
-type Phase = "start" | "exit" | "adopt";
+type Phase = "reuse" | "start" | "exit" | "adopt";
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("Unverified worktree binding");
@@ -38,7 +38,7 @@ export function recordBinding(lease: WorktreeBinding, phase: Phase, env: NodeJS.
     check(links.length <= 1 && (!links.length || links[0]!.branch === head));
     const prefix = `feature/${ticket}-`;
     const feature = head.startsWith(prefix) && head.length > prefix.length;
-    const branch = links.length || (phase !== "start" && feature) ? head : undefined;
+    const branch = links.length || ((phase === "exit" || phase === "adopt") && feature) ? head : undefined;
     if (phase === "adopt") check(branch && lease.branch === branch);
     if (branch) check(branch !== "unknown" && branch !== "detached HEAD" && branch !== (registered.repo.developBranch ?? "develop"));
     const next = { repoKey, ticket, path, leaseId, leaseHolder, ...(branch ? { branch } : {}) };
@@ -48,7 +48,9 @@ export function recordBinding(lease: WorktreeBinding, phase: Phase, env: NodeJS.
       const prior = parseWorktreeBindings(content).filter(item => item.repoKey === repoKey && item.leaseId === leaseId);
       check(prior.every(item => item.path === path && item.ticket === ticket && item.leaseHolder === leaseHolder
         && (!item.branch || item.branch === branch)));
-      if (phase === "exit") check(prior.length);
+      // Reuse of a lease that predates recording is not an acquisition.
+      // Only operator adoption can establish its first binding (AC2.3).
+      if (phase === "exit" || phase === "reuse") check(prior.length);
       if (branch && links[0]?.state !== "materialized") {
         const updated = store.update(ticket, { add_linked_branch: { repo: repoKey, branch } }, "worktree-return/" + phase);
         check(updated.linkedBranches.some(link => link.repo === repoKey && link.branch === branch && link.state === "materialized"));

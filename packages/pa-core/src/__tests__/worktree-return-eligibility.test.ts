@@ -35,7 +35,7 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     return lease;
   };
   const evaluate = (lease: TreehouseLeaseEvidence, extra: Partial<EligibilityInput> = {}) => {
-    const observed = fixtureRows(pool);
+    const observed = extra.pool ?? fixtureRows(pool);
     const current = observed.find(row => row.path === lease.path);
     assert.ok(current, `slot ${lease.path} is in the pool`);
     return evaluateWorktreeReturn({
@@ -115,6 +115,35 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     writeFileSync(join(gitDir, "MERGE_HEAD"), `${squashCommit}\n`);
     try { assert.equal(evaluate(squashed).reason, "Git operation MERGE_HEAD in progress"); }
     finally { rmSync(join(gitDir, "MERGE_HEAD")); }
+  });
+
+  it("additional Git locks and active rebase prevent a return", () => {
+    // Capture the slot before introducing the Git hazard. Legacy status
+    // itself rejects extra fields during a rebase, before the Git checks.
+    const observed = fixtureRows(pool);
+    const admin = git(["rev-parse", "--absolute-git-dir"], squashed.path);
+    for (const [base, name] of [[admin, "HEAD.lock"], [join(pool.repo, ".git"), "packed-refs.lock"]] as const) {
+      writeFileSync(join(base, name), "");
+      try { assert.equal(evaluate(squashed, {pool: observed}).reason, "Git lock " + name); }
+      finally { rmSync(join(base, name)); }
+    }
+    mkdirSync(join(admin, "rebase-merge"));
+    try { assert.equal(evaluate(squashed, {pool: observed}).reason, "Git operation rebase-merge in progress"); }
+    finally { rmSync(join(admin, "rebase-merge"), {recursive: true}); }
+  });
+
+  it("additional flags, undeclared submodules and non-ASCII names cannot hide changes", () => {
+    const local = (args: string[]) => git(args, squashed.path);
+    local(["update-index", "--assume-unchanged", "src/feature.txt"]);
+    try { assert.equal(evaluate(squashed).reason, "assume-unchanged flag on src/feature.txt"); }
+    finally { local(["update-index", "--no-assume-unchanged", "src/feature.txt"]); }
+    const name = "tài liệu";
+    writeFileSync(join(squashed.path, name), "keep");
+    try { assert.equal(evaluate(squashed).reason, "untracked file " + name); }
+    finally { rmSync(join(squashed.path, name)); }
+    local(["update-index", "--add", "--cacheinfo", "160000," + squashCommit + ",extra"]);
+    try { assert.equal(evaluate(squashed).reason, "gitlink extra is not declared in .gitmodules"); }
+    finally { local(["update-index", "--force-remove", "extra"]); }
   });
 
   it("AC4.6 PA deployment using the checkout -> in-use", () => {
@@ -236,6 +265,13 @@ describe("PAP-433 V1 worktree-return eligibility (disposable Treehouse pool)", (
     git(["submodule", "deinit", "-q", "-f", "--", "mods/beta"], lease.path);
     const result = evaluate(lease);
     assert.deepEqual([result.verdict, result.reason], ["needs-review", "submodule mods/beta is not initialized"]);
+  });
+
+  it("new changes after squash invalidate the earlier proof", () => {
+    commit(squashed.path, "src/new.txt", "later\n", "advance after squash");
+    const result = evaluate(squashed);
+    assert.equal(result.verdict, "wait", result.reason);
+    assert.equal(result.proof, undefined);
   });
 
   it("manifest globs are anchored and binding rows are strict", () => {

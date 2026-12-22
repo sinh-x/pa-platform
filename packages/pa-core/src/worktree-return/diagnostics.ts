@@ -51,7 +51,7 @@ export function renderBlocker(blocker: Blocker): string[] {
 }
 
 /** Only short, known-shape tokens from argv or the caller may be shown. */
-const safeBinary = (binaryName: string) => /^[a-z][a-z0-9-]{0,15}$/.test(binaryName) ? binaryName : "pa";
+export const safeBinary = (binaryName: string) => /^[a-z][a-z0-9-]{0,15}$/.test(binaryName) ? binaryName : "pa";
 const safeOption = (value: string) => /^--?[a-z][a-z-]{0,30}$/.test(value) ? value : undefined;
 const safeRepoKey = (value: string | undefined) => value !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : undefined;
 

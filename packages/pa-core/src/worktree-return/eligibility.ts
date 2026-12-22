@@ -266,6 +266,7 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
     for (const entry of index) {
       if (entry.mode !== "160000") continue;
       const where = `${checkout.prefix}${entry.path}`;
+      if (entry.stage !== "0") throw review(`unmerged index entry ${where}`);
       const observed = observe(`submodule ${where}`, () => observeSubmodule(git, checkout.identity, entry.path, where));
       if (observed.state === "uninitialized") { uninitialized.push(where); continue; }
       const { identity } = observed;

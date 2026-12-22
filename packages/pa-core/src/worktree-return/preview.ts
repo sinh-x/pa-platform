@@ -66,7 +66,9 @@ function explain(result: EligibilityResult, slot: PoolSlotObservation): string {
   if (reason.startsWith("No binding")) return "No recorded binding for this lease. The repository operator should verify the original assignment and keep the checkout leased.";
   if (reason.startsWith("The recorded binding")) return reason.split(".")[0] + ". The repository operator should verify the original assignment and keep the checkout leased.";
   let action = "The checkout owner should inspect this issue and keep the checkout leased.";
-  if (reason.startsWith("ticket is ")) action = "The ticket owner should confirm completion before a fresh preview.";
+  if (reason.startsWith("could not observe ticket ")) action = "The ticket owner should verify the ticket record before a fresh preview.";
+  else if (/lease holder|stale lease|Treehouse|pool|binding ticket/.test(reason)) action = "The repository operator should verify the lease and keep the checkout leased.";
+  else if (reason.startsWith("ticket is ")) action = "The ticket owner should confirm completion before a fresh preview.";
   else if (/^(cancelled|rejected),/.test(reason)) action = "The ticket owner should confirm disposition and keep the checkout leased.";
   else if (reason.startsWith("done, not integrated")) action = "The integration owner should verify this exact tip on the target before a fresh preview.";
   else if (reason === "exact tree without matching parent") action = "The integration owner should verify the squash history and keep this checkout leased.";
@@ -124,7 +126,13 @@ function evaluate(input: PreviewInput, pool: readonly PoolSlotObservation[]) {
     if (active) {
       verdicts["in-use"]++;
       const fact = slot.processes ? "A process is using this checkout" : "A PA deployment is using this checkout";
+      // Use only a unique matching binding. Do not open a busy checkout
+      // to guess its current tip or integration proof.
+      const matches = input.bindings.filter(b => b.repoKey === input.repoKey && b.leaseId === slot.leaseId);
+      const binding = matches.length === 1 && matches[0]!.path === slot.path && matches[0]!.leaseHolder === slot.leaseHolder
+        ? matches[0] : undefined;
       return { kind: "leased", path: slot.path, verdict: "in-use", generated: [],
+        ...(binding && { ticket: binding.ticket, ...(binding.branch && { branch: binding.branch }) }),
         reason: fact + ". The current owner should finish using it before a fresh preview." };
     }
     // The registry owner already checked every path and terminal PID above.

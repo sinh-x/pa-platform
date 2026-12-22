@@ -10,7 +10,7 @@ import { withPreparedTicketCapacity } from "../deploy/ticket-concurrency.js";
 import type { TreehouseClient } from "../deploy/treehouse.js";
 import { openDurableRegistryDatabase } from "../registry/db.js";
 import type { TicketStore } from "../tickets/store.js";
-import type { TrashStore } from "../trash/store.js";
+import { TrashRollbackUnverified, type TrashStore } from "../trash/store.js";
 import { evaluateWorktreeReturn } from "./eligibility.js";
 import type { ObserverSlot } from "./observer-protocol.js";
 import type { WorktreeBinding } from "./state.js";
@@ -92,13 +92,22 @@ export class ReturnEffect {
       const prior = history.at(-1);
       if (prior) {
         const id = prior.content.slice(marker.length).split(" ")[0]!;
-        // A verified rollback is a pre-submit failure. Keep it for manual
-        // review without creating a fictitious submitted operation or retry.
-        if (prior.content.startsWith(marker + id + ' {"stage":"restored",'))
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) return review("prior audit unverified");
+        // Only "prepared" can precede a submission. A lost queue must never
+        // make it safe to repeat the request. Earlier stages need file review.
+        const prefix = marker + id + " ";
+        const stage = prior.content.slice(prefix.length);
+        if (stage.startsWith('{"stage":"restored",'))
           return { outcome: "needs-review", operation: id,
             reason: "Preparation was rolled back. The operator should inspect the audit and retained lease." };
-        return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
-          ? { outcome: "uncertain", operation: id } : review("prior audit unverified");
+        if (/^\{"stage":"(intent|moving|staged|restore-unverified)",/.test(stage)) {
+          const ids = new Set(history.filter(row => row.content.startsWith(prefix))
+            .flatMap(row => [...row.content.matchAll(/"id":"(T-[0-9]+)"/g)].map(match => match[1])));
+          return { outcome: "needs-review", operation: id,
+            reason: "Preparation interrupted. The operator should inspect the ticket audit and verify recovery" +
+              (ids.size ? " for Trash " + [...ids].join(", ") : "") + " before any further action." };
+        }
+        return { outcome: "uncertain", operation: id };
       }
       if (!first.slot.leased || first.slot.leaseId !== leaseId) {
         if (first.leases.includes(leaseId)) return review("lease moved");
@@ -123,6 +132,10 @@ export class ReturnEffect {
       const initial = inspect();
       const trash = this.owners.trash;
       const moved: { path: string; id: string }[] = [];
+      const beforeRestore = (original: string) => {
+        if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original))
+          throw new Stop("restore unverified");
+      };
       const audit = (stage: string, entries = moved) => {
         const body = marker + operation + " " + JSON.stringify({ stage, policyRevision: policy.revision,
           tip: initial.tip, proof: initial.proof, trash: entries });
@@ -148,18 +161,24 @@ export class ReturnEffect {
             const after = lstatSync(source, { bigint: true });
             if (realpathSync.native(dirname(source)) !== dirname(source) || before.dev !== after.dev || before.ino !== after.ino)
               throw new Stop("generated path changed");
-          });
+          }, () => beforeRestore(source));
           moved.push({ path: name, id: entry.id });
           if (!isDeepStrictEqual(trash.get(entry.id), entry)) throw new Stop("Trash record unverified");
         }
-        audit("prepared");
+        audit("staged");
         recheck();
         const intent = { operation, leaseDigest, trash: moved };
         const receipt = this.owners.submitting(repoKey, leaseId, structuredClone(intent));
         if (!isDeepStrictEqual(receipt, intent)) throw new Stop("submission unverified");
+        audit("prepared");
         recheck();
         submitted = true;
-        if (treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }, "absent") !== "released") return uncertain();
+        const outcome = treehouse.requestConditionalReturn(repoRoot, { path, leaseId, leaseHolder }, "absent");
+        if (outcome === "refused") {
+          submitted = false;
+          throw new Stop("Checkout path changed before the return request.");
+        }
+        if (outcome !== "released") return uncertain();
         const after = inventory(true);
         if (after.slot.checkoutIdentity !== first.slot.checkoutIdentity || after.leases.includes(leaseId)) return uncertain();
         const row = after.slot;
@@ -167,19 +186,24 @@ export class ReturnEffect {
           && row.ownerState === "none" && row.processCount === 0 && !row.attention.length };
       } catch (error) {
         if (submitted) return uncertain();
-        let restored = true;
-        for (const entry of moved.reverse()) {
+        let restored = !(error instanceof TrashRollbackUnverified);
+        for (const entry of [...moved].reverse()) {
           try {
             const original = resolve(path, entry.path);
             if (trash.get(entry.id)?.originalPath !== original || realpathSync.native(dirname(original)) !== dirname(original))
               throw new Error();
-            trash.restore(entry.id, { actor, atomic: true });
+            trash.restore(entry.id, { actor, atomic: true, beforeRestore: () => beforeRestore(original) });
           } catch { restored = false; }
         }
-        if (restored && current().comments.some(row => row.content.startsWith(marker + operation + " "))) {
-          audit("restored");
+        if (current().comments.some(row => row.content.startsWith(marker + operation + " "))) {
+          audit(restored ? "restored" : "restore-unverified");
         }
-        return review(!restored ? "restore unverified" : error instanceof Stop ? error.message : "preparation failed");
+        if (!restored) {
+          const ids = moved.map(entry => entry.id);
+          if (error instanceof TrashRollbackUnverified) ids.push(error.id);
+          return review("Restore unverified. The operator should check the ticket audit and Trash " + ids.join(", ") + ".");
+        }
+        return review(error instanceof Stop ? error.message : "preparation failed");
       }
     };
 

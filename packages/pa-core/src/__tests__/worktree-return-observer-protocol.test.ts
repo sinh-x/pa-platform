@@ -61,6 +61,15 @@ function fixture(t: TestContext) {
   return { input, slot, free, snapshot, prepare, calls, count: () => readFileSync(calls).length };
 }
 
+test("simulated Go observation matches the paired TypeScript protocol", async t => {
+  const { input, prepare } = fixture(t);
+  const wire = readFileSync(new URL("../../../../nix/treehouse-observe/observation.golden.json", import.meta.url), "utf8");
+  const snapshot = JSON.parse(wire.replaceAll("/pool", input.pool).replaceAll("/repo", input.repo));
+  prepare(reply(snapshot), reply(snapshot));
+  const result = await observePair(input, async slots => slots[0]!.state);
+  assert.deepEqual(result, { ok: true, value: "in-use", lockHeldNs: 200 });
+});
+
 test("preflight rejects unbound executables, wrong pins and nonphysical selections without a probe", async t => {
   const { input, calls } = fixture(t);
   const alias = join(input.home, "alias");

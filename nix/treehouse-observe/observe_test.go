@@ -2,6 +2,7 @@ package pool
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +93,48 @@ func TestObservePACheckoutContinuity(t *testing.T) {
 	slot := after.Slots[0]
 	if !authenticate(before.Repo, &slot) || slot.Checkout == after.Slots[0].Checkout {
 		t.Fatal("replacement directory retained checkout identity")
+	}
+}
+
+func TestObservePAWire(t *testing.T) {
+	// Keep the actual Go wire keys, types, enum values and optional fields.
+	// Normalize only the disposable paths, identities and elapsed time.
+	golden := bytes.TrimSpace(contents(t, "observation.golden.json"))
+	f := setupObserve(t)
+	f.w.Leased, f.w.LeaseID, f.w.LeaseHolder, f.w.LeasedAt = true, "immutable", "holder", time.Now().UTC()
+	mustObserve(t, WriteState(f.pool, State{Worktrees: []WorktreeEntry{f.w}}))
+	cwd := filepath.Join(f.proc, "42/cwd")
+	mustObserve(t, os.Remove(cwd))
+	mustObserve(t, os.Symlink(f.w.Path, cwd))
+	first, code := f.read(simulated)
+	if code != "" || len(first.Slots) != 1 {
+		t.Fatal("first sample", code)
+	}
+	proc := filepath.Join(f.proc, "43")
+	mustObserve(t, os.Mkdir(proc, 0700))
+	put(t, filepath.Join(proc, "stat"), []byte("43 (test) S "+strings.Repeat("0 ", 18)+"100"))
+	mustObserve(t, os.Symlink(f.w.Path, filepath.Join(proc, "cwd")))
+	second, code := f.read(simulated)
+	if code != "" || second.Identity != first.Identity || second.Slots[0].Count != 2 {
+		t.Fatal("count drift", code)
+	}
+	first.Repo, first.Pool, first.Identity, first.Held = "/repo", "/pool", strings.Repeat("c", 64), 100
+	first.Slots[0].Path, first.Slots[0].Checkout = "/pool/1/primary", strings.Repeat("a", 64)
+	wire, err := json.Marshal(first)
+	mustObserve(t, err)
+	if !bytes.Equal(wire, golden) {
+		t.Fatalf("wire mismatch: %s", wire)
+	}
+}
+
+func TestObservePALocked(t *testing.T) {
+	f := setupObserve(t)
+	marker := contents(t, filepath.Join(f.w.Path, ".git"))
+	admin := strings.TrimSpace(strings.TrimPrefix(string(marker), "gitdir: "))
+	put(t, filepath.Join(admin, "locked"), []byte("maintenance"))
+	got, code := f.read(simulated)
+	if code != "" || len(got.Slots) != 1 || got.Slots[0].State != StatusLocked || len(got.Slots[0].Attention) != 1 || got.Slots[0].Attention[0] != "LOCKED" {
+		t.Fatal("missing linked worktree lock", code)
 	}
 }
 

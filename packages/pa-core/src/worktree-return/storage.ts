@@ -4,6 +4,8 @@ import { closeSync, constants as C, fstatSync, fsyncSync, lstatSync, mkdirSync, 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { MAX_STATE_BYTES, readStateFile, worktreeReturnStateDir } from "./state.js";
 
+export class PolicyLockUnavailable extends Error {}
+
 function verify(fd: number, directory: boolean): void {
   const s = fstatSync(fd);
   if ((directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1)
@@ -33,8 +35,9 @@ export function withPolicyDirectory<T>(data: string, write: boolean, action: (di
     verify(fd, true);
     const dir = `/proc/self/fd/${fd}`;
     if (realpathSync(dir) !== path) throw new Error("Unsafe policy directory");
-    if (write && spawnSync("flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
-      throw new Error("Policy lock unavailable");
+    if (write && spawnSync("flock", ["-w", "2", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
+      throw new PolicyLockUnavailable("Policy lock unavailable");
+    if (write && realpathSync(dir) !== path) throw new Error("Policy directory changed");
     return action(dir, fd);
   } finally { closeSync(fd); }
 }

@@ -594,7 +594,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (selected) {
     try {
       if (!lease) throw new Error();
-      recordBinding(lease, "start", env, deps.worktree);
+      recordBinding(lease, selected.kind === "reused" ? "reuse" : "start", env, deps.worktree);
     } catch {
       lease = undefined;
       io.stderr("Launch continues, but PA could not verify the saved lease binding. The repository operator should check the ticket and lease before relying on return preview.");

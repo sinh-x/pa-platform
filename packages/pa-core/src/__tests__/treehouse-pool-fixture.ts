@@ -5,7 +5,8 @@
 // child environment drops PA_*, TREEHOUSE_* and GIT_* variables of the
 // launching shell, so no operator pool, lease or repository is observed.
 // The fixture never passes --force, --all, prune or destroy to Treehouse.
-import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +41,7 @@ export interface TreehousePoolFixture {
   /** Read-only target check through the shared client. */
   inspect(lease: TreehouseLeaseEvidence): "matches" | "busy" | "changed";
   /** One non-force return pinned to the lease ID and holder, then status readback. */
-  returnConditionally(lease: TreehouseLeaseEvidence): "released" | "unknown";
+  returnConditionally(lease: TreehouseLeaseEvidence): "released" | "unknown" | "refused";
   /** Status readback through the shared client. */
   status(): readonly TreehouseStatusEntry[];
   cleanup(): void;
@@ -201,4 +202,15 @@ ${body}
       pool: base, sha256: createHash("sha256").update(script).digest("hex"), sourceVersion: "v3.1.8" };
   }
   return { snapshot, install };
+}
+
+/** Signal after taking the directory flock, then release without the JS caller
+ * having to drive its event loop while waiting in a synchronous writer. */
+export async function overlapDirectoryWriter(dir: string, action: () => void) {
+  const holder = spawn("flock", ["-w", "2", dir, process.execPath, "-e",
+    'process.stdout.write("locked"); setTimeout(() => {}, 350)']);
+  const done = once(holder, "close");
+  const ready = await Promise.race([once(holder.stdout, "data"), done]);
+  if (String(ready[0]) !== "locked") throw new Error("fixture lock unavailable");
+  try { action(); } finally { await done; }
 }

@@ -14,7 +14,7 @@ export function timerFiles(binary: string, repos: string[], every: string) {
     || !/^\/nix\/store\/[a-z0-9]{32}-[a-zA-Z0-9.+_-]+\/bin\/ppa$/.test(binary)) throw new Error();
   const commands = repos.map(repo => "ExecStart=-" + binary + " worktree-return run --repo " + repo).join("\n");
   return {
-    service: marker + "[Service]\nType=oneshot\nUnsetEnvironment=NODE_OPTIONS NODE_PATH BASH_ENV ENV LD_PRELOAD LD_LIBRARY_PATH PA_PLATFORM_HOME PA_PLATFORM_CONFIG PA_PLATFORM_DATA PA_AI_USAGE_HOME PA_REGISTRY_DB TREEHOUSE_ROOT XDG_CONFIG_HOME\n" + commands + "\n",
+    service: marker + "[Service]\nType=oneshot\nTimeoutStartSec=2min\nUnsetEnvironment=NODE_OPTIONS NODE_PATH BASH_ENV ENV LD_PRELOAD LD_LIBRARY_PATH PA_PLATFORM_HOME PA_PLATFORM_CONFIG PA_PLATFORM_DATA PA_AI_USAGE_HOME PA_REGISTRY_DB TREEHOUSE_ROOT XDG_CONFIG_HOME\n" + commands + "\n",
     timer: marker + "[Timer]\nOnStartupSec=" + every + "\nOnUnitInactiveSec=" + every + "\n[Install]\nWantedBy=timers.target\n",
   };
 }
@@ -39,6 +39,7 @@ export async function changeTimer(action: "install" | "remove", every: string) {
 export function updateTimerUnits(dir: string, uid: number, files: ReturnType<typeof timerFiles> | undefined,
   control: (...args: string[]) => void): void {
   if (files) mkdirSync(dir, {recursive:true});
+  else if (!lstatSync(dir, {throwIfNoEntry:false})) return;
   if (realpathSync(dir) !== dir || lstatSync(dir).uid !== uid) throw new Error();
   const names = ["service", "timer"] as const;
   const file = (name: string) => join(dir, unit + "." + name);

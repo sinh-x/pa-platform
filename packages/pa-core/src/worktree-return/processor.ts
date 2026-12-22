@@ -21,12 +21,17 @@ export function outstanding(repo: string, rows = readQueue()) {
   }));
 }
 
+export class PolicyUnverified extends Error {}
+
 export async function processReturns(load: () => PreviewInput, ticket?: string) {
   const data = getDataDir();
   return withProcessorLock(data, async () => {
     const rows = readQueue(data);
     for (const row of rows) if (row.state === "submitting") row.state = "uncertain";
     const view = await snapshot(load);
+    let policy;
+    try { policy = readPolicy(view.repoKey); }
+    catch { throw new PolicyUnverified(); }
     const tickets = new TicketStore(undefined, {}, false);
     const audit = tickets.readAudit();
     const offset = Number(processorFile(data, "cursor.json"));
@@ -37,7 +42,6 @@ export async function processReturns(load: () => PreviewInput, ticket?: string) 
     const work = intake(rows, view);
     saveQueue(data, rows);
     processorFile(data, "cursor.json", audit.length);
-    const policy = readPolicy(view.repoKey);
     let returnedVerified = 0;
     if (policy.mode === "auto") {
       const effect = new ReturnEffect({

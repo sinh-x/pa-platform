@@ -6,6 +6,11 @@ import { getTrashDir } from "../paths.js";
 import { nowUtc, parseTimestamp } from "../time.js";
 import type { TrashEntry, TrashFileType, TrashStatus } from "./types.js";
 
+/** A recoverable move left its original location without a verified rollback. */
+export class TrashRollbackUnverified extends Error {
+  constructor(readonly id: string) { super("Trash rollback unverified"); }
+}
+
 // Both ordinary CLI and automatic operations own the same counter and
 // manifest. Hold the directory inode across allocation, movement and publication.
 
@@ -24,7 +29,7 @@ export class TrashStore {
   private withWriter<T>(action: () => T): T {
     const fd = openSync(dirname(this.manifestPath), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      if (spawnSync("flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
+      if (spawnSync("flock", ["-w", "2", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
         throw new Error("Trash is busy or locking is unavailable. Check the current operation before retrying.");
       return action();
     } finally { closeSync(fd); }
@@ -53,11 +58,13 @@ export class TrashStore {
 
   /** Under the processor lock. Only atomic same-device moves are admitted.
    * Record the exact recovery coordinates before touching the checkout. */
-  moveRecoverable(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void): TrashEntry {
-    return this.withWriter(() => this.moveRecoverableLocked(path, actor, reason, record));
+  moveRecoverable(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void,
+    beforeRestore: () => void): TrashEntry {
+    return this.withWriter(() => this.moveRecoverableLocked(path, actor, reason, record, beforeRestore));
   }
 
-  private moveRecoverableLocked(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void): TrashEntry {
+  private moveRecoverableLocked(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void,
+    beforeRestore: () => void): TrashEntry {
     const originalPath = resolve(path);
     const entries = this.readManifest();
     const id = this.allocateId();
@@ -73,7 +80,11 @@ export class TrashStore {
     try {
       this.writeRecoveryManifest([...entries, entry]);
     } catch (error) {
-      if (!lstatSync(originalPath, { throwIfNoEntry: false })) renameSync(target, originalPath);
+      try {
+        beforeRestore();
+        if (lstatSync(originalPath, { throwIfNoEntry: false })) throw new Error();
+        renameSync(target, originalPath);
+      } catch { throw new TrashRollbackUnverified(id); }
       throw error;
     }
     return entry;
@@ -95,11 +106,11 @@ export class TrashStore {
     return this.readManifest().find((entry) => entry.id === id);
   }
 
-  restore(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean } = {}): TrashEntry {
+  restore(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean; beforeRestore?: () => void } = {}): TrashEntry {
     return this.withWriter(() => this.restoreLocked(id, opts));
   }
 
-  private restoreLocked(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean } = {}): TrashEntry {
+  private restoreLocked(id: string, opts: Parameters<TrashStore["restore"]>[1] = {}): TrashEntry {
     const entries = this.readManifest();
     const index = entries.findIndex((entry) => entry.id === id);
     if (index === -1) throw new Error(`Trash entry not found: ${id}`);
@@ -107,6 +118,7 @@ export class TrashStore {
     if (entry.status !== "trashed") throw new Error(`Cannot restore: ${id} has status "${entry.status}"`);
     const trashFilePath = resolve(this.filesDir, entry.trashPath);
     if (!lstatSync(trashFilePath, { throwIfNoEntry: false })) throw new Error(`Trashed file missing from disk: ${entry.trashPath}`);
+    opts.beforeRestore?.();
     if (lstatSync(entry.originalPath, { throwIfNoEntry: false }) && !opts.force) throw new Error(`Original path already exists: ${entry.originalPath}. Use force to overwrite.`);
     mkdirSync(dirname(entry.originalPath), { recursive: true });
     if (opts.atomic) renameSync(trashFilePath, entry.originalPath);

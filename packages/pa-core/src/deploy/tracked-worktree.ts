@@ -183,7 +183,7 @@ export function trackedWorktreeNotStarted(error: unknown): string {
     condition: `Ticket worktree selection did not finish${possibleLease ? "; a lease may remain" : "; PA requested no new lease"}`,
     source: "Tracked launch worktree lookup",
     reason: reasons[kind],
-    correction: kind === "sweep" ? "Run pa worktree-return preview (impact: read-only; actor: operator; approval: none; prerequisite: this repository)"
+    correction: kind === "sweep" ? "Run worktree-return preview with the same PA command (impact: read-only; actor: operator; approval: not required; prerequisite: this repository)"
       : kind === "repository" ? "Locate the intended repository (impact: read-only; actor: operator; approval: none; prerequisite: a Git checkout)"
       : kind === "key" ? "Inspect the repository keys (impact: read-only; actor: operator; approval: none; prerequisite: access to the PA configuration)"
       : kind === "treehouse" ? "Ask the operator to verify Treehouse (impact: none; actor: requester; approval: none to ask; prerequisite: access to the operator)"

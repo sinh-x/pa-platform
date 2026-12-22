@@ -1,6 +1,8 @@
 import type { CliIo } from "../cli/utils.js";
 import { getDataDir } from "../paths.js";
 import { resolveRepoExecutionPath } from "../repos.js";
+import { PolicyLockUnavailable } from "./storage.js";
+import { isInstance } from "./read-env.js";
 import { renderBlocker } from "./diagnostics.js";
 import { confirmOperatorAction } from "./operator.js";
 import { canTransition, changePolicy, readPolicy, validRepoKey } from "./policy.js";
@@ -65,7 +67,9 @@ export async function runPolicyCommand(args: string[], io: Required<CliIo>, host
     }
     if (!registered(key)) return blocked(io, "Repository registration changed during confirmation.", "Inspect the current registration.");
     try { policy = changePolicy(key, action, policy, host.data); }
-    catch {
+    catch (error) {
+      if (isInstance(error, PolicyLockUnavailable))
+        return blocked(io, "The policy lock was unavailable.", "Check whether another writer is active.");
       return blocked(io, "The locked update did not confirm a consistent revision.", "Inspect the policy, lock ownership and history together. Preserve all records.", true);
     }
   }

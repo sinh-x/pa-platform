@@ -10,6 +10,7 @@ import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
 import { selectWithSweep, trackedWorktreeNotStarted } from "../deploy/tracked-worktree.js";
 import { TicketStore } from "../tickets/store.js";
 import { changePolicy, readPolicy } from "../worktree-return/policy.js";
+import { worktreeReturnStateDir } from "../worktree-return/state.js";
 import { timerFiles, updateTimerUnits } from "../worktree-return/timer.js";
 import { Installation, superviseSweep, kickDone } from "../worktree-return/triggers.js";
 import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
@@ -33,7 +34,12 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
   t.mock.method(childProcess,"spawn",(file:string,args:string[],opts:any)=>{
     if (file !== binary) return spawn(file,args,opts);
     requests.push(args);
-    if (args.includes("--ticket")) throw new Error("kick unavailable");
+    if (args.includes("--ticket")) {
+      if (requests.length === 1) throw new Error("kick unavailable");
+      const child = Object.assign(new EventEmitter(), {unref() {}});
+      queueMicrotask(() => child.emit("error", new Error("kick unavailable")));
+      return child;
+    }
     assert.equal(opts.detached, true);
     assert.equal(opts.stdio[3], "ipc");
     const child = new EventEmitter();
@@ -49,6 +55,7 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
     assert.equal(tickets.get(ticket.id)?.status,"done");
     assert.equal(tickets.readAudit().at(-1)?.changes.status?.[1],"done");
   }
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.length,2);
   assert.deepEqual(requests[0],["worktree-return","run","--repo","fixture","--ticket","TST-001"]);
   const input = {cwd:pool.repo,ticket:"TST-300",dryRun:false,env:pool.env};
@@ -81,10 +88,16 @@ test("V8 Done survives failed dispatch on ordinary and shared routes. V9 full-po
   assert.equal(await full(),before);
   assert.equal(scans,7);
   assert.equal(requests.length,5);
+  writeFileSync(join(worktreeReturnStateDir(), "policy.json"), "{");
+  assert.equal(await full(), before);
+  assert.equal(requests.length,5);
   kickDone("fixture", "A2-001");
   assert.equal(requests.at(-1)?.at(-1), "A2-001");
   const files = timerFiles(binary,["fixture"],"15m");
   const user = join(pool.dir, "units");
+  assert.match(files.service, /TimeoutStartSec=2min/);
+  updateTimerUnits(user, process.getuid!(), undefined, () => assert.fail());
+  assert.equal(existsSync(user), false);
   mkdirSync(user);
   const service = join(user, "pa-worktree-return.service");
   const timer = join(user, "pa-worktree-return.timer");

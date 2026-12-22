@@ -40,6 +40,8 @@ export function kickDone(repo: string, ticket: string) {
 export async function sweepFull(repo: string, root: string): Promise<"skip" | "inspect" | "blocked"> {
   try {
     if (!validRepoKey(repo) || readPolicy(repo).mode !== "auto") return "skip";
+  } catch { return "skip"; } // Without verified opt-in preserve the original full-pool refusal.
+  try {
     if (resolveRepoExecutionPath(repo).repoRoot !== root) return "blocked";
     const {binary, env} = Installation.command();
     return await superviseSweep(binary, ["worktree-return", "run", "--repo", repo], root, env);

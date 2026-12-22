@@ -32,8 +32,9 @@ grep -Fxq "  vendorHash = \"$vendor_hash\";" "$src.nix" || {
 }
 mkdir cmd/treehouse-observe
 cp "$src"/{observe,observe_linux,observe_test,observe_linux_test}.go internal/pool/
+cp "$src/observation.golden.json" internal/pool/
 cp "$src/main.go" cmd/treehouse-observe/
 run_clean go build -buildvcs=false -mod=vendor -o "$tmp/observer" ./cmd/treehouse-observe
 run_clean OBSERVER_TEST_BINARY="$tmp/observer" go test -buildvcs=false -mod=vendor -count=1 -v -run '^TestObservePA' ./internal/pool | tee "$tmp/log"
-[[ $(grep -c '^--- PASS: TestObservePA' "$tmp/log") -ge 8 ]]
+[[ $(grep -c '^--- PASS: TestObservePA' "$tmp/log") -ge 11 ]]
 ! grep -q 'SKIP:' "$tmp/log" || exit 1

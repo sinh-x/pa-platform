@@ -307,7 +307,13 @@ it("OC15 and OC9: preserve unrecognized content and distinguish activity, bindin
     assert.equal(result.totals.returnedVerified, 0);
     assert.equal(result.totals.availableNow, occupied ? 0 : 1);
     assert.equal(result.slots[2]!.verdict, "in-use");
-    if (busy) assert.ok(result.slots.slice(0, 3).every(row => row.verdict === "in-use"));
+    if (busy) {
+      assert.ok(result.slots.slice(0, 3).every(row => row.verdict === "in-use"));
+      assert.equal(result.slots[0]!.ticket, a.ticket);
+      assert.equal(result.slots[0]!.branch, a.branch);
+      assert.equal(result.slots[0]!.tip, undefined);
+      assert.equal(result.slots[2]!.ticket, undefined);
+    }
     return result.slots.map(row => row.reason);
   };
   const git = (args: string[]) => pool.git(args, lease.path);

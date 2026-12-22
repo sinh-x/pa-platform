@@ -103,15 +103,17 @@ export class TreehouseClient {
 
   /** Internal effect port. Caller owns the operator approval and PA exclusion.
    * stdin is closed; never inherit the operator's reply or approve cleaning. */
-  requestConditionalReturn(canonicalRepoRoot: string, lease: TreehouseLeaseEvidence, proof: "vacant" | "absent" = "vacant"): "released" | "unknown" {
+  requestConditionalReturn(canonicalRepoRoot: string, lease: TreehouseLeaseEvidence, proof: "vacant" | "absent" = "vacant"): "released" | "unknown" | "refused" {
     const root = absolutePath(canonicalRepoRoot, "canonical repository root");
     const path = absolutePath(lease.path, "worktree path");
     const id = requiredField(lease.leaseId, "lease ID");
     const holder = requiredField(lease.leaseHolder, "lease holder");
+    let attempted = false;
     try {
-      if (realpathSync.native(path) !== path) return "unknown";
+      if (realpathSync.native(path) !== path) return "refused";
       const before = statSync(path, { bigint: true });
-      if (!before.isDirectory()) return "unknown";
+      if (!before.isDirectory()) return "refused";
+      attempted = true;
       const result = this.run(["return", `--if-lease-id=${id}`, `--if-lease-holder=${holder}`, "--", path], root);
       if (result.error || result.status !== 0) return "unknown";
       const { entries, states, processCounts } = this.readStatus(root);
@@ -131,7 +133,7 @@ export class TreehouseClient {
           || (row.leased && (!row.leaseId?.trim() || !row.leaseHolder?.trim()
             || /[\p{Cc}\p{Cf}]/u.test(row.leaseId + row.leaseHolder))))) return "unknown";
       return "released";
-    } catch { return "unknown"; }
+    } catch { return attempted ? "unknown" : "refused"; }
   }
 
   inspectReturnTarget(canonicalRepoRoot: string, expected: TreehouseLeaseEvidence): "matches" | "busy" | "changed" {

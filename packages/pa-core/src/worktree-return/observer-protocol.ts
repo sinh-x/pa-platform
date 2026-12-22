@@ -183,7 +183,7 @@ export async function observePair<T>(
     const last = await sample(input, expected);
     if (!last.ok) return last;
     const lockHeldNs = first.snapshot.lockHeldNs + last.snapshot.lockHeldNs;
-    if (lockHeldNs > 2 * maxHeld) return { ok: false, code: "LOCK_BUDGET" };
+    // Both samples were individually checked against maxHeld during decoding.
     if (!sameInventory(first.snapshot, last.snapshot)) return { ok: false, code: "STATE_CHANGED" };
     return { ok: true, value, lockHeldNs };
   } catch {

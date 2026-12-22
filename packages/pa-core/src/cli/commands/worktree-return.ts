@@ -91,7 +91,7 @@ export async function runWorktreeReturnCommand(argv: string[], io: Required<CliI
   if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") { printHelp(io, binaryName); return 0; }
   if (["run", "timer", "reconcile"].includes(subcommand)) {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0]!)) { printHelp(io, binaryName); return 0; }
-    return runInspection(subcommand, rest, io, repo => host.input(host.resolveRepository(repo)));
+    return runInspection(subcommand, rest, io, repo => host.input(host.resolveRepository(repo)), binaryName);
   }
   if (subcommand === "adopt") return runAdoptCommand(rest, io, () => defaultInput(defaultHost.resolveRepository(undefined)));
   if (subcommand === "policy") return runPolicyCommand(rest, io);

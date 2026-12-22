@@ -121,7 +121,12 @@ export function prepareTicketWorktreeReturn(deploymentId: string, s: TicketWorkt
           } catch { throw new Blocked("approval"); }
           check();
           submitted = true;
-          return { outcome: treehouse.requestConditionalReturn(s.repoRoot, lease), operation };
+          const outcome = treehouse.requestConditionalReturn(s.repoRoot, lease);
+          if (outcome === "refused") {
+            submitted = false;
+            return { outcome: "retained", reason: "changed" };
+          }
+          return { outcome, operation };
         });
       } catch (error) { return submitted ? { outcome: "unknown", operation } : { outcome: "retained", reason: reason(error) }; }
     },
