@@ -2,7 +2,7 @@
 
 The daily activity review (PAP-453) shows what happened in a project on one local day. This page records where each fact comes from, how it is read, and what is still missing.
 
-The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A dashboard page can draw the view, but no normal launch has it yet: the page exists only when the caller of `startSessionDashboard` supplies an activity reader, and the PA command does not. Only tests and the browser fixture supply one, with invented data. Daily Facts v1 (`pa facts`) is separate and unchanged.
+The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A dashboard page can draw the view, but no normal launch has it yet: the page exists only when the caller of `startSessionDashboard` supplies an activity reader, and the PA command does not. Only tests and the browser fixture supply one, with invented data. `collectActivity` reads PA's own records for a day, and Git is still to come. Daily Facts v1 (`pa facts`) is separate and unchanged.
 
 | Module | Purpose |
 |---|---|
@@ -12,6 +12,13 @@ The foundation and the day view are in `packages/pa-core/src/daily-activity/`. A
 | `admission.ts` | Decides which repositories, records and fields may be shown |
 | `budget.ts` | Holds the shared limits for one observation |
 | `model.ts` | Defines events, coverage, counts, stable keys and ordering |
+| `collect.ts` | Runs every reader for one day under one budget, and reports what each source covered |
+| `session-records.ts` | Turns registry rows into runs, and looks for their activity |
+| `progress-read.ts` | Finds the last request and progress in a run's activity log and task list |
+| `file-times.ts` | Finds the newest file change of a run, from metadata only |
+| `ticket-records.ts` | Reads ticket changes from the audit log, and the tickets they belong to |
+| `delivery-records.ts` | Reads document approvals |
+| `line-reader.ts` | Opens single source files safely, and streams JSON lines |
 | `day-view.ts` | Turns admitted records into totals, attention items and ticket rows |
 | `day-scale.ts` | Places instants and hour ticks on the true length of the day |
 
@@ -34,11 +41,11 @@ A count of zero needs complete evidence. With a gap, a count is either a partial
 
 ## The day view
 
-`buildDayView` is a pure function. It takes admitted records, coverage, a resolved day and filters. It reads no source and no clock, so the dashboard, and later the command and the API, all count in the same way. Its input types are the contract for the collectors.
+`buildDayView` is a pure function. It takes admitted records, coverage, a resolved day and filters. It reads no source and no clock, so the dashboard, and later the command and the API, all count in the same way. Its input types are the contract for `collectActivity`.
 
 **What belongs to a day.** A run belongs once when it started in the day, really ended in it, or was active in it while still open. Spanning the day is not enough. A record that PA closed later does not place a run in the day. Such earlier runs are counted in `omitted.endUnknown`. A run that is present only because files changed is marked possible.
 
-**Later evidence.** An end after the day is shown separately. During the day the run counts as open, and its age stops at the end of the day.
+**Later evidence.** An end after the day is shown separately. A real exit proves that the run was open during the day, so it counts as running and its age stops at the end of the day. A record that PA closed later, or one of unknown origin, proves neither. That run has an unknown outcome and end, and no age.
 
 **Filters.** Project and ticket must match the same ticket link. The project comes from the ticket, so work without a ticket is found by repository or under No ticket (`ticket=none`). Team, runtime and outcome select runs, and keep only the commits and events that are tied to a matching run.
 
@@ -53,7 +60,7 @@ A count of zero needs complete evidence. With a gap, a count is either a partial
 **Needs attention.** Each run appears once, under its first matching reason:
 
 1. Failed or crashed
-2. Partial, dead or unknown outcome
+2. Partial, dead or unknown outcome. This includes a run whose record PA closed after the day, because how and when it ended is not known
 3. Running, with only possible activity
 4. Running for more than four hours. This is an age reminder, not a fault
 
@@ -83,27 +90,65 @@ Build both packages first. The script uses temporary folders only, and never ope
 ```bash
 # Browser checks. The last argument is an optional folder for screenshots.
 node scripts/dev/daily-activity-browser-fixture.mjs <playwright module> <chromium> <folder>
-# A disposable registry of about 110 MB and a Git repository, read cold and warm.
+# Disposable PA records and a Git repository, read cold and warm.
 node scripts/dev/daily-activity-browser-fixture.mjs --rehearse
 ```
 
+The rehearsal builds a registry of about 110 MB, 3,500 ticket files of 34 MB, a ticket audit log of 44 MB with 62,000 lines, activity logs, a task list and nested files. It reads them with `collectActivity`, and only Git is read by the script itself. It then checks every count and confirms that no file changed. One local run with Node 22.23 took about 0.6 s, cold or warm. The system may already have cached the files.
+
 ## Source mapping
 
-"Reader" says whether the source can be read now. The planned readers follow in a later phase. Their rows record what the existing data allows.
+"Reader" says whether the source can be read now. Git has no reader yet, so `collectActivity` reports it as `source-not-read`.
 
-| Source | Reader | Native identity | Event time | Observation time | Known gaps |
-|---|---|---|---|---|---|
-| Registry runs and events | `readRegistryDay` | Event row `id`, `deployment_id` | `timestamp` on the event | None recorded | See [Run ends](#run-ends). A stronger terminal record can replace an earlier one, which removes the earlier row |
-| Ticket switches | Registry `ticket-associated` events | Event row `id` | `timestamp` | None recorded | Holds the previous and new ticket, not complete time intervals |
-| Ticket changes | Planned, from the ticket audit log | None. The log has no entry ID, so a reader must derive one from the position and content | `timestamp` on the entry | None recorded | Entries written together can share a time. Keep file order |
-| Tasks | Planned, from the deployment task snapshot | `deploymentId` and task `id` | `startedAt`, `endedAt`, `createdAt`, each optional | None. `updatedAt` dates the snapshot, not a task event | Holds the latest state only. Earlier transitions are lost |
-| Activity log | Planned, from the deployment activity log | None. Derive from position and content | `timestamp` on the line | None recorded | A run may have no log. The existing `readActivityEvents` helper replaces a missing time with the current time, so it must not be used here |
-| File times | Planned, metadata only | None | Modification time, shown as possible activity | None recorded | A later write erases earlier evidence. Proves neither progress nor a live process |
-| Git commits | Planned, from registered repositories | Full 40-character commit ID per repository | Committer time | None recorded | Ticket attribution needs an exact link, or a proven branch or worktree binding |
-| Linked commits | Planned, from the ticket record | Repository and commit ID | `linkedAt` dates the link, not the commit | None recorded | Commit metadata may have been supplied by hand |
-| Delivery records | Planned, from records PA already holds | Depends on the record | Depends on the record | Depends on the record | There is no shared record of hosted pull requests or releases. Show those as unknown |
+| Source | Reader | Native identity | Event time | Known gaps |
+|---|---|---|---|---|
+| Registry runs and events | `readRegistryDay` | Event row `id`, `deployment_id` | `timestamp` on the event | See [Run ends](#run-ends). A stronger terminal record can replace an earlier one, which removes the earlier row |
+| Ticket switches | Read with the registry (`ticket-associated`), but not shown as events | Event row `id` | `timestamp` | Holds the previous and new ticket, not complete time intervals. A run shows its launch and current ticket |
+| Ticket changes | `readTickets`, from the ticket audit log | Byte position of the line, then the first 16 characters of its SHA-256 | `timestamp` on the entry. File order breaks ties | The log is the only history. A rewritten log gives new identities |
+| Ticket records | `readTickets`, only for tickets that the day needs | Ticket ID | None. Title and status are as they were at the read | An earlier title or status is not reconstructed |
+| Tasks | `readProgress`, from the deployment task list | None. A run keeps only its latest task time | `startedAt` and `endedAt`. `updatedAt` dates the file, so it is not used | Holds the latest state only. Earlier transitions are lost |
+| Activity log | `readProgress`, from the deployment activity log | None. A run keeps only its last request and last progress | `timestamp` or `ts` on the line. A line without one is a gap | A run may have no log. The `readActivityEvents` helper replaces a missing time with the current time, so it must not be used here |
+| File times | `latestFileTime`, metadata only | None | Modification time, shown as possible activity | A later write erases earlier evidence. Proves neither progress nor a live process |
+| Git commits | Not yet | Full 40-character commit ID per repository | Committer time | Ticket attribution needs an exact link, or a proven branch or worktree binding |
+| Document approvals | `readApprovals`, from PA's approval files | Ticket and decision ID | `recordedAt` | See [Delivery records](#delivery-records) |
 
-`observedAt` is null for every registry event, because the registry stores one time for each event.
+`observedAt` is null for every event read so far, because each of these sources stores one time.
+
+### Progress, requests and file times
+
+A request is a user's message to a run. It keeps an open run in the day and is shown as **Last request**, but it is never progress.
+
+| Evidence | Read from |
+|---|---|
+| Request | A user prompt in the activity log |
+| Progress | A tool call or result, thinking, a finished turn or the agent's own message in the activity log, or the start or end of a task |
+| Neither | Everything else, such as session starts and ends and launcher notes |
+
+File times are a fallback. They are read only for a run that started before the day, could still have been open, and has no request or progress in it. The walk stays inside the folder of that run. It skips symbolic links, files with a second name, other devices, and the files that PA writes itself: `activity.jsonl`, `deployment-tasks.json*` and `pi-redaction-audit.jsonl`. No file is opened and no name is kept.
+
+Finding no file change proves nothing about a past day, or when a file was written again later. Both give `file-history-unknown`.
+
+### Ticket changes
+
+- One change can write several entries. Neighbouring entries with the same ticket and actor, at most one second apart, are one write. A general `updated` entry leaves out the fields that a specific entry already describes.
+- Entries that change nothing are left out.
+- A moved ticket keeps an alias file. Up to four moves are followed, and earlier events appear under the new ID.
+- Events use fixed wording and known values. Comment text, descriptions and paths never leave the reader.
+
+### Delivery records
+
+Only typed records with a time are read. Prose is never searched for links or claims.
+
+| Record | Used | Why |
+|---|---|---|
+| Approval files for document packages | Yes | Typed, with a decision ID and `recordedAt`. No person is named, because the record says its principal is not a proven identity. No caller of their writer was found outside its own module and tests, so a real store may hold none |
+| Document and commit links in the ticket audit log | Yes, as ticket events | Typed and dated. A commit link is only a report that a commit exists, and the event says so |
+| Approval rows inside the registry | No | An approval whose file was never written is missed |
+| Handoff approval files | No | A later revocation is stored only in the registry, so the file alone could mislead |
+| Worktree return queue | No | It holds no times |
+| Hosted pull requests, merges, releases and deployments | None found | PA keeps no typed, dated record of them |
+
+Delivery is therefore never complete. It always reports `hosted-facts-unavailable`, and the ticket total reads "at least".
 
 ## Permitted fields
 
@@ -114,7 +159,7 @@ node scripts/dev/daily-activity-browser-fixture.mjs --rehearse
 | Run | ID, team, mode, runtime, provider, status, start time, ticket, objective |
 | Registry event | Event, time, status, exit code, summary, error, ticket, previous ticket, actor, reason |
 | Ticket | ID, status, priority, type, title, summary, created, updated and resolved times |
-| Ticket change | Ticket, action, actor, time |
+| Ticket change | Ticket, action, time, and the actor: a person, or a team and its role |
 | Commit | Commit ID, time, message |
 
 - Prose is checked as a whole and then shortened. Text that fails the check becomes `withheld`, with none of the original.
@@ -147,7 +192,32 @@ The fallback flag alone proves nothing. Launchers and the sweep both set it.
 
 ## Limits
 
-One budget covers a whole observation, including retries: 12 seconds of collection, 512 MiB of input and 250,000 records. An idle registry may be at most 256 MiB. Later readers also have 20,000 metadata entries for each run, and a page must stay under 2 MiB within the host's 15 seconds. Reaching a limit gives a gap, not a shortened list that looks complete.
+One budget covers a whole observation, including retries: 12 seconds of collection, 512 MiB of input and 250,000 records. An idle registry may be at most 256 MiB. A page must stay under 2 MiB within the host's 15 seconds. Reaching a limit gives a gap, not a shortened list that looks complete.
+
+Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. The rest is left for Git and for admission.
+
+| Reader | Time | Input | Records | Limit for one item |
+|---|---|---|---|---|
+| Registry | 3 s | 264 MiB | 50,000 | |
+| Activity logs and tasks | 2.5 s | 96 MiB | 70,000 | 16 MiB for each log |
+| File times | 1 s | Metadata only | | 20,000 entries for each run |
+| Approvals | 0.5 s | 8 MiB | 10,000 | 256 KiB for each file |
+| Tickets | 2.5 s | 112 MiB | 100,000 | 96 MiB for the audit log, 1 MiB for each ticket |
+
+Runs are read newest first, so a limit first leaves out old runs without a recorded end.
+
+## Gaps in single files
+
+| Reason | Meaning |
+|---|---|
+| `source-missing` | An expected file or folder is not there. A missing task list is normal and is not a gap |
+| `source-unsafe` | A link, a file with a second name, or not an ordinary file. It is not opened |
+| `source-unreadable` | The read failed |
+| `source-over-limit` | One file, line or folder is over its own limit |
+| `source-changed` | The file was replaced, cut or rewritten during the read. Lines added at the end are normal and are left out |
+| `records-malformed` | A line or record is damaged or belongs elsewhere. The other records still count |
+| `file-history-unknown` | No file change was found, but later writes may have hidden one |
+| `screening-unavailable` | The privacy patterns could not be loaded, so nothing was read |
 
 ## Reading the registry safely
 

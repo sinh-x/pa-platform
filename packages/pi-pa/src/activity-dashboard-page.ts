@@ -35,13 +35,17 @@ const el=id=>document.getElementById(id);
 const node=(type,text,cls)=>{const n=document.createElement(type);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const OUTCOMES={success:'Success',running:'Running',partial:'Partial',failed:'Failed',crashed:'Crashed',dead:'Dead',unknown:'Unknown outcome'};
 const RUNTIMES={pi:'Pi',claudecode:'Claude Code',codex:'Codex'};
-const SOURCES={registry:'Session registry',ticket:'Tickets',task:'Tasks','activity-log':'Session progress','file-time':'File changes',git:'Git commits',delivery:'Pull requests, merges and releases'};
+const SOURCES={registry:'Session registry',ticket:'Tickets',task:'Tasks','activity-log':'Session progress','file-time':'File changes',git:'Git commits',delivery:'Approvals, pull requests and releases'};
 const REASONS={
  'budget-time':'Reading took too long.','budget-bytes':'There was too much data to read.','budget-records':'There were too many records to read.',
  'registry-missing':'No session registry was found.','registry-unsafe':'The registry file is a link, so it was not read.','registry-unreadable':'The registry could not be read.',
  'registry-over-limit':'The registry is too large to read.','registry-unstable':'The registry changed during the read.','registry-index-missing':'The registry is missing its index file.','registry-busy':'The registry was busy.',
  'repositories-unavailable':'The list of repositories could not be read.','repository-withheld':'Some repositories are not shown.',
  'event-time-missing':'Some records have no time.','end-time-unknown':'Some end times are unknown.',
+ 'source-missing':'Some expected records were not found.','source-unsafe':'Some files are links or are not ordinary files, so they were not read.','source-unreadable':'Some records could not be read.',
+ 'source-over-limit':'Some records are too large to read.','source-changed':'Some records changed during the read.','records-malformed':'Some records are damaged and were left out.',
+ 'file-history-unknown':'Files changed again later, so earlier changes may not show.','hosted-facts-unavailable':'PA keeps no record of pull requests, merges, releases or deployments.',
+ 'screening-unavailable':'The privacy check could not start, so nothing was read.',
  'source-not-read':'This source was not read.','ticket-record-missing':'Some tickets have no readable record, so their project is unknown.',
  'run-attribution-unavailable':'The session that made each commit is not recorded.','run-attribution-partial':'Some commits do not record which session made them.',
 };
@@ -54,7 +58,7 @@ const PROBLEMS={
 };
 const ATTENTION={
  failed:()=>'Recorded as failed.',crashed:()=>'Recorded as crashed.',partial:()=>'Ended with a partial result.',
- dead:()=>'Recorded as dead. How it ended is unknown.',unknown:()=>'No outcome was recorded.',
+ dead:()=>'Recorded as dead. How it ended is unknown.',unknown:()=>'How or when it ended is not known.',
  'possible-activity':()=>'Only file changes suggest activity on this day. Progress and health are unknown.',
  'long-running':run=>'Recorded as running for '+duration(run.elapsedMs)+'. This is an age reminder, not a fault. Health is unknown.',
 };
@@ -351,6 +355,7 @@ function drawSession(run,row){
   ['Work',who(run)],
   ['Tickets','At launch: '+ticketName(run.launchTicket)+'. Now: '+ticketName(run.currentTicket)+'.'+(others.length?' This session also appears under '+others.join(', ')+'. When it changed ticket is not available.':'')],
   ['Last progress on this day',run.lastActivity?when(run.lastActivity.at)+(run.lastActivity.evidence==='possible'?' · file change only':' · reported by the session'):'None recorded'],
+  ['Last request on this day',run.lastRequest?when(run.lastRequest)+' · a message to the session, not progress':'None recorded'],
   ['Objective',prose(run.objective)],
   ['Health','Unknown'],
  ]);
@@ -367,6 +372,7 @@ function drawEvent(event){
   ['First recorded by PA',event.observed?when(event.observed):'Unknown'],
   ['This view reads evidence up to',when(view.cutoff)],
   ['Source',SOURCES[event.source]+(event.confidence==='inferred'?' · inferred':'')],
+  ['By',prose(event.actor)],
   ['Details',prose(event.detail)],
  ]);
 }

@@ -24,6 +24,8 @@ export interface ActivityTicketRecord {
   statusObservedAt: string | null;
 }
 
+export type ActivityEvidence = "recorded" | "request" | "possible";
+
 export interface ActivitySessionRecord {
   id: string;
   repo: string | null;
@@ -40,8 +42,9 @@ export interface ActivitySessionRecord {
   startedAt: string | null;
   /** Null when the registry holds no terminal event. */
   end: SessionEnd | null;
-  /** "recorded" is progress that the run reported. "possible" is only a file time. */
-  activity: { at: string; evidence: "recorded" | "possible" }[];
+  /** "recorded" is progress that the run reported. "request" is a user's message
+   * to the run. "possible" is only a file time. */
+  activity: { at: string; evidence: ActivityEvidence }[];
 }
 
 export interface ActivityCommitRecord {
@@ -61,6 +64,7 @@ export interface ActivityEventRecord extends ActivityEvent {
   repo: string | null;
   /** Short name of the change, such as "status changed". */
   action: string | null;
+  actor: AdmittedField;
   detail: AdmittedField;
 }
 
@@ -98,8 +102,10 @@ export interface ActivitySessionView {
   started: LocalInstant | null;
   /** Started before this day. */
   earlier: boolean;
-  end: { state: "ended"; at: LocalInstant } | { state: "open" }
-    /** `settled` is when PA closed the record, not when work stopped. */
+  end: { state: "ended"; at: LocalInstant }
+    /** Still recorded as running, or proven open by a real exit after this day. */
+    | { state: "open" }
+    /** `settled` is when PA closed the record in this day, not when work stopped. */
     | { state: "unknown"; settled: LocalInstant | null };
   /** Evidence after this day. It never changes the outcome or age above. */
   later: { at: LocalInstant; kind: "exit" | "settled"; outcome: SessionOutcome } | null;
@@ -107,7 +113,10 @@ export interface ActivitySessionView {
   elapsedMs: number | null;
   /** Counted only because files changed. */
   possible: boolean;
+  /** Work, never a request. */
   lastActivity: { at: LocalInstant; evidence: "recorded" | "possible" } | null;
+  /** The last message from a user on this day. It says nothing about progress. */
+  lastRequest: LocalInstant | null;
   /** Position on the day scale, clipped to the day. */
   span: { from: number; to: number };
 }
@@ -123,7 +132,7 @@ export interface ActivityCommitView {
   association: ActivityCommitRecord["association"];
 }
 
-export interface ActivityEventView extends Pick<ActivityEventRecord, "key" | "source" | "kind" | "confidence" | "repo" | "action" | "detail"> {
+export interface ActivityEventView extends Pick<ActivityEventRecord, "key" | "source" | "kind" | "confidence" | "repo" | "action" | "actor" | "detail"> {
   ticketId: string | null;
   deploymentId: string | null;
   occurred: LocalInstant;
@@ -188,7 +197,7 @@ export interface ActivityDayView {
 }
 
 const AGE_REMINDER_MS = 4 * 3_600_000;
-const SESSION_SOURCES = ["registry", "activity-log", "file-time"] as const;
+const SESSION_SOURCES = ["registry", "task", "activity-log", "file-time"] as const;
 const TICKET_SOURCES = [...SESSION_SOURCES, "ticket", "git", "delivery"] as const;
 
 /** PAP-9 before PAP-10. */
@@ -306,7 +315,7 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
     attention, rows, sessions,
     commits: commits.map(({ key, sha, repo, subject, tickets, association, at }) => ({ key, sha, repo, subject, tickets, association, committed: local(at), fraction: dayFraction(day, at) })),
     events: events.map(({ event, at }) => ({
-      key: event.key, source: event.source, kind: event.kind, confidence: event.confidence, repo: event.repo, action: event.action, detail: event.detail,
+      key: event.key, source: event.source, kind: event.kind, confidence: event.confidence, repo: event.repo, action: event.action, actor: event.actor, detail: event.detail,
       ticketId: event.ticketId ?? null, deploymentId: event.deploymentId ?? null, occurred: local(at), observed: localOrNull(event.observedAt),
     })),
     choices: {
@@ -327,7 +336,7 @@ function instant(value: string | null): number | undefined {
 
 const associations = (item: { tickets: string[] }): (string | null)[] => item.tickets.length ? item.tickets : [null];
 const ticketsOf = (run: ActivitySessionRecord) => [...new Set([run.launchTicket, run.currentTicket].filter(id => id !== null))];
-const firstShown = (run: ActivitySessionView) => Date.parse((run.started ?? (run.end.state === "ended" ? run.end.at : run.lastActivity!.at)).at);
+const firstShown = (run: ActivitySessionView) => Date.parse((run.started ?? (run.end.state === "ended" ? run.end.at : run.lastActivity?.at ?? run.lastRequest!)).at);
 const compareStart = (a: ActivitySessionView, b: ActivitySessionView) => (a.started ? 0 : 1) - (b.started ? 0 : 1) || firstShown(a) - firstShown(b);
 
 /** Place one run in the day. It belongs when it started, really ended, or was
@@ -341,13 +350,15 @@ function observeSession(run: ActivitySessionRecord, day: LocalDay): ActivitySess
   const settled = end?.kind === "administrative" ? instant(end.settledAt) : end?.kind === "unknown" ? instant(end.recordedAt) : undefined;
   const closed = exit ?? settled;
   const closedLater = closed !== undefined && closed >= day.until;
-  const open = closedLater || (end === null && run.status === "running");
+  // Only a real exit proves that the run was still open when the day ended. A
+  // record that PA closed later says nothing about that.
+  const open = end === null ? run.status === "running" : exit !== undefined && closedLater;
 
   const activity = run.activity.flatMap(({ at: text, evidence }) => {
     const at = instant(text);
     if (at === undefined || !inLocalDay(day, at) || (start !== undefined && at < start) || (closed !== undefined && at > closed)) return [];
     // A file can change after a run is over, so it needs a record that was still open.
-    return evidence === "recorded" || open || closed !== undefined ? [{ at, evidence }] : [];
+    return evidence !== "possible" || open || closed !== undefined ? [{ at, evidence }] : [];
   }).sort((a, b) => a.at - b.at);
 
   const started = start !== undefined && inLocalDay(day, start), ended = exit !== undefined && inLocalDay(day, exit);
@@ -356,21 +367,22 @@ function observeSession(run: ActivitySessionRecord, day: LocalDay): ActivitySess
     return start === undefined && closed === undefined ? "undated" : "outside";
   }
   const local = (at: number) => localInstant(at, day.timezone);
-  const last = activity.at(-1);
+  const last = activity.at(-1), work = activity.filter(item => item.evidence !== "request").at(-1), request = activity.filter(item => item.evidence === "request").at(-1);
   const until = open ? day.until : exit;
   const from = start === undefined ? 0 : dayFraction(day, start);
   return {
     id: run.id, repo: run.repo, tickets: ticketsOf(run), launchTicket: run.launchTicket, currentTicket: run.currentTicket,
     team: run.team, mode: run.mode, runtime: run.runtime, objective: run.objective,
     // A later end must not decide what the record said during this day.
-    outcome: open ? "running" : run.status === "running" ? "unknown" : run.status,
+    outcome: open ? "running" : closedLater || run.status === "running" ? "unknown" : run.status,
     started: start === undefined ? null : local(start),
     earlier: start !== undefined && start < day.start,
-    end: open ? { state: "open" } : exit !== undefined ? { state: "ended", at: local(exit) } : { state: "unknown", settled: settled === undefined ? null : local(settled) },
+    end: open ? { state: "open" } : exit !== undefined ? { state: "ended", at: local(exit) } : { state: "unknown", settled: settled === undefined || closedLater ? null : local(settled) },
     later: closedLater ? { at: local(closed), kind: exit === undefined ? "settled" : "exit", outcome: run.status } : null,
     elapsedMs: start === undefined || until === undefined || until < start ? null : until - start,
     possible: !started && !ended && activity.every(item => item.evidence === "possible"),
-    lastActivity: last ? { at: local(last.at), evidence: last.evidence } : null,
+    lastActivity: work ? { at: local(work.at), evidence: work.evidence === "possible" ? "possible" : "recorded" } : null,
+    lastRequest: request ? local(request.at) : null,
     span: { from, to: Math.max(from, dayFraction(day, until ?? last?.at ?? start ?? day.start)) },
   };
 }

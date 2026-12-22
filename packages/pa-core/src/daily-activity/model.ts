@@ -10,6 +10,8 @@ export type CoverageReason = BudgetReason
   | "registry-unstable" | "registry-index-missing" | "registry-busy"
   | "repositories-unavailable" | "repository-withheld"
   | "event-time-missing" | "end-time-unknown"
+  | "source-missing" | "source-unsafe" | "source-unreadable" | "source-over-limit" | "source-changed"
+  | "records-malformed" | "file-history-unknown" | "hosted-facts-unavailable" | "screening-unavailable"
   | "source-not-read" | "ticket-record-missing"
   | "run-attribution-unavailable" | "run-attribution-partial";
 

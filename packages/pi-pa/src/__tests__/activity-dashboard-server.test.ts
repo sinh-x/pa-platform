@@ -29,6 +29,12 @@ function counting(reader: ActivityReader = async () => fakeView("ok")) {
   return { calls, activity };
 }
 
+test("the page has words for every source and gap that the collector reports", async t => {
+  const { body } = await (await host(t, { activity: counting().activity })).get("/activity.js");
+  for (const reason of ["source-missing", "source-unsafe", "source-unreadable", "source-over-limit", "source-changed", "records-malformed", "file-history-unknown", "hosted-facts-unavailable", "screening-unavailable"]) assert.ok(body.includes(`'${reason}':'`), reason);
+  assert.ok(body.includes("Last request on this day") && body.includes("How or when it ended is not known."));
+});
+
 test("without a reader there is no page, link or data route", async t => {
   const plain = await host(t), enabled = await host(t, { activity: counting().activity });
   for (const path of [...PAGES, `/v2/activity?${DAY}`]) {

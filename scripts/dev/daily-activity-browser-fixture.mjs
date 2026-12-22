@@ -1,13 +1,14 @@
 // Daily activity page on invented data. Run after both packages build.
 //   Browser checks: node <this file> <playwright module> <chromium> [screenshot folder]
 //   Rehearsal:      node <this file> --rehearse
-// The rehearsal builds a disposable registry and Git repository, reads them the
-// way a collector would, and compares the served counts with what it created.
+// The rehearsal builds disposable PA records of a realistic size and a Git
+// repository, reads them with the real collector, and compares the served counts
+// with what it created. Only Git is still read by this script.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // Every path that PA resolves stays in one temporary folder, set before PA loads.
 const base = realpathSync(mkdtempSync(join(tmpdir(), "activity-browser-")));
@@ -24,7 +25,7 @@ const { startSessionDashboard } = await import("../../packages/pi-pa/dist/sessio
 const VIETNAM = "Asia/Ho_Chi_Minh", NEW_YORK = "America/New_York";
 const text = value => ({ state: "available", value });
 const hash = value => value.toString(16).padStart(6, "0");
-const covered = (at, gaps = {}) => ["registry", "ticket", "activity-log", "file-time", "git", "delivery"].map(source => ({ source, state: gaps[source] ? "unavailable" : "complete", reasons: gaps[source] ? [gaps[source]] : [], readAt: at, cutoffAt: at }));
+const covered = (at, gaps = {}) => ["registry", "ticket", "task", "activity-log", "file-time", "git", "delivery"].map(source => ({ source, state: gaps[source] ? "unavailable" : "complete", reasons: gaps[source] ? [gaps[source]] : [], readAt: at, cutoffAt: at }));
 
 // ---- Invented days ----
 
@@ -41,7 +42,7 @@ function commit(ticketId, committedAt, fields = {}) {
 }
 function event(ticketId, occurredAt, action, fields = {}) {
   const nativeId = String(++serial);
-  return { key: `ticket:${nativeId}`, source: "ticket", nativeId, sourceOrder: serial, kind: "ticket-changed", occurredAt, observedAt: null, confidence: "recorded", project: "widget", ticketId, repo: null, action, detail: text(`Invented record ${nativeId}`), ...fields };
+  return { key: `ticket:${nativeId}`, source: "ticket", nativeId, sourceOrder: serial, kind: "ticket-changed", occurredAt, observedAt: null, confidence: "recorded", project: "widget", ticketId, repo: null, action, actor: text("builder"), detail: text(`Invented record ${nativeId}`), ...fields };
 }
 const ticket = (id, project, title) => ({ id, project, title: text(title), status: "implementing", statusObservedAt: NOW });
 
@@ -58,6 +59,8 @@ function fixture() {
     run("GAD-4", ict(16, "09:00"), ict(16, "11:00")), run("GAD-4", ict(16, "09:00"), ict(16, "10:30"), { runtime: "codex" }), run("GAD-4", ict(16, "09:00"), ict(17, "02:00"), { status: "partial", runtime: "claudecode" }),
     run("WID-1", ict(16, "00:00"), ict(16, "01:00")), run("WID-1", ict(16, "01:00"), ict(16, "02:00")),
     run("GAD-10", ict(14, "21:30"), ict(16, "07:10")),
+    // 13 December: PA closed the record a day later, so nobody knows when the run ended.
+    run("WID-2", ict(13, "10:00"), null, { status: "partial", end: { kind: "administrative", settledAt: ict(14, "09:00"), by: "registry-sweep" }, activity: [{ at: ict(13, "10:20"), evidence: "recorded" }, { at: ict(13, "10:30"), evidence: "request" }] }),
   ];
   const commits = [
     commit("WID-1", ict(22, "06:30"), { association: "inferred" }), commit("GAD-3", ict(18, "14:20"), { repo: "gadget" }),
@@ -200,7 +203,7 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.deepEqual([await only.locator("[data-record]").count(), await only.locator(".timeline").count()], [3, 0]);
     assert.match(await only.locator("[data-counts]").innerText(), /0 sessions\s+0 commits\s+3 ticket or delivery records/);
     await mixed.locator("[data-record^=event] summary").press("Enter");
-    assert.match((await mixed.locator("[data-record^=event]").innerText()).replace(/\s+/g, " "), /Happened 14:45 UTC\+07:00 First recorded by PA 15:10/);
+    assert.match((await mixed.locator("[data-record^=event]").innerText()).replace(/\s+/g, " "), /Happened 14:45 UTC\+07:00 First recorded by PA 15:10 .* By builder /);
     await shot(page, "mixed-and-event-only");
     await select(page, "runtime", "codex");
     assert.deepEqual(await rowIds(page), ["GAD-3"]);
@@ -208,6 +211,17 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.match(await total(page, "commits"), /^Commits — The session that made each commit is not recorded\.$/);
     await page.click("#clear"); await ready(page);
     assert.equal(await mixed.locator("[data-record]").count(), 3);
+
+    // A record that PA closed later claims no end, no age and no open state.
+    await setDate(page, "2026-12-13");
+    assert.match(await page.locator("#attention").innerText(), /Unknown outcome[\s\S]*How or when it ended is not known\./);
+    await page.locator("[data-row=WID-2] button").click();
+    await page.locator("[data-row=WID-2] [data-record^=session] summary").press("Enter");
+    const closedLater = (await page.locator("[data-row=WID-2]").innerText()).replace(/\s+/g, " ");
+    assert.match(closedLater, /PA closed the record 14 Dec 09:00, recorded as partial\. Not counted in this day/);
+    assert.match(closedLater, /Last progress on this day 10:20 · reported by the session Last request on this day 10:30 · a message to the session, not progress/);
+    assert.doesNotMatch(closedLater, /recorded open|so far/);
+    await shot(page, "closed-later");
 
     // Overlaps by keyboard only, on a desktop, at 360 px and at 200% zoom.
     for (const [name, options] of [["desktop", {}], ["360", { viewport: { width: 360, height: 740 } }], ["zoom-200", { viewport: { width: 640, height: 450 }, deviceScaleFactor: 2 }]]) {
@@ -285,7 +299,7 @@ async function browserChecks([playwright, executablePath, folder]) {
     await setDate(page, "2026-12-01");
     assert.match(await total(page, "sessions"), /^Sessions Unknown The registry was busy\.$/);
     assert.match(await page.locator("#rows").innerText(), /No activity was found, but some sources are incomplete/);
-    assert.match(await page.locator("#coverage").innerText(), /2 of 6 sources incomplete/);
+    assert.match(await page.locator("#coverage").innerText(), /2 of 7 sources incomplete/);
     gaps = {};
 
     // Navigation, and a rejected date.
@@ -305,14 +319,14 @@ async function browserChecks([playwright, executablePath, folder]) {
   }
 }
 
-// ---- Rehearsal with a real registry and Git ----
+// ---- Rehearsal with real PA records and Git ----
 
 async function rehearse() {
   const { getDb, closeDb, appendRegistryEvent } = await core("registry/index.js");
-  const { readRegistryDay } = await core("daily-activity/registry-read.js");
+  const { createDeploymentTaskSnapshot, writeDeploymentTaskSnapshot } = await core("deploy/task-snapshot.js");
+  const { collectActivity } = await core("daily-activity/collect.js");
   const { ActivityBudget } = await core("daily-activity/budget.js");
-  const { classifySessionEnd } = await core("daily-activity/session-end.js");
-  const { admitDeployment, admitFields, admitRepositories } = await core("daily-activity/admission.js");
+  const { admitFields, admitRepositories } = await core("daily-activity/admission.js");
   const { loadSensitivePatterns } = await core("sensitive-patterns.js");
 
   // A repository with one linked worktree on a ticket branch.
@@ -345,23 +359,54 @@ async function rehearse() {
   record("d-a00002", "started", ict(21, "22:00"), { ticket_id: "WID-1", worktree_root: worktree }); record("d-a00002", "completed", ict(22, "08:00"), done);
   record("d-a00003", "started", ict(22, "09:00")); record("d-a00003", "crashed", ict(22, "09:20"), { exit_code: 1, error: "Sample stopped" });
   record("d-a00004", "started", ict(22, "11:00"), { ticket_id: "WID-1", worktree_root: worktree });
-  // Earlier runs that must stay out: one silent, one closed by a sweep during the day.
+  // Earlier runs without a real end: one changed a file on the day, one was closed by a sweep, one was silent.
   record("d-a00005", "started", ict(21, "09:00"));
   record("d-a00006", "started", ict(21, "10:00")); record("d-a00006", "completed", ict(22, "10:00"), { status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" });
+  record("d-a00007", "started", ict(21, "11:00"));
   closeDb();
-  console.log(`Built the disposable registry in ${Math.round(performance.now() - started)} ms`);
+
+  // Run folders: activity logs of about 0.5 MB, one task list and nested files.
+  const usage = join(base, "usage"), deployments = join(usage, "deployments"), SECRET = "invented-private-text";
+  const put = (path, content, time) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); if (time) utimesSync(path, new Date(time), new Date(time)); };
+  const lines = rows => rows.map(row => `${JSON.stringify(row)}\n`).join("");
+  const log = (id, from, to, extra = []) => put(join(deployments, id, "activity.jsonl"), lines([
+    ...Array.from({ length: 1000 }, (_, i) => ({ deployId: id, timestamp: new Date(Date.parse(from) + (Date.parse(to) - Date.parse(from)) * i / 999).toISOString(), source: "pi", kind: i % 2 ? "tool_result" : "tool_use", body: `${SECRET} `.repeat(18) })),
+    ...extra.map(([time, fields]) => ({ deployId: id, timestamp: new Date(time).toISOString(), source: "pi", kind: "text", body: SECRET, ...fields })),
+  ]));
+  log("d-a00001", ict(22, "06:14"), ict(22, "06:58")); log("d-a00002", ict(21, "22:01"), ict(22, "07:30")); log("d-a00003", ict(22, "09:01"), ict(22, "09:19"));
+  log("d-a00004", ict(22, "11:01"), ict(22, "17:20"), [[ict(22, "17:30"), { partType: "user_prompt" }]]);
+  for (const id of ["d-a00005", "d-a00006", "d-a00007"]) { log(id, ict(21, "11:01"), ict(21, "12:00")); put(join(deployments, id, "artifacts", "plans", `${SECRET}.md`), "Invented", ict(21, "12:00")); }
+  put(join(deployments, "d-a00005", "artifacts", "reports", "late", `${SECRET}.html`), "Invented", ict(22, "15:00"));
+  writeDeploymentTaskSnapshot(join(deployments, "d-a00002", "deployment-tasks.json"), createDeploymentTaskSnapshot({ deploymentId: "d-a00002", nextId: 2,
+    tasks: [{ id: 1, order: 1, text: SECRET, status: "completed", dependencies: [], startedAt: new Date(ict(22, "07:00")).toISOString(), endedAt: new Date(ict(22, "07:50")).toISOString() }] }));
+
+  // The ticket store: 3,500 files of 34 MB and an audit log of 62,000 lines and 44 MB.
+  const tickets = join(usage, "tickets"), filler = `${SECRET} `.repeat(455);
+  for (let i = 1; i <= 3500; i++) put(join(tickets, `WID-${i}.json`), JSON.stringify({ id: `WID-${i}`, project: "widget", title: `Rehearse sample ${i}`, status: "implementing", priority: "medium", type: "task", description: filler, comments: [] }));
+  const entry = (id, action, time, changes) => ({ ticket_id: id, action, actor: "builder/team-manager", timestamp: new Date(time).toISOString(), changes });
+  const branch = { repo: "widget", branch: "feature/WID-1-sample" }, today = [
+    // One write with a companion entry, then a comment, a status change and an attached report.
+    entry("WID-1", "branch_link_added", ict(22, "06:15"), { branch: [null, branch] }), entry("WID-1", "updated", ict(22, "06:15"), { linkedBranches: [[], [branch]] }),
+    entry("WID-1", "commented", ict(22, "06:40"), { comment: [null, SECRET] }), entry("WID-1", "updated", ict(22, "07:01"), { status: ["implementing", "review-uat"] }),
+    entry("WID-2", "attached", ict(22, "12:00"), { doc_ref: [null, { type: "report", path: `/${SECRET}.html` }] }),
+    entry("WID-3", "commented", ict(22, "18:00"), { comment: [null, SECRET] }), // After the cutoff.
+  ];
+  const older = Array.from({ length: 62_000 - today.length }, (_, i) => entry(`WID-${i % 3500 + 1}`, "updated", Date.parse("2026-08-01T00:00:00Z") + i * 190_000, { description: [filler.slice(0, 300), filler.slice(0, 301)] }));
+  put(join(tickets, "audit.jsonl"), lines([...older, ...today]));
+  put(join(usage, "agent-teams", "requirements", "artifacts", "approvals", "WID-1", "sample-decision.json"), JSON.stringify({ schemaVersion: "pa-document-approval/v1", decisionId: "sample-decision", ticket: "WID-1", repository: { key: "widget", root }, decision: "approved", operation: "capture",
+    scope: { content: true, publish: false, queue: false }, deploymentId: "d-a00001", recordedAt: new Date(ict(22, "06:45")).toISOString(), native: { requestRevision: 1 } }));
+
+  // Everything under the PA home, to show that reading changes nothing.
+  const listing = folder => readdirSync(folder, { recursive: true }).sort().map(name => { const { size, mtimeMs, ino } = lstatSync(join(folder, name)); return `${name} ${size} ${mtimeMs} ${ino}`; }).join("\n");
+  const before = listing(usage), megabytes = path => Math.round(lstatSync(path).size / 1024 / 1024);
+  console.log(`Built the disposable records in ${Math.round(performance.now() - started)} ms: registry ${megabytes(registryPath)} MB, ticket audit log ${megabytes(join(tickets, "audit.jsonl"))} MB and 62,000 lines, 3,500 ticket files of ${Math.round(lstatSync(join(tickets, "WID-1.json")).size * 3500 / 1024 / 1024)} MB`);
 
   const patterns = loadSensitivePatterns();
-  let used;
+  let used, collectorMs;
   const collect = (day, filters) => {
-    const budget = new ActivityBudget(), admission = admitRepositories(budget), read = readRegistryDay(day, budget), context = { admission, project: "widget", patterns };
-    const value = field => field.state === "available" ? field.value : null;
-    const sessions = read.deployments.filter(row => admitDeployment(admission, row) === "widget").map(row => {
-      const own = read.events.filter(item => item.deployment_id === row.deployment_id), fields = admitFields("session", row, context);
-      const launch = own.find(item => item.event === "started"), last = own.findLast(item => classifySessionEnd(item) !== null);
-      return { id: value(fields.deployment_id), repo: "widget", launchTicket: launch ? value(admitFields("session-event", launch, context).ticket_id) : null, currentTicket: value(fields.ticket_id),
-        team: value(fields.team), mode: value(fields.mode), runtime: value(fields.runtime), objective: fields.objective, status: value(fields.status) ?? "unknown", startedAt: value(fields.started_at), end: last ? classifySessionEnd(last) : null, activity: [] };
-    });
+    const budget = new ActivityBudget(), begin = performance.now(), { records, coverage } = collectActivity(day, budget);
+    collectorMs = Math.round(performance.now() - begin);
+    const admission = admitRepositories(budget), context = { admission, project: "widget", patterns }, value = field => field.state === "available" ? field.value : null;
     // Both checkouts list the branch commits, so the view must merge the copies.
     const commits = admission.repositories.flatMap(({ root: main, worktrees }) => [main, ...worktrees]).flatMap(checkout => {
       const listed = git(checkout, ["log", "--branches", "--since-as-filter=2026-12-19T00:00:00Z", "--format=%H%x00%cI%x00%s%x00%S"]);
@@ -373,8 +418,7 @@ async function rehearse() {
       });
     });
     used = budget.used;
-    const other = covered(read.coverage.readAt, { "activity-log": "source-not-read", "file-time": "source-not-read", delivery: "source-not-read" });
-    return buildDayView({ day, filters, records: { tickets: [ticket("WID-1", "widget", "Rehearse the sample day")], sessions, commits, events: [] }, coverage: [read.coverage, ...other.filter(source => source.source !== "registry")] });
+    return buildDayView({ day, filters, records: { ...records, commits }, coverage: coverage.map(source => source.source === "git" ? { ...source, state: "complete", reasons: [] } : source) });
   };
   const server = await startSessionDashboard({ port: 0, activity: async ({ day, filters }) => collect(resolveLocalDay({ date: day.date, timezone: day.timezone, now: new Date(NOW) }).day, filters) });
   try {
@@ -383,25 +427,31 @@ async function rehearse() {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/v2/activity?date=2026-12-22&timezone=${VIETNAM}${extra ?? ""}`, { headers: { "X-PPA-Sessions": "1" } });
       const body = await response.text();
       assert.equal(response.status, 200, body);
-      return { ms: Math.round(performance.now() - begin), body, view: JSON.parse(body) };
+      return { ms: Math.round(performance.now() - begin), collectorMs, body, view: JSON.parse(body) };
     };
     const cold = await read(), warm = [await read(), await read(), await read()];
-    const { totals, rows, omitted, attention, sessions, coverage } = cold.view;
-    const missing = { state: "partial", reasons: ["source-not-read"] };
-    assert.deepEqual(coverage.filter(source => source.state === "complete").map(source => source.source), ["registry", "ticket", "git"]);
-    assert.deepEqual(sessions.map(item => item.id), ["d-a00002", "d-a00001", "d-a00003", "d-a00004"]);
-    assert.deepEqual(totals.sessions.count, { ...missing, value: 4 });
+    const { totals, rows, omitted, attention, sessions, events, coverage } = cold.view, clock = item => item.at.time.slice(0, 5);
+    const hosted = { state: "partial", reasons: ["hosted-facts-unavailable"] };
+    assert.deepEqual(coverage.filter(source => source.state !== "complete").map(({ source, state, reasons }) => ({ source, state, reasons })), [{ source: "delivery", ...hosted }]);
+    // d-a00005 is only possible, d-a00006 was closed by PA, and nothing dates d-a00007 to this day.
+    assert.deepEqual(sessions.map(item => [item.id, clock(item.lastActivity), item.lastActivity.evidence, item.lastRequest?.time.slice(0, 5)]), [
+      ["d-a00005", "15:00", "possible", undefined], ["d-a00002", "07:50", "recorded", undefined], ["d-a00001", "06:58", "recorded", undefined], ["d-a00003", "09:19", "recorded", undefined], ["d-a00004", "17:20", "recorded", "17:30"]]);
+    assert.deepEqual(totals.sessions.count, { state: "known", value: 5 });
     assert.deepEqual(totals.commits, { count: { state: "known", value: 4 }, inferred: 3 });
-    assert.deepEqual([totals.sessions.earlier, omitted.endUnknown], [1, 1]);
-    assert.deepEqual(rows.map(row => [row.ticketId, row.sessions.ids.length, row.commits.keys.length]), [["WID-1", 3, 3], [null, 1, 1]]);
-    assert.deepEqual(attention.map(item => [item.sessionId, item.reason]), [["d-a00003", "crashed"], ["d-a00004", "long-running"]]);
-    assert.ok(!cold.body.includes(base), "no private path is served");
+    assert.deepEqual(totals.tickets, { ...hosted, value: 2 });
+    assert.deepEqual([totals.sessions.earlier, totals.sessions.possible, omitted.endUnknown], [2, 1, 1]);
+    assert.deepEqual(events.map(item => [item.ticketId, item.action, item.occurred.time.slice(0, 5)]), [["WID-1", "branch linked", "06:15"], ["WID-1", "comment added", "06:40"], ["WID-1", "approval recorded", "06:45"], ["WID-1", "status changed", "07:01"], ["WID-2", "document attached", "12:00"]]);
+    assert.deepEqual(rows.map(row => [row.ticketId, row.sessions.ids.length, row.commits.keys.length]), [["WID-1", 3, 3], ["WID-2", 0, 0], [null, 2, 1]]);
+    assert.deepEqual(attention.map(item => [item.sessionId, item.reason]), [["d-a00003", "crashed"], ["d-a00005", "possible-activity"], ["d-a00004", "long-running"]]);
+    assert.ok(!cold.body.includes(base) && !cold.body.includes(SECRET), "no private path or text is served");
     const stable = ({ view }) => JSON.stringify({ ...view, coverage: null });
     for (const again of warm) assert.equal(stable(again), stable(cold), "a repeated read gives the same day");
     const project = (await read("&project=widget")).view.totals;
     assert.deepEqual([project.sessions.count.value, project.commits.count.value], [3, 3]);
-    console.log(`Reconciled: 4 sessions (1 earlier), 4 commits (3 inferred), 1 ticket and the No ticket group. Read ${Math.round(used.bytes / 1024 / 1024)} MB.`);
-    console.log(`Cold: ${cold.ms} ms. Warm: ${warm.map(item => `${item.ms} ms`).join(", ")}. The operating system may already have cached the files for the cold read.`);
+    assert.equal(listing(usage), before, "reading changed a file");
+    console.log(`Reconciled: 5 sessions (2 earlier, 1 only possible), 4 commits (3 inferred), 5 ticket and delivery records, 2 tickets and the No ticket group. Read ${Math.round(used.bytes / 1024 / 1024)} MB and ${used.records} records. No file changed.`);
+    const times = item => `${item.ms} ms (collector ${item.collectorMs} ms)`;
+    console.log(`Cold: ${times(cold)}. Warm: ${warm.map(times).join(", ")}. The operating system may already have cached the files for the cold read.`);
   } finally { server.close(); }
 }
 

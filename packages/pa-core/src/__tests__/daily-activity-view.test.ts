@@ -7,7 +7,7 @@ import type { SessionEnd } from "../daily-activity/session-end.js";
 
 const ZONE = "Asia/Ho_Chi_Minh";
 /** A Vietnam clock time on the given December 2026 day. */
-const ict = (time: string, date = 22) => `2026-12-${date}T${time.length === 5 ? `${time}:00` : time}+07:00`;
+const ict = (time: string, date = 22) => `2026-12-${String(date).padStart(2, "0")}T${time.length === 5 ? `${time}:00` : time}+07:00`;
 const CUTOFF = ict("17:35");
 const text = (value: string) => ({ state: "available" as const, value });
 
@@ -27,12 +27,12 @@ function commit(digit: string, committedAt: string, fields: Partial<ActivityComm
   return { sha: digit.repeat(40), repo: "widget", committedAt, subject: text("Fixture change"), ticketId: null, association: fields.ticketId ? "linked" : "unassigned", run: { state: "unknown" }, ...fields };
 }
 function record(nativeId: string, occurredAt: string | null, fields: Partial<ActivityEventRecord> = {}): ActivityEventRecord {
-  return { key: activityKey("ticket", nativeId), source: "ticket", nativeId, sourceOrder: 1, kind: "ticket-changed", occurredAt, observedAt: null, confidence: "recorded", project: "widget", repo: null, action: "status changed", detail: { state: "not-recorded" }, ...fields };
+  return { key: activityKey("ticket", nativeId), source: "ticket", nativeId, sourceOrder: 1, kind: "ticket-changed", occurredAt, observedAt: null, confidence: "recorded", project: "widget", repo: null, action: "status changed", actor: text("sinh"), detail: { state: "not-recorded" }, ...fields };
 }
 const ticket = (id: string, project = "widget"): ActivityTicketRecord => ({ id, project, title: text(`Fixture ${id}`), status: "implementing", statusObservedAt: CUTOFF });
 
 function coverage(gaps: Partial<Record<ActivitySource, "partial" | "unavailable">> = {}): SourceCoverage[] {
-  return (["registry", "ticket", "activity-log", "file-time", "git", "delivery"] as const).map(source =>
+  return (["registry", "ticket", "task", "activity-log", "file-time", "git", "delivery"] as const).map(source =>
     ({ source, state: gaps[source] ?? "complete", reasons: gaps[source] ? ["budget-time" as const] : [], readAt: CUTOFF, cutoffAt: CUTOFF }));
 }
 function view(records: Partial<ActivityRecords>, options: { day?: LocalDay; filters?: ActivityFilters; gaps?: Parameters<typeof coverage>[0] } = {}): ActivityDayView {
@@ -152,6 +152,37 @@ test("a record that PA closed later gives no membership, end time or duration", 
   assert.ok(Math.abs(worker.span.to * 24 - (9 + 40 / 60)) < 1e-9, "the bar stops at the last evidence, not at the settlement");
   // A real exit does place an earlier run in the day.
   assert.equal(view({ sessions: [run("d-000004", ict("09:00", 21), { end: exit(ict("00:00")) })] }).sessions.length, 1);
+});
+
+test("a run that PA only closed after the day has an unknown end on that day, not an open one", () => {
+  const sixth = dayAt("2026-12-06", ZONE, CUTOFF), started = ict("09:00", 6), swept = ict("15:58", 16);
+  const closings: SessionEnd[] = [{ kind: "administrative", settledAt: swept, by: "registry-sweep" }, { kind: "unknown", recordedAt: swept }];
+  for (const end of closings) {
+    const result = view({ sessions: [run("d-000001", started, { status: "partial", end })] }, { day: sixth }), seen = result.sessions[0]!;
+    assert.deepEqual([seen.outcome, seen.end, seen.elapsedMs, seen.span.to], ["unknown", { state: "unknown", settled: null }, null, seen.span.from]);
+    assert.deepEqual([seen.later?.kind, seen.later?.at.date, seen.later?.at.time], ["settled", "2026-12-16", "15:58:00"]);
+    // The unknown outcome needs a look. Nothing claims an age or a run that was still open.
+    assert.deepEqual(result.attention, [{ sessionId: "d-000001", reason: "unknown", severity: 2 }]);
+    const touched = view({ sessions: [run("d-000001", started, { status: "partial", end, activity: [{ at: ict("10:00", 10), evidence: "possible" }] })] }, { day: dayAt("2026-12-10", ZONE, CUTOFF) });
+    assert.deepEqual([touched.sessions[0]?.possible, touched.attention.map(item => item.reason)], [true, ["unknown"]]);
+    assert.equal(touched.sessions[0]!.span.to, 10 / 24, "the bar stops at the last evidence");
+    assert.deepEqual(view({ sessions: [run("d-000001", started, { status: "partial", end })] }, { day: dayAt("2026-12-16", ZONE, CUTOFF) }).sessions, []);
+  }
+  // A real exit proves that the run was open, and a run with no end is still recorded as open.
+  for (const fields of [{ end: exit(swept) }, {}]) {
+    const seen = view({ sessions: [run("d-000001", started, fields)] }, { day: sixth });
+    assert.deepEqual([seen.sessions[0]?.outcome, seen.sessions[0]?.end.state, seen.sessions[0]?.elapsedMs, seen.attention[0]?.reason], ["running", "open", 15 * 3_600_000, "long-running"]);
+  }
+});
+
+test("a request can place a run in the day but is never its progress", () => {
+  const asked = { at: ict("10:00"), evidence: "request" as const };
+  const only = view({ sessions: [run("d-000001", ict("09:00", 21), { activity: [asked] })] }).sessions[0]!;
+  assert.deepEqual([only.lastActivity, only.lastRequest?.time, only.possible], [null, "10:00:00", false]);
+  const both = view({ sessions: [run("d-000001", ict("09:00", 21), { activity: [asked, { at: ict("09:30"), evidence: "recorded" }] })] }).sessions[0]!;
+  assert.deepEqual([both.lastActivity?.at.time, both.lastRequest?.time], ["09:30:00", "10:00:00"]);
+  // Without a start or an end, the request is all there is to place it by.
+  assert.equal(view({ sessions: [run("d-000001", null, { activity: [asked] })] }).rows[0]?.first.time, "10:00:00");
 });
 
 test("file changes outside a run's own lifetime are not its activity", () => {

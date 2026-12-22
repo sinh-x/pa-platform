@@ -1,12 +1,27 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
+import { createDeploymentTaskSnapshot, writeDeploymentTaskSnapshot, type DeploymentTask } from "../deploy/task-snapshot.js";
 import { appendRegistryEvent, closeDb } from "../registry/index.js";
+import { resolveLocalDay, type LocalDay } from "../daily-activity/local-day.js";
+import type { AuditEntry } from "../tickets/types.js";
 import type { RegistryEvent } from "../types.js";
 
 export const ZONE = "Asia/Ho_Chi_Minh";
+
+/** A Vietnam clock time in December 2026. */
+export const ict = (day: number, time: string) => new Date(`2026-12-${String(day).padStart(2, "0")}T${time}+07:00`).toISOString();
+
+/** One December day in Vietnam, seen at `now`. */
+export function dayOf(day: number, now: string): LocalDay {
+  const resolved = resolveLocalDay({ date: `2026-12-${String(day).padStart(2, "0")}`, timezone: ZONE, now: new Date(now) });
+  if (!resolved.ok) throw new Error(resolved.reason);
+  return resolved.day;
+}
+/** After every invented event, so that a file's own time never decides a test by accident. */
+const LATER = new Date("2027-01-31T00:00:00Z");
 
 /** A disposable PA home with its own registry, configuration and repositories.
  * Nothing here can reach the operator's registry: every path that PA resolves
@@ -39,8 +54,42 @@ export function activityFixture(t: TestContext) {
     cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: process.env["PATH"], HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
   });
+  const deployments = dirname(registry), tickets = join(root, "usage", "tickets"), audit = join(tickets, "audit.jsonl");
+  const write = (path: string, content: string, time: Date | string = LATER) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+    utimesSync(path, new Date(time), new Date(time));
+    return path;
+  };
   return {
-    root, registry, git,
+    root, registry, git, audit, write,
+    folder: (deploymentId: string) => join(deployments, deploymentId),
+    /** Raw activity log lines. Objects become JSON, strings stay as they are. */
+    log(deploymentId: string, lines: (object | string)[], time?: string) {
+      return write(join(deployments, deploymentId, "activity.jsonl"), lines.map(line => `${typeof line === "string" ? line : JSON.stringify(line)}\n`).join(""), time);
+    },
+    tasks(deploymentId: string, tasks: Partial<DeploymentTask>[]) {
+      const path = join(deployments, deploymentId, "deployment-tasks.json");
+      mkdirSync(dirname(path), { recursive: true });
+      writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId, nextId: tasks.length + 1,
+        tasks: tasks.map((task, index) => ({ id: index + 1, order: index + 1, text: "Invented task", status: "completed", dependencies: [], ...task })) }));
+      utimesSync(path, LATER, LATER);
+      return path;
+    },
+    /** A ticket file. Only the fields that the reader uses are realistic. */
+    ticket(id: string, project: string, fields: object = {}) {
+      return write(join(tickets, `${id}.json`), JSON.stringify({ id, project, title: `Invented ${id}`, status: "implementing", ...fields }));
+    },
+    change(ticketId: string, action: AuditEntry["action"], timestamp: string | undefined, changes: object = {}, actor = "sinh") {
+      mkdirSync(tickets, { recursive: true });
+      appendFileSync(audit, `${JSON.stringify({ ticket_id: ticketId, action, actor, timestamp, changes })}\n`);
+    },
+    /** An approval file as PA's document owner writes it. */
+    approval(ticketId: string, project: string, decisionId: string, recordedAt: string, fields: object = {}) {
+      return write(join(root, "usage", "agent-teams", "requirements", "artifacts", "approvals", ticketId, `${decisionId}.json`), JSON.stringify({
+        schemaVersion: "pa-document-approval/v1", decisionId, repository: { key: project, root: "/invented/private" }, ticket: ticketId, decision: "approved", operation: "capture",
+        revokes: null, scope: { content: true, publish: false, queue: false }, principal: { id: "local-uid:1000" }, deploymentId: "d-0000aa", recordedAt, native: { requestRevision: 1 }, ...fields }));
+    },
     /** Replace the registered projects. JSON is valid YAML. */
     register(repos: Record<string, { path: string; prefix?: string }>) {
       writeFileSync(join(config, "config.yaml"), JSON.stringify({ repos }));

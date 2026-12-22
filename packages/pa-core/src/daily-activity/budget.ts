@@ -12,6 +12,17 @@ export const ACTIVITY_LIMITS = {
   hostDeadlineMs: 15_000,
 } as const;
 
+/** The most that one reader may use, so that a slow or large source cannot use
+ * up the time of the others. The rest is left for Git and for admission. */
+export const ACTIVITY_SHARES = {
+  registry: { collectionMs: 3_000, inputBytes: 264 * MiB, records: 50_000 },
+  progress: { collectionMs: 2_500, inputBytes: 96 * MiB, records: 70_000 },
+  files: { collectionMs: 1_000, inputBytes: 0, records: 0 },
+  delivery: { collectionMs: 500, inputBytes: 8 * MiB, records: 10_000 },
+  tickets: { collectionMs: 2_500, inputBytes: 112 * MiB, records: 100_000 },
+} as const;
+interface Limits { collectionMs: number; inputBytes: number; records: number }
+
 export type BudgetReason = "budget-time" | "budget-bytes" | "budget-records";
 export class ActivityBudgetError extends Error {
   constructor(readonly reason: BudgetReason) { super(reason); }
@@ -25,14 +36,18 @@ export class ActivityBudget {
   private readonly deadline: number;
 
   constructor(
-    private readonly limits: { collectionMs: number; inputBytes: number; records: number } = ACTIVITY_LIMITS,
+    private readonly limits: Limits = ACTIVITY_LIMITS,
     private readonly clock: () => number = () => performance.now(),
+    private readonly parent?: ActivityBudget,
   ) { this.deadline = clock() + limits.collectionMs; }
 
   get used(): { bytes: number; records: number } { return { bytes: this.bytesUsed, records: this.recordsUsed }; }
 
+  /** A part of this budget for one reader. What it uses counts here as well. */
+  share(limits: Limits): ActivityBudget { return new ActivityBudget(limits, this.clock, this); }
+
   remainingMs(): number {
-    const remaining = this.deadline - this.clock();
+    const remaining = Math.min(this.deadline - this.clock(), this.parent?.remainingMs() ?? Infinity);
     if (remaining <= 0) throw new ActivityBudgetError("budget-time");
     return remaining;
   }
@@ -41,12 +56,14 @@ export class ActivityBudget {
   chargeBytes(count: number): void {
     this.remainingMs();
     if (this.bytesUsed + count > this.limits.inputBytes) throw new ActivityBudgetError("budget-bytes");
+    this.parent?.chargeBytes(count);
     this.bytesUsed += count;
   }
 
   chargeRecords(count = 1): void {
     this.remainingMs();
     if (this.recordsUsed + count > this.limits.records) throw new ActivityBudgetError("budget-records");
+    this.parent?.chargeRecords(count);
     this.recordsUsed += count;
   }
 }

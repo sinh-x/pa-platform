@@ -112,22 +112,25 @@ function linkedWorktrees(root: string, budget: ActivityBudget): string[] {
 
 const TICKET_ID = /^[A-Z][A-Z0-9]{0,11}-\d{1,8}$/;
 
-type Rule = "deployment" | "ticket" | "sha" | "time" | "number" | "label" | "prose" | "ticket-prose";
+type Rule = "deployment" | "ticket" | "sha" | "time" | "number" | "label" | "actor" | "prose" | "ticket-prose";
 /** The only fields that may leave each kind of record. Links to other runs are
  * left out: the other run needs its own admission first. */
 const FIELDS = {
   session: { deployment_id: "deployment", team: "label", mode: "label", runtime: "label", provider: "label", status: "label", started_at: "time", ticket_id: "ticket", objective: "prose" },
   "session-event": { event: "label", timestamp: "time", status: "label", exit_code: "number", summary: "prose", error: "prose", ticket_id: "ticket", previous_ticket_id: "ticket", actor: "label", reason: "prose" },
   ticket: { id: "ticket", status: "label", priority: "label", type: "label", title: "ticket-prose", summary: "ticket-prose", createdAt: "time", updatedAt: "time", resolvedAt: "time" },
-  "ticket-change": { ticket_id: "ticket", action: "label", actor: "label", timestamp: "time" },
+  "ticket-change": { ticket_id: "ticket", action: "label", actor: "actor", timestamp: "time" },
   commit: { sha: "sha", timestamp: "time", message: "ticket-prose" },
 } as const satisfies Record<string, Record<string, Rule>>;
 
 export type AdmittedField = { state: "available"; value: string | number; truncated?: true } | { state: "withheld" } | { state: "not-recorded" };
 
+export interface FieldContext { admission: Admission; project: string; patterns: SensitivePatternSet }
+export const textOf = (field: AdmittedField): string | null => field.state === "available" ? String(field.value) : null;
+
 /** Copy the permitted fields of one record that already belongs to `project`.
  * Prose is screened whole, then clipped, so clipping cannot hide a secret. */
-export function admitFields<Kind extends keyof typeof FIELDS>(kind: Kind, record: Readonly<Record<string, unknown>>, context: { admission: Admission; project: string; patterns: SensitivePatternSet }): Record<keyof (typeof FIELDS)[Kind], AdmittedField> {
+export function admitFields<Kind extends keyof typeof FIELDS>(kind: Kind, record: Readonly<Record<string, unknown>>, context: FieldContext): Record<keyof (typeof FIELDS)[Kind], AdmittedField> {
   const prefix = context.admission.projects.get(context.project)?.prefix;
   const accept = (rule: Rule, value: string | number): AdmittedField => {
     const available: AdmittedField = { state: "available", value }, withheld: AdmittedField = { state: "withheld" };
@@ -139,6 +142,8 @@ export function admitFields<Kind extends keyof typeof FIELDS>(kind: Kind, record
       case "sha": return /^[a-f0-9]{40}$/.test(value) ? available : withheld;
       case "time": return Number.isNaN(Date.parse(value)) ? withheld : { state: "available", value: new Date(value).toISOString() };
       case "label": return /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(value) && screenSessionObjective(value, context.patterns).state === "available" ? available : withheld;
+      // A person, or a team and its role, such as builder/team-manager.
+      case "actor": return value.split("/").length <= 2 && value.split("/").every(part => accept("label", part).state === "available") ? available : withheld;
       default: {
         const screened = rule === "prose" ? screenSessionObjective(value, context.patterns) : screenDashboardTicketProse(value, context.patterns);
         return screened.state === "available" ? { state: "available", value: screened.text, ...(screened.truncated ? { truncated: true } : {}) } : withheld;

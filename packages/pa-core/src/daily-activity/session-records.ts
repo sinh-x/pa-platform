@@ -1,0 +1,91 @@
+import { join } from "node:path";
+import { getDeploymentsDir } from "../paths.js";
+import { admitDeployment, admitFields, textOf, type FieldContext } from "./admission.js";
+import type { ActivityBudget } from "./budget.js";
+import { SESSION_OUTCOMES, type ActivitySessionRecord } from "./day-view.js";
+import { latestFileTime } from "./file-times.js";
+import { gapReason, realFolder } from "./line-reader.js";
+import { inLocalDay, type LocalDay } from "./local-day.js";
+import type { CoverageReason } from "./model.js";
+import { readProgress } from "./progress-read.js";
+import type { RegistryDayRead, RegistryEventRow } from "./registry-read.js";
+import { classifySessionEnd, type SessionEnd } from "./session-end.js";
+
+export interface SessionRead {
+  sessions: ActivitySessionRecord[];
+  reasons: Record<"registry" | "activity-log" | "task" | "file-time", Set<CoverageReason>>;
+}
+
+const instant = (value: string | null | undefined): number | undefined => {
+  const at = value ? Date.parse(value) : NaN;
+  return Number.isNaN(at) ? undefined : at;
+};
+
+/** Turn registry rows into session records, and look for dated activity in the
+ * folders of those runs that can matter to the day. */
+export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<FieldContext, "project">, budgets: { progress: ActivityBudget; files: ActivityBudget }): SessionRead {
+  const reasons: SessionRead["reasons"] = { registry: new Set(), "activity-log": new Set(), task: new Set(), "file-time": new Set() };
+  const sessions = admittedRuns(read, access);
+  let root: string;
+  try { root = realFolder(getDeploymentsDir()); }
+  catch (error) {
+    for (const source of ["activity-log", "task", "file-time"] as const) if (sessions.length) reasons[source].add(gapReason(error));
+    return { sessions, reasons };
+  }
+  for (const run of sessions) {
+    const { end } = run, start = instant(run.startedAt), exit = end?.kind === "exit" ? instant(end.occurredAt) : undefined;
+    const closed = exit ?? instant(end?.kind === "administrative" ? end.settledAt : end?.kind === "unknown" ? end.recordedAt : null);
+    if ((start !== undefined && start >= day.until) || (closed !== undefined && closed < day.start)) continue;
+    const earlier = start !== undefined && start < day.start;
+    // An unknown writer may have recorded a real end inside the day.
+    if (earlier && end?.kind === "unknown" && closed !== undefined && inLocalDay(day, closed)) reasons.registry.add("end-time-unknown");
+
+    const window = { id: run.id, runtime: run.runtime, folder: join(root, run.id), from: Math.max(day.start, start ?? day.start), to: Math.min(day.until, (closed ?? Infinity) + 1) };
+    const progress = readProgress(window, budgets.progress);
+    run.activity = progress.activity;
+    for (const reason of progress.log) reasons["activity-log"].add(reason);
+    for (const reason of progress.tasks) reasons.task.add(reason);
+
+    // File times are the last resort, for an earlier run that could be open and left nothing better.
+    const couldBeOpen = end === null ? run.status === "running" : closed !== undefined && !(exit !== undefined && inLocalDay(day, exit));
+    if (!earlier || !couldBeOpen || run.activity.length) continue;
+    const files = latestFileTime(window.folder, window.from, window.to, budgets.files);
+    for (const reason of files.reasons) reasons["file-time"].add(reason);
+    if (files.at !== null) run.activity = [{ at: new Date(files.at).toISOString(), evidence: "possible" }];
+    // A file keeps only its last time. For a past day, or after a newer write,
+    // finding nothing does not show that nothing happened.
+    else if (day.cutoff >= day.end || files.later) reasons["file-time"].add("file-history-unknown");
+  }
+  return { sessions, reasons };
+}
+
+function admittedRuns(read: RegistryDayRead, access: Omit<FieldContext, "project">): ActivitySessionRecord[] {
+  const events = new Map<string | null, RegistryEventRow[]>();
+  for (const event of read.events) {
+    const own = events.get(event.deployment_id);
+    if (own) own.push(event); else events.set(event.deployment_id, [event]);
+  }
+  const sessions = read.deployments.flatMap((row): ActivitySessionRecord[] => {
+    const project = admitDeployment(access.admission, row);
+    if (project === undefined) return [];
+    const context = { ...access, project }, fields = admitFields("session", row, context), id = textOf(fields.deployment_id);
+    if (id === null) return [];
+    const own = events.get(id) ?? [], launch = own.find(event => event.event === "started"), status = textOf(fields.status);
+    return [{
+      id, repo: project,
+      launchTicket: launch ? textOf(admitFields("session-event", launch, context).ticket_id) : null,
+      currentTicket: textOf(fields.ticket_id),
+      team: textOf(fields.team), mode: textOf(fields.mode), runtime: textOf(fields.runtime), objective: fields.objective,
+      status: SESSION_OUTCOMES.find(outcome => outcome === status) ?? "unknown",
+      startedAt: textOf(fields.started_at), end: endOf(own), activity: [],
+    }];
+  });
+  // Newest first, so a limit leaves out the runs that most likely ended long ago without a record.
+  return sessions.sort((a, b) => (instant(b.startedAt) ?? 0) - (instant(a.startedAt) ?? 0) || (a.id < b.id ? -1 : 1));
+}
+
+/** A real exit outweighs any settlement, whichever PA recorded first. */
+function endOf(events: readonly RegistryEventRow[]): SessionEnd | null {
+  const ends = events.map(classifySessionEnd).filter(end => end !== null);
+  return ends.filter(end => end.kind === "exit").at(-1) ?? ends.at(-1) ?? null;
+}

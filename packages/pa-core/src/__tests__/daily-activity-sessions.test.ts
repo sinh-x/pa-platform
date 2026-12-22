@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { linkSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { collectActivity } from "../daily-activity/collect.js";
+import { buildDayView } from "../daily-activity/day-view.js";
+import type { LocalDay } from "../daily-activity/local-day.js";
+import type { ActivitySource } from "../daily-activity/model.js";
+import { closeDb } from "../registry/index.js";
+import type { RegistryEvent } from "../types.js";
+import { activityFixture, dayOf, ict } from "./daily-activity-fixture.js";
+
+const CUTOFF = ict(22, "17:35:00");
+const TODAY = dayOf(22, CUTOFF);
+
+function collect(day: LocalDay = TODAY) {
+  closeDb();
+  const { records, coverage } = collectActivity(day), view = buildDayView({ day, records, coverage });
+  const reasons = (source: ActivitySource) => coverage.find(item => item.source === source)!.reasons;
+  return { records, coverage, view, reasons, run: (id: string) => view.sessions.find(item => item.id === id) };
+}
+function setup(t: TestContext) {
+  const fixture = activityFixture(t), widget = fixture.repository("widget");
+  fixture.register({ widget: { path: widget, prefix: "WID" } });
+  return {
+    ...fixture, widget,
+    start: (id: string, at: string, fields: Partial<RegistryEvent> = {}) => fixture.event(id, "started", at, { repo_root: widget, runtime: "pi", ...fields }),
+    exit: (id: string, at: string) => fixture.event(id, "completed", at, { status: "success", exit_code: 0, summary: "Done" }),
+    sweep: (id: string, at: string) => fixture.event(id, "completed", at, { status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" }),
+  };
+}
+const line = (deployId: string, timestamp: string | undefined, kind = "tool_use", partType = "tool_call") => ({ deployId, timestamp, kind, partType, source: "pi", body: "Invented body" });
+
+test("the worked day has three sessions, and only a nested file suggests that the earlier manager worked", t => {
+  const { root, start, exit, folder, write, tasks, log } = setup(t);
+  start("d-000001", ict(22, "06:13:00")); exit("d-000001", ict(22, "07:00:00"));
+  start("d-000002", ict(21, "22:00:00")); exit("d-000002", ict(22, "08:00:00"));
+  start("d-000003", ict(21, "09:00:00"), { mode: "manager" });
+  // It ended its last logged turn the day before.
+  for (const id of ["d-000001", "d-000002", "d-000003"]) log(id, [line(id, ict(21, "10:00:00"))]);
+  const home = folder("d-000003");
+  write(join(home, "notes.md"), "top", ict(22, "12:53:00"));
+  write(join(home, "artifacts", "deep", "report.html"), "nested", ict(22, "15:00:00"));
+  symlinkSync(write(join(root, "outside.md"), "outside", ict(22, "16:00:00")), join(home, "artifacts", "link.md"));
+  linkSync(write(join(root, "shared.md"), "shared", ict(22, "16:30:00")), join(home, "artifacts", "hard.md"));
+  utimesSync(join(home, "artifacts"), new Date(ict(22, "17:00:00")), new Date(ict(22, "17:00:00")));
+
+  const first = collect();
+  assert.deepEqual([first.view.totals.sessions.count, first.view.totals.sessions.possible], [{ state: "known", value: 3 }, 1]);
+  assert.deepEqual([first.run("d-000003")?.lastActivity?.at.time, first.run("d-000003")?.lastActivity?.evidence], ["15:00:00", "possible"]);
+  assert.deepEqual([first.run("d-000002")?.started?.date, first.run("d-000002")?.end.state], ["2026-12-21", "ended"]);
+  // Reading again finds the same evidence: the read itself left none behind.
+  assert.deepEqual(collect().records, first.records);
+
+  tasks("d-000003", [{ startedAt: ict(22, "15:10:00"), status: "in_progress" }]);
+  const after = collect();
+  assert.deepEqual([after.view.totals.sessions.count.value, after.view.totals.sessions.possible], [3, 0]);
+  assert.equal(after.run("d-000003")?.lastActivity?.at.time, "15:10:00");
+  assert.equal(JSON.stringify(first).includes("report.html"), false);
+});
+
+test("only dated signals inside the day count for a run that spans it", t => {
+  const { start, exit, log, tasks } = setup(t);
+  const middle = dayOf(20, CUTOFF);
+  for (const id of ["d-0000a1", "d-0000a2", "d-0000a3", "d-0000a4"]) start(id, ict(19, "09:00:00"));
+  log("d-0000a1", [line("d-0000a1", ict(19, "09:01:00")), line("d-0000a1", ict(20, "23:00:00"), "text", "session_end"), { deployId: "d-0000a1", timestamp: ict(20, "22:00:00"), kind: "text", body: "Launcher note" }]);
+  log("d-0000a2", [line("d-0000a2", ict(20, "11:00:00"), "text", "user_prompt")]);
+  log("d-0000a3", []); tasks("d-0000a3", [{ startedAt: ict(20, "12:00:00"), endedAt: ict(20, "13:00:00") }]);
+  log("d-0000a4", [line("d-0000a4", undefined), line("d-0000a4", "2026-12-20T10:00:00")]);
+
+  const before = collect(middle);
+  assert.deepEqual(before.view.sessions.map(item => item.id), ["d-0000a2", "d-0000a3"]);
+  assert.deepEqual([before.run("d-0000a2")?.lastActivity, before.run("d-0000a2")?.lastRequest?.time], [null, "11:00:00"]);
+  assert.deepEqual([before.run("d-0000a3")?.lastActivity?.at.time, before.run("d-0000a3")?.lastRequest], ["13:00:00", null]);
+  // A missing time is a gap. The time of this read never replaces it, on any day.
+  assert.deepEqual(before.reasons("activity-log"), ["event-time-missing"]);
+  assert.equal(before.view.totals.sessions.count.state, "partial");
+  assert.ok(!collect().run("d-0000a4"));
+
+  // Ending the runs the next day keeps the day in the middle as it was.
+  for (const id of ["d-0000a1", "d-0000a2", "d-0000a3", "d-0000a4"]) exit(id, ict(21, "09:00:00"));
+  const later = collect(middle);
+  assert.deepEqual(later.view.sessions.map(item => [item.id, item.outcome, item.later?.kind]), [["d-0000a2", "running", "exit"], ["d-0000a3", "running", "exit"]]);
+});
+
+test("a settlement places a run on neither day, and only real exits do", t => {
+  const { start, exit, sweep, event, log } = setup(t);
+  const begin = ict(6, "09:00:00"), closed = ict(16, "15:58:00");
+  const settle: Record<string, () => void> = {
+    "d-0000b1": () => sweep("d-0000b1", closed),
+    "d-0000b2": () => event("d-0000b2", "crashed", closed, { exit_code: -1, summary: "Marked as dead by registry clean" }),
+    "d-0000b3": () => event("d-0000b3", "crashed", closed, { exit_code: -1, summary: "status wait detected stale pid 4242", error: "status wait detected stale pid 4242" }),
+    "d-0000b4": () => { const text = "Pi supervisor finalization exceeded 5000ms after child pid 4242 exited"; event("d-0000b4", "crashed", closed, { exit_code: -1, summary: text, error: text }); },
+    "d-0000b5": () => event("d-0000b5", "completed", closed, { status: "success", summary: "Finished some time ago" }),
+    "d-0000b6": () => exit("d-0000b6", closed),
+    "d-0000b7": () => event("d-0000b7", "crashed", closed, { exit_code: 1, error: "Stopped" }),
+    "d-0000b8": () => sweep("d-0000b8", closed),
+  };
+  for (const [id, close] of Object.entries(settle)) { start(id, begin); log(id, id === "d-0000b8" ? [line(id, ict(16, "10:00:00"))] : [], ict(16, "10:00:00")); close(); }
+
+  const last = collect(dayOf(16, CUTOFF));
+  assert.deepEqual(last.view.sessions.map(item => [item.id, item.end.state]), [["d-0000b6", "ended"], ["d-0000b7", "ended"], ["d-0000b8", "unknown"]]);
+  assert.equal(last.run("d-0000b8")?.elapsedMs, null);
+  assert.equal(last.view.omitted.endUnknown, 5);
+  assert.ok(last.reasons("registry").includes("end-time-unknown"));
+
+  const first = collect(dayOf(6, CUTOFF));
+  assert.equal(first.view.sessions.length, 8);
+  for (const run of first.view.sessions) {
+    const real = run.id === "d-0000b6" || run.id === "d-0000b7";
+    assert.deepEqual([run.outcome, run.end.state, run.elapsedMs, run.later?.kind], real ? ["running", "open", 15 * 3_600_000, "exit"] : ["unknown", "unknown", null, "settled"], run.id);
+  }
+  assert.ok(first.view.attention.every(item => item.reason === "unknown" || ["d-0000b6", "d-0000b7"].includes(item.sessionId)));
+});
+
+test("an exit after midnight stays later evidence, and a late report of an earlier exit does not", t => {
+  const { start, exit, log } = setup(t);
+  for (const id of ["d-0000c1", "d-0000c2"]) { start(id, ict(21, "23:30:00")); log(id, []); }
+  const captured = collect(dayOf(21, ict(21, "23:59:00")));
+  assert.deepEqual(captured.view.sessions.map(item => item.elapsedMs), [29 * 60_000, 29 * 60_000]);
+
+  exit("d-0000c1", ict(22, "09:00:00")); exit("d-0000c2", ict(21, "23:50:00"));
+  const refreshed = collect(dayOf(21, CUTOFF)), one = refreshed.run("d-0000c1")!, two = refreshed.run("d-0000c2")!;
+  assert.deepEqual([one.elapsedMs, one.end.state, one.outcome, one.later?.at.time], [30 * 60_000, "open", "running", "09:00:00"]);
+  assert.deepEqual([two.elapsedMs, two.end.state, two.outcome, two.later], [20 * 60_000, "ended", "success", null]);
+  assert.deepEqual([captured.view.attention, refreshed.view.attention], [[], []]);
+  assert.deepEqual(collect().view.sessions.map(item => item.id), ["d-0000c1"]);
+});
+
+test("a file rewritten the next day leaves missing history, not proven inactivity", t => {
+  const { start, folder, write, log } = setup(t);
+  start("d-0000d1", ict(19, "09:00:00")); log("d-0000d1", [], ict(19, "09:00:00"));
+  const file = join(folder("d-0000d1"), "notes.md");
+  write(file, "first", ict(21, "15:00:00"));
+  const yesterday = dayOf(21, CUTOFF);
+  assert.deepEqual([collect(yesterday).run("d-0000d1")?.possible, collect(yesterday).reasons("file-time")], [true, []]);
+
+  write(file, "second", ict(22, "09:00:00"));
+  const gone = collect(yesterday);
+  assert.deepEqual([gone.view.sessions, gone.reasons("file-time")], [[], ["file-history-unknown"]]);
+  assert.deepEqual(gone.view.totals.sessions.count, { state: "unknown", value: null, reasons: ["file-history-unknown"] });
+  // On a day that is still running, an unchanged folder is a real absence.
+  write(file, "third", ict(20, "09:00:00"));
+  assert.deepEqual([collect().view.sessions, collect().reasons("file-time")], [[], []]);
+  assert.deepEqual(collect().view.totals.sessions.count, { state: "known", value: 0 });
+});
+
+test("a folder over the entry limit keeps what was seen and reports a gap", t => {
+  const { start, folder, log } = setup(t);
+  start("d-0000e1", ict(21, "09:00:00")); log("d-0000e1", [], ict(21, "09:00:00"));
+  const many = join(folder("d-0000e1"), "many");
+  mkdirSync(many);
+  for (let i = 0; i < 20_001; i++) writeFileSync(join(many, String(i)), "");
+  const touch = (time: string) => { for (let i = 0; i < 20_001; i++) utimesSync(join(many, String(i)), new Date(time), new Date(time)); };
+  touch(ict(21, "10:00:00"));
+  const over = collect();
+  assert.deepEqual(over.reasons("file-time"), ["source-over-limit"]);
+  assert.equal(over.view.totals.sessions.count.state, "unknown");
+  touch(ict(22, "10:00:00"));
+  const seen = collect();
+  assert.deepEqual([seen.run("d-0000e1")?.possible, seen.reasons("file-time")], [true, ["source-over-limit"]]);
+});
+
+test("two shapes of one logged action are one piece of evidence, and foreign lines are none", t => {
+  const { start, log } = setup(t);
+  start("d-0000f1", ict(21, "09:00:00"));
+  log("d-0000f1", [
+    { ts: Date.parse(ict(22, "10:00:00")), deploy_id: "d-0000f1", agent: "pi", event: "tool_call", data: { tool: "Bash" } }, line("d-0000f1", ict(22, "10:00:00")),
+    { ts: ict(22, "09:00:00"), deploy_id: "d-0000f1", event: "UserPromptSubmit" }, line("d-0000f1", ict(22, "09:00:00"), "text", "user_prompt"),
+    line("d-0000f2", ict(22, "11:00:00")),
+  ]);
+  const read = collect();
+  assert.deepEqual(read.records.sessions[0]?.activity, [{ at: ict(22, "09:00:00"), evidence: "request" }, { at: ict(22, "10:00:00"), evidence: "recorded" }]);
+  assert.deepEqual(read.reasons("activity-log"), ["records-malformed"]);
+});
+
+test("a withheld objective shows only its state, and unregistered runs show nothing", t => {
+  const { start, log, repository } = setup(t);
+  const stranger = repository("stranger");
+  start("d-000011", ict(22, "09:00:00"), { objective: "Check the invented fixture", ticket_id: "WID-1" });
+  start("d-000012", ict(22, "09:00:00"), { objective: "Read /home/invented/private.txt" });
+  start("d-000013", ict(22, "09:00:00"), { repo_root: stranger, objective: "Unregistered work", ticket_id: "STR-1" });
+  for (const id of ["d-000011", "d-000012"]) log(id, []);
+  const read = collect();
+  assert.deepEqual(read.run("d-000011")?.objective, { state: "available", value: "Check the invented fixture" });
+  assert.deepEqual(read.run("d-000012")?.objective, { state: "withheld" });
+  assert.deepEqual([read.run("d-000011")?.launchTicket, read.run("d-000011")?.currentTicket], ["WID-1", "WID-1"]);
+  const text = JSON.stringify([read.records, read.coverage, read.view]);
+  for (const secret of ["private.txt", "d-000013", "Unregistered", "STR-1", "stranger"]) assert.ok(!text.includes(secret), secret);
+});
