@@ -196,12 +196,12 @@ export function fromExternalTaskList(tasks: readonly TodoTask[], prior?: Externa
 }
 
 /** Preview an atomic native update using the same rules as the Pi actions. */
-export function validateExternalTaskUpdate(current: ExternalTaskList, change: ExternalTaskUpdate):
+export function validateExternalTaskUpdate(current: ExternalTaskList, change: ExternalTaskUpdate, now?: () => string):
   { list: ExternalTaskList } | { error: string } {
   const task = current.tasks.find(item => item.id === change.id);
   if (!task) return { error: `Task #${change.id} not found` };
   if (isTerminal(task.status)) return { error: `Task #${task.id} is ${task.status} and cannot be updated` };
-  const store = new TodoStore();
+  const store = new TodoStore(now);
   store.restore({ action: "list", ...current });
   if (change.text !== undefined || change.addBlockedBy?.length) {
     const result = store.apply({ action: "update", id: task.id, text: change.text,

@@ -1,5 +1,16 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-463 launch task history
+
+The launch-tasks export requires the supervisor receipt and an attached
+task or display peer. Only the task peer can write. A display selection
+rechecks the committed token on delivery and disposes its attachment on
+switch. The private v2 journal keeps ordered, replayable intent and result
+records under a Linux directory lock. A native producer reserves an observed
+change before dispatch when possible and supplies stable source observations
+for reconciliation. A mismatch freezes the last verified save. This core
+interface adds no host registration, CLI form or legacy snapshot migration.
+
 ## PAP-463 tracked launch selection
 
 The existing operator forms and effect classes remain unchanged. Help reads

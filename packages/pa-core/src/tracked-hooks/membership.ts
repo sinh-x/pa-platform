@@ -37,7 +37,8 @@ export function launchMembership(generation: string, cwd: string, runtime: Proce
     } catch { /* no proof */ }
   }
   return {
-    attach(channel: object, role: PeerRole) {
+    attach(channel: object, role: PeerRole, launch?: { generation: string; cwd: string }) {
+      if (launch && (launch.generation !== generation || launch.cwd !== cwd)) return;
       const peer = current(channel, role);
       if (!peer || attachments.has(channel)) return;
       const attached = { ...peer, process: { ...peer.process } };

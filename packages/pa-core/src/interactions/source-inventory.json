@@ -321,10 +321,10 @@
     "packages/codex-pa/src/statusline.ts": "e3cabe19b66f690f99becd3f047b5aa3d88277a3f8aec8616405e7ec892d26aa",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",
-    "packages/pa-core/src/deploy/task-store.ts": "0b5cacb9aaefa54b7706f63fa003c2305c7aa977d22013e082633f90f8840c30",
+    "packages/pa-core/src/deploy/task-store.ts": "c4df392a605e5cfa8cd7b818d2aa03414ed86bdac8e4eeb839158bf005b6998f",
     "packages/pa-core/src/deploy/task-snapshot.ts": "e734ba065f55898760ac3ac1af0ca04f3593e48df490571c7a02e041a024ca92",
     "packages/claudecode-pa/src/bridge/tasks.ts": "92b1e0fe3f6b35a3732ac35e6bdf16cc5b1d02c3c2c330f7ca0cc1e6d52f6223",
-    "packages/pa-core/native/pi-task-peer.c": "52273e17edfa97f986b22348ae96e72ed8ffb24209b03e787ced23bbb7a44f47",
+    "packages/pa-core/native/pi-task-peer.c": "01e97d00a75df0e43815d709ff93b3c33ede9f67b1f73c70514e28cdc5dfc3da",
     "packages/pa-core/scripts/build-task-peer.mjs": "ca2b4cfcb413562f3ae48d13b5fa1d1e1fa9b88d2423d0a4024df6717cc2e879",
     "packages/pa-core/src/deploy/pi-task-current.ts": "10ef7afca57a0cee72a2ae39b168f7a5d62f1118c3b1f4bc28971ba7cbb8c59b",
     "packages/pa-core/src/context/git-summary.ts": "fe8bfeb5d0e559ab77c2571660f0a76b4d686fb75aa9a04fe8561cda3a320f62",
@@ -332,7 +332,7 @@
     "packages/pa-core/src/primer/team-markdown.ts": "42cea62b22d56d65dc14c499ef8e6f223a26c0e4b249edc5fef004a3a4ac3873",
     "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
     "packages/pa-core/src/teams/team-instruction.ts": "b8ff6d19d9376aca5a5de4d7216ef263c1c3ca301cff271ba7673feba2b333a6",
-    "packages/pa-core/src/tracked-hooks/membership.ts": "1fa03cae71985f1b84f9ed406c6099dc940cee035a508540fb24716b16077d22",
+    "packages/pa-core/src/tracked-hooks/membership.ts": "ed03458cf43016032d590253d2815f174570ad6add6ada752cecac66ade4a9f0",
     "packages/pa-core/src/tracked-hooks/release.ts": "cc15bceac8c7d9a6f776a84ed2b2760abe5c9d9f8f80466a21e6af913f72a556",
     "packages/pa-core/src/tracked-hooks/request.ts": "8c5f73361b0865b69ecb2df26bd2c2b9cc2f7a83d1177c4ec723a272d19aab49",
     "packages/pa-core/src/tracked-hooks/selection.ts": "173a5dca79e22e13063f90f5ab2ddc4d706124dd620af5743eb871f778f161f5",
@@ -343,6 +343,9 @@
     "packages/pa-core/src/tracked-hooks/server.ts": "4728417852b28a63c1cf68d8eda9cca8b971b492630477f1c23c82a140151a95",
     "packages/pa-core/src/tracked-hooks/fresh-worker.ts": "1f3cf45445927dc61c0d1577e0ef689795f5773eaaf6b6b4c55c25ddbbfcf8e2",
     "packages/pa-core/src/tracked-hooks/fresh.ts": "4297bfa0129ce469045ad7282364dd9c7130103a814e7f68325c2138205a0d3e",
-    "packages/pa-core/src/tracked-hooks/provider.ts": "2caf4b53e93a612ae89ef147c40fd1d5c5605659996104c667d4032cd05d139f"
+    "packages/pa-core/src/tracked-hooks/provider.ts": "2caf4b53e93a612ae89ef147c40fd1d5c5605659996104c667d4032cd05d139f",
+    "packages/pa-core/src/deploy/task-journal.ts": "85cc9785927e67bc66ff6c26a7611d9a96935a919f4427b5a581bc0eb09e6e40",
+    "packages/pa-core/src/deploy/task-history.ts": "683a366111e7b890b1a28d315b67c77eacc5100903ae054f8766c5463ccef33e",
+    "packages/pa-core/src/tracked-hooks/tasks.ts": "0da9f2bba803a6c86bfa297238693ea9b4417bd2a8c109e298c8fd7e4f4a448f"
   }
 }
