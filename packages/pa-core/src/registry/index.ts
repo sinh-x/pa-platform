@@ -15,6 +15,7 @@ import { readDeploymentEventRows, readDeploymentRow } from "./readonly-context.j
 
 // Ported from PA registry.ts/registry-db.ts at frozen PA source on 2026-04-26; runtime/binary columns are additive for pa-platform.
 
+export { observeWorktreeRegistry, type WorktreeRegistryObservation } from "./worktree-observation.js";
 export { closeDb, getDb, verifyRegistryNativeAddon, REGISTRY_NATIVE_BINDING_ENV, RegistryReadError, type RegistryReadCause, type RegistryNativeAddonEvidence } from "./db.js";
 
 export const PA_PI_EXECUTION_MODE_ENV = "PA_PI_EXECUTION_MODE";

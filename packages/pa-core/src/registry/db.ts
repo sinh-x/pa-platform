@@ -6,6 +6,11 @@ import { getRegistryDbPath } from "../paths.js";
 
 let singleton: Database.Database | null = null;
 const SCHEMA_VERSION = 23;
+
+export function assertCurrentRegistrySchema(db: Database.Database): void {
+  const version = db.prepare("SELECT value FROM _meta WHERE key='schema_version'").pluck().get();
+  if (version !== String(SCHEMA_VERSION)) throw new RegistryReadError("registry-unsafe");
+}
 export const REGISTRY_NATIVE_BINDING_ENV = "PA_SQLITE_NATIVE_BINDING";
 
 export interface RegistryNativeAddonEvidence {
@@ -45,6 +50,11 @@ export type RegistryReadCause = "registry-missing" | "registry-unreadable" | "re
 export class RegistryReadError extends Error {
   constructor(readonly reason: RegistryReadCause) { super(reason); }
 }
+/** Even a readonly SQLite connection may update the live WAL index. */
+export class RegistryWalUnsupportedError extends RegistryReadError {
+  constructor() { super("registry-unsafe"); }
+}
+
 export function readonlyRegistryFailure(error: unknown): RegistryReadError {
   if (error instanceof RegistryReadError) return error;
   if (error instanceof ReviewContractError) {
@@ -55,11 +65,11 @@ export function readonlyRegistryFailure(error: unknown): RegistryReadError {
 }
 
 /** Existing registry only: no directory creation, migrations, or writable PRAGMAs. */
-export function openReadonlyRegistryDatabase(existingFilesOnly = false, timeout?: number): Database.Database {
+export function openReadonlyRegistryDatabase(existingFilesOnly: boolean | "checkpoint" | "manual" = false, timeout?: number): Database.Database {
   try { return openReadonlyRegistryImage(existingFilesOnly, timeout); }
   catch (error) { if (existingFilesOnly) throw readonlyRegistryFailure(error); throw error; }
 }
-function openReadonlyRegistryImage(existingFilesOnly: boolean, timeout?: number): Database.Database {
+function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint" | "manual", timeout?: number): Database.Database {
   const nativeBinding = process.env[REGISTRY_NATIVE_BINDING_ENV]?.trim();
   const options = { readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}), ...(timeout !== undefined ? { timeout } : {}) };
   const path = getRegistryDbPath();
@@ -69,18 +79,43 @@ function openReadonlyRegistryImage(existingFilesOnly: boolean, timeout?: number)
       catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
     };
     if (!present(path)) throw new RegistryReadError("registry-missing");
-    if (!present(`${path}-wal`)) {
+    const checkpoint = existingFilesOnly === "checkpoint";
+    const hasWal = present(`${path}-wal`);
+    if (checkpoint && hasWal) throw new RegistryWalUnsupportedError();
+    if (checkpoint && (present(`${path}-shm`) || present(`${path}-journal`))) throw new RegistryReadError("registry-unstable");
+    if (!hasWal) {
       // SQLite's ordinary readonly opener can allocate missing WAL/SHM files.
       // A bounded, stable checkpoint image can instead be deserialized in memory.
       // Never ignore an existing WAL (it may contain newer committed authority).
-      const bytes = Buffer.from(readReviewEvidenceFile(path, 64 * 1024 * 1024, "checkpointed registry"));
-      if (present(`${path}-wal`) || present(`${path}-journal`)) throw new RegistryReadError("registry-unstable");
+      // An idle operator registry can exceed the preview budget. Retain the
+      // same stable no-sidecar read, allocating only the observed file size.
+      const manual = existingFilesOnly === "manual";
+      const limit = manual ? lstatSync(path).size : 64 * 1024 * 1024;
+      if (manual && limit > 256 * 1024 * 1024) throw new RegistryReadError("registry-over-limit");
+      let imageBytes: Uint8Array;
+      try { imageBytes = readReviewEvidenceFile(path, limit, "checkpointed registry"); }
+      catch (error) {
+        // For manual reads the allocation bound is the sampled size. Growth
+        // since that sample does not establish that the absolute cap was hit.
+        if (manual && error instanceof ReviewContractError && error.code === "REVIEW_SIZE")
+          throw new RegistryReadError("registry-unstable");
+        throw error;
+      }
+      if (manual && imageBytes.length !== limit) throw new RegistryReadError("registry-unstable");
+      const bytes = Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
+      if (present(`${path}-wal`) || present(`${path}-journal`) || (checkpoint && present(`${path}-shm`))) throw new RegistryReadError("registry-unstable");
       if (bytes.length < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\0"
         || ![1, 2].includes(bytes[18]!) || ![1, 2].includes(bytes[19]!)) throw new RegistryReadError("registry-unreadable");
       // Only this private in-memory copy uses rollback header mode. Disk bytes,
       // registry history and live connection settings are never changed.
       bytes[18] = 1; bytes[19] = 1;
-      return new Database(bytes, { readonly: true, ...(nativeBinding ? { nativeBinding } : {}) });
+      const image = new Database(bytes, { readonly: true, ...(nativeBinding ? { nativeBinding } : {}) });
+      if (checkpoint) {
+        try {
+          assertCurrentRegistrySchema(image);
+        } catch (error) { image.close(); throw error; }
+      }
+      return image;
     }
     if (!present(`${path}-shm`)) throw new RegistryReadError("registry-unstable");
   }

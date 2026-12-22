@@ -573,3 +573,14 @@ test("context-aware policy p95 stays below 5 ms after warm-up", (t) => {
   assert.ok(measuredCalls >= 1_000);
   assert.ok(p95 < 5, `expected p95 < 5 ms, measured ${p95.toFixed(3)} ms over ${measuredCalls} calls`);
 });
+
+test("operator return actions are refused through PA wrappers without blocking reads", () => {
+  for (const cli of ["pa", "ppa", "cpa", "cxpa", "pa-core"]) {
+    for (const action of ["policy enable", "policy pause", "policy revoke", "adopt", "reconcile", "timer install", "timer remove", "preview", "policy show"]) {
+      const cmd = `${cli} worktree-return ${action} --repo sample`;
+      for (const source of [cmd, `env X=1 /bin/${cmd}`, `bash -lc 'command ${cmd}'`, `true && sudo -- ${cmd}`]) {
+        assert.equal(classifyShellCommand(source).allowed, ["preview", "policy show"].includes(action), source);
+      }
+    }
+  }
+});
