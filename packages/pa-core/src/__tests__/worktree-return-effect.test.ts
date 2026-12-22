@@ -12,7 +12,7 @@ import { ReturnEffect } from "../worktree-return/effect.js";
 import type { ObserverSlot } from "../worktree-return/observer-protocol.js";
 import { createTreehousePoolFixture, overlapDirectoryWriter } from "./treehouse-pool-fixture.js";
 
-test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
+test("PAP-433 V3/V4 fenced manual return on a disposable pool", async t => {
   const old = { ...process.env };
   const pool = createTreehousePoolFixture();
   t.after(() => {
@@ -131,20 +131,19 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
           stdout: Buffer.from(args[0] === "--version" ? "v3.1.8\n" : JSON.stringify(rows)), stderr: Buffer.alloc(0) };
       } });
       if (fault === "refused") t.mock.method(treehouse, "requestConditionalReturn", () => "refused");
-      class Fixture extends ReturnEffect {
-        protected override observe() {
-          if (fault === "unknown" || (fault === "lost proof" && events.includes("return"))) return undefined;
-          const changed = events.includes("move");
-          const successor = fault === "prior replacement" || (fault === "lease" && changed) || (fault === "reuse" && events.includes("return"));
-          const idle = events.includes("return") && !successor && fault !== "timeout";
-          const common = { path, name: "1", checkoutIdentity: "a".repeat(64), processCount: 0,
-            processCoverage: "complete", ownerState: "none", attention: [] } as const;
-          const slot: ObserverSlot = idle ? { ...common, leased: false, state: "available" }
-            : { ...common, leased: true, state: "leased", leaseId: successor ? "successor" : leaseId, holder: successor ? "someone-else" : leaseHolder };
-          return { slots: fault === "empty" ? [] : [slot], registry: (fault === "owner" && changed) || (fault === "reuse" && successor) ? "busy" as const : "clear" as const };
-        }
+      function observe() {
+        if (fault === "unknown" || (fault === "lost proof" && events.includes("return"))) return undefined;
+        const changed = events.includes("move");
+        const successor = fault === "prior replacement" || (fault === "lease" && changed) || (fault === "reuse" && events.includes("return"));
+        const idle = events.includes("return") && !successor && fault !== "timeout";
+        const common = { path, name: "1", checkoutIdentity: "a".repeat(64), processCount: 0,
+          processCoverage: "complete", ownerState: "none", attention: [] } as const;
+        const slot: ObserverSlot = idle ? { ...common, leased: false, state: "available" }
+          : { ...common, leased: true, state: "leased", leaseId: successor ? "successor" : leaseId, holder: successor ? "someone-else" : leaseHolder };
+        return { owners: [], slots: fault === "empty" ? [] : [slot], registry: (fault === "owner" && changed) || (fault === "reuse" && successor) ? "busy" as const : "clear" as const };
       }
       const owners: ConstructorParameters<typeof ReturnEffect>[0] = {
+        observe, verify() {}, approval: { status: "done", tip, proof, generated: files.map(f => f + "/"), identity: "fixture" },
         tickets, treehouse, trash, bindings: () => [binding],
         policy: () => ({ mode: fault === "policy" && events.includes("move") ? "paused" : "auto",
           revision: 2, manifest: ["dist/**", "node_modules/**"] }),
@@ -155,7 +154,7 @@ test("PAP-433 V3/V4 fenced automatic return on a disposable pool", async t => {
           return fault === "receipt" ? {} : JSON.parse(readFileSync(file, "utf8"));
         },
       };
-      const run = () => new (fault === "unknown" ? ReturnEffect : Fixture)(owners).run(pool.repo, "develop", binding);
+      const run = () => new ReturnEffect(owners).run(pool.repo, "develop", binding);
       const result = run();
       const submitted = ["timeout", "failed", "ambiguous", "lost proof", "reuse", "dirty release", "real"].includes(fault);
       const expected = fault === "prior replacement" ? "superseded" : !submitted ? "needs-review"

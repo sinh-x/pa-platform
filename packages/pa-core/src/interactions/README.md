@@ -2,17 +2,12 @@
 
 ## PAP-433 worktree inspections
 
-Preview reads pending operations without writing state. A manual run, a
-best-effort kick after a Done update and an operator-installed user timer
-use the same inspection queue. A full tracked launch can request one bounded
-run under auto policy, then checks availability again. The timer covers the
-registered keys at installation. Remove and reinstall it after registry
-changes. Dispatch requires the packaged command and default state roots.
-
-Timer changes and reconciliation require an unmanaged operator terminal.
-Reconciliation records a verified release without repeating a return. The
-live observer still refuses unproven coverage and automatic returns remain
-disabled. Existing Pi exit prompts keep their own approval rules.
+PPA lists preliminary readiness and free capacity with `worktree list`.
+Only standalone operators may request `worktree return` by ticket, physical
+slot or Done selection. Every checkout needs fresh confirmation and a durable
+receipt. Done updates and tracked launches never schedule inspections.
+Advanced preview retains its observer requirements. Reconciliation can record
+a verified release without repeating a return. Pi exit consent is independent.
 
 ## PAP-456 status lines
 
@@ -719,7 +714,7 @@ Hash renewal follows these semantic assertions; it does not weaken the
 conservative source guard or claim complete interaction parity.
 
 PAP-433 P3 adds operator CLI rows for repository return policy. Show reads
-the snapshot and history. Enable, pause and revoke require the registered
+the snapshot and history. Pause and revoke require the registered
 key typed at an unmanaged terminal and record a revision under lock.
 No row grants an agent port or permits a return. Agent shell checks also
-reserve adopt and reconcile for later operator commands.
+reserve adoption, return and reconciliation for operators.

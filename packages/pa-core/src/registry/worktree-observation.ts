@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { openReadonlyRegistryDatabase, readonlyRegistryFailure, RegistryReadError, RegistryWalUnsupportedError, type RegistryReadCause } from "./db.js";
+import { assertCurrentRegistrySchema, openReadonlyRegistryDatabase, readonlyRegistryFailure, RegistryReadError, RegistryWalUnsupportedError, type RegistryReadCause } from "./db.js";
 
 interface Owner {
   deployId: string;
@@ -19,9 +19,10 @@ function invalid(): never { throw new RegistryReadError("registry-unsafe"); }
 
 // The general deployment projection coerces PID values and can discard the
 // entire correlation group. Neither behavior is safe for checkout ownership.
-function readOwners(): Owner[] {
-  const db = openReadonlyRegistryDatabase("checkpoint");
+function readOwners(manual: boolean): Owner[] {
+  const db = openReadonlyRegistryDatabase(manual ? true : "checkpoint");
   try {
+    if (manual) assertCurrentRegistrySchema(db);
     if (db.pragma("integrity_check", { simple: true }) !== "ok"
       || db.prepare("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('deployments','registry_events')").pluck().get() !== 2
       || db.prepare(`SELECT 1 FROM registry_events e WHERE e.event='started'
@@ -73,15 +74,16 @@ function visiblePid(pid: number): boolean | undefined {
 }
 
 /** Fresh observation for either lease state. Clear concerns PA ownership only.
- * Only a coverage-qualified caller may affirm that a terminal PID has exited. */
-export function observeWorktreeRegistry(checkout: string, alive: (pid: number) => boolean | undefined = visiblePid): WorktreeRegistryObservation {
+ * Manual status reads include live WAL commits. Preview retains its separate
+ * checkpoint and visibility requirements. */
+export function observeWorktreeRegistry(checkout: string, alive: (pid: number) => boolean | undefined = visiblePid, manual = false): WorktreeRegistryObservation {
   try {
     if (!isAbsolute(checkout) || checkout.split("/").includes("..")) invalid();
     const canonical = realpathSync.native(checkout);
     const roots = new Set([resolve(checkout), canonical]);
     if (roots.has("/") || !lstatSync(canonical).isDirectory()) invalid();
     const within = (path: string) => [...roots].some(root => path === root || path.startsWith(root + "/"));
-    const owners = readOwners();
+    const owners = readOwners(manual);
     let unknown = false;
     for (const owner of owners) {
       if (!owner.paths.some(path => within(resolve(path)) || within(physical(resolve(path))))) continue;

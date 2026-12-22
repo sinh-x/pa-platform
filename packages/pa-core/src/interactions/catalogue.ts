@@ -50,13 +50,12 @@ function nativeEntry(id: string, tool: string, action: string, effect: Interacti
 
 export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
   entry("global.help", ["help", "--help", "-h", "<no command>"], "read", "native", "packages/pa-core/src/cli/core-command.ts", "CLI metadata"),
+  entry("worktree.list", ["worktree list", "worktree --help"], "read", "operator", "packages/pa-core/src/cli/commands/worktree.ts", "manual pool inspection"),
+  entry("worktree.return", ["worktree return", "worktree return --slot", "worktree return --all-done"], "write", "operator", "packages/pa-core/src/cli/commands/worktree.ts", "interactive conditional return"),
   entry("worktree-return.preview", ["worktree-return preview", "worktree-return preview --repo", "worktree-return preview --json", "worktree-return --help"], "read", "operator", `${core}worktree-return.ts`, "worktree return preview"),
-  entry("worktree-return.run", ["worktree-return run", "worktree-return run --repo", "worktree-return run --ticket", "worktree-return run --help"], "write", "operator", "packages/pa-core/src/worktree-return/run.ts", "durable inspection"),
-  entry("worktree-return.timer", ["worktree-return timer install", "worktree-return timer install --every", "worktree-return timer remove", "worktree-return timer --help"], "write", "operator", "packages/pa-core/src/worktree-return/timer.ts", "inspection timer"),
   entry("worktree-return.reconcile", ["worktree-return reconcile --lease", "worktree-return reconcile --help"], "write", "operator", "packages/pa-core/src/worktree-return/reconcile.ts", "verify original release"),
   entry("worktree-return.adopt", ["worktree-return adopt --ticket", "worktree-return adopt --help"], "write", "operator", "packages/pa-core/src/worktree-return/adopt.ts", "operator lease and branch adoption"),
   entry("worktree-return.policy.show", ["worktree-return policy show --repo", "worktree-return policy --help"], "read", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
-  entry("worktree-return.policy.enable", ["worktree-return policy enable --repo"], "write", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
   entry("worktree-return.policy.pause", ["worktree-return policy pause --repo"], "write", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
   entry("worktree-return.policy.revoke", ["worktree-return policy revoke --repo"], "write", "operator", "packages/pa-core/src/worktree-return/policy-command.ts", "repository return policy"),
   entry("global.version", ["--version", "-V"], "read", "native", `${pi}cli.ts`, "PPA package identity", { reason: "PPA global version is package metadata, not installed provenance; template --version selects a resource revision." }),

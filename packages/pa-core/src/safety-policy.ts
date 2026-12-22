@@ -185,6 +185,8 @@ export function classifyShellCommand(command: string, options: SafetyPolicyOptio
       if (!isShellCommandStart(words, index)) continue;
       const resolved = resolveBoundedCommand(words, index, new Set(["pa", "ppa", "cpa", "cxpa", "pa-core"]));
       const cursor = resolved.commandIndex;
+      if (cursor !== undefined && words[cursor + 1]?.value === "worktree" && words[cursor + 2]?.value === "return")
+        return deny("protected-path", "write", "Only an operator outside the agent session can confirm a worktree return.");
       if (cursor !== undefined && words[cursor + 1]?.value === "worktree-return") {
         const command = words[cursor + 2]?.value;
         if (command === "adopt" || command === "reconcile" || command === "timer"

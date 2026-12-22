@@ -1,3 +1,4 @@
+import { parseReviewEvidenceJson } from "../validation/review-contract.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -145,14 +146,31 @@ export class TreehouseClient {
     return processCounts[index] === 0 ? "matches" : "busy";
   }
 
-  private readStatus(canonicalRepoRoot: string): { entries: readonly TreehouseStatusEntry[]; states: readonly unknown[]; processCounts: readonly (number | undefined)[] } {
-    const value = parseJson(this.invoke(["status", "--json"], canonicalRepoRoot), "status --json");
+  /** Ordinary pinned status can veto a manual return. It cannot prove visibility. */
+  manualInventory(root: string) {
+    const { entries, value } = this.readStatus(root, true);
+    return entries.map((entry, i) => {
+      const row = value[i];
+      if (!["available", "leased", "in-use", "dirty", "you're here", "damaged", "locked", "unverified"].includes(row.status)
+        || !Array.isArray(row.processes)
+        || entry.leased && (row.status !== "leased" || !entry.leaseHolder || !entry.leaseId))
+        throw new Error("Incomplete manual inventory");
+      const attention = ["locked", "destroying", "blocked", "caught", "owner_pid", "owner_started_at",
+        "pending_process", "pending_thread", "branch_error", "recovery_reason", "recovery_backup"].some(key => !!row[key]);
+      return { ...entry, state: String(row.status), processes: row.processes.length as number, attention,
+        branch: row.branch as string | undefined, detached: row.detached === true };
+    });
+  }
+
+  private readStatus(canonicalRepoRoot: string, strict = false) {
+    const bytes = this.invoke(["status", "--json"], canonicalRepoRoot);
+    const value = strict ? strictInventory(bytes) : parseJson(bytes, "status --json");
     if (!Array.isArray(value)) {
       throw treehouseError("status JSON must be one top-level array", `reconcile the pinned Treehouse v${SUPPORTED_TREEHOUSE_VERSION} executable and retry`);
     }
     const entries = value.map((item, index) => parseStatusEntry(item, `status[${index}]`));
     rejectDuplicates(entries);
-    return { entries: Object.freeze(entries), states: value.map(item => item.status), processCounts: value.map(item => item.processes?.length) };
+    return { value, entries: Object.freeze(entries), states: value.map(item => item.status), processCounts: value.map(item => item.processes?.length) };
   }
 
   getLease(canonicalRepoRoot: string, holder: string, options: { noFetch?: boolean } = {}): TreehouseLeaseEvidence {
@@ -279,6 +297,15 @@ function rejectDuplicates(entries: readonly TreehouseStatusEntry[]): void {
       leaseIds.add(entry.leaseId);
     }
   }
+}
+
+// The duplicate-aware parser accepts an object root. Require exactly one
+// property so trailing input cannot inject another field into the envelope.
+function strictInventory(bytes: Buffer): unknown {
+  const envelope = Buffer.concat([Buffer.from('{"slots":'), bytes, Buffer.from("}")]);
+  const parsed = parseReviewEvidenceJson(envelope, "Treehouse status", MAX_TREEHOUSE_JSON_BYTES + 10);
+  if (!isRecord(parsed) || Object.keys(parsed).length !== 1) throw new Error("Invalid status array");
+  return parsed.slots;
 }
 
 function parseJson(bytes: Buffer, command: string): unknown {

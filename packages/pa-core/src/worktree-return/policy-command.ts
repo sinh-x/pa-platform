@@ -7,7 +7,7 @@ import { renderBlocker } from "./diagnostics.js";
 import { confirmOperatorAction } from "./operator.js";
 import { canTransition, changePolicy, readPolicy, validRepoKey } from "./policy.js";
 
-export const policyUsage = "worktree-return policy show|enable|pause|revoke --repo K";
+export const policyUsage = "worktree-return policy show|pause|revoke --repo K";
 const guidance = "Show reads the saved policy. Changes require an operator terminal and the exact registered key. Automatic returns remain disabled.";
 
 function blocked(io: Required<CliIo>, reason: string, correction: string, uncertain = false): number {
@@ -39,7 +39,7 @@ export async function runPolicyCommand(args: string[], io: Required<CliIo>, host
   }
   const [action, flag, key] = args;
   if (args.length !== 3 || flag !== "--repo" || !validRepoKey(key)
-    || (action !== "show" && action !== "enable" && action !== "pause" && action !== "revoke"))
+    || (action !== "show" && action !== "pause" && action !== "revoke"))
     return blocked(io, "Expected one action and one repository key.", `Check usage against ${policyUsage}.`);
   function registered(repo: string): boolean {
     try { return host.resolve(repo) === repo; } catch { return false; }
@@ -56,11 +56,7 @@ export async function runPolicyCommand(args: string[], io: Required<CliIo>, host
     if (!canTransition(policy, action))
       return blocked(io, `Cannot ${action} in ${policy.mode} mode.`, "Check the current mode with policy show.");
     try {
-      const paths = action === "enable" ? "\nGenerated paths eligible for Trash after all checks · " +
-        (policy.manifest.length ? JSON.stringify(policy.manifest) : "none") : "";
-      if (/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\x7f-\x9f]/u.test(paths) || paths.length > 1600)
-        return blocked(io, "The generated path list cannot be shown safely.", "Review the saved manifest before enabling.");
-      if (!await confirmOperatorAction(`Confirm policy action ${action} for ${key} (currently ${policy.mode}, revision ${policy.revision}). Automatic returns remain disabled.${paths}`, key, host.terminal))
+      if (!await confirmOperatorAction(`Confirm policy action ${action} for ${key} (currently ${policy.mode}, revision ${policy.revision}). Automatic returns remain disabled.`, key, host.terminal))
         return blocked(io, "The typed key did not match.", "Check the selected repository key.");
     } catch {
       return blocked(io, "Confirmation requires an unmanaged operator terminal.", "Check the operator session and interactive terminal.");

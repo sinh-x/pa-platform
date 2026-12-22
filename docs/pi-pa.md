@@ -854,6 +854,33 @@ Verified success, failure, or crash handling refreshes authenticated `headSha`
 and finalizes PA ticket/worktree slots, permits, mutation leases, and borrowers.
 Builder finalization never returns the Treehouse checkout.
 
+### Return an integrated ticket worktree
+
+From the registered repository, open a standalone terminal outside any agent
+session. Start with `ppa worktree list` to see free capacity and preliminary
+checks. Choose one of these forms.
+
+```bash
+ppa worktree return PAP-433
+ppa worktree return --slot 12
+ppa worktree return --all-done
+```
+
+A single selection can precede Done. Bulk selection skips tickets outside Done
+and prompts once per eligible checkout. Inspect the full HEAD and local
+integration proof, lease identity and generated paths. Check for external use
+yourself because process visibility may be incomplete. Type the fresh code
+only if the checkout is idle. Enter keeps it leased. A terminal cannot establish
+human identity against another program controlling that same terminal.
+
+Only ignored paths covered by the repository manifest and confirmed in the
+prompt can move to recoverable Trash. See the ticket audit for recovery IDs.
+If a request is interrupted, preserve the records and have the operator verify
+the original lease before proceeding. Never repeat an uncertain request.
+The advanced `ppa worktree-return preview` still requires observer coverage.
+No Done update, launch or built-in timer schedules a return. Existing user
+units and saved policy records remain operator-managed.
+
 ### Conditional return requires Sinh's fresh approval
 
 Return is a separate operator-approved action, never deploy cleanup. First prove
@@ -864,14 +891,14 @@ persist that approval and all identities in a durable ticket comment. If the
 approval, comment, or any identity check is missing or changed, stop and retain
 the lease.
 
-Only after those gates may the agent make one non-force conditional attempt:
+Only after those gates may PPA make one non-force conditional attempt:
 
 ```bash
 treehouse return --if-lease-id <exact-lease-id> --if-lease-holder <exact-holder> <exact-physical-path>
 ```
 
 Never add `--force`, and never invoke return automatically. A nonzero result
-preserves the lease and is reported as a blocker; PPA provides no lifecycle
+leaves the outcome unverified and is reported as a blocker; PPA provides no lifecycle
 command to retry, prune, or destroy it.
 
 ### PAP-189 implementation evidence

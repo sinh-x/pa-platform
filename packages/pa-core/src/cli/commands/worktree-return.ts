@@ -1,4 +1,4 @@
-import { runInspection } from "../../worktree-return/run.js";
+import { runReconciliation } from "../../worktree-return/run.js";
 import { outstanding } from "../../worktree-return/processor.js";
 // Shared cpa and ppa dispatcher. Policy changes have a separate operator gate.
 // Preview is strictly read-only: no Treehouse return, no Git, ticket, registry or state writes.
@@ -41,12 +41,8 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  --repo K   Registered repository key (default: the repository of the current directory)");
   io.stdout("  --json     Print pa-worktree-return-preview/v1 JSON");
   io.stdout("");
-  io.stdout(`Usage: ${binaryName} worktree-return run [--repo K] [--ticket T]`);
-  io.stdout("Record inspections for this repository. A ticket filter limits return attempts. Automatic returns remain disabled.");
   io.stdout(`Usage: ${binaryName} worktree-return reconcile --lease L`);
   io.stdout("From the repository, confirm the lease digest shown by preview to record a verified release.");
-  io.stdout(`Usage: ${binaryName} worktree-return timer install [--every 15m] | timer remove`);
-  io.stdout("Operators can schedule inspections of currently registered repositories. Timer changes and reconciliation require a terminal.");
   io.stdout(`Usage: ${binaryName} worktree-return adopt --ticket T`);
   io.stdout("An operator can confirm the original assignment to record a lease and link its branch. The checkout stays leased.");
   io.stdout(`Usage: ${binaryName} ${policyUsage}`);
@@ -89,9 +85,9 @@ const writeLines = (lines: readonly string[], write: (line: string) => void) => 
 export async function runWorktreeReturnCommand(argv: string[], io: Required<CliIo>, binaryName: string, host: WorktreeReturnPreviewHost = defaultHost): Promise<number> {
   const [subcommand, ...rest] = argv;
   if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") { printHelp(io, binaryName); return 0; }
-  if (["run", "timer", "reconcile"].includes(subcommand)) {
+  if (subcommand === "reconcile") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0]!)) { printHelp(io, binaryName); return 0; }
-    return runInspection(subcommand, rest, io, repo => host.input(host.resolveRepository(repo)), binaryName);
+    return runReconciliation(rest, io, repo => host.input(host.resolveRepository(repo)), binaryName);
   }
   if (subcommand === "adopt") return runAdoptCommand(rest, io, () => defaultInput(defaultHost.resolveRepository(undefined)));
   if (subcommand === "policy") return runPolicyCommand(rest, io);

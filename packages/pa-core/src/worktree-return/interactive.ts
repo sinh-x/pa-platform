@@ -1,0 +1,189 @@
+import { createHash } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { deriveTreehouseLeaseHolder, TreehouseClient } from "../deploy/treehouse.js";
+import { getDataDir } from "../paths.js";
+import { observeWorktreeRegistry } from "../registry/worktree-observation.js";
+import { resolveRepoExecutionPath } from "../repos.js";
+import { requireTicketLinkedBranch } from "../tickets/git-validation.js";
+import { TicketStore } from "../tickets/store.js";
+import { isCanonicalTicketId } from "../tickets/validate.js";
+import { TrashStore } from "../trash/store.js";
+import { authenticateLinkedCheckout, authenticatePrimaryRepository } from "./checkout.js";
+import { ignoredPathGap, MAX_COVERAGE_ENTRIES } from "./coverage.js";
+import { ReturnEffect } from "./effect.js";
+import { checkUnleasedCheckout, evaluateWorktreeReturn } from "./eligibility.js";
+import { readPolicy, validRepoKey } from "./policy.js";
+import { checkRepository } from "./preview.js";
+import { pending, readQueue, saveQueue, terminal } from "./queue.js";
+import { gitReader, treehouseObserverEnv } from "./read-env.js";
+import { readWorktreeBindings } from "./state.js";
+import { withProcessorLock } from "./storage.js";
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export class ManualBlock extends Error {}
+export class OutsideDoneSelection extends ManualBlock {}
+function requireFact(value: unknown, reason: string): asserts value {
+  if (!value) throw new ManualBlock(reason);
+}
+function repository() {
+  const r = resolveRepoExecutionPath(undefined, process.cwd(), { allowLinkedWorktreeCwd: true });
+  return { repoKey: r.repoKey, repoRoot: r.repoRoot, targetBranch: r.repo.developBranch ?? "develop" };
+}
+function ownership(path: string) {
+  return observeWorktreeRegistry(path, pid => {
+    try { process.kill(pid, 0); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? false : undefined; }
+  }, true);
+}
+function physical(path: string) {
+  const stat = lstatSync(path, { bigint: true });
+  requireFact(stat.isDirectory() && realpathSync.native(path) === path, "The physical slot changed.");
+  return digest([String(stat.dev), String(stat.ino)]);
+}
+type Slot = ReturnType<InteractivePool["inventory"]>[number];
+type Plan = ReturnType<InteractivePool["plan"]>;
+
+export class InteractivePool {
+  readonly repo = repository();
+  private readonly tickets = new TicketStore(undefined, {}, false);
+  private readonly treehouse = new TreehouseClient({ env: treehouseObserverEnv(process.env) });
+
+  inventory() {
+    const { repoKey, repoRoot } = this.repo;
+    requireFact(validRepoKey(repoKey), "The repository key could not be verified.");
+    requireFact(isDeepStrictEqual(repository(), this.repo), "Repository registration changed.");
+    checkRepository(repoRoot, process.env);
+    const rows = this.treehouse.manualInventory(repoRoot).map(row => {
+      const number = basename(dirname(row.path));
+      requireFact(/^[1-9]\d{0,8}$/.test(number), "The physical slot number is unclear.");
+      const id = row.leaseHolder?.slice(("pa:" + repoKey + ":").length);
+      const ticket = isCanonicalTicketId(id) && row.leaseHolder === deriveTreehouseLeaseHolder(repoKey, id) ? id : undefined;
+      return { ...row, ticket, number, identity: physical(row.path) };
+    });
+    requireFact(new Set(rows.map(r => dirname(dirname(r.path)))).size <= 1, "Conflicting physical pool roots.");
+    for (const keys of [rows.map(r => r.number), rows.map(r => r.identity), rows.flatMap(r => r.ticket ? [r.ticket] : [])])
+      requireFact(new Set(keys).size === keys.length, "Multiple slots match the same ticket or physical identity.");
+    return rows;
+  }
+
+  free(row: Slot) {
+    return !row.leased && row.state === "available" && !row.attention && !row.processes
+      && ownership(row.path).kind === "clear" && checkUnleasedCheckout({ ...this.repo, slot: row }) === "clean";
+  }
+
+  private evidence(row: Slot) {
+    const { repoKey, repoRoot, targetBranch } = this.repo;
+    const { ticket, path, leaseId, leaseHolder } = row;
+    requireFact(ticket && leaseId && leaseHolder && /^[\w.:-]{1,128}$/.test(leaseId), "No verified PA ticket lease.");
+    requireFact(!row.attention && !row.processes && row.state === "leased" && !row.detached, "Treehouse reports use or a reservation.");
+    const summary = TicketStore.readSummary(repoKey, ticket);
+    const subject = this.tickets.get(ticket);
+    requireFact(subject?.id === ticket && subject.project === repoKey && summary?.status === subject.status, "Ticket ownership is unverified.");
+    const link = requireTicketLinkedBranch(subject, repoKey);
+    requireFact(link.state === "materialized" && /^[a-f0-9]{40}$/.test(link.headSha ?? "")
+      && (!row.branch || row.branch === link.branch), "The materialized ticket branch is unverified.");
+    const binding = { repoKey, ticket, path, leaseId, leaseHolder, branch: link.branch };
+    const saved = readWorktreeBindings().find(b => b.repoKey === repoKey && b.leaseId === leaseId);
+    requireFact(!saved || isDeepStrictEqual({ ...saved, branch: saved.branch ?? link.branch }, binding), "The saved assignment conflicts with this lease.");
+    const git = gitReader(process.env);
+    const primary = authenticatePrimaryRepository(git, repoRoot);
+    const checkout = authenticateLinkedCheckout(git, primary, path);
+    const target = git(["rev-parse", "--verify", "--end-of-options", "refs/heads/" + targetBranch + "^{commit}"], repoRoot).toString().trim();
+    const policy = readPolicy(repoKey);
+    const identity = digest([row, primary.fingerprint, checkout.fingerprint, link, saved, target, policy, subject.status]);
+    return { binding, identity, policy, subject };
+  }
+
+  plan(row: Slot, bulk: boolean) {
+    const { binding, identity, policy, subject } = this.evidence(row);
+    const { repoKey, ticket, leaseId, leaseHolder, path } = binding;
+    if (bulk && subject.status !== "done") throw new OutsideDoneSelection("Ticket is not Done.");
+    const receipts = readQueue().filter(e => e.repo === repoKey && (e.lease === leaseId || e.path === path));
+    const lease = digest([repoKey, this.repo.repoRoot, path, leaseId, leaseHolder]);
+    requireFact(!subject.comments.some(c => ["ppa-worktree-return/v1 ", "pa-worktree-return/v2 "].some(p => c.content.startsWith(p + lease + " ")))
+      && !receipts.some(e => pending(e) || e.lease === leaseId && (e.path !== path || e.ticket !== ticket || terminal(e) || e.operation || e.receipt)), "An earlier attempt needs operator review.");
+    const registry = ownership(path);
+    requireFact(registry.kind === "clear", registry.kind === "busy" ? "A PA deployment uses this checkout." : "PA ownership is unverified.");
+    const slot = { path, leased: row.leased, leaseId, leaseHolder, state: row.state, processes: row.processes };
+    const result = evaluateWorktreeReturn({ ...this.repo, slot, pool: [slot], bindings: [binding], manifest: policy.manifest,
+      owners: () => registry.owners, ticketStatus: () => subject.status, explicitSelection: !bulk });
+    requireFact((result.verdict === "ready" || result.verdict === "generated-to-move") && result.tip && result.proof,
+      result.verdict === "in-use" ? "The checkout is in use." : "Clean files, Git locks or integration could not be verified.");
+    const approval = { identity, status: subject.status, tip: result.tip, proof: result.proof, generated: result.generated };
+    const files = result.generated.map(name => this.generated(row, name, policy.manifest));
+    const identifiers = [repoKey, this.repo.repoRoot, this.repo.targetBranch, path, binding.branch, ...approval.generated];
+    requireFact(identifiers.every(value => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)), "The return plan contains unsafe characters.");
+    const details = [
+      "Repository " + repoKey + " · " + this.repo.repoRoot,
+      "Ticket " + ticket + " · slot " + row.number + " · " + path,
+      "Branch " + binding.branch + " · HEAD " + approval.tip,
+      "Integrated into " + this.repo.targetBranch + " · " + approval.proof,
+      "Lease " + leaseId + " · holder " + leaseHolder,
+      "Move to recoverable Trash " + (approval.generated.length ? JSON.stringify(approval.generated) : "nothing"),
+    ].join("\n");
+    requireFact(details.length <= 8000, "The full return plan cannot be displayed safely.");
+    return { row, binding, approval, files, details, receipts };
+  }
+
+  private generated(row: Slot, name: string, manifest: string[]) {
+    const hash = createHash("sha256");
+    if (ignoredPathGap(manifest, row.path, "", name, { left: MAX_COVERAGE_ENTRIES, record: value => hash.update(value) })) throw new Error();
+    return hash.digest("hex");
+  }
+
+  async submit(plan: Plan) {
+    const { row, binding, approval } = plan;
+    const { repoKey, repoRoot, targetBranch } = this.repo;
+    const data = getDataDir();
+    return withProcessorLock(data, async () => {
+      const rows = readQueue();
+      const relevant = rows.filter(e => e.repo === repoKey && (e.lease === binding.leaseId || e.path === row.path));
+      if (!isDeepStrictEqual(relevant, plan.receipts)) throw new Error();
+      const verify = (moved: number) => {
+        const current = this.evidence(row);
+        if (current.identity !== approval.identity || !isDeepStrictEqual(rows, readQueue())) throw new Error();
+        for (let i = moved; i < approval.generated.length; i++)
+          if (plan.files[i] !== this.generated(row, approval.generated[i]!, current.policy.manifest)) throw new Error();
+      };
+      const effect = new ReturnEffect({
+        tickets: this.tickets, treehouse: this.treehouse, get trash() { return new TrashStore(); },
+        approval, verify, policy: readPolicy, bindings: () => [binding],
+        observe: () => {
+          const pool = this.inventory();
+          const slot = pool.find(s => s.path === row.path);
+          if (!slot || slot.leased && slot.leaseId === row.leaseId && !isDeepStrictEqual(slot, row)) return undefined;
+          const registry = ownership(row.path);
+          if (registry.kind === "unproven") return undefined;
+          return { registry: registry.kind, owners: registry.owners, slots: pool.map(s => ({
+            path: s.path, leased: s.leased, state: s.state, processCount: s.processes, checkoutIdentity: s.identity,
+            ownerState: s.attention ? "reserved" : "none", attention: s.attention ? ["reserved"] : [],
+            ...(s.leased ? { leaseId: s.leaseId!, holder: s.leaseHolder! } : {}),
+          })) };
+        },
+        submitting(repo, lease, receipt) {
+          verify(approval.generated.length);
+          let entry = rows.find(e => e.repo === repo && e.lease === lease);
+          if (!entry) {
+            entry = { repo, lease, ticket: binding.ticket, path: row.path, state: "ready", reason: "" };
+            rows.push(entry);
+          }
+          if (entry.path !== row.path || entry.ticket !== binding.ticket || terminal(entry) || entry.operation || entry.receipt) throw new Error();
+          Object.assign(entry, { state: "submitting", receipt, operation: receipt.operation });
+          return saveQueue(data, rows).find(e => e.operation === receipt.operation)!.receipt!;
+        },
+      });
+      const result = effect.run(repoRoot, targetBranch, binding);
+      if (result.outcome === "released" || result.outcome === "uncertain") {
+        const entry = rows.find(e => e.repo === repoKey && e.lease === binding.leaseId);
+        if (entry?.operation === result.operation && entry.state === "submitting") {
+          entry.state = result.outcome;
+          entry.reason = result.outcome;
+          saveQueue(data, rows);
+        }
+      }
+      return result;
+    });
+  }
+}

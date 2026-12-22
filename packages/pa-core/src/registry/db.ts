@@ -6,6 +6,11 @@ import { getRegistryDbPath } from "../paths.js";
 
 let singleton: Database.Database | null = null;
 const SCHEMA_VERSION = 23;
+
+export function assertCurrentRegistrySchema(db: Database.Database): void {
+  const version = db.prepare("SELECT value FROM _meta WHERE key='schema_version'").pluck().get();
+  if (version !== String(SCHEMA_VERSION)) throw new RegistryReadError("registry-unsafe");
+}
 export const REGISTRY_NATIVE_BINDING_ENV = "PA_SQLITE_NATIVE_BINDING";
 
 export interface RegistryNativeAddonEvidence {
@@ -92,8 +97,7 @@ function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint", ti
       const image = new Database(bytes, { readonly: true, ...(nativeBinding ? { nativeBinding } : {}) });
       if (checkpoint) {
         try {
-          const version = image.prepare("SELECT value FROM _meta WHERE key='schema_version'").pluck().get();
-          if (version !== String(SCHEMA_VERSION)) throw new RegistryReadError("registry-unsafe");
+          assertCurrentRegistrySchema(image);
         } catch (error) { image.close(); throw error; }
       }
       return image;

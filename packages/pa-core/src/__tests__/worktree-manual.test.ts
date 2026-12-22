@@ -1,0 +1,140 @@
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import { runCoreCommand } from "../cli/core-command.js";
+import { worktreePrompt } from "../cli/commands/worktree.js";
+import { TreehouseClient } from "../deploy/treehouse.js";
+import { closeDb, getDb } from "../registry/db.js";
+import { classifyShellCommand } from "../safety-policy.js";
+import { TicketStore } from "../tickets/store.js";
+import { readQueue } from "../worktree-return/queue.js";
+import { worktreeReturnStateDir } from "../worktree-return/state.js";
+import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
+
+test("manual PPA dispatch protects original leases and records each consent", async t => {
+  const pool = createTreehousePoolFixture(), saved = process.env, cwd = process.cwd();
+  process.env = { ...pool.env, PA_PLATFORM_CONFIG: pool.dir, PA_AI_USAGE_HOME: pool.dir, NO_COLOR: "1",
+    PA_PLATFORM_DATA: join(pool.dir, "data"), PA_REGISTRY_DB: join(pool.dir, "registry.db") };
+  t.after(() => { process.chdir(cwd); closeDb(); process.env = saved; pool.cleanup(); });
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete process.env[key];
+  process.chdir(pool.repo);
+  writeFileSync(join(pool.dir, "repos.yaml"), `repos:\n  fixture:\n    path: ${pool.repo}\n    prefix: TST\n    develop_branch: develop\n    feature_branch_pattern: "feature/<ticket>-<topic>"\n`);
+  const tickets = new TicketStore();
+  const db = getDb();
+  const out: string[] = [], err: string[] = [];
+  async function run(code: number, ...args: string[]) {
+    out.length = err.length = 0;
+    const actual = await runCoreCommand(["worktree", ...args], { binaryName: "ppa",
+      io: { stdout: line => out.push(line), stderr: line => err.push(line) } });
+    assert.equal(actual, code, [...out, ...err].join("\n"));
+    if (code) {
+      for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"])
+        assert.equal(err.filter(line => line.startsWith(label)).length, 1);
+      assert.ok(err.join("\n").length <= 2000);
+    } else assert.deepEqual(err, []);
+    return [...out, ...err].join("\n");
+  }
+  assert.match(await run(0, "--help"), /--all-done/);
+  for (const args of [["return"], ["list","--json"], ["return","--slot","01"], ["return","--all-done","--yes"], ["return","TST-001","--force"]])
+    await run(1, ...args);
+  for (const prefix of ["ppa", "env ppa", "command ppa"]) assert.equal(classifyShellCommand(prefix + " worktree return --slot 1").allowed, false);
+  const ticket = "TST-001", branch = "feature/TST-001-work";
+  const lease = pool.lease(ticket), path = lease.path, slot = basename(dirname(path));
+  pool.git(["checkout", "-qb", branch], path);
+  const head = () => pool.git(["rev-parse","HEAD"],path);
+  const baseSha = head();
+  function save(status: string) {
+    writeFileSync(join(pool.dir,"tickets",ticket+".json"), JSON.stringify({ id:ticket, project:"fixture", status,
+      linkedBranches:[{repo:"fixture",branch,state:"materialized",linkedAt:new Date().toISOString(),baseSha,headSha:baseSha}] }));
+  }
+  save("implementing");
+  assert.match(await run(0,"list"), /ready for confirmation · implementing · Trash paths 0/);
+  assert.match(await run(1,"return",ticket), /foreground terminal/);
+  const prompt = t.mock.method(worktreePrompt,"confirm",async (_text: string) => false);
+  assert.match(await run(0,"return","--all-done"), /not Done/);
+  assert.equal(prompt.mock.callCount(),0);
+  assert.match(await run(0,"return","--slot",slot), /kept/);
+  db.prepare("INSERT INTO deployments(deployment_id,team,status,worktree_root) VALUES ('d-000001','builder','running',?)").run(path);
+  assert.match(await run(1,"return",ticket), /deployment/);
+  db.prepare("UPDATE deployments SET status='success'").run();
+  const inventory = TreehouseClient.prototype.manualInventory;
+  const probe = t.mock.method(TreehouseClient.prototype,"manualInventory",function(this: TreehouseClient, root: string) {
+    return inventory.call(this,root).map(r => ({...r, processes:1}));
+  });
+  assert.match(await run(1,"return",ticket), /reservation/);
+  probe.mock.mockImplementation(function(this: TreehouseClient, root: string) {
+    const rows = inventory.call(this,root);
+    return [...rows,...rows];
+  });
+  await run(1,"return",ticket);
+  probe.mock.restore();
+  const leaseDigest = createHash("sha256").update(JSON.stringify(["fixture",pool.repo,path,lease.leaseId,lease.leaseHolder])).digest("hex");
+  tickets.comment(ticket,"test","ppa-worktree-return/v1 " + leaseDigest + " prior");
+  assert.match(await run(1,"return",ticket), /earlier attempt/);
+  save("implementing");
+  const dirty = join(path,"local");
+  writeFileSync(dirty,"keep");
+  await run(1,"return",ticket);
+  unlinkSync(dirty);
+  pool.git(["commit","--allow-empty","-qm","unmerged"],path);
+  await run(1,"return",ticket);
+  pool.git(["merge","--ff-only",branch],pool.repo);
+  prompt.mock.mockImplementation(async () => { pool.git(["commit","--allow-empty","-qm","changed"],path); return true; });
+  await run(1,"return",ticket);
+  assert.equal(tickets.get(ticket)!.comments.length,0);
+  assert.equal(pool.inspect(lease),"matches");
+  writeFileSync(join(path,".gitignore"),"dist/\n");
+  pool.git(["add",".gitignore"],path);
+  pool.git(["commit","-qm","generated"],path);
+  pool.git(["merge","--ff-only",branch],pool.repo);
+  mkdirSync(join(path,"dist"));
+  writeFileSync(join(path,"dist","output"),"recoverable");
+  mkdirSync(worktreeReturnStateDir(),{recursive:true});
+  writeFileSync(join(worktreeReturnStateDir(),"policy.json"),JSON.stringify({repos:{fixture:{manifest:["dist/**"]}}}));
+  prompt.mock.mockImplementation(async () => { writeFileSync(join(path,"dist","output"),"replacement"); return true; });
+  await run(1,"return",ticket);
+  assert.equal(readFileSync(join(path,"dist","output"),"utf8"),"replacement");
+  assert.equal(tickets.get(ticket)!.comments.length,0);
+  const refs = pool.git(["for-each-ref"],pool.repo);
+  prompt.mock.mockImplementation(async text => { assert.ok(text.includes(head()) && text.includes("dist/") && text.includes(lease.leaseId)); return true; });
+  assert.match(await run(0,"return",ticket), /original lease returned/);
+  assert.equal(pool.git(["for-each-ref"],pool.repo),refs);
+  assert.equal(existsSync(join(path,"dist")),false);
+  assert.equal(readQueue()[0]?.state,"released");
+  assert.match(tickets.get(ticket)!.comments.at(-1)!.content,/T-001/);
+  const next = pool.lease(ticket);
+  assert.equal(next.path,path);
+  assert.notEqual(next.leaseId,lease.leaseId);
+  pool.git(["checkout",branch],path);
+  const file = join(pool.dir,"tickets",ticket+".json");
+  writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),status:"done"}));
+  const second = pool.lease("TST-002");
+  const secondBranch = "feature/TST-002-second";
+  pool.git(["checkout","-qb",secondBranch],second.path);
+  writeFileSync(join(pool.dir,"tickets","TST-002.json"),JSON.stringify({id:"TST-002",project:"fixture",status:"done",
+    linkedBranches:[{repo:"fixture",branch:secondBranch,state:"materialized",linkedAt:new Date().toISOString(),baseSha,headSha:head()}]}));
+  const prompts: string[] = [];
+  prompt.mock.mockImplementation(async text => { prompts.push(text); return false; });
+  assert.match(await run(0,"return","--all-done"),/skipped 2/);
+  assert.equal(prompts.length,2);
+  for (const id of [next.leaseId,second.leaseId]) assert.equal(prompts.filter(p => p.includes(id)).length,1);
+  prompt.mock.mockImplementation(async () => true);
+  const attempt = t.mock.method(TreehouseClient.prototype,"requestConditionalReturn",() => "unknown" as const);
+  assert.match(await run(1,"return","--all-done"),/unknown/);
+  await run(1,"return",ticket);
+  assert.equal(attempt.mock.callCount(),1);
+  assert.equal(readQueue().at(-1)?.state,"uncertain");
+});
+
+
+test("manual inventory rejects duplicate keys and scheduled entrypoints stay absent", () => {
+  const client = new TreehouseClient({ run(args) {
+    return { status: 0, stdout: Buffer.from(args[0] === "--version" ? "v3.1.8\n"
+      : '[{"path":"/a","status":"available","processes":[1],"processes":[]}]'), stderr: Buffer.alloc(0) };
+  } });
+  assert.throws(() => client.manualInventory("/a"));
+  for (const source of ["cli/commands/ticket","deploy/tracked-run","deploy/tracked-worktree"])
+    assert.doesNotMatch(readFileSync(new URL("../" + source + ".ts",import.meta.url),"utf8"), /kickDone|sweepFull|selectWithSweep|worktree-return\/triggers/);
+});

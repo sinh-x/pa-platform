@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPolicyCommand } from "../worktree-return/policy-command.js";
-import { readPolicy } from "../worktree-return/policy.js";
+import { changePolicy, readPolicy } from "../worktree-return/policy.js";
 import { withPolicyDirectory } from "../worktree-return/storage.js";
 import { worktreeReturnStateDir } from "../worktree-return/state.js";
 import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
@@ -17,6 +17,7 @@ function fixture(t: TestContext) {
     assertAvailable() {}, display(_text: string) {},
     async confirm(prompt: string, expected: string) { return prompt.includes(expected); },
   };
+  function legacy(key = "sample") { changePolicy(key, "enable", readPolicy(key, data), data); }
   async function run(action: string, key = "sample", success = true) {
     const out: string[] = [], err: string[] = [];
     const code = await runPolicyCommand([action, "--repo", key], { stdout: s => out.push(s), stderr: s => err.push(s) },
@@ -30,23 +31,23 @@ function fixture(t: TestContext) {
     }
     return (success ? out : err).join("\n");
   }
-  return { run, data, dir, history: join(dir, "policy-history.jsonl"), snapshot: join(dir, "policy.json"), terminal };
+  return { legacy, run, data, dir, history: join(dir, "policy-history.jsonl"), snapshot: join(dir, "policy.json"), terminal };
 }
 
 test("read-only default, fresh typed confirmations and independent audited revisions", async t => {
-  const { run, dir, history, terminal, data } = fixture(t);
+  const { legacy, run, dir, history, terminal, data } = fixture(t);
   assert.match(await run("show"), /preview, revision 0/);
   assert.equal(existsSync(dir), false);
   const keys: string[] = [];
   terminal.confirm = async (_, key) => { keys.push(key); return true; };
-  assert.match(await run("enable"), /auto, revision 1/);
+  legacy();
   const first = readFileSync(history, "utf8");
   assert.equal(first.trim().split("\n").length, 1);
   assert.match(await run("pause"), /paused, revision 2/);
-  assert.match(await run("enable", "other"), /auto, revision 1/);
+  legacy("other");
   assert.match(await run("revoke"), /preview, revision 3/);
-  assert.match(await run("enable"), /auto, revision 4/);
-  assert.deepEqual(keys, ["sample", "sample", "other", "sample", "sample"]);
+
+  assert.deepEqual(keys, ["sample", "sample"]);
   assert.deepEqual(readPolicy("other", data), { mode: "auto", revision: 1, manifest: [] });
   const rows = readFileSync(history, "utf8");
   assert.ok(rows.startsWith(first));
@@ -56,19 +57,20 @@ test("read-only default, fresh typed confirmations and independent audited revis
 });
 
 test("invalid keys, absent terminal and mismatched answers never start a write", async t => {
-  const { run, terminal, dir } = fixture(t);
+  const { legacy, run, terminal, dir } = fixture(t);
   for (const key of ["unknown", "../path", "secret\n" + "x".repeat(2001)])
     assert.doesNotMatch(await run("enable", key, false), /secret/);
+  legacy();
   terminal.confirm = async () => false;
-  assert.match(await run("enable", "sample", false), /did not match/);
+  assert.match(await run("pause", "sample", false), /did not match/);
   terminal.assertAvailable = () => { throw new Error("private"); };
-  assert.doesNotMatch(await run("enable", "sample", false), /private/);
-  assert.equal(existsSync(dir), false);
+  assert.doesNotMatch(await run("pause", "sample", false), /private/);
+  assert.equal(existsSync(dir), true);
 });
 
 test("reject interrupted or invalid history and snapshot without replay or overwrite", async t => {
-  const { run, history, snapshot } = fixture(t);
-  await run("enable");
+  const { legacy, run, history, snapshot } = fixture(t);
+  legacy();
   const old = readFileSync(snapshot);
   await run("pause");
   const good = readFileSync(history);
@@ -87,20 +89,18 @@ test("reject interrupted or invalid history and snapshot without replay or overw
 });
 
 test("manifest preserved and concurrent confirmation cannot overwrite a newer revision", async t => {
-  const { dir, snapshot, run, terminal, data, history } = fixture(t);
+  const { legacy, dir, snapshot, run, terminal, data, history } = fixture(t);
   mkdirSync(dir);
   writeFileSync(snapshot, '{"repos":{"sample":{"manifest":["dist/**"]}}}');
-  const shown: string[] = [];
-  terminal.display = line => { shown.push(line); };
+  legacy();
   terminal.confirm = async () => {
     terminal.confirm = async () => true;
-    await run("enable");
+    await run("revoke");
     return true;
   };
-  await run("enable", "sample", false);
-  assert.ok(shown.some(line => line.includes('["dist/**"]')));
-  assert.deepEqual(readPolicy("sample", data), { revision: 1, mode: "auto", manifest: ["dist/**"] });
-  assert.equal(readFileSync(history, "utf8").trim().split("\n").length, 1);
+  await run("pause", "sample", false);
+  assert.deepEqual(readPolicy("sample", data), { revision: 2, mode: "preview", manifest: ["dist/**"] });
+  assert.equal(readFileSync(history, "utf8").trim().split("\n").length, 2);
 });
 
 test("symlinked policy state is never written", async t => {

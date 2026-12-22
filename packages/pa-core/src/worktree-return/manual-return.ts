@@ -102,7 +102,7 @@ export function prepareTicketWorktreeReturn(deploymentId: string, s: TicketWorkt
     });
   };
   const assertUnattempted = (ticket: ReturnType<typeof check>) => {
-    if (ticket.comments.some(comment => comment.content.startsWith(marker))) throw new Blocked("prior-attempt");
+    if (ticket.comments.some(comment => comment.content.startsWith(marker) || comment.content.startsWith(`pa-worktree-return/v2 ${leaseDigest} `))) throw new Blocked("prior-attempt");
   };
   return {
     inspect(): WorktreeReturnBlocker | undefined {

@@ -44,6 +44,7 @@ export interface CheckoutOwnerObservation {
 }
 
 export interface EligibilityInput {
+  readonly explicitSelection?: boolean;
   readonly repoKey: string;
   /** Canonical repository root holding the local target branch. */
   readonly repoRoot: string;
@@ -226,7 +227,7 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   // 3. Terminal ticket, otherwise wait.
   const status = observe(`ticket ${binding.ticket}`, () => input.ticketStatus(binding.ticket));
   if (status === undefined) throw review(`could not observe ticket ${binding.ticket}`);
-  if (!TERMINAL.has(status)) throw new Verdict("wait", `ticket is ${KNOWN_STATE.test(status) ? status : "in an unrecognized status"}`);
+  if (!input.explicitSelection && !TERMINAL.has(status)) throw new Verdict("wait", `ticket is ${KNOWN_STATE.test(status) ? status : "in an unrecognized status"}`);
 
   const { primary, checkouts, tip } = inspectCheckout(input, git, generated, binding.branch, facts);
 
@@ -240,7 +241,7 @@ function check(input: EligibilityInput, facts: { ticket?: string; branch?: strin
   else if (status === "done") throw new Verdict("wait", `done, not integrated into ${input.targetBranch}`);
   else throw review(`${status}, not integrated`);
 
-  if (status !== "done") throw review(`${status}, integrated`);
+  if (!input.explicitSelection && status !== "done") throw review(`${status}, integrated`);
 
   // 11. Idle: Treehouse reports zero processes and no deployment uses the checkout.
   if (slot.processes === undefined) throw review("Treehouse did not report processes");

@@ -102,7 +102,7 @@ export async function withProcessorLock<T>(data: string, action: () => Promise<T
   try { return await action(); } finally { closeSync(lock); }
 }
 
-type ProcessorFile = "queue.json" | "cursor.json";
+type ProcessorFile = "queue.json";
 export function processorFile(data: string, name: ProcessorFile, value?: unknown): string | undefined {
   return withPolicyDirectory(data, value !== undefined, (dir, root) => {
     if (!dir) return undefined;

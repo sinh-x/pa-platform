@@ -1,6 +1,3 @@
-// Internal processor dependency only. Never export through a package barrel.
-// OP2 observation is asynchronous and cannot be carried into synchronous
-// mutation fences. Until a qualified owner exists there is no live proof.
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -11,13 +8,16 @@ import type { TreehouseClient } from "../deploy/treehouse.js";
 import { openDurableRegistryDatabase } from "../registry/db.js";
 import type { TicketStore } from "../tickets/store.js";
 import { TrashRollbackUnverified, type TrashStore } from "../trash/store.js";
-import { checkUnleasedCheckout, evaluateWorktreeReturn } from "./eligibility.js";
-import type { ObserverSlot } from "./observer-protocol.js";
+import { checkUnleasedCheckout, evaluateWorktreeReturn, type CheckoutOwnerObservation } from "./eligibility.js";
 import type { WorktreeBinding } from "./state.js";
 
 interface Observation {
-  // Complete paired inventory and registry observation for this checkout.
-  slots: readonly ObserverSlot[];
+  slots: readonly {
+    path: string; leased: boolean; leaseId?: string; holder?: string;
+    state: string; processCount: number; attention: readonly string[];
+    checkoutIdentity: string; ownerState: string;
+  }[];
+  owners: readonly CheckoutOwnerObservation[];
   registry: "clear" | "busy" | "unproven";
 }
 
@@ -29,11 +29,14 @@ interface Submission {
 
 interface Owners {
   tickets: TicketStore;
+  observe(): Observation | undefined;
+  approval: { status: string; tip: string; proof: string; generated: readonly string[]; identity: string };
+  verify(moved: number): void;
   treehouse: TreehouseClient;
   trash: TrashStore;
   policy(repo: string): { mode: string; revision: number; manifest: readonly string[] };
   bindings(repo: string): readonly WorktreeBinding[];
-  // P5 owns atomic ready -> submitting, fsync and readback under its lock.
+  // Persist a one-shot receipt under the operation lock before submission.
   submitting(repo: string, leaseId: string, intent: Submission): Submission;
 }
 
@@ -49,10 +52,6 @@ class Stop extends Error {}
 export class ReturnEffect {
   constructor(private readonly owners: Owners) {}
 
-  // Only disposable tests mock this method. Neither a preview result nor
-  // Treehouse status is evidence of process or registry coverage.
-  protected observe(_root: string, _path: string): Observation | undefined { return undefined; }
-
   run(repoRoot: string, targetBranch: string, expected: WorktreeBinding): Result {
     const binding = Object.freeze({ ...expected });
     const { repoKey, ticket, path, leaseId, leaseHolder } = binding;
@@ -64,30 +63,31 @@ export class ReturnEffect {
     const uncertain = (): Result => ({ outcome: "uncertain", operation });
     let submitted = false;
     const inventory = (afterReturn = false) => {
-      const observation = this.observe(repoRoot, path);
+      const observation = this.owners.observe();
       if (!observation || !(observation.registry === "clear" || (afterReturn && observation.registry === "busy"))
         || !observation.slots.length) throw new Stop("ownership unproven");
       const rows = observation.slots;
       const leases = rows.filter(row => row.leased).map(row => row.leaseId);
       const slot = rows.find(row => row.path === path);
-      if (!slot || rows.some(row => row.processCoverage !== "complete" || !Number.isSafeInteger(row.processCount)
+      if (!slot || rows.some(row => !Number.isSafeInteger(row.processCount)
           || row.processCount < 0 || !/^[a-f0-9]{64}$/.test(row.checkoutIdentity)
           || (row.leased ? !row.leaseId?.trim() || !row.holder?.trim() : row.leased !== false || "leaseId" in row || "holder" in row)
-          || row.state !== (row.processCount ? "in-use" : row.attention.length ? "locked"
-            : row.ownerState === "reserved" ? "unverified" : row.leased ? "leased" : "available"))
+          || row.leased && row.state !== "leased")
         || new Set(rows.map(row => row.checkoutIdentity)).size !== rows.length
         || new Set(rows.map(row => row.path)).size !== rows.length || new Set(leases).size !== leases.length)
         throw new Stop("inventory unproven");
-      return { rows, slot, leases, registry: observation.registry };
+      return { rows, slot, leases, registry: observation.registry, owners: observation.owners };
     };
 
     const execute = (): Result => {
       const first = structuredClone(inventory());
       const current = () => {
         const row = tickets.get(ticket);
-        if (!row || row.id !== ticket || row.project !== repoKey || row.status !== "done") throw new Stop("ticket changed");
+        if (!row || row.id !== ticket || row.project !== repoKey || row.status !== this.owners.approval.status) throw new Stop("ticket changed");
         return row;
       };
+      if (current().comments.some(row => row.content.startsWith("ppa-worktree-return/v1 " + leaseDigest + " ")))
+        return review("prior Pi attempt");
       const history = current().comments.filter(row => row.content.startsWith(marker));
       const prior = history.at(-1);
       if (prior) {
@@ -114,10 +114,11 @@ export class ReturnEffect {
         return { outcome: "superseded" };
       }
       const policy = structuredClone(this.owners.policy(repoKey));
-      if (policy.mode !== "auto" || !Number.isSafeInteger(policy.revision) || policy.revision < 1) return review("policy inactive");
+      const moved: { path: string; id: string }[] = [];
       const inspect = () => {
-        const { rows, slot } = inventory();
-        if (!isDeepStrictEqual(first.slot, slot) || slot.ownerState !== "none" || slot.attention.length
+        this.owners.verify(moved.length);
+        const { rows, slot, owners } = inventory();
+        if (!isDeepStrictEqual(first.slot, slot) || slot.processCount !== 0 || slot.ownerState !== "none" || slot.attention.length
           || !isDeepStrictEqual(policy, this.owners.policy(repoKey))) throw new Stop("lease or policy changed");
         const bindings = this.owners.bindings(repoKey);
         const matches = bindings.filter(row => row.repoKey === repoKey && row.leaseId === leaseId);
@@ -125,19 +126,23 @@ export class ReturnEffect {
         const pool = rows.map(row => ({ path: row.path, state: row.state, leased: row.leased, processes: row.processCount,
           ...(row.leased ? { leaseId: row.leaseId, leaseHolder: row.holder } : {}) }));
         const result = evaluateWorktreeReturn({ repoKey, repoRoot, targetBranch, pool, slot: pool.find(row => row.path === path)!,
-          manifest: policy.manifest, bindings, owners: () => [], ticketStatus: id => id === ticket ? current().status : undefined });
+          explicitSelection: true, manifest: policy.manifest, bindings, owners: () => owners, ticketStatus: id => id === ticket ? current().status : undefined });
         if (result.verdict !== "ready" && result.verdict !== "generated-to-move") throw new Stop("eligibility changed");
         return result;
       };
       const initial = inspect();
+      const { approval } = this.owners;
+      if (initial.tip !== approval.tip || initial.proof !== approval.proof || !isDeepStrictEqual(initial.generated, approval.generated))
+        throw new Stop("approval changed");
       const trash = this.owners.trash;
-      const moved: { path: string; id: string }[] = [];
       const beforeRestore = (original: string) => {
+        this.owners.verify(moved.length);
         if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original))
           throw new Stop("restore unverified");
       };
       const audit = (stage: string, entries = moved) => {
-        const body = marker + operation + " " + JSON.stringify({ stage, policyRevision: policy.revision,
+        const confirmed = stage === "intent" ? { operatorConfirmed: { repoRoot, ...binding, targetBranch, ...approval } } : {};
+        const body = marker + operation + " " + JSON.stringify({ stage, ...confirmed, policyRevision: policy.revision,
           tip: initial.tip, proof: initial.proof, trash: entries });
         try {
           tickets.comment(ticket, actor, body);
