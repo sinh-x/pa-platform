@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { getDeploymentsDir } from "../paths.js";
-import { admitDeployment, admitFields, textOf, type FieldContext } from "./admission.js";
+import { admitDeployment, admitFields, lostRoot, textOf, type FieldContext } from "./admission.js";
 import type { ActivityBudget } from "./budget.js";
 import { SESSION_OUTCOMES, type ActivitySessionRecord } from "./day-view.js";
 import { latestFileTime } from "./file-times.js";
-import { gapReason, realFolder } from "./line-reader.js";
+import { gapReason, realFolder, sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import type { CoverageReason } from "./model.js";
 import { readProgress } from "./progress-read.js";
@@ -27,6 +27,8 @@ const instant = (value: string | null | undefined): number | undefined => {
 export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<FieldContext, "project">, budgets: { progress: ActivityBudget; files(): ActivityBudget }): SessionRead {
   const reasons: SessionRead["reasons"] = { registry: new Set(), "activity-log": new Set(), task: new Set(), "file-time": new Set() };
   const sessions = admittedRuns(read, access);
+  // Without its folder, a run of the day could belong to any project. Say so, and nothing else.
+  if (read.deployments.some(row => { const at = sourceTime(row.started_at); return at !== undefined && inLocalDay(day, at) && lostRoot(access.admission, row); })) reasons.registry.add("run-project-unknown");
   let root: string;
   try { root = realFolder(getDeploymentsDir()); }
   catch (error) {
@@ -37,20 +39,21 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
   for (const run of sessions) {
     const { end } = run, start = instant(run.startedAt), exit = end?.kind === "exit" ? instant(end.occurredAt) : undefined;
     const closed = exit ?? instant(end?.kind === "administrative" ? end.settledAt : end?.kind === "unknown" ? end.recordedAt : null);
-    if ((start !== undefined && start >= day.until) || (closed !== undefined && closed < day.start)) continue;
+    if ((start !== undefined && start >= day.until) || (exit !== undefined && exit < day.start)) continue;
     const earlier = start !== undefined && start < day.start;
     // An unknown writer may have recorded a real end inside the day.
     if (earlier && end?.kind === "unknown" && closed !== undefined && inLocalDay(day, closed)) reasons.registry.add("end-time-unknown");
 
-    const window = { id: run.id, runtime: run.runtime, folder: join(root, run.id), from: Math.max(day.start, start ?? day.start), to: Math.min(day.until, (closed ?? Infinity) + 1) };
+    // Only a real exit ends the work. PA can close the record of a run that goes on.
+    const window = { id: run.id, runtime: run.runtime, folder: join(root, run.id), from: Math.max(day.start, start ?? day.start), to: Math.min(day.until, (exit ?? Infinity) + 1) };
     const progress = readProgress(window, budgets.progress);
     run.activity = progress.activity;
     for (const reason of progress.log) reasons["activity-log"].add(reason);
     for (const reason of progress.tasks) reasons.task.add(reason);
 
     // File times are the last resort, for an earlier run that could be open and left nothing better.
-    const couldBeOpen = end === null ? run.status === "running" : closed !== undefined && !(exit !== undefined && inLocalDay(day, exit));
-    if (earlier && couldBeOpen && !run.activity.length) silent.push({ ...window, run });
+    const couldBeOpen = end === null ? run.status === "running" : closed !== undefined && closed >= day.start && !(exit !== undefined && inLocalDay(day, exit));
+    if (earlier && couldBeOpen && !run.activity.length) silent.push({ ...window, to: Math.min(day.until, (closed ?? Infinity) + 1), run });
   }
   const budget = budgets.files();
   for (const { run, folder, from, to } of silent) {
@@ -76,10 +79,11 @@ function admittedRuns(read: RegistryDayRead, access: Omit<FieldContext, "project
     const context = { ...access, project }, fields = admitFields("session", row, context), id = textOf(fields.deployment_id);
     if (id === null) return [];
     const own = events.get(id) ?? [], launch = own.find(event => event.event === "started"), status = textOf(fields.status);
+    const launched = launch ? admitFields("session-event", launch, context).ticket_id : undefined;
     return [{
       id, repo: project,
-      launchTicket: launch ? textOf(admitFields("session-event", launch, context).ticket_id) : null,
-      currentTicket: textOf(fields.ticket_id),
+      launchTicket: launched ? textOf(launched) : null, currentTicket: textOf(fields.ticket_id),
+      ticketWithheld: { launch: launched?.state === "withheld", current: fields.ticket_id.state === "withheld" },
       team: textOf(fields.team), mode: textOf(fields.mode), runtime: textOf(fields.runtime), objective: fields.objective,
       status: SESSION_OUTCOMES.find(outcome => outcome === status) ?? "unknown",
       startedAt: textOf(fields.started_at), end: endOf(own), activity: [],

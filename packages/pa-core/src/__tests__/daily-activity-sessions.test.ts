@@ -202,3 +202,43 @@ test("a start or end without an offset gives no time and no place in the day", t
   assert.deepEqual(reasons("registry"), ["event-time-missing"]);
   assert.deepEqual(records.sessions.filter(run => run.id !== "d-000002").map(run => [run.id, run.startedAt, run.end?.kind === "exit" && run.end.occurredAt]).sort(), [["d-000001", null, false], ["d-000003", ict(21, "09:00:00"), null]]);
 });
+
+test("work that a run logs after PA closed its record still counts, on that day and later", t => {
+  const { start, exit, sweep, event, log, tasks } = setup(t), closed = ict(21, "15:58:00");
+  const dead = (id: string) => event(id, "crashed", closed, { exit_code: -1, summary: "Marked as dead by registry clean" });
+  const closings: Record<string, (id: string) => void> = { "d-0000a1": dead, "d-0000a2": id => event(id, "completed", closed, { status: "success", summary: "Unknown writer" }), "d-0000a3": id => exit(id, closed) };
+  for (const [id, close] of Object.entries(closings)) {
+    start(id, ict(21, "09:00:00")); close(id);
+    log(id, [line(id, ict(21, "10:00:00")), line(id, ict(21, "16:30:00")), line(id, ict(22, "09:00:00"))]);
+  }
+  // Closed without later work, with only a task as later work, and closed long ago.
+  start("d-0000a4", ict(21, "09:00:00")); sweep("d-0000a4", closed); log("d-0000a4", [line("d-0000a4", ict(21, "10:00:00"))], ict(21, "10:00:00"));
+  start("d-0000a5", ict(21, "09:00:00")); dead("d-0000a5"); log("d-0000a5", [], ict(21, "10:00:00")); tasks("d-0000a5", [{ startedAt: ict(22, "11:00:00"), status: "in_progress" }]);
+
+  const first = collect(dayOf(21, CUTOFF));
+  assert.deepEqual(["d-0000a1", "d-0000a2", "d-0000a3", "d-0000a4"].map(id => first.run(id)?.lastActivity?.at.time), ["16:30:00", "16:30:00", "10:00:00", "10:00:00"]);
+  const next = collect();
+  assert.deepEqual(next.view.sessions.map(run => [run.id, run.lastActivity?.at.time, run.end.state, run.end.state === "unknown" && run.end.settled?.date, run.elapsedMs]).sort(), [
+    ["d-0000a1", "09:00:00", "unknown", "2026-12-21", null], ["d-0000a2", "09:00:00", "unknown", "2026-12-21", null], ["d-0000a5", "11:00:00", "unknown", "2026-12-21", null]]);
+  assert.deepEqual(next.reasons("activity-log"), []);
+});
+
+test("a run in a folder that is gone is a gap on its own day, without a name", t => {
+  const { start, log, repository, root } = setup(t);
+  start("d-0000b1", ict(22, "09:00:00"), { repo_root: `${root}/gone/private`, ticket_id: "WID-1" });
+  assert.deepEqual([collect().records.sessions, collect().reasons("registry")], [[], ["run-project-unknown"]]);
+  assert.deepEqual(collect(dayOf(23, ict(23, "12:00:00"))).reasons("registry"), []);
+  assert.doesNotMatch(JSON.stringify(collect()), /private|d-0000b1/);
+  // A folder that is there but not registered stays silent.
+  start("d-0000b2", ict(20, "09:00:00"), { repo_root: repository("stranger") }); log("d-0000b2", []);
+  assert.deepEqual(collect(dayOf(20, CUTOFF)).reasons("registry"), []);
+});
+
+test("a ticket of another project is withheld, not absent", t => {
+  const { start, log } = setup(t);
+  start("d-0000c1", ict(22, "09:00:00"), { ticket_id: "GAD-1" }); start("d-0000c2", ict(22, "09:00:00"));
+  for (const id of ["d-0000c1", "d-0000c2"]) log(id, []);
+  const read = collect();
+  assert.deepEqual(["d-0000c1", "d-0000c2"].map(id => [read.run(id)?.launchTicket, read.run(id)?.ticketWithheld]), [[null, { launch: true, current: true }], [null, { launch: false, current: false }]]);
+  assert.doesNotMatch(JSON.stringify([read.records, read.coverage, read.view]), /GAD/);
+});

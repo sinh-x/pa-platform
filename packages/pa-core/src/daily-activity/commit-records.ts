@@ -61,7 +61,7 @@ function readRepository(day: LocalDay, repository: EligibleRepository, context: 
   if (links.some(link => (link.authoredAt ?? -Infinity) < day.until && (link.linkedAt ?? Infinity) >= day.start
     && !(COMMIT_ID.test(link.sha) ? details.has(link.sha) || history.commits.has(link.sha) : link.sha.length >= 4 && known.some(id => id.startsWith(link.sha))))) reasons.add("linked-commit-missing");
 
-  const infer = attribute(history, claims, evidence, today);
+  const infer = attribute(history, claims, evidence, today, budget);
   const commits = [...new Set([...today, ...linked.keys()])].sort().flatMap((sha): ActivityCommitRecord[] => {
     const at = history.commits.get(sha)?.at ?? details.get(sha)!.at, subject = details.get(sha)?.subject;
     const fields = admitFields("commit", { sha, timestamp: new Date(at).toISOString(), message: subject }, context);
@@ -87,11 +87,12 @@ function readRepository(day: LocalDay, repository: EligibleRepository, context: 
 
 /** Decide which ticket a commit belongs to when nobody linked it. Every claim of
  * every admitted ticket is compared first, before any filter of the view. */
-function attribute(history: GitHistory, claims: readonly BranchLink[], evidence: TicketEvidence, today: ReadonlySet<string>): (id: string) => { ticket?: string; doubt?: CommitDoubt } {
+function attribute(history: GitHistory, claims: readonly BranchLink[], evidence: TicketEvidence, today: ReadonlySet<string>, budget: ActivityBudget): (id: string) => { ticket?: string; doubt?: CommitDoubt } {
   const { commits, branches } = history;
   const touched = new Map<string, Set<string>>(), proven = new Map<string, Set<BranchLink>>(), early = new Set<string>(), shared = new Set<string>();
   /** A branch's own line, from its tip back to the base. Without that base on it, the whole line. */
   const line = (tip: string, base?: string) => {
+    budget.remainingMs();
     const ids: string[] = [];
     let id: string | undefined = tip;
     for (; id !== undefined && id !== base; id = commits.get(id)?.parents[0]) ids.push(id);

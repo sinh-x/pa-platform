@@ -1,5 +1,7 @@
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
-import { admitRepositories, type Admission } from "./admission.js";
+import { join } from "node:path";
+import { getDeploymentsDir } from "../paths.js";
+import { admitRepositories, DEPLOYMENT_ID, type Admission } from "./admission.js";
 import { ACTIVITY_SHARES, ActivityBudget } from "./budget.js";
 import { readCommitDay, type CheckoutUse } from "./commit-records.js";
 import type { ActivityEventRecord, ActivityRecords } from "./day-view.js";
@@ -7,6 +9,7 @@ import { readApprovals } from "./delivery-records.js";
 import { gapReason } from "./line-reader.js";
 import type { LocalDay } from "./local-day.js";
 import { activityKey, type ActivitySource, type CoverageReason, type SourceCoverage } from "./model.js";
+import { wroteSince } from "./progress-read.js";
 import { readRegistryDay } from "./registry-read.js";
 import { readSessions } from "./session-records.js";
 import { readTickets } from "./ticket-records.js";
@@ -33,7 +36,8 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
   if (admission.reasons.includes("repositories-unavailable")) return nothing("repositories-unavailable");
   const access = { admission, patterns }, share = (reader: keyof typeof ACTIVITY_SHARES) => budget.share(ACTIVITY_SHARES[reader]);
 
-  const registry = readRegistryDay(day, share("registry")), unread = registry.coverage.state === "unavailable";
+  const workedSince = (id: string) => DEPLOYMENT_ID.test(id) && wroteSince(id, join(getDeploymentsDir(), id), day.start);
+  const registry = readRegistryDay(day, share("registry"), undefined, workedSince), unread = registry.coverage.state === "unavailable";
   const { sessions, reasons } = readSessions(day, registry, access, { progress: share("progress"), files: () => share("files") });
   // Without the registry, nobody knows which logs, tasks and files to look for.
   const perRun = (source: "activity-log" | "task" | "file-time") => unread ? covered(source, ["source-not-read"], true) : covered(source, reasons[source]);
@@ -49,13 +53,16 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
   const tickets = readTickets(day, wanted, access, share("tickets"));
   // A run of another ticket in the same checkout casts doubt on a branch link.
   const rows = new Map(registry.deployments.map(row => [row.deployment_id, row]));
+  const launches = new Map(registry.events.filter(event => event.event === "started").map(event => [event.deployment_id, event.ticket_id]));
   const uses = sessions.flatMap(({ id, launchTicket, currentTicket, startedAt, end }): CheckoutUse[] => {
-    const row = rows.get(id), path = row?.worktree_root ?? row?.repo_root ?? row?.repo, named = [launchTicket, currentTicket].filter(ticket => ticket !== null);
+    // A ticket that may not be shown is still another ticket.
+    const row = rows.get(id), path = row?.worktree_root ?? row?.repo_root ?? row?.repo, named = [launchTicket ?? launches.get(id), currentTicket ?? row?.ticket_id].filter(ticket => typeof ticket === "string");
     const closed = end === null ? null : end.kind === "exit" ? end.occurredAt : end.kind === "administrative" ? end.settledAt : end.recordedAt;
-    return path && named.length ? [{ path, tickets: named.map(ticket => tickets.resolve(ticket)?.id ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: closed === null ? Infinity : Date.parse(closed) }] : [];
+    return path && named.length ? [{ path, tickets: named.map(ticket => (ticket === launchTicket || ticket === currentTicket ? tickets.resolve(ticket)?.id : undefined) ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: closed === null ? Infinity : Date.parse(closed) }] : [];
   });
   const git = readCommitDay(day, access, { links: tickets.links, uses, complete: tickets.links.complete && !unread }, share("git"));
-  for (const { ticketId } of git.commits) if (ticketId !== null) tickets.resolve(ticketId);
+  const late = share("tickets");
+  for (const { ticketId } of git.commits) if (ticketId !== null) tickets.resolve(ticketId, late);
   coverage.push(covered("ticket", [...tickets.reasons, ...admission.reasons]), covered("git", [...git.reasons, ...admission.reasons], git.unavailable));
 
   const runs = new Map(sessions.map(run => [run.id, run.repo]));
@@ -71,6 +78,9 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
     }];
   });
   // Runs keep the ID that a ticket had. Show the one that its changes have now.
-  const current = sessions.map(run => ({ ...run, launchTicket: tickets.follow(run.launchTicket), currentTicket: tickets.follow(run.currentTicket) }));
+  const current = sessions.map(run => {
+    const launchTicket = tickets.follow(run.launchTicket), currentTicket = tickets.follow(run.currentTicket), withheld = run.ticketWithheld;
+    return { ...run, launchTicket, currentTicket, ticketWithheld: { launch: withheld?.launch || launchTicket === null && run.launchTicket !== null, current: withheld?.current || currentTicket === null && run.currentTicket !== null } };
+  });
   return { records: { tickets: tickets.tickets(), sessions: current, commits: git.commits, events: [...tickets.events, ...approvals, ...git.events] }, coverage };
 }

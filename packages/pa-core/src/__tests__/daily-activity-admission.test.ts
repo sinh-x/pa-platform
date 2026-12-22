@@ -73,6 +73,16 @@ test("a worktree must belong to the recorded repository", t => {
   assert.equal(admitDeployment(admit(), run(alpha, worktree)), "alpha");
 });
 
+test("a run can start in a subfolder of its repository, but not in another one", t => {
+  const { git, root, alpha, beta, worktree } = projects(t), inside = (base: string, name = "packages/x") => { const path = join(base, name); mkdirSync(path, { recursive: true }); return path; };
+  for (const row of [run(alpha, alpha, inside(alpha)), run(alpha, worktree, inside(worktree)), run(alpha, alpha, join(alpha, "removed"))]) assert.equal(admitDeployment(admit(), row), "alpha");
+  symlinkSync(beta, join(alpha, "elsewhere"));
+  const nested = inside(alpha, "nested"); git(nested, "init", "-q");
+  for (const repo of [inside(beta), join(alpha, "elsewhere"), nested, inside(nested), root]) assert.equal(admitDeployment(admit(), run(alpha, alpha, repo)), undefined, repo);
+  // The recorded root itself must still be exact.
+  assert.equal(admitDeployment(admit(), run(inside(alpha), inside(alpha))), undefined);
+});
+
 test("foreign and unregistered ticket projects are rejected", t => {
   projects(t);
   const admission = admit();

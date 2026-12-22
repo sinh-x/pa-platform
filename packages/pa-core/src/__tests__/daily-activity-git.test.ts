@@ -169,6 +169,13 @@ test("a run of another ticket in the same checkout at that time competes", t => 
   assert.deepEqual(read().found, { Own: "inferred WID-1", Later: "inferred WID-1" });
   run("d-0000a2", "WID-2");
   assert.deepEqual(read().found, { Own: "conflict", Later: "inferred WID-1" });
+  // So does a run whose ticket may not be shown.
+  getDb().exec("DELETE FROM registry_events WHERE deployment_id = 'd-0000a2'; DELETE FROM deployments WHERE deployment_id = 'd-0000a2'");
+  assert.deepEqual(read().found, { Own: "inferred WID-1", Later: "inferred WID-1" });
+  run("d-0000a3", "GAD-1");
+  const hidden = read();
+  assert.deepEqual(hidden.found, { Own: "conflict", Later: "inferred WID-1" });
+  assert.doesNotMatch(JSON.stringify(hidden.records), /GAD/);
 });
 
 test("a backup, its rebase and its squash are three commits of their committer day", t => {

@@ -8,6 +8,7 @@ import { ACTIVITY_LIMITS, ActivityBudgetError, type ActivityBudget } from "./bud
 import { sourceTime } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import type { CoverageReason, SourceCoverage } from "./model.js";
+import { classifySessionEnd } from "./session-end.js";
 
 // The only columns this reader can return. Values are raw source data: paths and
 // prose must pass admission before they reach a viewer.
@@ -15,6 +16,9 @@ const DEPLOYMENT_COLUMNS = ["deployment_id", "team", "mode", "runtime", "provide
   "ticket_id", "objective", "repo", "repo_root", "worktree_root", "parent_deployment_id", "resumed_from_deployment_id"] as const;
 const EVENT_COLUMNS = ["id", "deployment_id", "event", "timestamp", "status", "summary", "error", "exit_code", "fallback",
   "ticket_id", "previous_ticket_id", "actor", "reason"] as const;
+
+/** How long after PA closed a record a run can still be found by its later work. */
+const CLOSED_LOOKBACK_DAYS = 31;
 
 type Row<Columns extends readonly string[], Numbers extends string> = { [Name in Columns[number]]: (Name extends Numbers ? number : string) | null };
 export type RegistryDeploymentRow = Row<typeof DEPLOYMENT_COLUMNS, never>;
@@ -39,8 +43,11 @@ export type RegistryReadStage = "inspected" | "pinned" | "read";
  *
  * Synchronous on purpose: no other work in this process can open or close a
  * registry connection while the read is in progress. Any doubt about the files
- * returns a gap with no rows, never rows labelled complete. */
-export function readRegistryDay(day: LocalDay, budget: ActivityBudget, atStage: (stage: RegistryReadStage) => void = () => undefined): RegistryDayRead {
+ * returns a gap with no rows, never rows labelled complete.
+ *
+ * PA can close the record of a run that still works. `workedSince` tells whether
+ * such a run, closed before the day, left something newer. */
+export function readRegistryDay(day: LocalDay, budget: ActivityBudget, atStage: (stage: RegistryReadStage) => void = () => undefined, workedSince: (deploymentId: string) => boolean = () => false): RegistryDayRead {
   const coverage: SourceCoverage = {
     source: "registry", state: "complete", reasons: [],
     readAt: new Date().toISOString(), cutoffAt: new Date(day.cutoff).toISOString(),
@@ -51,7 +58,7 @@ export function readRegistryDay(day: LocalDay, budget: ActivityBudget, atStage: 
     atStage("inspected");
     const connection = before.log ? openLive(path, before, budget, atStage) : openIdle(path, before, budget);
     try {
-      const rows = connection.db.transaction(() => readRows(connection.db, day, budget, before.log !== undefined))();
+      const rows = connection.db.transaction(() => readRows(connection.db, day, budget, before.log !== undefined, workedSince))();
       atStage("read");
       assertUnchanged(path, before);
       if (rows.undated) { coverage.state = "partial"; coverage.reasons = ["event-time-missing"]; }
@@ -191,7 +198,7 @@ function holdsSharedLock(path: string): boolean {
 
 // ---- Rows ----
 
-function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, live: boolean) {
+function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, live: boolean, workedSince: (deploymentId: string) => boolean) {
   // An idle image is already charged in full. A live read charges what it decodes.
   const charge = (row: object) => {
     budget.chargeRecords();
@@ -202,21 +209,31 @@ function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, 
   }
   let undated = false;
   const selected = new Set<string>();
+  // Text order is only a first filter, so that old runs cost nothing. Stored
+  // offsets shift the text by up to a day, so widen it and compare instants.
+  const text = (at: number) => new Date(at).toISOString().slice(0, 10), DAY = 86_400_000, dated = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*";
   // Runs that started earlier and may have been active in the day.
   for (const row of stream<{ id: string; started: string | null; completed: string | null }>(
-    "SELECT deployment_id AS id, started_at AS started, completed_at AS completed FROM deployments")) {
+    `SELECT deployment_id AS id, started_at AS started, completed_at AS completed FROM deployments
+      WHERE (started_at IS NULL OR started_at < ? OR started_at NOT GLOB ?) AND (completed_at IS NULL OR completed_at >= ? OR completed_at NOT GLOB ?)`,
+    text(day.until + 2 * DAY), dated, text(day.start - DAY), dated)) {
     const started = sourceTime(row.started), completed = sourceTime(row.completed);
     if ((started === undefined || started < day.until) && (completed === undefined || completed >= day.start)) selected.add(row.id);
   }
-  // Runs with an event in the day. Text order can use the timestamp index, but
-  // stored offsets shift the text by up to a day, so widen it and compare instants.
-  const text = (at: number) => new Date(at).toISOString().slice(0, 10);
+  // Runs with an event in the day.
   for (const row of stream<{ id: string; at: string }>(
     "SELECT deployment_id AS id, timestamp AS at FROM registry_events WHERE timestamp >= ? AND timestamp < ?",
-    text(day.start - 86_400_000), text(day.until + 2 * 86_400_000))) {
+    text(day.start - DAY), text(day.until + 2 * DAY))) {
     const at = sourceTime(row.at);
     // Without an offset the event may belong to this day or to another one.
     if (at === undefined) undated = true; else if (inLocalDay(day, at)) selected.add(row.id);
+  }
+
+  // Runs that PA closed in the weeks before, without having seen them end.
+  for (const row of stream<RegistryEventRow>(`SELECT ${EVENT_COLUMNS.join(", ")} FROM registry_events WHERE timestamp >= ? AND timestamp < ? AND event IN ('completed', 'crashed')`,
+    text(day.start - CLOSED_LOOKBACK_DAYS * DAY), text(day.start + DAY))) {
+    const end = classifySessionEnd(row);
+    if (row.deployment_id !== null && !selected.has(row.deployment_id) && end !== null && end.kind !== "exit" && workedSince(row.deployment_id)) selected.add(row.deployment_id);
   }
 
   const deployments: RegistryDeploymentRow[] = [], events: RegistryEventRow[] = [];

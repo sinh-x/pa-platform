@@ -238,6 +238,16 @@ test("an idle registry over the image limit is refused before it is loaded", t =
   assert.equal(budget.used.bytes, 0);
 });
 
+test("runs that ended long ago cost nothing", t => {
+  const fixture = activityFixture(t);
+  fixture.event("d-000001", "started", "2026-12-20T03:00:00Z");
+  getDb().exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+    INSERT INTO deployments (deployment_id, team, status, started_at, completed_at) SELECT printf('d-1%05d', i), 'builder', 'success', '2026-06-01T00:00:00Z', '2026-06-01T01:00:00Z' FROM n`);
+  const budget = new ActivityBudget(), result = read(budget);
+  assert.deepEqual([result.coverage.state, ids(result)], ["complete", ["d-000001"]]);
+  assert.ok(budget.used.records < 10, String(budget.used.records));
+});
+
 test("runs are selected by evidence, not only by their start date", t => {
   const fixture = activityFixture(t);
   const before = "2026-12-20T03:00:00Z", after = "2026-12-23T01:00:00Z";

@@ -41,7 +41,7 @@ const REASONS={
  'registry-missing':'No session registry was found.','registry-unsafe':'The registry file is a link, so it was not read.','registry-unreadable':'The registry could not be read.',
  'registry-over-limit':'The registry is too large to read.','registry-unstable':'The registry changed during the read.','registry-index-missing':'The registry is missing its index file.','registry-busy':'The registry was busy.',
  'repositories-unavailable':'The list of repositories could not be read.','repository-withheld':'Some repositories are not shown.',
- 'event-time-missing':'Some records have no time.','end-time-unknown':'Some end times are unknown.',
+ 'event-time-missing':'Some records have no time.','end-time-unknown':'Some end times are unknown.','run-project-unknown':'Some sessions ran in a folder that is gone, so their project is unknown.',
  'source-missing':'Some expected records were not found.','source-unsafe':'Some files are links or are not ordinary files, so they were not read.','source-unreadable':'Some records could not be read.',
  'source-over-limit':'Some records are too large to read.','source-changed':'Some records changed during the read.','records-malformed':'Some records are damaged and were left out.',
  'file-history-unknown':'Files changed again later, so earlier changes may not show.','hosted-facts-unavailable':'PA keeps no record of pull requests, merges, releases or deployments.',
@@ -167,6 +167,7 @@ function phrase(count,one){
 }
 const why=count=>count.state==='known'?'':[...new Set(count.reasons)].map(reason=>REASONS[reason]||'Some evidence is missing.').join(' ');
 const ticketName=id=>id===null||id===undefined?'No ticket':id;
+const sessionTicket=(id,withheld)=>id===null&&withheld?'Ticket withheld':ticketName(id);
 const who=run=>[run.team||'Team unknown',run.mode||'mode unknown',RUNTIMES[run.runtime]||run.runtime||'runtime unknown',run.repo||'repository unknown'].join(' · ');
 const label=value=>{const words=value.replaceAll('-',' ');return words[0].toUpperCase()+words.slice(1);};
 const badge=(text,cls)=>node('span',text,'mark'+(cls?' '+cls:''));
@@ -270,10 +271,11 @@ function drawRows(){
  }
 }
 function drawRow(row,heading){
+ const hidden=row.ticketId===null&&row.sessions.ids.some(id=>{const {launch,current}=records.sessions.get(id).ticketWithheld;return launch||current;});
  const box=node('article',undefined,'work'),key=row.ticketId||'none',details=node('div',undefined,'inside'),toggle=node('button'),title=node(heading);
  box.dataset.row=key;details.id='detail-'+key;
  toggle.type='button';toggle.setAttribute('aria-controls',details.id);
- toggle.append(node('span','','caret'),node('strong',ticketName(row.ticketId)),node('span',row.ticketId===null?'Work with no recorded ticket':prose(row.title)));
+ toggle.append(node('span','','caret'),node('strong',ticketName(row.ticketId)),node('span',row.ticketId===null?hidden?'Work with no recorded ticket, or with one that is withheld':'Work with no recorded ticket':prose(row.title)));
  title.append(toggle);
  const facts=node('p',undefined,'together');
  if(row.ticketId!==null)facts.append(row.status?badge(label(row.status)):badge('Status unknown'),node('span',row.statusObserved?'as of '+when(row.statusObserved):'','muted'));
@@ -284,7 +286,7 @@ function drawRow(row,heading){
  const outcomes=outcomeList(row.sessions.outcomes);if(outcomes)counts.append(outcomes);
  counts.append(node('span',phrase(row.commits.count,'commit')+(row.commits.inferred?', '+row.commits.inferred+' inferred':'')));
  if(row.events.length)counts.append(node('span',plural(row.events.length,'ticket or delivery record')));
- const fill=()=>{const open=openRows.has(key);toggle.setAttribute('aria-expanded',String(open));details.hidden=!open;details.replaceChildren(...(open?drawDetails(row):[]));};
+ const fill=()=>{const open=openRows.has(key);toggle.setAttribute('aria-expanded',String(open));details.hidden=!open;details.replaceChildren(...(open?drawDetails(row,heading==='h3'?'h4':'h5'):[]));};
  toggle.onclick=()=>{if(!openRows.delete(key))openRows.add(key);fill();};
  fill();
  box.append(title,facts,counts,row.sessions.ids.length||row.commits.keys.length?drawTimeline(row):drawEvents(row),details);
@@ -324,10 +326,10 @@ function drawTimeline(row){
  box.append(node('span','Hour'),hours,node('span','Sessions'),track(bars,.015,9),node('span','Commits'),track(pins,.045,11));
  return box;
 }
-function drawDetails(row){
+function drawDetails(row,heading){
  const runs=row.sessions.ids.map(id=>records.sessions.get(id)),parts=[];
  const block=(title,items,empty)=>{
-  const box=node('section'),listing=node('ul',undefined,'records');box.append(node('h5',title));
+  const box=node('section'),listing=node('ul',undefined,'records');box.append(node(heading,title));
   listing.append(...items);if(items.length)box.append(listing);else box.append(node('p',empty,'muted'));parts.push(box);
  };
  if(row.ticketId!==null)parts.push(node('p',(row.project||'Project unknown')+' · '+prose(row.title),'muted'));
@@ -354,7 +356,7 @@ function drawSession(run,row){
  const others=run.tickets.filter(id=>id!==row.ticketId);
  return record('session:'+run.id,summary,[
   ['Work',who(run)],
-  ['Tickets','At launch: '+ticketName(run.launchTicket)+'. Now: '+ticketName(run.currentTicket)+'.'+(others.length?' This session also appears under '+others.join(', ')+'. When it changed ticket is not available.':'')],
+  ['Tickets','At launch: '+sessionTicket(run.launchTicket,run.ticketWithheld.launch)+'. Now: '+sessionTicket(run.currentTicket,run.ticketWithheld.current)+'.'+(others.length?' This session also appears under '+others.join(', ')+'. When it changed ticket is not available.':'')],
   ['Last progress on this day',run.lastActivity?when(run.lastActivity.at)+(run.lastActivity.evidence==='possible'?' · file change only':' · reported by the session'):'None recorded'],
   ['Last request on this day',run.lastRequest?when(run.lastRequest)+' · a message to the session, not progress':'None recorded'],
   ['Objective',prose(run.objective)],
@@ -363,7 +365,7 @@ function drawSession(run,row){
 }
 const LINKS={linked:['Linked','The ticket records this commit.'],inferred:['Inferred','The ticket was inferred from its recorded branch link. No one linked this commit itself.'],unassigned:['No ticket link','No ticket is known for this commit.']};
 const DOUBTS={
- conflict:'More than one ticket claims it.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
+ conflict:'More than one ticket claims it, or a session of another ticket worked in that checkout.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
  imported:'A linked branch contains it, but it came from before the branch started or through a merge.','before-link':'It was made before the ticket was linked to the branch.',
  'link-incomplete':'A ticket is linked to its branch, but the link does not prove when or where the work started.','evidence-incomplete':'Some tickets, sessions or Git history could not be checked, so no ticket was inferred.',
  'link-not-exact':'A ticket links a shortened commit ID, which is not enough to be sure.','message-only':'Its message names a ticket, but no link or branch confirms it.',
@@ -440,7 +442,7 @@ code{font-size:.92em;overflow-wrap:anywhere}#attention,.records{list-style:none;
 .rail{position:relative;background:#f1f5f8;border:solid var(--line);border-width:0 1px}.rail i{position:absolute}.grid{top:0;bottom:0;border-left:1px solid #d3dee7}.after{top:0;bottom:0;background:repeating-linear-gradient(135deg,#dde6ed 0 3px,transparent 3px 8px);border-left:1px dashed #6c8092}
 .bar{height:6px;min-width:3px;border-radius:2px;background:var(--fill)}.bar.open{background:white;border:1px dashed var(--on)}.bar.endless{background:linear-gradient(to right,var(--fill),transparent);min-width:10px}.bar.carried{border-left:4px solid #15344a;border-radius:0 2px 2px 0}
 .pin{width:8px;height:8px;margin-left:-4px;transform:rotate(45deg);background:#8057bd}.pin.hollow{background:white;border:2px solid #8057bd}
-.brief{padding:5px 9px;border-left:3px solid var(--teal);background:#f3f7fa}.inside{padding:8px 0 4px 14px;border-left:3px solid var(--line)}.inside h5{margin:10px 0 0;font-size:.95rem}
+.brief{padding:5px 9px;border-left:3px solid var(--teal);background:#f3f7fa}.inside{padding:8px 0 4px 14px;border-left:3px solid var(--line)}.inside :is(h4,h5){margin:10px 0 0;font-size:.95rem}
 .records li{border-top:1px solid var(--line)}.records summary{padding:6px 4px;overflow-wrap:anywhere}.records summary>*{margin-right:8px}.records time{font-weight:650;font-variant-numeric:tabular-nums}.later{display:block;color:var(--muted);padding-left:16px}.records dl{display:grid;grid-template-columns:minmax(90px,170px) minmax(0,1fr);gap:4px 12px;margin:2px 0 10px 16px}.records dt{color:var(--muted)}.records dd{margin:0;overflow-wrap:anywhere}
 @media(max-width:900px){.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.tile.outcomes{grid-column:1/-1}}
 @media(max-width:780px){aside nav{display:flex;flex-wrap:wrap;gap:4px}}

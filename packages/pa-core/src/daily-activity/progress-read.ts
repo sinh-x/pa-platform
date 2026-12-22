@@ -41,6 +41,13 @@ export function readProgress(run: RunWindow, budget: ActivityBudget): ProgressRe
 /** A file last written before the window holds nothing from inside it. */
 const writtenBefore = (path: string, from: number) => Number(inspectFile(path).mtimeMs) < from;
 
+/** True when a run's log or task list was written at or after a time, or cannot be checked. */
+export function wroteSince(id: string, folder: string, from: number): boolean {
+  return [getActivityLogPath(id, folder), deploymentTaskSnapshotPath(folder)].some(path => {
+    try { return !writtenBefore(path, from); } catch (error) { return gapReason(error) !== "source-missing"; }
+  });
+}
+
 function readLog(run: RunWindow, budget: ActivityBudget, note: Note): CoverageReason[] {
   const path = getActivityLogPath(run.id, run.folder), reasons = new Set<CoverageReason>();
   try { if (writtenBefore(path, run.from)) return []; } catch (error) { return [gapReason(error)]; }

@@ -9,7 +9,7 @@ export type CoverageReason = BudgetReason
   | "registry-missing" | "registry-unsafe" | "registry-unreadable" | "registry-over-limit"
   | "registry-unstable" | "registry-index-missing" | "registry-busy"
   | "repositories-unavailable" | "repository-withheld"
-  | "event-time-missing" | "end-time-unknown"
+  | "event-time-missing" | "end-time-unknown" | "run-project-unknown"
   | "source-missing" | "source-unsafe" | "source-unreadable" | "source-over-limit" | "source-changed"
   | "records-malformed" | "file-history-unknown" | "hosted-facts-unavailable" | "screening-unavailable"
   | "history-incomplete" | "linked-commit-missing"

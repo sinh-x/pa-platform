@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ACTIVITY_LIMITS, ActivityBudget } from "../daily-activity/budget.js";
+import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import type { SourceCoverage } from "../daily-activity/model.js";
 import { closeDb } from "../registry/index.js";
@@ -108,6 +109,24 @@ test("a slow log leaves the time for file changes untouched", t => {
   assert.ok(clock > 1_000, String(clock));
   assert.deepEqual([states(coverage)["activity-log"], states(coverage)["file-time"]], [["complete"], ["complete"]]);
   assert.deepEqual(records.sessions.find(run => run.id === "d-0000a2")?.activity, [{ at: ict(22, "12:00:00"), evidence: "possible" }]);
+});
+
+test("a slow Git read does not cost a commit its ticket", t => {
+  const { root, all, commit, ticket, write } = setup(t), sha = commit(all.widget.path, "Own", ict(22, "10:00:00"));
+  ticket("WID-5", "widget", { linkedCommits: [{ repo: "widget", sha }] });
+  // Reading tickets takes 1.4 seconds and each Git call 0.1, so together they need more than the time for tickets alone.
+  const path = process.env["PATH"], real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), calls = join(root, "calls");
+  chmodSync(write(join(root, "bin", "git"), `#!/bin/sh\nprintf x >> ${calls}\nexec ${real} "$@"\n`), 0o755);
+  process.env["PATH"] = `${join(root, "bin")}:${path}`;
+  t.after(() => { process.env["PATH"] = path; });
+  writeFileSync(calls, "");
+  let earlier = 0;
+  class SlowTickets extends ActivityBudget {
+    override share(limits: Parameters<ActivityBudget["share"]>[0]) { if (limits === ACTIVITY_SHARES.git) earlier = 1_400; return super.share(limits); }
+  }
+  const { records, coverage } = collectActivity(DAY, new SlowTickets(ACTIVITY_LIMITS, () => earlier + statSync(calls).size * 100));
+  assert.ok(statSync(calls).size > 11, String(statSync(calls).size));
+  assert.deepEqual([states(coverage), records.commits.map(item => item.ticketId), records.tickets.map(item => item.id)], [HEALTHY, ["WID-5"], ["GAD-1", "WID-1", "WID-5"]]);
 });
 
 test("without Git, or with an unread ticket, the other sources stay complete and nothing is inferred", { skip: process.getuid?.() === 0 }, t => {

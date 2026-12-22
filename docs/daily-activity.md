@@ -127,6 +127,8 @@ The system may already have cached the files for a cold read.
 
 ### Progress, requests and file times
 
+Only a real exit ends the work of a run. PA can close the record of a run that goes on, so requests and progress after such a closing still count, on that day and for up to 31 days after it. A file time after the closing does not.
+
 A request is a user's message to a run. It keeps an open run in the day and is shown as **Last request**, but it is never progress.
 
 | Evidence | Read from |
@@ -163,7 +165,7 @@ Finding no file change proves nothing about a past day, or when a file was writt
 3. The commit is on the same path, after the base, and was made at or after the link time.
 4. No other admitted ticket claims it. This compares all tickets, whatever the filter shows.
 5. No other branch without a proven link has it on its own first-parent path. This includes remote-tracking branches, because a rebase or fast-forward can bring in other people's commits. The branch's own pushed copy does not count against it.
-6. No run of another ticket was recorded in the same checkout at that time.
+6. No run of another ticket was recorded in the same checkout at that time. A ticket that is withheld counts too.
 7. All tickets, the registry and the history of that repository were read completely.
 
 An unassigned commit that seemed to match says why:
@@ -184,6 +186,7 @@ An unassigned commit that seemed to match says why:
 - The rules prefer no ticket to a wrong one. After a fast-forward merge, or with a backup of the same commit on an unlinked branch, an inferred ticket is lost. Linking the commit restores it.
 - When another ticket's branch has changed or gone, its recorded head is used while Git still has that object. Without that object no ticket is inferred in the whole repository, because the lost branch could have held any commit. Removing that branch link, or linking the commits, restores the tickets.
 - A run without a recorded end counts as still working in its checkout.
+- A planned link keeps its planning time when the branch is made. A commit between the two can be inferred.
 - A run's worktree alone never gives a ticket, because PA does not record dated ticket intervals yet (PAP-451). It can only cast doubt.
 - A link to a commit that is not here gives `linked-commit-missing`, but only on days between its recorded author time and its link time.
 
@@ -222,7 +225,7 @@ Delivery is therefore never complete. It always reports `hosted-facts-unavailabl
 
 - Prose is checked as a whole and then shortened. Text that fails the check becomes `withheld`, with none of the original.
 - Run text uses the stricter objective check, which withholds any text that contains a slash.
-- A ticket ID is shown only when it belongs to the same project as the record.
+- A ticket ID is shown only when it belongs to the same project as the record. Otherwise the run says that its ticket is withheld, which is not the same as having none.
 - Links to parent, resumed or review runs are not on the list. The other run needs its own admission first.
 - Gaps are fixed reason codes. They never hold a path, a project name or an ID.
 
@@ -233,7 +236,8 @@ Eligibility comes from the current registration, and is worked out again for eve
 - The registered path must be the real root of a primary Git repository.
 - A linked worktree counts as its primary repository when the Git records on both sides agree.
 - Another registered name counts as an alias when it leads to an eligible repository now and does not have a different ticket prefix. A redirected alias is dropped, and so are the records that depend on it.
-- A run is eligible when its recorded root is registered and its recorded worktree belongs to that root. A worktree that no longer exists cannot disagree, because PA returns worktrees after use.
+- A run is eligible when its recorded root is registered and its recorded worktree belongs to that root. It may have started in a subfolder of either, unless another repository lies between. A worktree that no longer exists cannot disagree, because PA returns worktrees after use.
+- A run that started on the day in a root that is gone could belong to any project. It gives `run-project-unknown`, and nothing else about it is shown. A root that exists but is not registered stays silent.
 - A ticket is eligible when its project, its ID prefix and the registration agree.
 
 ## Run ends
@@ -254,7 +258,7 @@ The fallback flag alone proves nothing. Launchers and the sweep both set it.
 
 One budget covers a whole observation, including retries: 12 seconds of collection, 512 MiB of input and 250,000 records. An idle registry may be at most 256 MiB. A page must stay under 2 MiB within the host's 15 seconds. Reaching a limit gives a gap, not a shortened list that looks complete.
 
-Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. File times are read after all logs, and their time starts only then. The rest is left for admission. Git is read last, one repository after another, and one repository may use at most half of the time and output that is left, except the last one. Every entry of a listed folder counts as a record, and output that Git printed before a limit counts as input.
+Each reader has a share, so a large source cannot use up the time of the others. What a reader uses also counts in the whole budget. File times are read after all logs, and their time starts only then. The rest is left for admission. Git is read last, one repository after another, and one repository may use at most half of the time and output that is left, except the last one. Records are not divided: a repository that needs nearly all 55,000 leaves too few for the next ones, which then report `budget-records`. Dividing them would make one large repository fail every time. Every entry of a listed folder counts as a record, and output that Git printed before a limit counts as input.
 
 | Reader | Time | Input | Records | Limit for one item |
 |---|---|---|---|---|
@@ -280,6 +284,7 @@ Runs are read newest first, so a limit first leaves out old runs without a recor
 | `file-history-unknown` | No file change was found, but later writes may have hidden one |
 | `history-incomplete` | The Git history is shallow or damaged, or a commit is missing. The commits that were read still count |
 | `linked-commit-missing` | A ticket links a commit that is not in the local repository |
+| `run-project-unknown` | A run of the day started in a folder that is gone |
 | `screening-unavailable` | The privacy patterns could not be loaded, so nothing was read |
 
 ## Reading the registry safely

@@ -40,6 +40,8 @@ export interface ActivitySessionRecord {
   /** The recorded status. Says nothing about process health. */
   status: SessionOutcome;
   startedAt: string | null;
+  /** The record names a ticket that may not be shown. That is not the same as none. */
+  ticketWithheld?: { launch: boolean; current: boolean };
   /** Null when the registry holds no terminal event. */
   end: SessionEnd | null;
   /** "recorded" is progress that the run reported. "request" is a user's message
@@ -98,6 +100,7 @@ export interface ActivitySessionView {
   tickets: string[];
   launchTicket: string | null;
   currentTicket: string | null;
+  ticketWithheld: { launch: boolean; current: boolean };
   team: string | null;
   mode: string | null;
   runtime: string | null;
@@ -110,7 +113,7 @@ export interface ActivitySessionView {
   end: { state: "ended"; at: LocalInstant }
     /** Still recorded as running, or proven open by a real exit after this day. */
     | { state: "open" }
-    /** `settled` is when PA closed the record in this day, not when work stopped. */
+    /** `settled` is when PA closed the record, in this day or before it. It is not when work stopped. */
     | { state: "unknown"; settled: LocalInstant | null };
   /** Evidence after this day. It never changes the outcome or age above. */
   later: { at: LocalInstant; kind: "exit" | "settled"; outcome: SessionOutcome } | null;
@@ -362,9 +365,10 @@ function observeSession(run: ActivitySessionRecord, day: LocalDay): ActivitySess
 
   const activity = run.activity.flatMap(({ at: text, evidence }) => {
     const at = instant(text);
-    if (at === undefined || !inLocalDay(day, at) || (start !== undefined && at < start) || (closed !== undefined && at > closed)) return [];
+    if (at === undefined || !inLocalDay(day, at) || (start !== undefined && at < start) || (exit !== undefined && at > exit)) return [];
     // A file can change after a run is over, so it needs a record that was still open.
-    return evidence !== "possible" || open || closed !== undefined ? [{ at, evidence }] : [];
+    // What the run itself reported counts even after PA closed its record.
+    return evidence !== "possible" || (closed === undefined ? open : at <= closed) ? [{ at, evidence }] : [];
   }).sort((a, b) => a.at - b.at);
 
   const started = start !== undefined && inLocalDay(day, start), ended = exit !== undefined && inLocalDay(day, exit);
@@ -377,7 +381,7 @@ function observeSession(run: ActivitySessionRecord, day: LocalDay): ActivitySess
   const until = open ? day.until : exit;
   const from = start === undefined ? 0 : dayFraction(day, start);
   return {
-    id: run.id, repo: run.repo, tickets: ticketsOf(run), launchTicket: run.launchTicket, currentTicket: run.currentTicket,
+    id: run.id, repo: run.repo, tickets: ticketsOf(run), launchTicket: run.launchTicket, currentTicket: run.currentTicket, ticketWithheld: run.ticketWithheld ?? { launch: false, current: false },
     team: run.team, mode: run.mode, runtime: run.runtime, objective: run.objective,
     // A later end must not decide what the record said during this day.
     outcome: open ? "running" : closedLater || run.status === "running" ? "unknown" : run.status,

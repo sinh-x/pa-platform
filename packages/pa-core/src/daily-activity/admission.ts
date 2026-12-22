@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDashboardProjectKey, loadDashboardRepositoryEntries } from "../dashboard-projects.js";
 import { screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
@@ -57,13 +57,32 @@ export function admitRepositories(budget: ActivityBudget, load = loadDashboardRe
   return admission;
 }
 
+type RecordedPaths = { repo_root: string | null; worktree_root: string | null; repo: string | null };
+
 /** The project of a run, or undefined when any recorded path disagrees. A
- * worktree that no longer exists cannot disagree: PA returns them after use. */
-export function admitDeployment(admission: Admission, row: { repo_root: string | null; worktree_root: string | null; repo: string | null }): string | undefined {
+ * worktree that no longer exists cannot disagree: PA returns them after use.
+ * `repo` is the folder where the run started, which can lie deeper. */
+export function admitDeployment(admission: Admission, row: RecordedPaths): string | undefined {
   const root = row.repo_root ?? row.repo;
   const key = root === null ? undefined : admission.paths.get(root);
   if (key === undefined) return undefined;
-  return [row.worktree_root, row.repo].every(path => path === null || admission.paths.get(path) === key || isAbsent(path)) ? key : undefined;
+  const agrees = (path: string | null) => path === null || admission.paths.get(path) === key || isAbsent(path);
+  return agrees(row.worktree_root) && (agrees(row.repo) || projectAround(admission, row.repo!) === key) ? key : undefined;
+}
+
+/** True when the folder of a run is gone, so that nothing shows its project any more. */
+export function lostRoot(admission: Admission, row: RecordedPaths): boolean {
+  const root = row.repo_root ?? row.repo;
+  return root !== null && isAbsolute(root) && !admission.paths.has(root) && isAbsent(root);
+}
+
+/** The registered repository or worktree that holds a folder, unless another repository lies between. */
+function projectAround(admission: Admission, path: string): string | undefined {
+  try {
+    for (let folder = realpathSync(path); ; folder = dirname(folder)) {
+      if (admission.paths.has(folder) || existsSync(join(folder, ".git")) || folder === dirname(folder)) return admission.paths.get(folder);
+    }
+  } catch { return undefined; }
 }
 
 /** The project of a ticket, when its record, its ID and the registration agree. */
@@ -112,6 +131,7 @@ function linkedWorktrees(root: string, budget: ActivityBudget): string[] {
 
 // ---- Fields ----
 
+export const DEPLOYMENT_ID = /^d-[a-f0-9]{6}$/;
 const TICKET_ID = /^[A-Z][A-Z0-9]{0,11}-\d{1,8}$/;
 
 type Rule = "deployment" | "ticket" | "sha" | "time" | "number" | "label" | "actor" | "prose" | "ticket-prose";
@@ -140,7 +160,7 @@ export function admitFields<Kind extends keyof typeof FIELDS>(kind: Kind, record
     if (rule === "number") return Number.isSafeInteger(value) ? available : withheld;
     if (typeof value !== "string") return withheld;
     switch (rule) {
-      case "deployment": return /^d-[a-f0-9]{6}$/.test(value) ? available : withheld;
+      case "deployment": return DEPLOYMENT_ID.test(value) ? available : withheld;
       case "ticket": return prefix && TICKET_ID.test(value) && value.startsWith(`${prefix}-`) ? available : withheld;
       case "sha": return /^[a-f0-9]{40}$/.test(value) ? available : withheld;
       case "time": { const at = sourceTime(value); return at === undefined ? withheld : { state: "available", value: new Date(at).toISOString() }; }

@@ -169,6 +169,7 @@ test("a run follows its ticket to another project, and out of view with it", t =
   register({ widget: all.widget });
   const without = view();
   assert.deepEqual([without.rows.map(row => [row.ticketId, row.sessions.ids]), without.choices.ticket], [[[null, ["d-000001"]]], ["none"]]);
+  assert.deepEqual(without.sessions[0]?.ticketWithheld, { launch: true, current: true });
   // A ticket that cannot be read keeps its ID, with a gap.
   rmSync(`${root}/usage/tickets/WID-1.json`);
   assert.deepEqual([view().rows.map(row => row.ticketId), collect().reasons("ticket")], [["WID-1"], ["ticket-record-missing"]]);

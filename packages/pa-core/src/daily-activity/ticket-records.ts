@@ -24,8 +24,9 @@ export interface TicketRead {
   links: TicketLinks;
   events: ActivityEventRecord[];
   reasons: Set<CoverageReason>;
-  /** The admitted ticket that an ID leads to now. A moved ticket has a new ID. */
-  resolve(id: string): ActivityTicketRecord | undefined;
+  /** The admitted ticket that an ID leads to now. A moved ticket has a new ID.
+   * A later caller brings its own budget, because time went on for this one. */
+  resolve(id: string, budget?: ActivityBudget): ActivityTicketRecord | undefined;
   /** The ID to show for a ticket: its present one, or the same one when its record
    * cannot be read. Null when it now belongs to a project that is not admitted. */
   follow(id: string | null): string | null;
@@ -43,22 +44,22 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
 
   const prefixes = new Set([...access.admission.projects.values()].map(project => project.prefix));
   const registered = (id: string) => isCanonicalTicketId(id) && prefixes.has(id.slice(0, id.lastIndexOf("-")));
-  const resolve = (id: string): ActivityTicketRecord | undefined => {
+  const resolve = (id: string, source = budget): ActivityTicketRecord | undefined => {
     if (!registered(id)) return undefined;
-    if (!found.has(id)) found.set(id, load(id));
+    if (!found.has(id)) found.set(id, load(id, source));
     return found.get(id);
   };
   const follow = (id: string | null) => id === null ? null : resolve(id)?.id ?? (registered(id) && !foreign.has(id) ? id : null);
-  const load = (asked: string): ActivityTicketRecord | undefined => {
+  const load = (asked: string, source: ActivityBudget): ActivityTicketRecord | undefined => {
     let id = asked;
     try {
-      let row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, budget);
+      let row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
       for (let moves = 0; row["_alias"] === true && moves < 4; moves++) {
         const next = row["movedTo"];
         // A move into a project that is not registered leaves nothing to show.
         if (typeof next !== "string" || !registered(next)) { foreign.add(asked); return undefined; }
         id = next;
-        row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, budget);
+        row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
       }
       if (row["id"] !== id || typeof row["project"] !== "string") { reasons.add("records-malformed"); return undefined; }
       const project = admitTicket(access.admission, { id, project: row["project"] });
