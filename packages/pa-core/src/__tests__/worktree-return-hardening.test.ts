@@ -77,6 +77,16 @@ describe("PAP-433 P1 repair: eligibility hardening (disposable Treehouse pool)",
     } finally { rmSync(join(lease.path, "dist/private"), { recursive: true }); }
   });
 
+  it("a leading UTF-8 BOM must not alias an ordinary sibling during inspection", () => {
+    const plain = join(lease.path, "dist/sibling");
+    const marked = join(lease.path, "dist/\uFEFFsibling");
+    writeFileSync(plain, "first");
+    writeFileSync(marked, "second");
+    try {
+      assert.deepEqual(verdict(evaluate()), ["needs-review", "ignored path under dist has a name that cannot be represented exactly"]);
+    } finally { rmSync(marked); rmSync(plain); }
+  });
+
   it("R1 a symlink is one entry and is never traversed", () => {
     symlinkSync(join(lease.path, "src"), join(lease.path, "dist/outside"));
     try {

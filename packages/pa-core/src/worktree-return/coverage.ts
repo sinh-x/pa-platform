@@ -23,7 +23,8 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 function decodeName(raw: Buffer): string | undefined {
   try {
     const name = decoder.decode(raw);
-    return /[\0-\x1f\x7f]/.test(name) ? undefined : name;
+    // TextDecoder consumes an initial BOM. Never use a different name for lstat.
+    return !Buffer.from(name).equals(raw) || /[\0-\x1f\x7f]/.test(name) ? undefined : name;
   } catch { return undefined; }
 }
 

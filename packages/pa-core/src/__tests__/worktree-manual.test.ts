@@ -9,6 +9,7 @@ import { TreehouseClient } from "../deploy/treehouse.js";
 import { closeDb, getDb } from "../registry/db.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
+import { TrashStore } from "../trash/store.js";
 import { ReturnEffect } from "../worktree-return/effect.js";
 import { leaseKey, readQueue } from "../worktree-return/queue.js";
 import { worktreeReturnStateDir } from "../worktree-return/state.js";
@@ -80,23 +81,31 @@ test("manual PPA dispatch protects original leases and records each consent", as
   save("implementing");
   const dirty = join(path,"local");
   writeFileSync(dirty,"keep");
-  assert.match(await run(1,"return",ticket), /Clean files/);
+  assert.match(await run(0,"list"), /Local changes/);
+  assert.match(await run(1,"return",ticket), /Local changes/);
   unlinkSync(dirty);
+  const lock = pool.git(["rev-parse","--absolute-git-dir"],path) + "/index.lock";
+  writeFileSync(lock,"");
+  try {
+    assert.match(await run(0,"list"), /Git has a lock/);
+    assert.match(await run(1,"return",ticket), /Git has a lock/);
+  } finally { unlinkSync(lock); }
   pool.git(["commit","--allow-empty","-qm","unmerged"],path);
-  assert.match(await run(1,"return",ticket), /integration/);
+  assert.match(await run(0,"list"), /Branch integration/);
+  assert.match(await run(1,"return",ticket), /Branch integration/);
   pool.git(["merge","--ff-only",branch],pool.repo);
   prompt.mock.mockImplementation(async () => { pool.git(["commit","--allow-empty","-qm","changed"],path); return true; });
   assert.match(await run(1,"return",ticket), /No return started.*eligibility changed/s);
   assert.equal(tickets.get(ticket)!.comments.length,0);
   assert.equal(pool.inspect(lease),"matches");
-  writeFileSync(join(path,".gitignore"),"dist/\n");
+  writeFileSync(join(path,".gitignore"),"dist/\ncache/\n");
   pool.git(["add",".gitignore"],path);
   pool.git(["commit","-qm","generated"],path);
   pool.git(["merge","--ff-only",branch],pool.repo);
   mkdirSync(join(path,"dist"));
   writeFileSync(join(path,"dist","output"),"recoverable");
   mkdirSync(worktreeReturnStateDir(),{recursive:true});
-  writeFileSync(join(worktreeReturnStateDir(),"policy.json"),JSON.stringify({repos:{fixture:{manifest:["dist/**"]}}}));
+  writeFileSync(join(worktreeReturnStateDir(),"policy.json"),JSON.stringify({repos:{fixture:{manifest:["dist/**","cache/**"]}}}));
   prompt.mock.mockImplementation(async () => { writeFileSync(join(path,"dist","output"),"replacement"); return true; });
   assert.match(await run(1,"return",ticket), /No return started.*Generated files changed/s);
   assert.equal(readFileSync(join(path,"dist","output"),"utf8"),"replacement");
@@ -148,6 +157,44 @@ test("manual PPA dispatch protects original leases and records each consent", as
   assert.ok((await run(1,"return","TST-002")).includes(command));
   assert.equal(attempt.mock.callCount(),1);
   assert.equal(readQueue().at(-1)?.state,"uncertain");
+  // Exercise the actual interactive verifier while the first move is in flight.
+  const finalLease = pool.lease(ticket);
+  assert.equal(finalLease.path,path);
+  pool.git(["checkout",branch],path);
+  mkdirSync(join(path,"dist"));
+  writeFileSync(join(path,"dist","output"),"keep this");
+  const publication = t.mock.method(TrashStore.prototype as unknown as { writeRecoveryManifest(): void },
+    "writeRecoveryManifest", () => { throw new Error("fixture publication failure"); });
+  assert.match(await run(1,"return",ticket), /preparation failed/);
+  assert.equal(publication.mock.callCount(),1);
+  assert.equal(readFileSync(join(path,"dist","output"),"utf8"),"keep this");
+  assert.match(tickets.get(ticket)!.comments.at(-1)!.content, /"stage":"restored"/);
+  assert.equal(pool.inspect(finalLease),"matches");
+  assert.equal(attempt.mock.callCount(),1);
+  publication.mock.restore();
+  // Failure on the second publication must also restore the already staged item.
+  const third = pool.lease("TST-003");
+  const thirdBranch = "feature/TST-003-rollback";
+  pool.git(["checkout","-qb",thirdBranch,"develop"],third.path);
+  writeFileSync(join(pool.dir,"tickets","TST-003.json"),JSON.stringify({id:"TST-003",project:"fixture",status:"done",
+    linkedBranches:[{repo:"fixture",branch:thirdBranch,state:"materialized",linkedAt:new Date().toISOString(),baseSha,headSha:head()}]}));
+  for (const name of ["dist","cache"]) {
+    mkdirSync(join(third.path,name));
+    writeFileSync(join(third.path,name,"output"),name);
+  }
+  const store = TrashStore.prototype as unknown as { writeRecoveryManifest(rows:unknown[]): void };
+  const publish = store.writeRecoveryManifest;
+  let writes = 0;
+  t.mock.method(store,"writeRecoveryManifest",function(this:typeof store, rows:unknown[]) {
+    if (++writes === 2) throw new Error("second publication failed");
+    publish.call(this,rows);
+  });
+  assert.match(await run(1,"return","TST-003"), /preparation failed/);
+  assert.equal(writes,3);
+  for (const name of ["dist","cache"]) assert.equal(readFileSync(join(third.path,name,"output"),"utf8"),name);
+  assert.match(tickets.get("TST-003")!.comments.at(-1)!.content, /"stage":"restored"/);
+  assert.equal(pool.inspect(third),"matches");
+  assert.equal(attempt.mock.callCount(),1);
 });
 
 

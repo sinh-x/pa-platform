@@ -98,7 +98,7 @@ class LocalChanges extends Verdict {
 }
 
 type Git = GitRead;
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Runs one observation; failure becomes needs-review naming what was not observed. */
 function observe<T>(what: string, run: () => T): T {

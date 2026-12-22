@@ -13,7 +13,7 @@ import { TrashStore } from "../trash/store.js";
 import { authenticateLinkedCheckout, authenticatePrimaryRepository } from "./checkout.js";
 import { ignoredPathGap, MAX_COVERAGE_ENTRIES } from "./coverage.js";
 import { ReturnCheckFailure, ReturnEffect } from "./effect.js";
-import { checkUnleasedCheckout, evaluateWorktreeReturn } from "./eligibility.js";
+import { checkUnleasedCheckout, evaluateWorktreeReturn, type EligibilityResult } from "./eligibility.js";
 import { readPolicy, validRepoKey } from "./policy.js";
 import { checkRepository } from "./preview.js";
 import { leaseKey, pending, readQueue, saveQueue, terminal } from "./queue.js";
@@ -44,6 +44,19 @@ function physical(path: string) {
 }
 type Slot = ReturnType<InteractivePool["inventory"]>[number];
 type Plan = ReturnType<InteractivePool["plan"]>;
+
+/** Never repeat paths or other untrusted data from Git in the operator guidance. */
+function refusal({ verdict, reason }: EligibilityResult) {
+  if (verdict === "in-use") return "The checkout is in use.";
+  if (reason.startsWith("Git lock ")) return "Git has a lock. Wait for the Git operation to finish.";
+  if (reason.startsWith("Git operation ")) return "Finish the pending Git operation before returning this checkout.";
+  if (reason.startsWith("untracked file ") || reason.startsWith("uncommitted change ") || reason.startsWith("submodule "))
+    return "Local changes or submodule state need attention. Check git status and preserve your work.";
+  if (reason.startsWith("unknown ignored path ")) return "Ignored files fall outside the generated-path manifest. Review and preserve them.";
+  if (reason.includes(", not integrated") || reason === "exact tree without matching parent")
+    return "Branch integration is unverified. Check that the current tip is integrated into the target branch.";
+  return "Checkout safety could not be verified. Inspect the branch, Git state and generated files.";
+}
 
 export class InteractivePool {
   readonly repo = repository();
@@ -113,7 +126,7 @@ export class InteractivePool {
     const result = evaluateWorktreeReturn({ ...this.repo, slot, pool: [slot], bindings: [binding], manifest: policy.manifest,
       owners: () => registry.owners, ticketStatus: () => subject.status, explicitSelection: !bulk });
     requireFact((result.verdict === "ready" || result.verdict === "generated-to-move") && result.tip && result.proof,
-      result.verdict === "in-use" ? "The checkout is in use." : "Clean files, Git locks or integration could not be verified.");
+      refusal(result));
     const approval = { identity, status: subject.status, tip: result.tip, proof: result.proof, generated: result.generated };
     const files = result.generated.map(name => this.generated(row, name, policy.manifest));
     const identifiers = [repoKey, this.repo.repoRoot, this.repo.targetBranch, path, binding.branch, ...approval.generated];

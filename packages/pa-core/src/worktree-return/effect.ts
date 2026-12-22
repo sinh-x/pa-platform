@@ -137,8 +137,11 @@ export class ReturnEffect {
       if (initial.tip !== approval.tip || initial.proof !== approval.proof || !isDeepStrictEqual(initial.generated, approval.generated))
         throw new Stop("approval changed");
       const trash = this.owners.trash;
+      // A failed publication can also rename the in-flight item back, changing
+      // its ctime. Only compare original fingerprints for untouched entries.
+      let inFlightRollback = false;
       const beforeRestore = (original: string) => {
-        this.owners.verify(moved.length);
+        this.owners.verify(moved.length + Number(inFlightRollback));
         if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original))
           throw new Stop("restore unverified");
       };
@@ -169,7 +172,10 @@ export class ReturnEffect {
             const after = lstatSync(source, { bigint: true });
             if (realpathSync.native(dirname(source)) !== dirname(source) || before.dev !== after.dev || before.ino !== after.ino)
               throw new Stop("generated path changed");
-          }, () => beforeRestore(source));
+          }, () => {
+            inFlightRollback = true;
+            beforeRestore(source);
+          });
           moved.push({ path: name, id: entry.id });
           if (!isDeepStrictEqual(trash.get(entry.id), entry)) throw new Stop("Trash record unverified");
         }

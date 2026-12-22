@@ -76,12 +76,15 @@ export class TrashStore {
     const entry: TrashEntry = { id, trashedAt, actor, reason, originalPath, fileType: "other", trashPath, status: "trashed" };
     mkdirSync(dirname(target));
     record(Object.freeze(entry));
+    const original = lstatSync(originalPath, { bigint: true });
     renameSync(originalPath, target);
     try {
       this.writeRecoveryManifest([...entries, entry]);
     } catch (error) {
       try {
         beforeRestore();
+        const staged = lstatSync(target, { bigint: true });
+        if (staged.ino !== original.ino || staged.dev !== original.dev) throw new Error("Trash object changed");
         if (lstatSync(originalPath, { throwIfNoEntry: false })) throw new Error();
         renameSync(target, originalPath);
       } catch { throw new TrashRollbackUnverified(id); }
