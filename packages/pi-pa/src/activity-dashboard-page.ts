@@ -366,7 +366,7 @@ function drawSession(run,row){
 const LINKS={linked:['Linked','The ticket records this commit.'],inferred:['Inferred','The ticket was inferred from its recorded branch link. No one linked this commit itself.'],unassigned:['No ticket link','No ticket is known for this commit.']};
 const DOUBTS={
  conflict:'More than one ticket claims it, or a session of another ticket worked in that checkout.','shared-branch':'It is also on a branch that is not linked to the ticket, so it may come from other work.',
- imported:'A linked branch contains it, but it came from before the branch started or through a merge.','before-link':'It was made before the ticket was linked to the branch.',
+ imported:'A linked branch contains it, but it came from before the branch started or through a merge.','before-link':'It was made before the ticket was linked to an existing branch.',
  'link-incomplete':'A ticket is linked to its branch, but the link does not prove when or where the work started.','evidence-incomplete':'Some tickets, sessions or Git history could not be checked, so no ticket was inferred.',
  'link-not-exact':'A ticket links a shortened commit ID, which is not enough to be sure.','message-only':'Its message names a ticket, but no link or branch confirms it.',
 };

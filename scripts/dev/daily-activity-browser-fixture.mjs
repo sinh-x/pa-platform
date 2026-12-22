@@ -395,7 +395,7 @@ async function rehearse() {
   ];
   const older = Array.from({ length: 62_000 - today.length }, (_, i) => entry(`WID-${i % 3500 + 1}`, "updated", Date.parse("2026-08-01T00:00:00Z") + i * 190_000, { description: [filler.slice(0, 300), filler.slice(0, 301)] }));
   put(join(tickets, "audit.jsonl"), lines([...older, ...today]));
-  put(join(usage, "agent-teams", "requirements", "artifacts", "approvals", "WID-1", "sample-decision.json"), JSON.stringify({ schemaVersion: "pa-document-approval/v1", decisionId: "sample-decision", ticket: "WID-1", repository: { key: "widget", root }, decision: "approved", operation: "capture",
+  put(join(usage, "agent-teams", "requirements", "artifacts", "approvals", "WID-1", "decision-11111111-0000-4000-8000-000000000000.json"), JSON.stringify({ schemaVersion: "pa-document-approval/v1", decisionId: "decision-11111111-0000-4000-8000-000000000000", ticket: "WID-1", repository: { key: "widget", root }, decision: "approved", operation: "capture",
     scope: { content: true, publish: false, queue: false }, deploymentId: "d-a00001", recordedAt: new Date(ict(22, "06:45")).toISOString(), native: { requestRevision: 1 } }));
 
   // Everything under the PA home, to show that reading changes nothing.

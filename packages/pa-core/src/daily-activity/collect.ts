@@ -32,9 +32,10 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
 
   let admission: Admission, patterns: ReturnType<typeof loadSensitivePatterns>;
   try { patterns = loadSensitivePatterns(); } catch { return nothing("screening-unavailable"); }
-  try { admission = admitRepositories(budget); } catch (error) { return nothing(gapReason(error)); }
+  const share = (reader: keyof typeof ACTIVITY_SHARES) => budget.share(ACTIVITY_SHARES[reader]);
+  try { admission = admitRepositories(share("admission")); } catch (error) { return nothing(gapReason(error)); }
   if (admission.reasons.includes("repositories-unavailable")) return nothing("repositories-unavailable");
-  const access = { admission, patterns }, share = (reader: keyof typeof ACTIVITY_SHARES) => budget.share(ACTIVITY_SHARES[reader]);
+  const access = { admission, patterns };
 
   const workedSince = (id: string) => DEPLOYMENT_ID.test(id) && wroteSince(id, join(getDeploymentsDir(), id), day.start);
   const registry = readRegistryDay(day, share("registry"), undefined, workedSince), unread = registry.coverage.state === "unavailable";
@@ -57,10 +58,13 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
   const uses = sessions.flatMap(({ id, launchTicket, currentTicket, startedAt, end }): CheckoutUse[] => {
     // A ticket that may not be shown is still another ticket.
     const row = rows.get(id), path = row?.worktree_root ?? row?.repo_root ?? row?.repo, named = [launchTicket ?? launches.get(id), currentTicket ?? row?.ticket_id].filter(ticket => typeof ticket === "string");
-    const closed = end === null ? null : end.kind === "exit" ? end.occurredAt : end.kind === "administrative" ? end.settledAt : end.recordedAt;
-    return path && named.length ? [{ path, tickets: named.map(ticket => (ticket === launchTicket || ticket === currentTicket ? tickets.resolve(ticket)?.id : undefined) ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: closed === null ? Infinity : Date.parse(closed) }] : [];
+    // PA can close the record of a run that goes on, so only a real exit frees the checkout.
+    const exit = end?.kind === "exit" ? end.occurredAt : null;
+    return path && named.length ? [{ path, tickets: named.map(ticket => (ticket === launchTicket || ticket === currentTicket ? tickets.resolve(ticket)?.id : undefined) ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: exit === null ? Infinity : Date.parse(exit) }] : [];
   });
-  const git = readCommitDay(day, access, { links: tickets.links, uses, complete: tickets.links.complete && !unread }, share("git"));
+  // A run that is missing from the registry read, or in a worktree that was not listed, could be such a rival.
+  const complete = tickets.links.complete && registry.coverage.state === "complete" && admission.reasons.every(reason => reason === "repository-withheld");
+  const git = readCommitDay(day, access, { links: tickets.links, uses, complete }, share("git"));
   const late = share("tickets");
   for (const { ticketId } of git.commits) if (ticketId !== null) tickets.resolve(ticketId, late);
   coverage.push(covered("ticket", [...tickets.reasons, ...admission.reasons]), covered("git", [...git.reasons, ...admission.reasons], git.unavailable));

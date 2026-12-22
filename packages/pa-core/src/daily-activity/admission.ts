@@ -4,7 +4,7 @@ import { isDashboardProjectKey, loadDashboardRepositoryEntries } from "../dashbo
 import { screenDashboardTicketProse, screenSessionObjective } from "../registry/session-objectives.js";
 import type { SensitivePatternSet } from "../sensitive-patterns.js";
 import { readReviewEvidenceFile } from "../validation/review-contract.js";
-import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
+import { ActivityBudgetError, WORKTREE_SHARE, type ActivityBudget } from "./budget.js";
 import { listNames, sourceTime } from "./line-reader.js";
 import type { CoverageReason } from "./model.js";
 
@@ -33,11 +33,17 @@ export function admitRepositories(budget: ActivityBudget, load = loadDashboardRe
 
   const remaining: typeof entries = [];
   let withheld = false;
+  budget.chargeRecords(entries.length);
   for (const [key, entry] of entries) {
-    budget.chargeRecords();
     if (!isDashboardProjectKey(key) || typeof entry?.path !== "string" || !isAbsolute(entry.path)) { withheld = true; continue; }
     if (paths.has(entry.path) || !isPrimaryRoot(entry.path)) { remaining.push([key, entry]); continue; }
-    const worktrees = linkedWorktrees(entry.path, budget);
+    let worktrees: string[] = [];
+    // A repository with too many worktrees still counts, and says that runs in them may be missing.
+    try { worktrees = linkedWorktrees(entry.path, budget.share(WORKTREE_SHARE)); }
+    catch (error) {
+      if (!(error instanceof ActivityBudgetError)) throw error;
+      if (!reasons.includes(error.reason)) reasons.push(error.reason);
+    }
     repositories.push({ key, root: entry.path, worktrees, aliases: [] });
     for (const path of [entry.path, ...worktrees]) paths.set(path, key);
     projects.set(key, { key, prefix: entry.prefix });

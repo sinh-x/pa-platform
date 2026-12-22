@@ -17,8 +17,12 @@ const DEPLOYMENT_COLUMNS = ["deployment_id", "team", "mode", "runtime", "provide
 const EVENT_COLUMNS = ["id", "deployment_id", "event", "timestamp", "status", "summary", "error", "exit_code", "fallback",
   "ticket_id", "previous_ticket_id", "actor", "reason"] as const;
 
-/** How long after PA closed a record a run can still be found by its later work. */
-const CLOSED_LOOKBACK_DAYS = 31;
+/** The most closings that are checked for later work, newest first. */
+const MOST_CLOSINGS = 16_000;
+/** What a launcher writes when it saw its process end, as classifySessionEnd knows it.
+ * Leaving these out keeps the check small. A row in doubt is still checked. */
+const PLAIN_EXIT = `(coalesce(fallback, 0) = 0 AND ((event = 'completed' AND ((status IN ('success', 'partial') AND exit_code = 0) OR (status = 'failed' AND exit_code > 0)))
+  OR (event = 'crashed' AND exit_code > 0 AND status IS NULL AND error <> '' AND (summary IS NULL OR summary = error))))`;
 
 type Row<Columns extends readonly string[], Numbers extends string> = { [Name in Columns[number]]: (Name extends Numbers ? number : string) | null };
 export type RegistryDeploymentRow = Row<typeof DEPLOYMENT_COLUMNS, never>;
@@ -61,7 +65,8 @@ export function readRegistryDay(day: LocalDay, budget: ActivityBudget, atStage: 
       const rows = connection.db.transaction(() => readRows(connection.db, day, budget, before.log !== undefined, workedSince))();
       atStage("read");
       assertUnchanged(path, before);
-      if (rows.undated) { coverage.state = "partial"; coverage.reasons = ["event-time-missing"]; }
+      coverage.reasons = [...(rows.undated ? ["event-time-missing" as const] : []), ...(rows.unchecked ? ["source-over-limit" as const] : [])];
+      if (coverage.reasons.length) coverage.state = "partial";
       return { coverage, deployments: rows.deployments, events: rows.events };
     } finally { connection.close(); }
   } catch (error) {
@@ -229,9 +234,11 @@ function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, 
     if (at === undefined) undated = true; else if (inLocalDay(day, at)) selected.add(row.id);
   }
 
-  // Runs that PA closed in the weeks before, without having seen them end.
-  for (const row of stream<RegistryEventRow>(`SELECT ${EVENT_COLUMNS.join(", ")} FROM registry_events WHERE timestamp >= ? AND timestamp < ? AND event IN ('completed', 'crashed')`,
-    text(day.start - CLOSED_LOOKBACK_DAYS * DAY), text(day.start + DAY))) {
+  // Runs that PA closed before the day, however long ago, without having seen them end.
+  let closings = 0;
+  for (const row of stream<Parameters<typeof classifySessionEnd>[0] & { deployment_id: string | null }>(`SELECT deployment_id, event, timestamp, status, summary, error, exit_code, fallback FROM registry_events
+    WHERE event IN ('completed', 'crashed') AND timestamp < ? AND ${PLAIN_EXIT} IS NOT 1 ORDER BY id DESC LIMIT ${MOST_CLOSINGS + 1}`, text(day.start + DAY))) {
+    if (++closings > MOST_CLOSINGS) break;
     const end = classifySessionEnd(row);
     if (row.deployment_id !== null && !selected.has(row.deployment_id) && end !== null && end.kind !== "exit" && workedSince(row.deployment_id)) selected.add(row.deployment_id);
   }
@@ -247,5 +254,5 @@ function readRows(db: Database.Database, day: LocalDay, budget: ActivityBudget, 
       events.push(row);
     }
   }
-  return { deployments, events, undated };
+  return { deployments, events, undated, unchecked: closings > MOST_CLOSINGS };
 }

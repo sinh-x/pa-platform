@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import type { SourceCoverage } from "../daily-activity/model.js";
-import { closeDb } from "../registry/index.js";
+import { closeDb, getDb } from "../registry/index.js";
 import { activityFixture, dayOf, ict } from "./daily-activity-fixture.js";
 
 const DAY = dayOf(22, ict(22, "17:35:00"));
@@ -24,7 +24,7 @@ function setup(t: TestContext) {
     fixture.tasks(id, [{ startedAt: ict(22, "09:20:00"), status: "in_progress" }]);
     fixture.ticket(ticket, project);
     fixture.change(ticket, "commented", ict(22, "10:00:00"), { comments: [0, 1] });
-    fixture.approval(ticket, project, `decision-${project}`, ict(22, "11:00:00"), { deploymentId: id });
+    fixture.approval(ticket, project, "decision-1", ict(22, "11:00:00"), { deploymentId: id });
   }
   fixture.event("d-0000a2", "started", ict(21, "09:00:00"), { repo_root: all.widget.path });
   fixture.log("d-0000a2", [], ict(21, "09:00:00"));
@@ -143,12 +143,34 @@ test("without Git, or with an unread ticket, the other sources stay complete and
   assert.deepEqual([states(unread.coverage), unread.records.commits.map(item => [item.ticketId, item.doubt])], [{ ...HEALTHY, ticket: ["partial", "source-unreadable"] }, [[null, "evidence-incomplete"]]]);
   chmodSync(other, 0o600);
 
+  // A run without a time could be a rival. The commit still counts, once and without a ticket.
+  getDb().exec("INSERT INTO registry_events (deployment_id, team, event, timestamp) VALUES ('d-0000a1', 'builder', 'amended', '2026-12-22T10:30:00')");
+  closeDb();
+  const undated = collectActivity(DAY);
+  assert.deepEqual([states(undated.coverage).registry, undated.records.commits.map(item => [item.ticketId, item.doubt])], [["partial", "event-time-missing"], [[null, "evidence-incomplete"]]]);
+  getDb().exec("DELETE FROM registry_events WHERE timestamp = '2026-12-22T10:30:00'");
+  closeDb();
+  assert.deepEqual(collectActivity(DAY).records, whole.records);
+
   const path = process.env["PATH"];
   process.env["PATH"] = join(root, "nowhere");
   try {
     const without = collectActivity(DAY);
     assert.deepEqual([states(without.coverage), without.records], [{ ...HEALTHY, git: ["unavailable", "source-unreadable"] }, { ...whole.records, commits: [] }]);
   } finally { process.env["PATH"] = path; }
+});
+
+test("a repository with too many worktrees costs the others nothing", t => {
+  const { all, commit } = setup(t);
+  commit(all.widget.path, "Invented", ict(22, "10:00:00"));
+  const whole = collectActivity(DAY), many = join(all.gadget.path, ".git", "worktrees"), before = new ActivityBudget();
+  collectActivity(DAY, before);
+  for (let i = 0; i < 6_000; i++) mkdirSync(join(many, `w${i}`), { recursive: true });
+  const spent = new ActivityBudget(), { records, coverage } = collectActivity(DAY, spent);
+  assert.deepEqual(records, whole.records);
+  assert.ok(["registry", "delivery", "ticket", "git"].every(name => states(coverage)[name]?.includes("budget-records")), JSON.stringify(states(coverage)));
+  assert.ok(spent.used.records - before.used.records <= 1_000, String(spent.used.records - before.used.records));
+  assert.equal(Object.values(ACTIVITY_SHARES).reduce((sum, item) => sum + item.records, 0), ACTIVITY_LIMITS.records);
 });
 
 test("withdrawing a project removes its runs, tickets and events from the next read", t => {

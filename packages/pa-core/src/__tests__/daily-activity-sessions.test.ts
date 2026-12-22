@@ -221,6 +221,15 @@ test("work that a run logs after PA closed its record still counts, on that day 
   assert.deepEqual(next.view.sessions.map(run => [run.id, run.lastActivity?.at.time, run.end.state, run.end.state === "unknown" && run.end.settled?.date, run.elapsedMs]).sort(), [
     ["d-0000a1", "09:00:00", "unknown", "2026-12-21", null], ["d-0000a2", "09:00:00", "unknown", "2026-12-21", null], ["d-0000a5", "11:00:00", "unknown", "2026-12-21", null]]);
   assert.deepEqual(next.reasons("activity-log"), []);
+
+  // It does not matter how long ago PA closed the record. A real exit still ends the work.
+  for (const [id, fields] of [["d-0000a6", { event: "crashed", exit_code: -1, summary: "Marked as dead by registry clean" }], ["d-0000a7", { event: "completed", status: "success", exit_code: 0 }]] as const) {
+    const { event: kind, ...rest } = fields;
+    start(id, "2026-08-01T02:00:00Z"); event(id, kind, "2026-08-02T02:00:00Z", rest);
+    log(id, [], ict(21, "10:00:00")); tasks(id, [{ startedAt: ict(22, "12:00:00"), status: "in_progress" }]);
+  }
+  const old = collect();
+  assert.deepEqual([old.run("d-0000a6")?.lastActivity?.at.time, old.run("d-0000a7"), old.reasons("registry")], ["12:00:00", undefined, []]);
 });
 
 test("a run in a folder that is gone is a gap on its own day, without a name", t => {

@@ -7,6 +7,8 @@ import { inLocalDay, type LocalDay } from "./local-day.js";
 import type { CoverageReason } from "./model.js";
 
 const LARGEST_APPROVAL = 256 * 1024;
+/** PA makes these IDs itself. Any other text could say something private. */
+const DECISION_ID = /^decision-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** One typed decision about a document package. It names no person, because the
  * record itself says that its principal is not a proven human identity. */
@@ -58,7 +60,7 @@ const DECISIONS: Record<string, string> = { approved: "approval recorded", rejec
 /** Undefined when the record belongs to another project. */
 function approval(row: Record<string, unknown>, ticket: string, id: string, admission: Admission): ApprovalRecord | CoverageReason | undefined {
   const { repository, scope, native, decision, operation, deploymentId } = row;
-  if (row["schemaVersion"] !== "pa-document-approval/v1" || row["ticket"] !== ticket || row["decisionId"] !== id || !isRecord(repository) || typeof repository["key"] !== "string"
+  if (row["schemaVersion"] !== "pa-document-approval/v1" || row["ticket"] !== ticket || row["decisionId"] !== id || !DECISION_ID.test(id) || !isRecord(repository) || typeof repository["key"] !== "string"
     || !isRecord(scope) || typeof decision !== "string" || !Object.hasOwn(DECISIONS, decision) || (operation !== "capture" && operation !== "revoke")) return "records-malformed";
   const project = admitTicket(admission, { id: ticket, project: repository["key"] }), at = sourceTime(row["recordedAt"]);
   if (project === undefined) return undefined;

@@ -13,8 +13,9 @@ export const ACTIVITY_LIMITS = {
 } as const;
 
 /** The most that one reader may use, so that a slow or large source cannot use
- * up the time of the others. The rest is left for admission. */
+ * up the time of the others. Together they are the whole budget. */
 export const ACTIVITY_SHARES = {
+  admission: { collectionMs: 500, inputBytes: 4 * MiB, records: 5_000 },
   registry: { collectionMs: 3_000, inputBytes: 264 * MiB, records: 25_000 },
   progress: { collectionMs: 2_500, inputBytes: 96 * MiB, records: 70_000 },
   files: { collectionMs: 1_000, inputBytes: 0, records: 0 },
@@ -22,6 +23,8 @@ export const ACTIVITY_SHARES = {
   tickets: { collectionMs: 2_500, inputBytes: 112 * MiB, records: 90_000 },
   git: { collectionMs: 2_000, inputBytes: 28 * MiB, records: 55_000 },
 } as const;
+/** The most that the worktrees of one repository may use of the admission share. */
+export const WORKTREE_SHARE = { collectionMs: 200, inputBytes: MiB, records: 1_000 } as const;
 interface Limits { collectionMs: number; inputBytes: number; records: number }
 
 export type BudgetReason = "budget-time" | "budget-bytes" | "budget-records";

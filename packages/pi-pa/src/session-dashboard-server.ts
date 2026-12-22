@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
-import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews, localTime, resolveLocalDay, NO_TICKET, SESSION_OUTCOMES,
+import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews, localTime, resolveLocalDay, NO_TICKET, SESSION_OUTCOMES, ACTIVITY_LIMITS,
   type ActivityDayView, type ActivityFilters, type LocalDay } from "@pa-platform/pa-core";
 import { ACTIVITY_CSS, ACTIVITY_HTML, ACTIVITY_SCRIPT } from "./activity-dashboard-page.js";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
@@ -217,7 +217,7 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
           const view = await activity(selection, current);
           if (!current()) return;
           const body = JSON.stringify(view);
-          if (Buffer.byteLength(body) > DASHBOARD_LIMITS.responseBytes) { reject(503, "response-limit"); return; }
+          if (Buffer.byteLength(body) >= ACTIVITY_LIMITS.pageBytes) { reject(503, "response-limit"); return; }
           send(200, body);
         } catch { reject(503, "capture-unavailable"); }
         finally { activityActive = false; }

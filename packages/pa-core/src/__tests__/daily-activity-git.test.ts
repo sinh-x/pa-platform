@@ -17,6 +17,7 @@ function setup(t: TestContext) {
   const all = { widget: { path: widget, prefix: "WID" }, gadget: { path: gadget, prefix: "GAD" } };
   fixture.register(all);
   getDb();
+  fixture.write(fixture.audit, "");
   const read = (day = DAY, budget?: ActivityBudget) => {
     closeDb();
     const { records, coverage } = collectActivity(day, budget), git = coverage.find(source => source.source === "git")!;
@@ -124,6 +125,39 @@ test("only a complete, dated branch link gives a ticket", t => {
   // A branch that is only another name for this one proves nothing itself.
   git(widget, "symbolic-ref", "refs/heads/alias", "refs/heads/feature/WID-1-x");
   assert.deepEqual(outcome({}, "alias"), ["link-incomplete", "link-incomplete"]);
+});
+
+test("a planned link begins when the branch is made, not when it was planned", t => {
+  const { git, widget, commit, read, head, branch, claim, ticket, change, audit, write } = setup(t), base = head(widget);
+  git(widget, "switch", "-q", "-c", "feature/WID-1-x");
+  commit(widget, "Between", ict(22, "10:00:00")); commit(widget, "After", ict(22, "11:00:00"));
+  const real = branch("feature/WID-1-x", base), plan = { ...real, state: "planned", headSha: undefined };
+  claim("WID-1", real);
+  // A refresh of a real link moves nothing.
+  change("WID-1", "branch_link_added", ict(22, "12:00:00"), { branch: [real, real] });
+  assert.deepEqual(read().found, { Between: "inferred WID-1", After: "inferred WID-1" });
+  change("WID-1", "branch_link_added", ict(22, "11:00:00"), { branch: [plan, real] });
+  assert.deepEqual(read().found, { Between: "before-link", After: "inferred WID-1" });
+  // The ticket moved since, so the log knows it under its old ID.
+  claim("WID-1"); claim("WID-3", real);
+  assert.deepEqual(read().found, { Between: "before-link", After: "inferred WID-3" });
+  // An explicit link does not depend on any of this.
+  ticket("WID-3", "widget", { linkedBranches: [real], linkedCommits: [{ repo: "widget", sha: head(widget, "HEAD~1"), linkedAt: ict(22, "13:00:00") }] });
+  assert.deepEqual(read().found, { Between: "linked WID-3", After: "inferred WID-3" });
+  // A log with a gap may lack such an entry.
+  write(audit, "damaged\n");
+  assert.deepEqual(read().found, { Between: "linked WID-3", After: "evidence-incomplete" });
+});
+
+test("a run that PA closed can still work in its checkout, and one that ended cannot", t => {
+  const { root, git, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
+  git(widget, "worktree", "add", "-q", "-b", "feature/WID-1-x", checkout); commit(checkout, "Own", ict(22, "10:30:00"));
+  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
+  for (const [end, expected] of [[{ status: "success", exit_code: 0 }, "inferred WID-1"], [{ status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" }, "conflict"], [{ status: "success" }, "conflict"]] as const) {
+    getDb().exec("DELETE FROM registry_events; DELETE FROM deployments");
+    event("d-0000a2", "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: "WID-2" }); event("d-0000a2", "completed", ict(22, "10:00:00"), end);
+    assert.deepEqual(read().found, { Own: expected }, JSON.stringify(end));
+  }
 });
 
 test("commits brought in by a rebase are not credited, even when only the remote branch shows them", t => {

@@ -93,8 +93,9 @@ export function activityFixture(t: TestContext) {
       mkdirSync(tickets, { recursive: true });
       appendFileSync(audit, `${JSON.stringify({ ticket_id: ticketId, action, actor, timestamp, changes })}\n`);
     },
-    /** An approval file as PA's document owner writes it. */
-    approval(ticketId: string, project: string, decisionId: string, recordedAt: string, fields: object = {}) {
+    /** An approval file as PA's document owner writes it. `decision-1` is short for a whole ID. */
+    approval(ticketId: string, project: string, name: string, recordedAt: string, fields: object = {}) {
+      const decisionId = name.replace(/^decision-(\d)$/, "decision-$1$1$1$1$1$1$1$1-0000-4000-8000-000000000000");
       return write(join(root, "usage", "agent-teams", "requirements", "artifacts", "approvals", ticketId, `${decisionId}.json`), JSON.stringify({
         schemaVersion: "pa-document-approval/v1", decisionId, repository: { key: project, root: "/invented/private" }, ticket: ticketId, decision: "approved", operation: "capture",
         revokes: null, scope: { content: true, publish: false, queue: false }, principal: { id: "local-uid:1000" }, deploymentId: "d-0000aa", recordedAt, native: { requestRevision: 1 }, ...fields }));

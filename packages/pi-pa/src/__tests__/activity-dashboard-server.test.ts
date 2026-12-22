@@ -136,6 +136,11 @@ test("failures and oversized views answer with a code only", async t => {
     const reply = await data(DAY);
     assert.deepEqual([reply.status, reply.body], [503, '{"error":"capture-unavailable"}']);
   }
-  const oversized = await (await host(t, { activity: async () => fakeView("x".repeat(DASHBOARD_LIMITS.responseBytes)) })).data(DAY);
-  assert.deepEqual([oversized.status, oversized.body], [503, '{"error":"response-limit"}']);
+  // The limit is the plan's 2 MiB in bytes, not the larger one of the other pages.
+  const LIMIT = 2 * 1024 * 1024, frame = Buffer.byteLength(JSON.stringify(fakeView("")));
+  const sized = async (bytes: number) => (await host(t, { activity: async () => fakeView("\u00e9".repeat(Math.floor((bytes - frame) / 2)) + "x".repeat((bytes - frame) % 2)) })).data(DAY);
+  const [below, at] = [await sized(LIMIT - 1), await sized(LIMIT)];
+  assert.deepEqual([below.status, Buffer.byteLength(below.body)], [200, LIMIT - 1]);
+  assert.deepEqual([at.status, at.body], [503, '{"error":"response-limit"}']);
+  assert.equal(DASHBOARD_LIMITS.responseBytes, 32 * 1024 * 1024);
 });

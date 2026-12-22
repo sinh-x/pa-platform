@@ -10,7 +10,7 @@ import { gapReason, isRecord, listNames, readLines, readRecord, realFolder, sour
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import { activityKey, type CoverageReason } from "./model.js";
 
-const LARGEST_TICKET = 1024 * 1024, LARGEST_AUDIT = 96 * 1024 * 1024;
+const LARGEST_TICKET = 1024 * 1024, LARGEST_AUDIT = 96 * 1024 * 1024, ONE_WRITE_MS = 1000;
 
 /** A ticket's claim on a branch, as recorded. Nothing in it is proven yet. */
 export interface BranchLink { ticket: string; repo: string; branch: string; materialized: boolean; base?: string; head?: string; linkedAt?: number }
@@ -73,20 +73,25 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
     }
   };
 
-  const lines: AuditLine[] = [];
+  const lines: AuditLine[] = [], begun = new Map<string, number>();
   for (const reason of readLines(join(root, "audit.jsonl"), LARGEST_AUDIT, budget, ({ row, bytes, offset, index }) => {
     const { ticket_id: ticket, action, actor, changes } = row;
     if (typeof ticket !== "string" || typeof action !== "string") { reasons.add("records-malformed"); return; }
-    if (!registered(ticket)) return;
     const at = sourceTime(row["timestamp"]);
+    const branch = action === "branch_link_added" ? begins(changes, access.admission) : undefined;
+    if (branch !== undefined) begun.set(branch, Math.max(begun.get(branch) ?? -Infinity, at ?? Infinity));
+    if (!registered(ticket)) return;
     if (at === undefined) { reasons.add("event-time-missing"); return; }
-    if (!inLocalDay(day, at)) return;
+    // Keep the entries just outside the day, so that a write across midnight stays one change.
+    if (at < day.start - ONE_WRITE_MS || at >= day.end + ONE_WRITE_MS) return;
     // The log only grows, so an entry keeps its position. The hash notices a log that was rewritten.
     const nativeId = `${offset}-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`;
     lines.push({ nativeId, index, at, ticket, actor, action, changes: isRecord(changes) ? changes : {} });
   })) reasons.add(reason);
+  const dated = !reasons.size;
 
   const events = groupWrites(lines).flatMap(write => write.flatMap((line): ActivityEventRecord[] => {
+    if (!inLocalDay(day, line.at)) return [];
     const change = describe(line, write), ticket = change && resolve(line.ticket);
     if (!ticket) return [];
     const { actor } = admitFields("ticket-change", { actor: line.actor }, { ...access, project: ticket.project });
@@ -100,13 +105,25 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
   }));
   for (const id of wanted) resolve(id);
   const tickets = () => [...new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : [])).values()].sort((a, b) => a.id < b.id ? -1 : 1);
-  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons), events, reasons, resolve, follow };
+  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons, dated ? begun : undefined), events, reasons, resolve, follow };
+}
+
+const branchKey = (repo: string, branch: string) => `${repo}:${branch}`;
+
+/** The branch that a change turned from a plan into a real link. The ticket keeps
+ * the time of the plan, so only this entry shows when the link really began. */
+function begins(changes: unknown, admission: Admission): string | undefined {
+  const [before, after] = pair(isRecord(changes) ? changes["branch"] : undefined);
+  if (!isRecord(before) || !isRecord(after) || before["state"] !== "planned" || after["state"] !== "materialized" || typeof after["repo"] !== "string" || typeof after["branch"] !== "string") return undefined;
+  const repo = admission.projects.get(after["repo"])?.key;
+  return repo === undefined ? undefined : branchKey(repo, after["branch"]);
 }
 
 /** Collect what every admitted ticket says about branches and commits. A claim
- * competes with others whatever the day, so no ticket can be skipped. */
-function readLinks(root: string, registered: (id: string) => boolean, admission: Admission, budget: ActivityBudget, reasons: Set<CoverageReason>): TicketLinks {
-  const links: TicketLinks = { branches: [], commits: [], complete: true };
+ * competes with others whatever the day, so no ticket can be skipped. Without a
+ * whole audit log, `begun` is absent and nobody knows when a link began. */
+function readLinks(root: string, registered: (id: string) => boolean, admission: Admission, budget: ActivityBudget, reasons: Set<CoverageReason>, begun?: ReadonlyMap<string, number>): TicketLinks {
+  const links: TicketLinks = { branches: [], commits: [], complete: begun !== undefined };
   const missed = (reason: CoverageReason) => { links.complete = false; reasons.add(reason); };
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
   let names: string[] = [];
@@ -131,7 +148,7 @@ function readLinks(root: string, registered: (id: string) => boolean, admission:
           else {
             // Older records have no state, and only one ID.
             const head = text(link["headSha"]) ?? sha, state = link["state"];
-            links.branches.push({ ticket, repo, branch: branch!, materialized: state === "materialized" || (state !== "planned" && head !== undefined), base: text(link["baseSha"]), head, linkedAt });
+            links.branches.push({ ticket, repo, branch: branch!, materialized: state === "materialized" || (state !== "planned" && head !== undefined), base: text(link["baseSha"]), head, linkedAt: linkedAt === undefined ? undefined : Math.max(linkedAt, begun?.get(branchKey(repo, branch!)) ?? linkedAt) });
           }
         }
       }
@@ -150,7 +167,7 @@ function groupWrites(lines: readonly AuditLine[]): AuditLine[][] {
   const writes: AuditLine[][] = [];
   for (const line of lines) {
     const write = writes.at(-1), last = write?.at(-1);
-    if (last && last.index + 1 === line.index && last.ticket === line.ticket && last.actor === line.actor && Math.abs(line.at - last.at) <= 1000) write!.push(line);
+    if (last && last.index + 1 === line.index && last.ticket === line.ticket && last.actor === line.actor && Math.abs(line.at - last.at) <= ONE_WRITE_MS) write!.push(line);
     else writes.push([line]);
   }
   return writes;

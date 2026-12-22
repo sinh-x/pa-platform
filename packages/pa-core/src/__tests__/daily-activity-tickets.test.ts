@@ -206,3 +206,20 @@ test("unrelated files in the ticket folder count against the limit", t => {
   assert.ok(used(1000).records > 60);
   assert.ok(used(40).reasons.includes("budget-records"));
 });
+
+test("a decision that PA did not name is left out whole", t => {
+  const { ticket, approval, collect } = setup(t);
+  ticket("WID-1", "widget");
+  approval("WID-1", "widget", "decision-1", ict(22, "10:00:00")); approval("WID-1", "widget", "decision-private-label", ict(22, "11:00:00"));
+  const { records, coverage, actions, reasons } = collect();
+  assert.deepEqual([actions, reasons("delivery")], [[["WID-1", "approval recorded"]], ["hosted-facts-unavailable", "records-malformed"]]);
+  assert.doesNotMatch(JSON.stringify([records, coverage]), /private-label/);
+});
+
+test("one write across midnight is one change, on the day of its first entry", t => {
+  const { ticket, change, collect } = setup(t), link = { repo: "widget", branch: "feature/WID-1-x" };
+  ticket("WID-1", "widget");
+  change("WID-1", "branch_link_added", ict(21, "23:59:59.900"), { branch: [null, link] });
+  change("WID-1", "updated", ict(22, "00:00:00.100"), { linkedBranches: [[], [link]] });
+  assert.deepEqual([collect(dayOf(21, ict(22, "17:35:00"))).actions, collect().actions], [[["WID-1", "branch linked"]], []]);
+});
