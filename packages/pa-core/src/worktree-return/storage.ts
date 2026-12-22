@@ -83,3 +83,37 @@ export function updateBindingLog(data: string, prepare: (content: string) => str
     fsyncSync(root);
   });
 }
+
+/** Independent lock survives awaits, but never holds a policy or admission fence. */
+export class ProcessorBusy extends Error {}
+export async function withProcessorLock<T>(data: string, action: () => Promise<T>): Promise<T> {
+  const lock = withPolicyDirectory(data, true, dir => {
+    const fd = openSync(join(dir!, "processor.lock"), C.O_RDWR | C.O_CREAT | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
+    try {
+      verify(fd, false);
+      if (spawnSync("flock", ["-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).status !== 0)
+        throw new ProcessorBusy();
+      return fd;
+    } catch (error) { closeSync(fd); throw error; }
+  });
+  try { return await action(); } finally { closeSync(lock); }
+}
+
+type ProcessorFile = "queue.json" | "cursor.json";
+export function processorFile(data: string, name: ProcessorFile, value?: unknown): string | undefined {
+  return withPolicyDirectory(data, value !== undefined, (dir, root) => {
+    if (!dir) return undefined;
+    const path = join(dir, name);
+    const read = () => readStateFile(path, "queue.json", fd => verify(fd, false));
+    if (value === undefined) return read();
+    const bytes = JSON.stringify(value);
+    if (Buffer.byteLength(bytes) > MAX_STATE_BYTES) throw new Error("Processor storage full");
+    const temp = join(dir, "." + randomUUID());
+    const fd = openSync(temp, "wx", 0o600);
+    try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, path);
+    fsyncSync(root!);
+    if (read() !== bytes) throw new Error("Processor write unverified");
+    return bytes;
+  });
+}

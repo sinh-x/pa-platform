@@ -1,3 +1,4 @@
+import { sweepFull } from "../worktree-return/triggers.js";
 import type { WorktreeBinding } from "../worktree-return/state.js";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -10,9 +11,9 @@ import { deriveTreehouseLeaseHolder, TreehouseClient, type TreehouseLeaseEvidenc
 export const trackedWorktreeTicket = /^[A-Z]+-[0-9]+$/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 
-type Failure = "repository" | "key" | "treehouse" | "full" | "duplicates" | "checkout" | "allocation";
+type Failure = "sweep" | "repository" | "key" | "treehouse" | "full" | "duplicates" | "checkout" | "allocation";
 class WorktreeSelectionError extends Error {
-  constructor(readonly kind: Failure, readonly mayHaveLeased = false) { super(kind); }
+  constructor(readonly kind: Failure, readonly mayHaveLeased = false, readonly fullRepo?: {repoKey: string; repoRoot: string}) { super(kind); }
 }
 
 export type TrackedWorktree =
@@ -116,7 +117,7 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
   let lease: Partial<TreehouseLeaseEvidence> & { path: string };
   if (existing) lease = existing;
   else {
-    if (!snapshot.hasAvailable) throw new WorktreeSelectionError("full");
+    if (!snapshot.hasAvailable) throw new WorktreeSelectionError("full", false, {repoKey, repoRoot});
     if (input.dryRun) return { kind: "would-acquire", repoRoot };
     try {
       const acquired = treehouse.getLease(repoRoot, holder, { noFetch: true });
@@ -150,6 +151,21 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
   return { kind, repoRoot, cwd, ...(linked ? selectBranch(git, cwd, branch, linked) : { branch }) };
 }
 
+export async function selectWithSweep(input: Parameters<typeof resolveTrackedWorktree>[0], deps?: TrackedWorktreeDependencies) {
+  try { return resolveTrackedWorktree(input, deps); }
+  catch (error) {
+    if (input.dryRun || !(error instanceof WorktreeSelectionError) || !error.fullRepo) throw error;
+    const {repoKey, repoRoot} = error.fullRepo;
+    const result = await sweepFull(repoKey, repoRoot);
+    if (result === "skip") throw error;
+    if (result === "inspect") {
+      try { return resolveTrackedWorktree(input, deps); }
+      catch (next) { if (!(next instanceof WorktreeSelectionError) || next.kind !== "full") throw next; }
+    }
+    throw new WorktreeSelectionError("sweep");
+  }
+}
+
 export function trackedWorktreeNotStarted(error: unknown): string {
   const kind = error instanceof WorktreeSelectionError ? error.kind : "treehouse";
   const possibleLease = error instanceof WorktreeSelectionError && error.mayHaveLeased;
@@ -157,6 +173,7 @@ export function trackedWorktreeNotStarted(error: unknown): string {
     repository: "A primary Git repository could not be found from the current directory",
     key: "The repository key could not be determined uniquely",
     treehouse: "Treehouse was unavailable or its pool status could not be read",
+    sweep: "The Treehouse pool was full and automatic inspection did not confirm an available worktree",
     full: "The Treehouse pool has no available worktree for this ticket",
     duplicates: "More than one worktree is leased to this ticket",
     checkout: "The selected path could not be verified as a linked checkout of this repository",
@@ -166,7 +183,8 @@ export function trackedWorktreeNotStarted(error: unknown): string {
     condition: `Ticket worktree selection did not finish${possibleLease ? "; a lease may remain" : "; PA requested no new lease"}`,
     source: "Tracked launch worktree lookup",
     reason: reasons[kind],
-    correction: kind === "repository" ? "Locate the intended repository (impact: read-only; actor: operator; approval: none; prerequisite: a Git checkout)"
+    correction: kind === "sweep" ? "Run pa worktree-return preview (impact: read-only; actor: operator; approval: none; prerequisite: this repository)"
+      : kind === "repository" ? "Locate the intended repository (impact: read-only; actor: operator; approval: none; prerequisite: a Git checkout)"
       : kind === "key" ? "Inspect the repository keys (impact: read-only; actor: operator; approval: none; prerequisite: access to the PA configuration)"
       : kind === "treehouse" ? "Ask the operator to verify Treehouse (impact: none; actor: requester; approval: none to ask; prerequisite: access to the operator)"
       : "Run treehouse status (impact: read-only; actor: operator; approval: none; prerequisite: this repository and Treehouse)",

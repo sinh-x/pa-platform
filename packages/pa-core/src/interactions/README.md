@@ -1,5 +1,19 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-433 worktree inspections
+
+Preview reads pending operations without writing state. A manual run, a
+best-effort kick after a Done update and an operator-installed user timer
+use the same inspection queue. A full tracked launch can request one bounded
+run under auto policy, then checks availability again. The timer covers the
+registered keys at installation. Remove and reinstall it after registry
+changes. Dispatch requires the packaged command and default state roots.
+
+Timer changes and reconciliation require an unmanaged operator terminal.
+Reconciliation records a verified release without repeating a return. The
+live observer still refuses unproven coverage and automatic returns remain
+disabled. Existing Pi exit prompts keep their own approval rules.
+
 ## PAP-456 status lines
 
 The three display adapters read the configured Git comparison and separate

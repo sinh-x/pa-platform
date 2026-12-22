@@ -187,7 +187,7 @@ export function classifyShellCommand(command: string, options: SafetyPolicyOptio
       const cursor = resolved.commandIndex;
       if (cursor !== undefined && words[cursor + 1]?.value === "worktree-return") {
         const command = words[cursor + 2]?.value;
-        if (command === "adopt" || command === "reconcile"
+        if (command === "adopt" || command === "reconcile" || command === "timer"
           || (command === "policy" && ["enable", "pause", "revoke"].includes(words[cursor + 3]?.value ?? ""))) {
           return deny("protected-path", "write", "Worktree return changes require an operator. Ask the repository owner to inspect the request outside the agent session.");
         }

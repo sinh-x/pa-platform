@@ -182,6 +182,11 @@ export const displaySafe = (value: string, max = MAX_DISPLAY): string => {
 /** Human view: one block per leased slot, then totals. No color. */
 export function formatWorktreeReturnPreview(preview: WorktreeReturnPreview): string[] {
   const lines = [`Worktree return preview for ${displaySafe(preview.repoKey, 128)} (read-only; target ${displaySafe(preview.targetBranch, 128)}; no return was requested)`, ""];
+  return [...lines, ...formatInspectionRows(preview), formatReturnTotals(preview.totals)];
+}
+
+export function formatInspectionRows(preview: WorktreeReturnPreview): string[] {
+  const lines: string[] = [];
   const leased = preview.slots.filter(slot => slot.kind === "leased");
   if (!leased.length) lines.push("No leased slots.", "");
   for (const slot of leased) {
@@ -193,6 +198,9 @@ export function formatWorktreeReturnPreview(preview: WorktreeReturnPreview): str
   const v = preview.totals.verdicts;
   if (leased.length) lines.push("");
   lines.push(`Verdicts: ready ${v.ready} · generated-to-move ${v["generated-to-move"]} · in-use ${v["in-use"]} · wait ${v.wait} · needs-review ${v["needs-review"]}`);
-  lines.push(`Returned ${preview.totals.returnedVerified} (verified) · Available now ${preview.totals.availableNow}`);
   return lines;
+}
+
+export function formatReturnTotals(totals: {returnedVerified: number; availableNow: number}): string {
+  return `Returned ${totals.returnedVerified} (verified) · Available now ${totals.availableNow}`;
 }

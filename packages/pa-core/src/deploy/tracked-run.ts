@@ -29,7 +29,7 @@ import { bindTrackedExecutable, checkTrackedEffort, effortModel, isReasoningEffo
 import { recordBinding } from "../worktree-return/binding.js";
 import type { WorktreeBinding } from "../worktree-return/state.js";
 import { observeTrackedCheckout } from "./tracked-checkout.js";
-import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
+import { selectWithSweep, resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
 
 /** Set for a tracked session: adapters record activity and apply shared tool-call safety, not managed admission. */
 export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
@@ -479,7 +479,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (parsed.ticketWorktree) {
     const blocked = new Error("Worktree start blocked");
     try {
-      worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
+      worktree = await selectWithSweep({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
         onLease: value => { lease = value; },
         beforeSwitch: cwd => { if (!claimTarget(cwd)) throw blocked; } }, deps.worktree);
     } catch (error) {

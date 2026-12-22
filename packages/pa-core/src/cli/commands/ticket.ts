@@ -1,3 +1,4 @@
+import { kickDone } from "../../worktree-return/triggers.js";
 import { existsSync } from "node:fs";
 import { queryDeploymentStatus } from "../../registry/index.js";
 import { TicketStatusError } from "../../tickets/status-intent.js";
@@ -319,6 +320,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
       || parsed.input.remove_linked_branch || parsed.input.add_linked_commit || parsed.input.remove_linked_commit;
     if (ordinaryPpa && !combinedEvidence) {
       const ticket = store.updateOrdinaryTicket(id, parsed.input, auditActor, { archive: parsed.archive });
+      if (parsed.input.status === "done" && ticket.status === "done") kickDone(ticket.project, ticket.id);
       io.stdout(`Updated ${ticket.id}: ${ticket.status}${parsed.archive ? " (archived)" : ""}`);
       return 0;
     }
@@ -337,6 +339,7 @@ export function runTicketCommand(argv: string[], io: Required<CliIo>, ordinaryPp
       writer.assertHandoffSettled(id);
       return writer.update(id, parsed.input, parsed.actor);
     }) : writer.update(id, parsed.input, parsed.actor);
+    if (parsed.input.status === "done" && ticket.status === "done") kickDone(ticket.project, ticket.id);
     if (parsed.archive) {
       try {
         const archived = store.archive(id, parsed.actor);

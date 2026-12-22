@@ -56,7 +56,7 @@ export class ReturnEffect {
   run(repoRoot: string, targetBranch: string, expected: WorktreeBinding): Result {
     const binding = Object.freeze({ ...expected });
     const { repoKey, ticket, path, leaseId, leaseHolder } = binding;
-    const { tickets, treehouse, trash } = this.owners;
+    const { tickets, treehouse } = this.owners;
     const leaseDigest = createHash("sha256").update(JSON.stringify([repoKey, repoRoot, path, leaseId, leaseHolder])).digest("hex");
     const marker = "pa-worktree-return/v2 " + leaseDigest + " ";
     const operation = randomUUID();
@@ -115,6 +115,7 @@ export class ReturnEffect {
         return result;
       };
       const initial = inspect();
+      const trash = this.owners.trash;
       const moved: { path: string; id: string }[] = [];
       const audit = (stage: string, entries = moved) => {
         const body = marker + operation + " " + JSON.stringify({ stage, policyRevision: policy.revision,

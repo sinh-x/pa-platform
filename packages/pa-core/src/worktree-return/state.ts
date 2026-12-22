@@ -10,7 +10,7 @@ import { getDataDir } from "../paths.js";
 export const WORKTREE_BINDING_SCHEMA = "pa-worktree-binding/v1";
 export const MAX_STATE_BYTES = 4 * 1024 * 1024;
 
-export type WorktreeReturnStateFile = "bindings.jsonl" | "policy.json";
+export type WorktreeReturnStateFile = "queue.json" | "bindings.jsonl" | "policy.json";
 /** `unreadable`: the open or read failed; `unsupported-file`: symlink, FIFO, directory or
  * other non-regular file; `too-large`: over MAX_STATE_BYTES; `malformed`: content or encoding. */
 export type WorktreeReturnStateProblem = "unreadable" | "unsupported-file" | "too-large" | "malformed";

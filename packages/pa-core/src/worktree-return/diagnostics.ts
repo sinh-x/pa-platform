@@ -100,6 +100,7 @@ const STATE_REASON: Record<WorktreeReturnStateProblem, (file: string, line?: num
   "too-large": file => `${file} is larger than ${MAX_STATE_BYTES / 1024 / 1024} MiB, so it was not read.`,
 };
 const STATE_MEANING: Record<WorktreeReturnStateError["file"], string> = {
+  "queue.json": "The preview cannot verify outstanding operations. Keep the queue intact.",
   "bindings.jsonl": "Without it the preview cannot tell which ticket each lease belongs to, so it reports no slot rather than guess.",
   "policy.json": "Without it the preview cannot tell which ignored paths are generated data, so it reports no slot rather than guess.",
 };
