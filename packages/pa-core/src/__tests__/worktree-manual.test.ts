@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { runCoreCommand } from "../cli/core-command.js";
 import { worktreePrompt } from "../cli/commands/worktree.js";
 import { TreehouseClient } from "../deploy/treehouse.js";
+import { getTrashDir } from "../paths.js";
 import { closeDb, getDb } from "../registry/db.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
@@ -16,10 +17,10 @@ import { ReturnEffect } from "../worktree-return/effect.js";
 import { leaseKey, readQueue } from "../worktree-return/queue.js";
 import { worktreeReturnStateDir } from "../worktree-return/state.js";
 import { withProcessorLock } from "../worktree-return/storage.js";
-import { createTreehousePoolFixture } from "./treehouse-pool-fixture.js";
+import { createTreehousePoolFixture, POOL_GRANDCHILD } from "./treehouse-pool-fixture.js";
 
-function manualFixture(t: TestContext) {
-  const pool = createTreehousePoolFixture(), saved = process.env, cwd = process.cwd();
+function manualFixture(t: TestContext, grandchild = false) {
+  const pool = createTreehousePoolFixture({ grandchild }), saved = process.env, cwd = process.cwd();
   process.env = { ...pool.env, PA_PLATFORM_CONFIG: pool.dir, PA_AI_USAGE_HOME: pool.dir, NO_COLOR: "1",
     PA_PLATFORM_DATA: join(pool.dir, "data"), PA_REGISTRY_DB: join(pool.dir, "registry.db") };
   t.after(() => { process.chdir(cwd); closeDb(); process.env = saved; pool.cleanup(); });
@@ -251,14 +252,72 @@ test("manual PPA dispatch protects original leases and records each consent", as
 });
 
 
-test("a new lease of the same slot needs independent consent and never retries a lost acknowledgement", async t => {
-  const { pool, tickets, run } = manualFixture(t);
+function readyFixture(t: TestContext, grandchild = false) {
+  const { pool, tickets, run } = manualFixture(t, grandchild);
   const ticket = "TST-001", branch = "feature/TST-001-work";
   const original = pool.lease(ticket);
   pool.git(["checkout", "-qb", branch],original.path);
   const tip = pool.git(["rev-parse","HEAD"],original.path);
   writeFileSync(join(pool.dir,"tickets",ticket+".json"), JSON.stringify({ id:ticket, project:"fixture", status:"done",
     linkedBranches:[{repo:"fixture",branch,state:"materialized",linkedAt:new Date().toISOString(),baseSha:tip,headSha:tip}] }));
+  return { pool, tickets, run, ticket, branch, original };
+}
+
+test("rollback retains the recovery copy when a nested checkout is replaced", async t => {
+  const { pool, tickets, run, ticket, original } = readyFixture(t, true);
+  const parent = join(original.path, POOL_GRANDCHILD);
+  const file = join(parent, "build.log");
+  writeFileSync(file, "preserve");
+  mkdirSync(worktreeReturnStateDir(), { recursive: true });
+  writeFileSync(join(worktreeReturnStateDir(), "policy.json"),
+    JSON.stringify({repos:{fixture:{manifest:[POOL_GRANDCHILD + "/*.log"]}}}));
+  t.mock.method(worktreePrompt, "confirm", async () => true);
+  const request = t.mock.method(TreehouseClient.prototype, "requestConditionalReturn", () => "unknown" as const);
+  const move = TrashStore.prototype.moveRecoverable;
+  t.mock.method(TrashStore.prototype, "moveRecoverable", function(this: TrashStore, ...args: Parameters<typeof move>) {
+    const entry = move.apply(this, args);
+    fs.renameSync(parent, join(pool.dir, "previous"));
+    mkdirSync(parent);
+    return entry;
+  });
+  assert.match(await run(1,"return",ticket), /Restore unverified.*T-001/);
+  assert.equal(request.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(parent), []);
+  const item = new TrashStore().get("T-001")!;
+  assert.equal(item.status, "trashed");
+  assert.equal(readFileSync(join(getTrashDir(), "files", item.trashPath), "utf8"), "preserve");
+  assert.match(tickets.get(ticket)!.comments.at(-1)!.content, /"stage":"restore-unverified"/);
+});
+
+test("a lost final receipt update reports the verified release and retains the submitting operation", async t => {
+  const { pool, run, ticket, original } = readyFixture(t);
+  t.mock.method(worktreePrompt, "confirm", async () => true);
+  const request = t.mock.method(TreehouseClient.prototype, "requestConditionalReturn");
+  let writes = 0;
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (basename(String(to)) === "queue.json" && ++writes === 2) throw new Error("publication failed");
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  let output: string;
+  try { output = await run(1, "return", ticket); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(writes, 2);
+  assert.equal(pool.inspect(original), "changed");
+  const entry = readQueue()[0]!;
+  assert.equal(entry.state, "submitting");
+  assert.equal(entry.lease, original.leaseId);
+  assert.equal(entry.operation, entry.receipt!.operation);
+  assert.match(output, /Do not repeat.*Original lease release verified\. Final receipt update unverified/s);
+  assert.ok(output.includes(entry.operation!) && output.includes(leaseKey(entry)));
+  assert.match(await run(1, "return", ticket), /No unique matching lease/);
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(readQueue(), [entry]);
+});
+
+test("a new lease of the same slot needs independent consent and never retries a lost acknowledgement", async t => {
+  const { pool, tickets, run, ticket, branch, original } = readyFixture(t);
   const request = TreehouseClient.prototype.requestConditionalReturn;
   const attempts: string[] = [];
   t.mock.method(TreehouseClient.prototype,"requestConditionalReturn",function(this: TreehouseClient, ...args: Parameters<typeof request>) {

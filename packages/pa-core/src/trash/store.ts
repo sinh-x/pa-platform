@@ -15,6 +15,7 @@ export class TrashRollbackUnverified extends Error {
 // manifest. Hold the directory inode across allocation, movement and publication.
 
 export class TrashStore {
+  private holdingRecoveryLock = false;
   private readonly filesDir: string;
   private readonly counterPath: string;
   private readonly manifestPath: string;
@@ -56,11 +57,22 @@ export class TrashStore {
     return entry;
   }
 
+  /** Keep ordinary purge and restore outside the whole synchronous return.
+   * Only our recoverable moves and atomic rollback reuse this writer lock. */
+  withRecoveryCustody<T>(action: () => T): T {
+    return this.withWriter(() => {
+      this.holdingRecoveryLock = true;
+      try { return action(); }
+      finally { this.holdingRecoveryLock = false; }
+    });
+  }
+
   /** Under the processor lock. Only atomic same-device moves are admitted.
    * Record the exact recovery coordinates before touching the checkout. */
   moveRecoverable(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void,
     beforeRestore: () => void): TrashEntry {
-    return this.withWriter(() => this.moveRecoverableLocked(path, actor, reason, record, beforeRestore));
+    const move = () => this.moveRecoverableLocked(path, actor, reason, record, beforeRestore);
+    return this.holdingRecoveryLock ? move() : this.withWriter(move);
   }
 
   private moveRecoverableLocked(path: string, actor: string, reason: string, record: (entry: Readonly<TrashEntry>) => void,
@@ -110,6 +122,7 @@ export class TrashStore {
   }
 
   restore(id: string, opts: { force?: boolean; actor?: string; atomic?: boolean; beforeRestore?: () => void } = {}): TrashEntry {
+    if (this.holdingRecoveryLock && opts.atomic) return this.restoreLocked(id, opts);
     return this.withWriter(() => this.restoreLocked(id, opts));
   }
 
@@ -123,7 +136,7 @@ export class TrashStore {
     if (!lstatSync(trashFilePath, { throwIfNoEntry: false })) throw new Error(`Trashed file missing from disk: ${entry.trashPath}`);
     opts.beforeRestore?.();
     if (lstatSync(entry.originalPath, { throwIfNoEntry: false }) && !opts.force) throw new Error(`Original path already exists: ${entry.originalPath}. Use force to overwrite.`);
-    mkdirSync(dirname(entry.originalPath), { recursive: true });
+    if (!opts.atomic) mkdirSync(dirname(entry.originalPath), { recursive: true });
     if (opts.atomic) renameSync(trashFilePath, entry.originalPath);
     else movePath(trashFilePath, entry.originalPath, opts.force);
     entries[index] = { ...entry, status: "restored", restoredAt: nowUtc() };

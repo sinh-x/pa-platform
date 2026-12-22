@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +44,24 @@ function fixture(t: TestContext) {
 }
 
 const insert = "INSERT INTO deployments(deployment_id,team,status,repo,pid) VALUES (?, 'builder', ?, ?, ?)";
+
+test("manual registry size drift is distinct from a stable oversized checkpoint", t => {
+  const { checkout, file, write } = fixture(t);
+  write("CREATE TABLE history(payload BLOB)");
+  const stat = fs.lstatSync;
+  let samples = 0;
+  const mock = t.mock.method(fs, "lstatSync", ((path: fs.PathLike, options?: fs.StatOptions) => {
+    const result = stat(path, options);
+    if (path === file && ++samples === 2) fs.appendFileSync(file, "growth");
+    return result;
+  }) as typeof stat);
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(observeWorktreeRegistry(checkout, undefined, true), { kind: "unproven", reason: "registry-unstable" });
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  fs.truncateSync(file, 256 * 1024 * 1024 + 1);
+  assert.deepEqual(observeWorktreeRegistry(checkout, undefined, true), { kind: "unproven", reason: "registry-over-limit" });
+});
 
 test("checkpoint sees the full roster and fresh owners beyond the display cap in every column", t => {
   const { root, nested, observe, write } = fixture(t);

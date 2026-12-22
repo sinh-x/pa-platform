@@ -104,9 +104,13 @@ export async function runWorktreeCommand(args: string[], io: Required<CliIo>) {
       }
       started = true;
       const result = await pool.submit(plan);
-      if (result.outcome === "uncertain") {
+      if (result.outcome === "record-incomplete" || result.outcome === "uncertain") {
         const key = leaseKey({ repo: plan.binding.repoKey, lease: plan.binding.leaseId });
-        return fail(label + " · Return outcome unknown. Operation " + result.operation + ". " + reconcileHint(key));
+        const known = result.outcome === "record-incomplete" && result.observed === "released";
+        if (known) released++;
+        const outcome = known ? "Original lease release verified." : "Return outcome unknown.";
+        const record = result.outcome === "record-incomplete" ? " Final receipt update unverified." : "";
+        return fail(label + " · " + outcome + record + " Operation " + result.operation + ". " + reconcileHint(key));
       }
       if (result.outcome === "superseded") {
         started = false;

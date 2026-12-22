@@ -221,10 +221,16 @@ export class InteractivePool {
       const result = effect.run(repoRoot, targetBranch, binding);
       if (result.outcome === "released" || result.outcome === "uncertain") {
         const entry = rows.find(e => e.repo === repoKey && e.lease === binding.leaseId);
-        if (entry?.operation === result.operation && entry.state === "submitting") {
+        try {
+          if (entry?.operation !== result.operation || entry.state !== "submitting") throw new Error();
           entry.state = result.outcome;
           entry.reason = result.outcome;
-          saveQueue(data, rows);
+          const saved = saveQueue(data, rows).find(e => e.operation === result.operation);
+          if (!isDeepStrictEqual(saved, entry)) throw new Error();
+        } catch {
+          // The conditional request already ran. Preserve the operation and
+          // its observed outcome even if publishing the final state failed.
+          return { outcome: "record-incomplete" as const, operation: result.operation, observed: result.outcome };
         }
       }
       return result;

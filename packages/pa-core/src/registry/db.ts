@@ -89,8 +89,19 @@ function openReadonlyRegistryImage(existingFilesOnly: boolean | "checkpoint" | "
       // Never ignore an existing WAL (it may contain newer committed authority).
       // An idle operator registry can exceed the preview budget. Retain the
       // same stable no-sidecar read, allocating only the observed file size.
-      const limit = existingFilesOnly === "manual" ? Math.min(lstatSync(path).size, 256 * 1024 * 1024) : 64 * 1024 * 1024;
-      const imageBytes = readReviewEvidenceFile(path, limit, "checkpointed registry");
+      const manual = existingFilesOnly === "manual";
+      const limit = manual ? lstatSync(path).size : 64 * 1024 * 1024;
+      if (manual && limit > 256 * 1024 * 1024) throw new RegistryReadError("registry-over-limit");
+      let imageBytes: Uint8Array;
+      try { imageBytes = readReviewEvidenceFile(path, limit, "checkpointed registry"); }
+      catch (error) {
+        // For manual reads the allocation bound is the sampled size. Growth
+        // since that sample does not establish that the absolute cap was hit.
+        if (manual && error instanceof ReviewContractError && error.code === "REVIEW_SIZE")
+          throw new RegistryReadError("registry-unstable");
+        throw error;
+      }
+      if (manual && imageBytes.length !== limit) throw new RegistryReadError("registry-unstable");
       const bytes = Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
       if (present(`${path}-wal`) || present(`${path}-journal`) || (checkpoint && present(`${path}-shm`))) throw new RegistryReadError("registry-unstable");
       if (bytes.length < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\0"

@@ -149,6 +149,11 @@ test("PAP-433 V3/V4 fenced manual return on a disposable pool", async t => {
           revision: 2, manifest: ["dist/**", "node_modules/**"] }),
         submitting(_repo, _lease, intent) {
           events.push("submitting");
+          if (fault === "real") {
+            const concurrent = new TrashStore(join(root, "trash"));
+            assert.throws(() => concurrent.purge({ days: 0 }), /busy/);
+            assert.equal(concurrent.list({ status: "trashed" }).length, 2);
+          }
           const file = join(root, "submission.json");
           writeFileSync(file, JSON.stringify(intent), { flag: "wx", flush: true });
           return fault === "receipt" ? {} : JSON.parse(readFileSync(file, "utf8"));
@@ -210,7 +215,11 @@ test("PAP-433 V3/V4 fenced manual return on a disposable pool", async t => {
       assert.deepEqual(events, prior);
       assert.equal(refs(), before);
       if (fault === "dirty release") unlinkSync(join(path, "local-change"));
-      if (fault === "real") assert.ok(pool.status().every(row => row.leaseId !== leaseId));
+      if (fault === "real") {
+        assert.ok(pool.status().every(row => row.leaseId !== leaseId));
+        assert.equal(trash.list({ status: "trashed" }).length, 2);
+        assert.equal(trash.purge({ days: 0 }).length, 2);
+      }
     });
   }
   assert.ok(commands.some(([bin]) => bin === "git"));

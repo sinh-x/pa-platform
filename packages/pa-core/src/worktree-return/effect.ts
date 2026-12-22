@@ -51,6 +51,19 @@ const actor = "pa-worktree-return";
 class Stop extends Error {}
 export { Stop as ReturnCheckFailure };
 
+// A path can still resolve to itself after a nested checkout is replaced.
+// Bind the whole chain, including parents above the immediate destination.
+function parentIdentity(root: string, original: string) {
+  const parts: string[] = [];
+  for (let dir = dirname(original); ; dir = dirname(dir)) {
+    if (dir !== root && !dir.startsWith(root + "/")) throw new Stop("unsafe path");
+    const stat = lstatSync(dir, { bigint: true });
+    if (!stat.isDirectory()) throw new Stop("unsafe path");
+    parts.push([stat.dev, stat.ino, stat.birthtimeNs].join(":"));
+    if (dir === root) return parts.join("/");
+  }
+}
+
 export class ReturnEffect {
   constructor(private readonly owners: Owners) {}
 
@@ -82,7 +95,7 @@ export class ReturnEffect {
       return { rows, slot, leases, registry: observation.registry, owners: observation.owners };
     };
 
-    const execute = (db: ReturnType<typeof openDurableRegistryDatabase>): Result => {
+    const execute = (db: ReturnType<typeof openDurableRegistryDatabase>, trash: TrashStore): Result => {
       // Keep capacity, checkout and ticket custody across the operation, but
       // serialize registry START with each individual change. Any new owner
       // between changes vetoes both the next move and unsafe restoration.
@@ -141,10 +154,11 @@ export class ReturnEffect {
       const { approval } = this.owners;
       if (initial.tip !== approval.tip || initial.proof !== approval.proof || !isDeepStrictEqual(initial.generated, approval.generated))
         throw new Stop("approval changed");
-      const trash = this.owners.trash;
+      const parents = new Map<string, string>();
       const beforeRestore = (original: string) => {
         this.owners.verifyRollback();
-        if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original))
+        if (!isDeepStrictEqual(inventory().slot, first.slot) || realpathSync.native(dirname(original)) !== dirname(original)
+          || parentIdentity(path, original) !== parents.get(original))
           throw new Stop("restore unverified");
       };
       const audit = (stage: string, entries = moved) => {
@@ -168,6 +182,7 @@ export class ReturnEffect {
           const source = resolve(path, name);
           if (!source.startsWith(path + "/") || realpathSync.native(dirname(source)) !== dirname(source)) throw new Stop("unsafe path");
           const before = lstatSync(source, { bigint: true });
+          parents.set(source, parentIdentity(path, source));
           // Run the expensive tree walk outside the registry lock. Recheck
           // approval, actual path contents, lease and owners inside the fence.
           recheck();
@@ -176,7 +191,8 @@ export class ReturnEffect {
             this.owners.verify(moved.length);
             if (!isDeepStrictEqual(inventory().slot, first.slot)) throw new Stop("lease or process state changed");
             const after = lstatSync(source, { bigint: true });
-            if (realpathSync.native(dirname(source)) !== dirname(source) || before.dev !== after.dev || before.ino !== after.ino)
+            if (realpathSync.native(dirname(source)) !== dirname(source) || before.dev !== after.dev || before.ino !== after.ino
+              || parentIdentity(path, source) !== parents.get(source))
               throw new Stop("generated path changed");
           }, () => beforeRestore(source)));
           moved.push({ path: name, id: entry.id });
@@ -241,7 +257,11 @@ export class ReturnEffect {
           tickets.assertHandoffSettled(ticket);
           // Serialize START without inventing a foreground Pi deployment.
           const db = openDurableRegistryDatabase();
-          try { return execute(db); }
+          try {
+            const trash = this.owners.trash;
+            const run = () => execute(db, trash);
+            return this.owners.approval.generated.length ? trash.withRecoveryCustody(run) : run();
+          }
           finally { db.close(); }
         }));
       });
