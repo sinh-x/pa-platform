@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { closureFiles, identityOf, installedRelease, sha256, trustedDirectory, type Ledger, type ReleaseRecord } from "../tracked-hooks/installation.js";
+import { readProcessFingerprint } from "../deploy/process-fingerprint.js";
+import { closureFiles, identityOf, installedRelease, pidNamespace, sha256, trustedDirectory, type Ledger, type ReleaseRecord } from "../tracked-hooks/installation.js";
 import { bindingDigest, type HookBinding } from "../tracked-hooks/release.js";
 
 const launch = "01234567-89ab-4def-8123-456789abcdef";
@@ -194,6 +195,17 @@ test("a wrong handoff digest, name or withdrawn release cannot start", t => {
   // The unresolved claim still holds the release for the owner to inspect.
   assert.ok(held().includes(launch + ".offer.claimed"));
   lease.dispose();
+});
+
+test("a session records which process holds its release", t => {
+  const { open, leases, held } = setup(t);
+  const lease = open()(route, false)!;
+  const [name] = held();
+  assert.match(pidNamespace()!, /^pid:\[\d+\]$/);
+  assert.deepEqual(JSON.parse(readFileSync(join(leases, name!), "utf8")),
+    { generation: "a", holder: { ...readProcessFingerprint(process.pid), pidNamespace: pidNamespace() } });
+  lease.dispose();
+  assert.deepEqual(held(), []);
 });
 
 test("cancelling a handoff releases it and may be repeated", t => {

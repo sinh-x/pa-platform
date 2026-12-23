@@ -120,16 +120,58 @@ record before you switch the package. One record can name both packages.
 | Return to an earlier release | `activate --generation <earlier>` | New launches use it. Running sessions keep theirs |
 | Stop an unsafe release | `withdraw --generation <name>` | Running sessions that use it block checked tool calls. It cannot be selected again, even under a new name |
 | Run without PAPC hooks | `activate --generation none` | New launches start with native permissions and a warning |
-| Delete an old release | `retire --generation <name>` | Refused while the release is selected or a session still uses it |
+| Delete an old release | `retire --generation <name>` | Refused while the release is selected, or until every session that used it is proven to have ended |
 | See the current state | `status` | Changes nothing |
 
 Withdraw first, then activate the earlier release. There is no command to undo
 a withdrawal. Correct the code and publish a new release.
 
-After a crash, a session's reference stays until `retire` proves that the
-process ended. An unfinished background start has no such proof. `retire`
-keeps that release. Inspect the named files under `leases/` before you remove
-one by hand.
+A withdrawal stops tool checks but deletes nothing. The files stay until
+`retire` succeeds.
+
+### When `retire` refuses
+
+Each session saves a reference file under `leases/`. A normal end removes it.
+After a crash, `retire` removes it only with proof that the process ended:
+
+* the computer has restarted since
+* the process no longer exists
+* its number now belongs to a process with another start time
+
+Anything else keeps the release. Examples are an unreadable or damaged file,
+missing process details, an unfinished background start and a session inside
+another container or sandbox. A damaged file can belong to any release, so it
+blocks every `retire`.
+
+1. Run `status`. `sessions` counts the references that keep a release.
+   `unconfirmed` names the files that PA could not match to a process.
+2. End the sessions that still run. Run `retire` again from a normal shell of
+   the account that starts PA, outside any sandbox.
+3. Remove an unconfirmed file by hand only if you know that its session or
+   background start has ended. PA cannot check this for you.
+
+Keep the authority on a local disk of one computer. Another computer has its
+own restart history, so `retire` would treat its sessions as ended.
+
+### Keep the earlier PA package
+
+The authority keeps the PAPC files. **It does not keep the PA package.** A
+running session still reads PA hook files from the package it started with.
+If they are gone, a host can run a tool without the PA check.
+
+Nix often protects a package while a process mentions its path. PA does not
+arrange this, so do not rely on it. Before you switch packages, keep the old
+output with one of these:
+
+* the earlier profile or system generation. Do not delete old generations yet
+* your own link, for example
+  `nix-store --realise <old output> --add-root <folder>/pa-before-update`
+
+Remove it, and only then collect garbage, after every session that started from
+the old package has ended. This includes background sessions. One release
+record can name both packages, so `sessions: 0` for a release is enough only if
+no newer package uses that release. PA never creates or removes these links.
+A local copy needs the same care. Do not rebuild or delete it during a session.
 
 To roll back PA itself, install the earlier package. A package from before this
 change ignores the authority. Keep the authority until no session uses it.
@@ -156,8 +198,8 @@ change ignores the authority. Keep the authority until no session uses it.
   other layers. Treat a host as unqualified if a second registration cannot be
   ruled out.
 
-Sessions that started before the update finish with the code they loaded. End
-them normally before you delete the earlier package.
+Sessions that started before the update still need their package. End them
+normally before you [remove it](#keep-the-earlier-pa-package).
 
 ## Warnings and what to do
 

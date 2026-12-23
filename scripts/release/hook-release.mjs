@@ -2,12 +2,13 @@
 // Release-owner tool for the PAPC hook closure (PAP-463). It runs from a PA
 // checkout and is not part of the installed runtime. Preparing a candidate
 // grants nothing. Publishing needs a decision that names the exact record.
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import ts from 'typescript';
-import { admitted, closureFiles, identityOf, parseLedger, parseRecord, readLedger, sha256, trustedDirectory, verifyClosure, verifyDispatcher } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
+import { admitted, closureFiles, generationName, identityOf, parseLedger, parseRecord, pidNamespace, readLedger, sha256, trustedDirectory, verifyClosure, verifyDispatcher } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
 import { readProcessFingerprint } from '../../packages/pa-core/dist/deploy/process-fingerprint.js';
 import { holdTrackedLock } from '../../packages/pa-core/dist/registry/db.js';
 import { formatBoundedFiveFieldDiagnostic } from '../../packages/pa-core/dist/repos.js';
@@ -128,8 +129,10 @@ export function candidate({ closure, packages, generation, timing, origin }) {
 function replace(path, data) {
   const temp = path + '.' + process.pid;
   const fd = openSync(temp, 'wx', 0o644);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(temp, path);
+  try {
+    try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, path);
+  } catch (error) { rmSync(temp, { force: true }); throw error; }
   const dir = openSync(dirname(path), 'r');
   try { fsyncSync(dir); } finally { closeSync(dir); }
 }
@@ -226,43 +229,100 @@ export function withdraw(authority, generation) {
   });
 }
 
-function holders(authority, generation, reap) {
-  let live = 0;
-  for (const uid of readdirSync(join(authority, 'leases'))) for (const name of readdirSync(join(authority, 'leases', uid))) {
-    const path = join(authority, 'leases', uid, name);
-    let value;
-    try { value = JSON.parse(readFileSync(path, 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') continue; live++; continue; }
-    if (value.generation !== generation) continue;
-    const { holder } = value;
-    const now = holder && readProcessFingerprint(holder.pid);
-    const ended = name.endsWith('.lease') && holder && !(now && now.bootId === holder.bootId && now.startTimeTicks === holder.startTimeTicks);
-    if (!ended) live++;
-    else if (reap) unlinkSync(path);
-  }
-  return live;
+const bootName = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, ticks = /^\d+$/;
+
+/** Whether the recorded process ended, still runs or cannot be identified.
+ * Only another boot, no such process, or another start time under the same
+ * number proves an end. Missing or unreadable evidence proves nothing. */
+function holderState(holder) {
+  const unknown = { ended: false, running: false };
+  if (!holder || !Number.isSafeInteger(holder.pid) || holder.pid <= 0 ||
+      !ticks.test(holder.startTimeTicks) || !bootName.test(holder.bootId)) return unknown;
+  try {
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    if (!bootName.test(boot)) return unknown;
+    if (boot !== holder.bootId) return { ended: true };
+    // Another PID namespace, such as a sandbox, reuses the same numbers. A
+    // missing or different process proves an end only in the holder's own one.
+    const gone = holder.pidNamespace && holder.pidNamespace === pidNamespace() ? { ended: true } : unknown;
+    try { process.kill(holder.pid, 0); }
+    catch (error) {
+      if (error.code === 'ESRCH') return gone;
+      if (error.code !== 'EPERM') return unknown;
+    }
+    const now = readProcessFingerprint(holder.pid);
+    if (now?.bootId !== boot || !ticks.test(now.startTimeTicks)) return unknown;
+    return now.startTimeTicks === holder.startTimeTicks ? { ended: false, running: true } : gone;
+  } catch { return unknown; }
 }
 
-/** Remove an unused closure. A pending handoff without proof keeps its release. */
+/** One reference file. Without a generation it may belong to any release. */
+function reference(authority, name) {
+  const path = join(authority, 'leases', name), unknown = { name, ended: false, running: false };
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 1024 * 1024 || String(stat.uid) !== dirname(name)) return unknown;
+    const { generation, holder, binding } = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof generation !== 'string' || !generationName.test(generation)) return unknown;
+    if (name.endsWith('.lease')) return { name, generation, ...holderState(holder) };
+    // An offer has no process to check. It stays until it is claimed or cancelled.
+    return /\.offer(\.claimed)?$/.test(name) && binding?.generation === generation ? { ...unknown, generation } : unknown;
+  } catch (error) { return error.code === 'ENOENT' ? undefined : unknown; }
+}
+
+/** Every reference. A background start renames its file while it takes over,
+ * so read again until the names stay the same for one whole pass. */
+function references(authority) {
+  const leases = join(authority, 'leases');
+  const list = () => readdirSync(leases).flatMap(uid => readdirSync(join(leases, uid)).map(name => join(uid, name))).sort();
+  for (let pass = 0; pass < 100; pass++) {
+    const names = list(), found = names.map(name => reference(authority, name));
+    if (found.every(Boolean) && JSON.stringify(list()) === JSON.stringify(names)) return found;
+  }
+  fail('Sessions are starting or ending too quickly to count them');
+}
+const usedBy = (found, generation) => found.filter(item => !item.generation || item.generation === generation);
+
+/** Remove an unused closure. Only proof that every session ended releases it. */
 export function retire(authority, generation) {
   return update(authority, (ledger, save) => {
     if (ledger.current === generation) fail('This release is still selected for new launches');
     const id = ledger.releases[generation];
     if (!id) fail('This release is not published');
-    if (holders(authority, generation)) fail('A session or an unresolved background start still uses this release');
-    const { record } = released(authority, generation);
+    // Check every record first. A changed one could name another closure.
+    const closures = Object.fromEntries(Object.entries(ledger.releases).map(([name, digest]) => {
+      const { record, id } = released(authority, name);
+      if (id !== digest || record.generation !== name) fail(`The saved record for ${name} does not match the ledger`);
+      return [name, identityOf(record.files)];
+    }));
+    const endedOnly = () => {
+      const found = usedBy(references(authority), generation);
+      if (found.some(item => item.running)) fail('A session still uses this release');
+      if (found.some(item => !item.ended)) {
+        fail('PA cannot confirm that every session and background start with this release has ended. The status command lists the unconfirmed files');
+      }
+      return found;
+    };
+    endedOnly();
+    // A new session saves its reference before it reads the ledger. Remove
+    // eligibility, then look again, so one side always sees the other.
     delete ledger.releases[generation];
-    save();
-    if (holders(authority, generation, true)) {
+    try {
+      save();
+      for (const { name } of endedOnly()) rmSync(join(authority, 'leases', name), { force: true });
+    } catch (error) {
       ledger.releases[generation] = id;
       save();
-      fail('A session started with this release during the request');
+      throw error;
     }
-    const name = identityOf(record.files);
-    if (Object.keys(ledger.releases).some(other => identityOf(released(authority, other).record.files) === name)) return;
-    const target = join(authority, 'closures', name);
-    for (const dir of ['hooks', 'hooks/shared', 'hooks/shared/tool-check']) chmodSync(join(target, dir), 0o755);
-    rmSync(target, { recursive: true });
+    const name = closures[generation];
+    if (Object.keys(ledger.releases).some(other => closures[other] === name)) return;
+    // Rename first. An interrupted deletion must not leave a partial closure
+    // under the name that a later publication would reuse.
+    const target = join(authority, 'closures', name), old = target + '.retired.' + randomUUID();
+    renameSync(target, old);
+    for (const dir of ['hooks', 'hooks/shared', 'hooks/shared/tool-check']) chmodSync(join(old, dir), 0o755);
+    rmSync(old, { recursive: true });
   });
 }
 
@@ -274,11 +334,13 @@ export function locate(packages, authority, purpose) {
 }
 
 export function status(authority) {
-  const ledger = readLedger(authority);
+  const ledger = readLedger(authority), found = references(authority);
   return { purpose: ledger.purpose, revision: ledger.revision, current: ledger.current, withdrawn: ledger.withdrawn,
     releases: Object.keys(ledger.releases).map(generation => {
       const { record, id } = released(authority, generation);
-      return { generation, eligible: admitted(ledger, record, id, ledger.purpose), closure: identityOf(record.files), sessions: holders(authority, generation) };
+      const open = usedBy(found, generation).filter(item => !item.ended);
+      return { generation, eligible: admitted(ledger, record, id, ledger.purpose), closure: identityOf(record.files),
+        sessions: open.length, unconfirmed: open.filter(item => !item.running).map(item => join('leases', item.name)) };
     }) };
 }
 
@@ -314,7 +376,7 @@ Run it as the account that owns the authority directory.
   activate   --authority <dir> --generation <name|none>
                                                     Select a release for new launches or roll back
   withdraw   --authority <dir> --generation <name>  Stop a release, including running checks
-  retire     --authority <dir> --generation <name>  Delete an unused release
+  retire     --authority <dir> --generation <name>  Delete a release after its sessions have ended
   status     --authority <dir>
   duplicates --config <file>...                     Find repeated PA entries in JSON hook files. Changes nothing`;
 
@@ -353,7 +415,7 @@ function main(argv) {
     const { current } = withdraw(authority, need('generation'));
     console.log(`${values.generation} is withdrawn. Running sessions that use it now block checked tool calls.` +
       (current === values.generation ? '\nNew launches run without PA hooks until you activate an eligible release.' : ''));
-  } else if (command === 'retire') { need('authority'); retire(authority, need('generation')); console.log(`${values.generation} was removed. No session used it.`); }
+  } else if (command === 'retire') { need('authority'); retire(authority, need('generation')); console.log(`${values.generation} was removed. Every session that used it has ended.`); }
   else if (command === 'status') { need('authority'); console.log(text(status(authority)).trimEnd()); }
   else if (command === 'duplicates') {
     const rows = findDuplicates(need('config'));

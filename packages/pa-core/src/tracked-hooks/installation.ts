@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { closureFiles, installationOwner, verifyClosure, type HookBinding, type 
 const locationFile = fileURLToPath(new URL("../../dist/tracked-hooks/installation.json", import.meta.url));
 const packages = fileURLToPath(new URL("../../..", import.meta.url));
 const digest = /^[0-9a-f]{64}$/;
-const generationName = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+export const generationName = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 const launchName = /^[0-9a-f-]{36}$/;
 const limit = 1024 * 1024;
 
@@ -47,6 +47,11 @@ function canonical(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1).map(([key, item]) => [key, canonical(item)]));
 }
 export const identityOf = (value: unknown) => sha256(JSON.stringify(canonical(value)));
+
+/** The PID namespace that gives this account's process numbers their meaning. */
+export function pidNamespace() {
+  try { return readlinkSync("/proc/self/ns/pid"); } catch { return undefined; }
+}
 
 function owned(stat: { uid: number; mode: number }) {
   return (stat.uid === 0 || stat.uid === process.getuid?.()) && !(stat.mode & 0o022);
@@ -128,16 +133,19 @@ export function openAuthority({ schema, authority, purpose }: Location, root?: s
     const { record, id } = load(generation);
     const allowed = () => admitted(readLedger(authority), record, id, purpose);
     let reference: string | undefined;
+    function dispose() {
+      if (reference) try { unlinkSync(reference); } catch { /* already released */ }
+      reference = undefined;
+    }
     if (!preview) {
       // Publish the reference before the eligibility check. Retirement removes
       // eligibility before it looks for references, so one side sees the other.
       trustedDirectory(leases);
       reference = join(leases, randomUUID() + ".lease");
-      writeFileSync(reference, JSON.stringify({ generation, holder: readProcessFingerprint(process.pid) }), { flag: "wx", mode: 0o600 });
-    }
-    function dispose() {
-      if (reference) try { unlinkSync(reference); } catch { /* already released */ }
-      reference = undefined;
+      // Retirement keeps a reference whose process it cannot identify.
+      const holder = { ...readProcessFingerprint(process.pid), pidNamespace: pidNamespace() };
+      try { writeFileSync(reference, JSON.stringify({ generation, holder }), { flag: "wx", mode: 0o600 }); }
+      catch (error) { dispose(); throw error; }
     }
     let snapshot: { allowed: boolean; at: number } | undefined;
     try {

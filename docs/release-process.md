@@ -218,6 +218,7 @@ Before you publish PA, run the Nix smoke with the approved PAPC archive in
 A new PA build has new file digests or a new store path. An installation that
 uses hooks needs an activated release record for that build before it switches
 packages. Without one, new sessions start with native permissions and a warning.
+Keep the previous output until its sessions end. See [how to keep it](pap-463/hook-releases.md#keep-the-earlier-pa-package).
 
 ## CI Expectations
 

@@ -332,7 +332,7 @@
     "packages/pa-core/src/primer/team-markdown.ts": "42cea62b22d56d65dc14c499ef8e6f223a26c0e4b249edc5fef004a3a4ac3873",
     "packages/pa-core/src/primer/team-errors.ts": "43bb491d33c3e3b602e593688d5fa9dc9d64253b8391448c506d8b30b9ebb7c1",
     "packages/pa-core/src/teams/team-instruction.ts": "b8ff6d19d9376aca5a5de4d7216ef263c1c3ca301cff271ba7673feba2b333a6",
-    "packages/pa-core/src/tracked-hooks/installation.ts": "cce03cca2464927f89dc1f2b0197fb048fb91bd6c59ac1fa7b6b4e30cbe74867",
+    "packages/pa-core/src/tracked-hooks/installation.ts": "e5efb84ec6566d727dd46f4fc9350dc991b48c5003dadd9f2726490dd05e07fa",
     "packages/pa-core/src/tracked-hooks/membership.ts": "ed03458cf43016032d590253d2815f174570ad6add6ada752cecac66ade4a9f0",
     "packages/pa-core/src/tracked-hooks/release.ts": "b7847453418014d9459db15103da4fa237228cad8cde8953fba4ae8b943ae823",
     "packages/pa-core/src/tracked-hooks/request.ts": "8c5f73361b0865b69ecb2df26bd2c2b9cc2f7a83d1177c4ec723a272d19aab49",

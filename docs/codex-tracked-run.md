@@ -77,6 +77,11 @@ The adapter never modifies a Codex profile or grants hook trust. A missing
 or untrusted bridge leaves native controls in effect. The launch warning is
 unconditional because PA cannot prove that Codex will run a trusted hook.
 
+The hooks also need a PAPC release that your PA installation selects. The
+default package selects none. Codex then starts with native permissions and one
+warning. The installation owner follows the [release guide](pap-463/hook-releases.md)
+before you register the entries below.
+
 1. Inspect the installed definitions at `$out/share/pa-codex/hooks.json`,
    where `out` is the Nix package output containing `bin/pa`. Check that both
    commands refer to that output's absolute `bin/pa-codex-hook`.
@@ -89,6 +94,11 @@ unconditional because PA cannot prove that Codex will run a trusted hook.
    Recheck after updates. A changed store path requires renewed review.
    Verify startup and a harmless tool call in an ordinary session. To remove
    the integration, remove only the two PA entries and restart Codex.
+
+To update PA safely, publish and activate a release record for the new package
+first. Then switch packages and review the changed entries in `/hooks`. Keep the
+[earlier package](pap-463/hook-releases.md#keep-the-earlier-pa-package) until every
+Codex session that started from it has ended.
 
 SessionStart stores the native session ID under the corresponding deployment.
 The bridge binds only the first conversation. Switching conversations in the
@@ -350,14 +360,14 @@ your saved layout, standalone Codex and headless launches unchanged.
 Use `PA_RUN_CONTEXT=0 pa run codex` to keep your usual footer for a launch.
 A dry run previews the requested settings without checking host support.
 
-For an early footer, run `PA_RUN_SESSION_START=1 pa run codex` on a host with
-both hooks and status line providers enabled. PA registers one startup command
-for this launch through Codex session flags. Review the Node command ending in
+When the selected release supports it, PA also registers one startup command
+for this launch through Codex session flags. The footer can then appear before
+the first task. Review the Node command ending in
 `codex-pa/dist/bridge/status-start.js` in `/hooks`. Codex controls trust and
 may save your choice. PA never edits your profile or grants trust. If you
 want no saved trust decision, leave the hook untrusted and use the first task
-instead. A trust decision after startup may require another opted-in launch.
-Omit the variable to stop registering the command. This display hook does
+instead. A trust decision after startup may require another launch.
+Set `PA_RUN_SESSION_START=0` to stop registering the command. This display hook does
 not enable the optional tool bridge or record a transcript pointer.
 
 With a trusted SessionStart hook, a fresh interactive session shows its verified

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -8,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { compareInventory, inventoryFile, scan } from '../release/hook-inventory.mjs';
 import { receiptProblems, steps, variants } from '../release/hook-receipt.mjs';
 import { activate, approvedManifest, compareFiles, describeClosure, findDuplicates, initialize, moduleReach, publish, retire, status, verifyManifest, withdraw } from '../release/hook-release.mjs';
-import { closureFiles, identityOf, sha256 } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
+import { closureFiles, identityOf, openAuthority, pidNamespace, sha256 } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
 
 const manifest = JSON.parse(readFileSync(approvedManifest, 'utf8'));
 const tool = fileURLToPath(new URL('../release/hook-release.mjs', import.meta.url));
@@ -108,6 +110,187 @@ test('publication needs the exact approval, scope and purpose', t => {
   activate(authority, null);
   retire(authority, 'a');
   assert.equal(existsSync(join(authority, 'closures', identityOf(JSON.parse(a.record).files))), false);
+});
+
+/** An authority with release a, no selection and one place for references. */
+function retained(t) {
+  const root = folder(t), authority = join(root, 'authority'), packages = join(root, 'packages');
+  mkdirSync(packages);
+  writeFileSync(join(packages, 'entry'), 'one');
+  initialize(authority, 'isolated-trial');
+  const a = release(closure(root, 'a'), packages, 'a');
+  publish(authority, { ...a, decision: { ...a.decision, capabilities: a.scope } });
+  const leases = join(authority, 'leases', String(process.getuid())), target = join(authority, 'closures', identityOf(JSON.parse(a.record).files));
+  return { root, authority, packages, a, leases, target, location: { schema: 'pa-hook-location/v1', authority, purpose: 'isolated-trial' },
+    save: (name, value) => writeFileSync(join(leases, name), typeof value === 'string' ? value : JSON.stringify(value)),
+    row: () => status(authority).releases.find(item => item.generation === 'a') };
+}
+/** Replace one node:fs function for every module until the callback ends. */
+function patched(name, change, run) {
+  const original = fs[name];
+  fs[name] = change(original);
+  syncBuiltinESMExports();
+  try { return run(); } finally { fs[name] = original; syncBuiltinESMExports(); }
+}
+const unavailable = code => () => { throw Object.assign(Error('unavailable'), { code }); };
+const answer = (path, reply) => read => (name, ...rest) => name === path ? reply() : read(name, ...rest);
+const boot = '/proc/sys/kernel/random/boot_id', unsure = /cannot confirm/;
+
+/** Another process that holds a real lease until it is killed. */
+async function session(t, { location, packages }) {
+  const source = `import { openAuthority } from ${JSON.stringify(new URL('../../packages/pa-core/dist/tracked-hooks/installation.js', import.meta.url).href)};
+    const lease = openAuthority(${JSON.stringify(location)}, ${JSON.stringify(packages)}).acquire('pi.interactive', false);
+    process.stdin.on('data', () => console.log(lease.eligible()));
+    console.log(lease.eligible());`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', source], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => child.kill('SIGKILL'));
+  const reply = async () => String((await once(child.stdout, 'data'))[0]).trim();
+  assert.equal(await reply(), 'true');
+  return { pid: child.pid, async eligible() { const next = reply(); child.stdin.write('?'); return await next === 'true'; },
+    async crash() { const exit = once(child, 'exit'); child.kill('SIGKILL'); await exit; } };
+}
+
+test('missing process evidence keeps a release until its session is proven to have ended', async t => {
+  const lab = retained(t), { authority, target, leases } = lab;
+  activate(authority, 'a');
+  const live = await session(t, lab);
+  activate(authority, null);
+  assert.deepEqual([lab.row().sessions, lab.row().unconfirmed], [1, []]);
+  assert.throws(() => retire(authority, 'a'), /still uses/);
+  const stat = `/proc/${live.pid}/stat`;
+  const failures = {
+    ...Object.fromEntries(['EIO', 'EACCES', 'ENOENT'].map(code => ['stat ' + code, ['readFileSync', answer(stat, unavailable(code))]])),
+    'partial stat': ['readFileSync', answer(stat, () => `${live.pid} (node`)],
+    'stat without a start time': ['readFileSync', answer(stat, () => `${live.pid} (node) S 1 1`)],
+    'boot EIO': ['readFileSync', answer(boot, unavailable('EIO'))],
+    'partial boot': ['readFileSync', answer(boot, () => '0123')],
+    'namespace unreadable': ['readlinkSync', answer('/proc/self/ns/pid', unavailable('EACCES'))],
+  };
+  for (const [name, [method, change]] of Object.entries(failures)) {
+    const before = readFileSync(join(authority, 'ledger.json'), 'utf8');
+    patched(method, change, () => {
+      assert.equal(lab.row().sessions, 1, name);
+      assert.throws(() => retire(authority, 'a'), name.startsWith('namespace') ? /still uses/ : unsure, name);
+    });
+    assert.equal(readFileSync(join(authority, 'ledger.json'), 'utf8'), before, name);
+  }
+  assert.ok(existsSync(target));
+  assert.equal(await live.eligible(), true);
+
+  // A withdrawal still denies the session, and its files still stay.
+  withdraw(authority, 'a');
+  assert.equal(await live.eligible(), false);
+  assert.throws(() => retire(authority, 'a'), /still uses/);
+  await live.crash();
+  // Without the namespace, a missing process could be alive somewhere else.
+  patched('readlinkSync', answer('/proc/self/ns/pid', unavailable('EACCES')), () => assert.throws(() => retire(authority, 'a'), unsure));
+  assert.equal(readdirSync(leases).length, 1);
+  assert.equal(lab.row().sessions, 0);
+  retire(authority, 'a');
+  assert.deepEqual([existsSync(target), readdirSync(leases), readdirSync(join(authority, 'closures'))], [false, [], []]);
+});
+
+test('only valid evidence of an ended process removes a saved reference', t => {
+  const lab = retained(t), { authority, leases, target } = lab;
+  const bootId = readFileSync(boot, 'utf8').trim(), dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const holder = { pid: process.pid, startTimeTicks: '1', bootId, pidNamespace: pidNamespace() }, lease = change => ({ generation: 'a', holder: { ...holder, ...change } });
+  const launch = '01234567-89ab-4def-8123-456789abcdef', offer = { generation: 'a', binding: { generation: 'a' } };
+  const kept = {
+    'x.lease': ['', '{', 'null', '[]', { generation: 'a' }, { generation: 'a', holder: null }, { generation: '../a', holder }, { holder },
+      ...[{ pid: 0 }, { pid: '1' }, { pid: dead, pidNamespace: undefined }, { pid: dead, pidNamespace: 'pid:[1]' }, { pidNamespace: 'pid:[1]' },
+        { startTimeTicks: undefined }, { startTimeTicks: 'x' }, { bootId: undefined }, { bootId: 'other' }].map(lease)],
+    [launch + '.offer']: [offer, { generation: 'a' }, { generation: 'a', binding: { generation: 'b' } }],
+    [launch + '.offer.claimed']: [offer],
+    'unknown': [lease({ pid: dead })],
+  };
+  for (const [name, values] of Object.entries(kept)) for (const value of values) {
+    lab.save(name, value);
+    const label = name + ' ' + JSON.stringify(value);
+    assert.deepEqual(lab.row().unconfirmed, [join('leases', String(process.getuid()), name)], label);
+    assert.throws(() => retire(authority, 'a'), unsure, label);
+    assert.ok(existsSync(join(leases, name)) && existsSync(target), label);
+    rmSync(join(leases, name));
+  }
+  mkdirSync(join(leases, 'folder.lease'));
+  assert.throws(() => retire(authority, 'a'), unsure);
+  rmSync(join(leases, 'folder.lease'), { recursive: true });
+  // The process exists, but this account may not signal it.
+  lab.save('x.lease', lease({ pid: dead }));
+  const kill = process.kill;
+  process.kill = unavailable('EPERM');
+  try { assert.throws(() => retire(authority, 'a'), unsure); } finally { process.kill = kill; }
+
+  // A reused number, a missing process and an earlier boot each prove an end.
+  lab.save('reused.lease', lease({}));
+  lab.save('reboot.lease', lease({ bootId: '00000000-0000-4000-8000-000000000000', pidNamespace: undefined }));
+  const other = { generation: 'b', holder: { ...holder, pidNamespace: undefined } };
+  lab.save('other.lease', other);
+  assert.equal(lab.row().sessions, 0);
+  retire(authority, 'a');
+  assert.deepEqual([readdirSync(leases), existsSync(target)], [['other.lease'], false]);
+});
+
+test('a start or failure during removal restores the release', t => {
+  const lab = retained(t), { authority, leases, target, root } = lab;
+  const launch = '01234567-89ab-4def-8123-456789abcdef', ledger = join(authority, 'ledger.json');
+  const whole = () => { assert.equal(lab.row().eligible, true); assert.ok(existsSync(target)); };
+  // The supervisor renames its offer after the scan listed the old name.
+  lab.save(launch + '.offer', { generation: 'a', binding: { generation: 'a' } });
+  let moved = false;
+  patched('lstatSync', real => (path, ...rest) => {
+    if (!moved && path === join(leases, launch + '.offer')) { moved = true; renameSync(path, path + '.claimed'); }
+    return real(path, ...rest);
+  }, () => assert.throws(() => retire(authority, 'a'), unsure));
+  assert.ok(moved);
+  whole();
+  rmSync(join(leases, launch + '.offer.claimed'));
+
+  // A session saves its reference just before the ledger changes.
+  let started = false;
+  patched('renameSync', real => (from, to) => {
+    if (to === ledger && !started) { started = true; lab.save('late.lease', '{'); }
+    return real(from, to);
+  }, () => assert.throws(() => retire(authority, 'a'), unsure));
+  assert.ok(started);
+  whole();
+  rmSync(join(leases, 'late.lease'));
+
+  // The second scan cannot read the folder.
+  let scans = 0;
+  patched('readdirSync', real => (path, ...rest) => path === leases && ++scans > 2 ? unavailable('EIO')() : real(path, ...rest),
+    () => assert.throws(() => retire(authority, 'a'), { code: 'EIO' }));
+  assert.ok(scans > 2);
+  whole();
+
+  // A changed record could name the closure of another release.
+  const saved = join(authority, 'releases/a.json'), bytes = readFileSync(saved);
+  writeFileSync(saved, Buffer.concat([bytes, Buffer.from(' ')]));
+  assert.throws(() => retire(authority, 'a'), /does not match the ledger/);
+  writeFileSync(saved, bytes);
+
+  // Interrupted deletion leaves no partial closure under the reusable name.
+  patched('chmodSync', () => unavailable('EIO'), () => assert.throws(() => retire(authority, 'a'), { code: 'EIO' }));
+  assert.equal(existsSync(target), false);
+  publish(authority, { ...lab.a, closure: join(root, 'a') });
+  whole();
+  retire(authority, 'a');
+  assert.equal(existsSync(target), false);
+});
+
+test('rollback keeps the files of sessions that use the later release', t => {
+  const lab = retained(t), { authority, root, packages, location } = lab;
+  const b = release(closure(root, 'b', { 'hooks/shared/tool-check/index.mjs': 'export const name = "b";\n' }), packages, 'b');
+  publish(authority, b);
+  activate(authority, 'b');
+  const lease = openAuthority(location, packages).acquire('pi.interactive', false);
+  activate(authority, 'a');
+  assert.throws(() => retire(authority, 'b'), /still uses/);
+  assert.ok(existsSync(join(lease.root, closureFiles[1])));
+  assert.equal(lease.eligible(), true);
+  lease.dispose();
+  retire(authority, 'b');
+  assert.equal(existsSync(lease.root), false);
+  assert.equal(lab.row().eligible, true);
 });
 
 test('a receipt needs four separate installed trials', () => {
