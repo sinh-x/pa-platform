@@ -79,7 +79,7 @@ for system in "${supported_systems[@]}"; do
       assert overlay.pa-platform.drvPath == expected;
       assert overlay.ppa.drvPath == expected;
       # Exact public inventories also prove that no extra runtime aliases survive.
-      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "pa-platform" "ppa" "quota-axi" ];
+      assert builtins.attrNames packages == [ "chrome-devtools-axi" "chrome-devtools-mcp" "default" "gh-axi" "lavish-axi" "pa-platform" "ppa" "quota-axi" ] ++ flake.inputs.nixpkgs.lib.optional (system == "x86_64-linux") "treehouse-observe";
       assert builtins.attrNames overlay == [ "pa-platform" "ppa" ];
       true
   ' >/dev/null
