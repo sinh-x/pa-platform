@@ -101,6 +101,22 @@ test("a budget that runs out in one reader is labelled there", t => {
   assert.ok(late.coverage.every(source => source.state !== "complete" || !source.reasons.length));
 });
 
+test("dense logs use spare records but leave later readers their shares", t => {
+  const { write, folder } = setup(t), id = "d-0000a1";
+  const dense = (count: number) => {
+    const progress = { deployId: id, timestamp: ict(22, "10:00:00"), kind: "tool_use" };
+    write(join(folder(id), "activity.jsonl"), "{}\n".repeat(count - 1) + JSON.stringify(progress) + "\n");
+    return collectActivity(DAY, new ActivityBudget(ACTIVITY_LIMITS, () => 0));
+  };
+  const whole = dense(85_000);
+  assert.deepEqual(states(whole.coverage), HEALTHY);
+  assert.ok(whole.records.sessions.find(run => run.id === id)?.activity.some(item => item.at === ict(22, "10:00:00")));
+  const over = dense(100_001), coverage = states(over.coverage);
+  assert.deepEqual(coverage["activity-log"], ["partial", "budget-records"]);
+  for (const source of ["delivery", "ticket", "git"]) assert.deepEqual(coverage[source], states(whole.coverage)[source]);
+  assert.deepEqual(over.records.events, whole.records.events);
+});
+
 test("a slow log leaves the time for file changes untouched", t => {
   const { log } = setup(t);
   log("d-0000a1", Array.from({ length: 4000 }, () => ({ deployId: "d-0000a1", timestamp: ict(22, "09:30:00"), kind: "tool_use" })));

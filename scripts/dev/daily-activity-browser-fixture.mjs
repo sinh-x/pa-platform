@@ -324,6 +324,10 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.match(await total(page, "sessions"), /^Sessions Unknown The registry was busy\.$/);
     assert.match(await page.locator("#rows").innerText(), /No activity was found, but some sources are incomplete/);
     assert.match(await page.locator("#coverage").innerText(), /2 of 7 sources incomplete/);
+    gaps = { "file-time": "file-history-unknown" };
+    await setDate(page, "2026-12-02");
+    await page.locator("#coverage summary").click();
+    assert.match(await page.locator("#coverage").innerText(), /No file change was found, but later writes may have hidden one\./);
     gaps = {};
 
     // Two quick steps go two days back.
@@ -509,6 +513,21 @@ async function rehearse() {
     assert.equal(distinct, 40_000);
     console.log(`Scale: 8 more repositories, ${distinct} commits, 16 worktrees, 47 commits on the day (46 inferred). Read ${Math.round(used.bytes / 1024 / 1024)} MB and ${used.records} records. Every source complete. No file changed.`);
     console.log(`Scale cold: ${times(large[0])}. Warm: ${large.slice(1).map(times).join(", ")}.`);
+
+    // These earlier runs belong to the day only because their logs prove progress.
+    for (let i = 0; i < 80; i++) {
+      const id = `d-b${i.toString(16).padStart(5, "0")}`;
+      record(id, "started", ict(21, "21:00"));
+      log(id, ict(22, "09:00"), ict(22, "10:00"));
+    }
+    closeDb();
+    before = everything();
+    const dense = await read();
+    assert.deepEqual(dense.view.coverage.filter(source => source.state !== "complete").map(({ source, state, reasons }) => ({ source, state, reasons })), [{ source: "delivery", ...hosted }]);
+    assert.deepEqual(dense.view.totals.sessions.count, { state: "known", value: 85 });
+    assert.equal(dense.view.sessions.filter(run => run.id.startsWith("d-b") && run.lastActivity?.evidence === "recorded").length, 80);
+    assert.deepEqual(everything(), before, "reading changed a file");
+    console.log(`Dense logs: 85 sessions, ${used.records} records, ${times(dense)}. No file changed.`);
   } finally { server.close(); }
 }
 

@@ -39,7 +39,11 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
 
   const workedSince = (id: string) => DEPLOYMENT_ID.test(id) && wroteSince(id, join(getDeploymentsDir(), id), day.start);
   const registry = readRegistryDay(day, share("registry"), undefined, workedSince), unread = registry.coverage.state === "unavailable";
-  const { sessions, reasons } = readSessions(day, registry, access, { progress: share("progress"), files: () => share("files") });
+  // Admission and registry reads have finished. Their unused records can cover
+  // a dense day of logs without spending any later reader's allocation.
+  const spare = Math.max(0, ACTIVITY_SHARES.admission.records + ACTIVITY_SHARES.registry.records - budget.used.records);
+  const progress = budget.share({ ...ACTIVITY_SHARES.progress, records: ACTIVITY_SHARES.progress.records + spare });
+  const { sessions, reasons } = readSessions(day, registry, access, { progress, files: () => share("files") });
   // Without the registry, nobody knows which logs, tasks and files to look for.
   const perRun = (source: "activity-log" | "task" | "file-time") => unread ? covered(source, ["source-not-read"], true) : covered(source, reasons[source]);
   const coverage = [

@@ -147,7 +147,7 @@ test("a torn, corrupt or untimed entry leaves the good ones and a gap", t => {
   assert.deepEqual([collect().actions, collect().reasons("ticket")], [[], ["ticket-record-missing"]]);
 });
 
-test("a log that is replaced or cut during the read is reported, and growth is not", t => {
+test("a log that is replaced, cut or rewritten during the read is reported, but an append is not", t => {
   const { change, audit } = setup(t);
   const entries = () => { rmSync(audit, { force: true }); for (let i = 0; i < 3; i++) change("WID-1", "commented", ict(22, "10:00:00")); };
   const during = (act: () => void) => {
@@ -159,6 +159,17 @@ test("a log that is replaced or cut during the read is reported, and growth is n
   assert.deepEqual(during(() => change("WID-1", "commented", ict(22, "11:00:00"))), [3, []]);
   assert.deepEqual(during(() => { const copy = `${audit}.new`; writeFileSync(copy, readFileSync(audit)); renameSync(copy, audit); }), [3, ["source-changed"]]);
   assert.deepEqual(during(() => writeFileSync(audit, "")), [3, ["source-changed"]]);
+  assert.deepEqual(during(() => {
+    const original = readFileSync(audit, "utf8");
+    writeFileSync(audit, original.replace("WID-1", "WID-2") + original);
+  }), [3, ["source-changed"]]);
+  entries();
+  const size = readFileSync(audit).length;
+  const budget = new ActivityBudget({ ...ACTIVITY_LIMITS, inputBytes: size });
+  assert.deepEqual(readLines(audit, size, budget, ({ index }) => {
+    if (index === 0) appendFileSync(audit, "{}\n");
+  }), ["budget-bytes"]);
+  assert.equal(budget.used.bytes, size);
 });
 
 test("a run follows its ticket to another project, and out of view with it", t => {
@@ -177,6 +188,7 @@ test("a run follows its ticket to another project, and out of view with it", t =
   // A ticket that cannot be read keeps its ID, with a gap.
   rmSync(`${root}/usage/tickets/WID-1.json`);
   assert.deepEqual([view().rows.map(row => row.ticketId), collect().reasons("ticket")], [["WID-1"], ["ticket-record-missing"]]);
+  assert.deepEqual(view().coverage.find(source => source.source === "ticket")?.reasons, ["ticket-record-missing"]);
 });
 
 test("a tag edit next to an archive entry stays a change of its own", t => {

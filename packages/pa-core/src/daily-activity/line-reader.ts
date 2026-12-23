@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync, type BigIntStats } from "node:fs";
 import { parseReviewEvidenceJson, readReviewEvidenceFile, ReviewContractError } from "../validation/review-contract.js";
 import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
@@ -68,9 +69,20 @@ export function readRecord(path: string, limit: number, budget: ActivityBudget):
 export interface SourceLine { row: Record<string, unknown>; bytes: Buffer; offset: number; index: number }
 const CHUNK = 1024 * 1024, LONGEST_LINE = 8 * CHUNK;
 
+function* chunks(fd: number, size: number, budget: ActivityBudget) {
+  for (let position = 0; position < size;) {
+    const chunk = Buffer.allocUnsafe(Math.min(CHUNK, size - position));
+    budget.chargeBytes(chunk.length);
+    const count = readSync(fd, chunk, 0, chunk.length, position);
+    if (!count) throw new SourceGap("source-changed");
+    position += count;
+    yield chunk.subarray(0, count);
+  }
+}
+
 /** Stream the JSON lines that the file held when it was opened. Lines appended
  * later are left out. Returns every reason why the result may be incomplete.
- * Lines that were already passed on stay valid. */
+ * Callers must account for gaps even after receiving lines. */
 export function readLines(path: string, maxBytes: number, budget: ActivityBudget, each: (line: SourceLine) => void): CoverageReason[] {
   const reasons = new Set<CoverageReason>();
   let fd: number | undefined;
@@ -92,13 +104,10 @@ export function readLines(path: string, maxBytes: number, budget: ActivityBudget
       try { row = JSON.parse(decoder.decode(bytes)); } catch { /* Reported below. */ }
       if (isRecord(row)) each({ ...line, row }); else reasons.add("records-malformed");
     };
-    for (let position = 0; position < size;) {
-      const chunk = Buffer.allocUnsafe(Math.min(CHUNK, size - position));
-      budget.chargeBytes(chunk.length);
-      const count = readSync(fd, chunk, 0, chunk.length, position);
-      if (!count) throw new SourceGap("source-changed");
-      position += count;
-      const data = Buffer.concat([rest, chunk.subarray(0, count)]);
+    const original = createHash("sha256");
+    for (const chunk of chunks(fd, size, budget)) {
+      original.update(chunk);
+      const data = Buffer.concat([rest, chunk]);
       let from = 0;
       for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10, from)) { take(data.subarray(from, end)); from = end + 1; }
       rest = data.subarray(from);
@@ -106,9 +115,17 @@ export function readLines(path: string, maxBytes: number, budget: ActivityBudget
     }
     if (rest.length) reasons.add("records-malformed"); // The last line was not finished.
     const after = inspectFile(path);
-    // Growing is normal. Anything else means that the lines above may be gone.
     if (after.dev !== opened.dev || after.ino !== opened.ino || after.size < before.size
       || (after.size === before.size && after.mtimeNs !== before.mtimeNs)) reasons.add("source-changed");
+    else if (after.size > before.size) {
+      // An append preserves every byte already read. Recheck only on growth,
+      // under the same byte and time limits, without parsing the lines twice.
+      const prefix = createHash("sha256");
+      for (const chunk of chunks(fd, size, budget)) prefix.update(chunk);
+      const final = inspectFile(path);
+      if (final.dev !== opened.dev || final.ino !== opened.ino || final.size < after.size
+        || !prefix.digest().equals(original.digest())) reasons.add("source-changed");
+    }
   } catch (error) { reasons.add(gapReason(error)); }
   finally { if (fd !== undefined) closeSync(fd); }
   return [...reasons];

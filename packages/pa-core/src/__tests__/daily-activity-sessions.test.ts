@@ -175,6 +175,7 @@ test("a file rewritten the next day leaves missing history, not proven inactivit
   assert.deepEqual(gone.view.totals.sessions.count, { state: "unknown", value: null, reasons: ["file-history-unknown"] });
   // On a day that is still running, an unchanged folder is a real absence.
   write(file, "third", ict(20, "09:00:00"));
+  assert.deepEqual(collect(yesterday).reasons("file-time"), ["file-history-unknown"]);
   assert.deepEqual([collect().view.sessions, collect().reasons("file-time")], [[], []]);
   assert.deepEqual(collect().view.totals.sessions.count, { state: "known", value: 0 });
 });

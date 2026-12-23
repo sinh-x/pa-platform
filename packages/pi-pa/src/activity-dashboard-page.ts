@@ -44,7 +44,7 @@ const REASONS={
  'event-time-missing':'Some records have no time.','end-time-unknown':'Some end times are unknown.','run-project-unknown':'Some sessions ran in a folder that is gone, so their project is unknown.',
  'source-missing':'Some expected records were not found.','source-unsafe':'Some files are links or are not ordinary files, so they were not read.','source-unreadable':'Some records could not be read.',
  'source-over-limit':'Some records are too large to read.','source-changed':'Some records changed during the read.','records-malformed':'Some records are damaged and were left out.',
- 'file-history-unknown':'Files changed again later, so earlier changes may not show.','hosted-facts-unavailable':'PA keeps no record of pull requests, merges, releases or deployments.',
+ 'file-history-unknown':'No file change was found, but later writes may have hidden one.','hosted-facts-unavailable':'PA keeps no record of pull requests, merges, releases or deployments.',
  'screening-unavailable':'The privacy check could not start, so nothing was read.',
  'history-incomplete':'Some Git history is missing or damaged.','linked-commit-missing':'A commit linked to a ticket was not found in the local repository.',
  'source-not-read':'This source was not read.','ticket-record-missing':'Some tickets have no readable record, so their project is unknown.',

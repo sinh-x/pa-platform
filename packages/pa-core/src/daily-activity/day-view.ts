@@ -263,7 +263,7 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
   // Coverage. A ticket without a record has no known project, so project totals may miss it.
   const missingTicket = [...members, ...dayCommits, ...dayEvents].some(item => item.tickets.some(id => !tickets.has(id)));
   const coverage = input.coverage.map(source => missingTicket && source.source === "ticket" && source.state !== "unavailable"
-    ? { ...source, state: "partial" as const, reasons: [...source.reasons, "ticket-record-missing" as const] } : source);
+    ? { ...source, state: "partial" as const, reasons: [...new Set([...source.reasons, "ticket-record-missing" as const])] } : source);
   const evidence = (sources: readonly ActivitySource[]): SourceCoverage[] =>
     [...new Set<ActivitySource>([...sources, ...(filters.project === undefined ? [] : ["ticket" as const])])].map(source => coverage.find(item => item.source === source)
       ?? { source, state: "unavailable", reasons: ["source-not-read"], readAt: local(day.cutoff).at, cutoffAt: local(day.cutoff).at });

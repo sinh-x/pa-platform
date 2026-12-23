@@ -103,7 +103,7 @@ The rehearsal builds a registry of about 110 MB, 3,500 ticket files of 34 MB, a 
 | PA records and one small repository | 1.1 s | 1.0 s | 195 MB | 77,000 |
 | With eight more repositories | 1.8 s | 1.8 s | 199 MB | 117,000 |
 
-The system may already have cached the files for a cold read.
+The system may already have cached the files for a cold read. A final check adds 80 earlier runs with 1,000 activity lines each. It requires 85 known sessions in total and recorded progress for every added run.
 
 ## Source mapping
 
@@ -266,13 +266,15 @@ Each reader has a share, so a large source cannot use up the time of the others.
 |---|---|---|---|---|
 | Admission | 0.5 s | 4 MiB | 5,000 | See above |
 | Registry | 3 s | 264 MiB | 25,000 | |
-| Activity logs and tasks | 2.5 s | 96 MiB | 70,000 | 16 MiB for each log |
+| Activity logs and tasks | 2.5 s | 96 MiB | 70,000 plus unused admission and registry records | 16 MiB for each log |
 | File times | 1 s | Metadata only | | 20,000 entries for each run |
 | Approvals | 0.5 s | 8 MiB | 5,000 | 256 KiB for each file |
 | Tickets | 2.5 s | 112 MiB | 90,000 | 96 MiB for the audit log, 1 MiB for each ticket |
 | Git | 2 s | 28 MiB of output | 55,000 lines of output | |
 
-Runs are read newest first, so a limit first leaves out old runs without a recorded end.
+Admission and registry reads finish before the logs. Together these three readers can visit at most 100,000 records, leaving the other readers their full shares. Runs are read newest first, so a limit first leaves out old runs without a recorded end.
+
+If a log grows during a read, the reader checks the original bytes again under the same time and input limits. A changed prefix gives `source-changed`. If the check exceeds a limit, coverage is incomplete. Appended lines wait until the next read.
 
 ## Gaps in single files and repositories
 
