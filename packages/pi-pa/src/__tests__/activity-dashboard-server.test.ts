@@ -46,7 +46,7 @@ test("without a reader there is no page, link or data route", async t => {
     const [before, after] = [await plain.get(path), await enabled.get(path)];
     assert.doesNotMatch(before.body, /activity/i);
     // The link is the only difference that a reader makes to the project view.
-    assert.equal(after.body.replace(' · <a href="/activity">Daily activity</a>', ""), before.body);
+    assert.equal(after.body.replace('<a href="/activity" data-icon="pulse">Daily activity</a>', ""), before.body);
     assert.notEqual(after.body, before.body);
   }
   for (const path of ["/projects.js", "/projects.css"]) assert.equal((await enabled.get(path)).body, (await plain.get(path)).body);

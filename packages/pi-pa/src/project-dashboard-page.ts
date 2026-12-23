@@ -1,13 +1,22 @@
+import { LOCAL_NOTICE, SHELL_SCRIPT, THEME_CSS, sideRail } from "./dashboard-theme.js";
 import { DAILY_SCRIPT } from "./project-dashboard-facts.js";
 import { TICKET_DETAIL_CSS, TICKET_DETAIL_SCRIPT } from "./project-dashboard-ticket-detail.js";
 import { BRANCH_DETAILS_CSS, BRANCH_DETAILS_SCRIPT } from "./project-dashboard-branch-view.js";
 
-export const PROJECT_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
-<a class="skip" id="skip" href="#content">Skip to content</a><div class="layout"><aside aria-label="Dashboard navigation"><strong class="brand">PA Platform</strong><nav aria-label="All projects"><a id="all" href="#/">Overview · All projects</a></nav><a id="daily-link" href="#daily">Daily Facts</a><h2>Projects with open sessions</h2><div id="sidebar"></div></aside>
-<main tabindex="-1" id="content"><header class="toolbar"><button id="refresh" type="button">Refresh observations</button><span>Local only · May display sensitive data. Do not proxy, forward, or share. Worktrees may update Treehouse pool metadata.</span></header><p id="status" role="status" aria-live="polite">Loading observations…</p><noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div><section id="daily" tabindex="-1"></section></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
+const page = (activityLink: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
+${sideRail({
+  nav: `<a id="all" href="#/" data-icon="grid">Overview · All projects</a><a id="daily-link" href="#daily" data-icon="calendar">Daily Facts</a>${activityLink}`,
+  projects: `<h2 class="caps">Projects with open sessions</h2><div id="sidebar"></div>`,
+})}
+<main tabindex="-1" id="content"><div class="bar crumb"><div class="crumbs" id="crumbs"></div></div>
+<div class="bar title" id="title-bar"><h1 id="page-title"></h1><button id="refresh" type="button" data-icon="refresh"><span id="refresh-text">Refresh observations</span></button></div>
+<div class="notice" id="observed" data-icon="clock"><p id="status" role="status" aria-live="polite">Loading observations…</p><p>Worktrees may update Treehouse pool metadata.</p><p class="narrow-only">Local only. ${LOCAL_NOTICE}</p></div>
+<noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div><section class="panel" id="daily" tabindex="-1"></section></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
+
+export const PROJECT_HTML = page("");
 
 /** Used only when the host can serve the Daily activity page. */
-export const PROJECT_HTML_WITH_ACTIVITY = PROJECT_HTML.replace('<a id="daily-link" href="#daily">Daily Facts</a>', '$& · <a href="/activity">Daily activity</a>');
+export const PROJECT_HTML_WITH_ACTIVITY = page('<a href="/activity" data-icon="pulse">Daily activity</a>');
 
 export const PROJECT_SCRIPT = String.raw`(() => {
 'use strict';
@@ -18,6 +27,9 @@ let byProject=new Map(), ticketSessions=new Map();
 const el=id=>document.getElementById(id),view=el('view'),sidebar=el('sidebar'),main=el('content'),global=el('all'),refresh=el('refresh');
 let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, explicitProjects=null, showAllProjects=true, closedOpen=false;
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
+// Groups that someone opened or closed by hand. Other groups show only the selected project's links.
+const openGroups=new Map();
+let factsShown=false, fromRail=false, revealed='';
 let worktreeAttempt=null, worktreeAgeTimer, worktreeOrigin=null;
 const modal=el('ticket-modal');
 let stopBranchDetails=()=>{};
@@ -32,11 +44,12 @@ const coverageNotes={
  'project-metadata-withheld':'Some project metadata could not be displayed.',
 };
 const node=(type,text,cls)=>{const n=document.createElement(type);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
-const link=(title,href)=>{const n=node('a',title);n.href=href;return n;};
+${SHELL_SCRIPT}const link=(title,href)=>{const n=node('a',title);n.href=href;return n;};
 const route=(project,which)=>'#/'+project+'/'+which;
 const section=(title,cls='panel')=>{const n=node('section',undefined,cls);n.append(node('h2',title));return n;};
 const disclosure=(title,...children)=>{const n=node('details');n.append(node('summary',title),...children);return n;};
 const badge=text=>node('span',text,'badge');
+const pictured=(n,name)=>{n.querySelector('h2').prepend(icon(name));return n;};
 function button(title,action){const n=node('button',title);n.type='button';n.onclick=action;return n;}
 function setSource(key,next){
  if(!next||!['complete','partial','unavailable'].includes(next.state))next={state:'unavailable'};
@@ -99,12 +112,49 @@ function tabs(project,active){
  }
  return nav;
 }
-function renderSidebar(project,active){
- sidebar.replaceChildren();if(project)global.removeAttribute('aria-current');else global.setAttribute('aria-current','page');
- for(const entry of [...members.values()].sort((a,b)=>a.key.localeCompare(b.key))){const card=node('section',undefined,'nav-group');card.append(node('h3',entry.label),tabs(entry,project?.key===entry.key?active:null));
-  if(!scoped(entry.key).length)card.append(node('p','Previously observed','sidebar-history'));sidebar.append(card);}
- if(!members.size)sidebar.append(node('p',sessionView()?.countsComplete?'No verified-open projects observed.':'Session membership unavailable.'));
+const mark=(n,value)=>{if(value)n.setAttribute('aria-current',value);else n.removeAttribute('aria-current');};
+/** One project: a link to its overview, its open sessions, and its views on request. */
+function projectGroup(entry,selected,active){
+ const card=node('section',undefined,'nav-group'),row=node('div',undefined,'nav-row'),heading=node('h3'),home=link(entry.label,route(entry.key,'overview'));
+ const rows=scoped(entry.key).length,count=sessionCount(entry.key),views=tabs(entry,active),toggle=node('button');
+ home.prepend(icon('folder'));if(selected)home.setAttribute('aria-current','true');
+ const total=node('span',count!==null?String(count):rows+'+','nav-count');total.setAttribute('aria-hidden','true');
+ home.setAttribute('aria-label',entry.label+', '+metric(count,'sessions',rows)+' verified-open');
+ views.id='views-'+entry.key;toggle.type='button';toggle.append(icon('right'));
+ toggle.setAttribute('aria-label',entry.label+' views');toggle.setAttribute('aria-controls',views.id);
+ const draw=open=>{toggle.setAttribute('aria-expanded',String(open));views.hidden=!open;};
+ draw(openGroups.get(entry.key)??selected);
+ toggle.onclick=()=>{openGroups.set(entry.key,views.hidden);draw(views.hidden);};
+ heading.append(home);row.append(heading,total,toggle);card.append(row);
+ if(!rows)card.append(node('p','Previously observed','sidebar-history'));
+ card.append(views);
+ for(const [i,control] of [...card.querySelectorAll('a,button')].entries())control.dataset.rail=entry.key+' '+i;
+ return card;
 }
+function renderSidebar(project,active){
+ const facts=!project&&(factsShown||location.hash==='#daily'), rail=sidebar.closest('aside'), top=rail.scrollTop;
+ const held=sidebar.contains(document.activeElement)?document.activeElement.dataset.rail:null;
+ mark(global,!project&&!facts&&!selection().child&&'page');mark(el('daily-link'),facts&&'location');
+ const entries=[...members.values()].sort((a,b)=>a.key.localeCompare(b.key)), chosen=entry=>project?.key===entry.key;
+ sidebar.replaceChildren(...entries.map(entry=>projectGroup(entry,chosen(entry),chosen(entry)?active:null)));
+ if(!members.size)sidebar.append(node('p',!sources.sessions?'Reading sessions…':sessionView()?.countsComplete?'No verified-open projects observed.':'Session membership unavailable.','sidebar-history'));
+ rail.scrollTop=top;
+ if(held)[...sidebar.querySelectorAll('[data-rail]')].find(n=>n.dataset.rail===held)?.focus({preventScroll:true});
+ // In a long list, bring a newly selected project into view once.
+ const place=entries.some(chosen)?project.key:'';
+ if(place&&place!==revealed){
+  const box=sidebar.children[entries.findIndex(chosen)].getBoundingClientRect(), limit=rail.getBoundingClientRect();
+  if(box.bottom>limit.bottom)rail.scrollTop+=Math.min(box.bottom-limit.bottom,box.top-limit.top);
+ }
+ revealed=place;
+}
+function trail(...steps){
+ const parts=[link('Projects','#/')];
+ for(const step of steps.filter(Boolean))parts.push(icon('right'),typeof step==='string'?node('span',step):link(...step));
+ el('crumbs').replaceChildren(...parts);
+}
+/** A ticket or branch opened on its own draws its own heading inside the view. */
+function standalone(on){main.classList.toggle('standalone-ticket',on);el('title-bar').hidden=el('observed').hidden=on;if(on)el('page-title').textContent='';}
 function catalogue(){
  const last=lastComplete.projects?.data||[], current=displayed('projects');
  if(current?.state!=='partial')return current?.data||[];
@@ -127,25 +177,28 @@ function summary(project){
   label.append(toggle,node('span','Show all registered projects'));
   options.append(label,node('span',showAllProjects?'Registered projects':'Projects with verified-open sessions','muted'));view.append(options);
  }
- const metrics=node('div',undefined,'metrics');
- for(const [title,source,value,observed] of [['Verified-open sessions','sessions',total('sessions',all.map(p=>sessionCount(p.key))),sum(all.map(p=>scoped(p.key).length))],
-  ['Outstanding tickets','tickets',total('tickets',all.map(p=>ticketCount(p.key))),sum(all.map(p=>observedTickets(p.key)))],
-  ['Tickets with verified blockers','tickets',total('tickets',all.map(p=>ticketData?.attention?.[p.key]?.count??null)),sum(all.map(p=>ticketData?.attention?.[p.key]?.observed.length??0))]]){
-  const panel=section(title);panel.append(node('strong',(title==='Tickets with verified blockers'&&value===null&&observed?'At least ':'')+metric(value,source,observed),'metric'));metrics.append(panel);
+ const metrics=node('section',undefined,'panel stats metrics');metrics.setAttribute('aria-label','Totals');
+ for(const [title,picture,source,value,observed] of [['Verified-open sessions','layers','sessions',total('sessions',all.map(p=>sessionCount(p.key))),sum(all.map(p=>scoped(p.key).length))],
+  ['Outstanding tickets','ticket','tickets',total('tickets',all.map(p=>ticketCount(p.key))),sum(all.map(p=>observedTickets(p.key)))],
+  ['Tickets with verified blockers','alert','tickets',total('tickets',all.map(p=>ticketData?.attention?.[p.key]?.count??null)),sum(all.map(p=>ticketData?.attention?.[p.key]?.observed.length??0))]]){
+  const text=(title==='Tickets with verified blockers'&&value===null&&observed?'At least ':'')+metric(value,source,observed);
+  const box=node('div',undefined,'stat'), name=node('h2',title,'label');name.prepend(icon(picture));
+  box.append(name,node('strong',text,'metric num'+(/^\d+$/.test(text)?'':' word')));metrics.append(box);
  }
  view.append(metrics);
  if(sources.sessions?.data?.countsComplete&&sources.sessions.data.topologyComplete===false)view.append(node('p','Session counts verified. Location coverage incomplete.'));
  if(!sources.sessions?.data?.countsComplete)view.append(node('p','Session verification incomplete. Unknown counts need more evidence. Retry with Refresh observations.'));
  if(!project){
   const grid=node('div',undefined,'project-grid');for(const p of all){
-   const panel=section(p.label);panel.append(node('p',metric(sessionCount(p.key),'sessions',scoped(p.key).length)+' verified-open · '+metric(ticketCount(p.key),'tickets',observedTickets(p.key))+' outstanding','muted'));
-   if(!historical('sessions')&&scoped(p.key).length)panel.append(badge('Verified open'));
-   panel.append(link('Open '+p.label+' overview',route(p.key,'overview')));panel.append(node('p',sourceStatus('tickets',p.label+' tickets'),'muted'),link('Browse tickets',route(p.key,'tickets')));grid.append(panel);
+   const panel=pictured(section(p.label),'folder');panel.append(node('p',metric(sessionCount(p.key),'sessions',scoped(p.key).length)+' verified-open · '+metric(ticketCount(p.key),'tickets',observedTickets(p.key))+' outstanding','muted'));
+   if(!historical('sessions')&&scoped(p.key).length)panel.querySelector('h2').append(badge('Verified open'));
+   const links=node('p',undefined,'card-links');links.append(link('Open '+p.label+' overview',route(p.key,'overview')),link('Browse tickets',route(p.key,'tickets')));
+   panel.append(node('p',sourceStatus('tickets',p.label+' tickets'),'small'),links);grid.append(panel);
   }
   if(!all.length)grid.append(node('p',showAllProjects?(sources.projects?.state==='complete'?'No registered projects.':'Project catalogue unavailable.'):(sessionView()?.countsComplete?'No projects with verified-open sessions.':'No active projects could be verified in this observation.')+' Use Show all registered projects to browse tickets.'));
   view.append(grid);
  }
- const row=node('div',undefined,'overview-columns'), attention=section('Needs attention'), facts=section(project?'Session snapshot':'Session coverage');
+ const row=node('div',undefined,'overview-columns'), attention=pictured(section('Needs attention'),'alert'), facts=pictured(section(project?'Session snapshot':'Session coverage'),'layers');
  const blocked=all.flatMap(p=>(ticketData?.attention?.[p.key]?.observed||[]).map(ticket=>({project:p,ticket})));
  if(!blocked.length)attention.append(node('p',ticketData&&all.length&&all.every(p=>ticketData.attention?.[p.key]?.count===0)?'No verified blockers in the observed tickets.':'Blocker coverage unavailable or incomplete.','muted'));
  for(const {project:p,ticket} of blocked.slice(0,8)){
@@ -273,6 +326,7 @@ function tickets(project){
  view.append(closed);
 }
 const worktreeStatuses={'available':'Available','leased':'Leased','in-use':'In use','dirty':'Dirty','damaged':'Damaged','unverified':'Unverified','unknown':'Unknown'};
+const slotLooks={'available':'success','leased':'running','in-use':'running','dirty':'partial','damaged':'failed'};
 const worktreeFailures={busy:'Another Worktrees observation is still running.',
  'project-unavailable':'The selected repository could not be verified.',
  'provider-unavailable':'The required Treehouse dashboard provider could not be used.',
@@ -280,7 +334,7 @@ const worktreeFailures={busy:'Another Worktrees observation is still running.',
  'pool-unavailable':'The pool could not be verified for this repository.',
  'pool-changed':'The pool or repository selection changed during the observation.'};
 function worktrees(){
- const setup=section('Treehouse setup'), pool=section('Managed worktrees');
+ const setup=section('Treehouse setup','panel setup'), pool=section('Managed worktrees');
  setup.append(node('p','Opening or refreshing this view can update Treehouse pool metadata. It does not acquire or return leases.','muted'));
  view.append(setup,pool);
  const capture=node('p',undefined,'muted');capture.setAttribute('role','status');pool.append(capture);
@@ -307,9 +361,11 @@ function worktrees(){
   pool.append(node('p','Managed slots in this sample: '+data.sampledCount+(data.sampledCount===0?' · The pool is empty.':' · '+counts.join(' · '))));
  }
  if(!data.rows.length)return;
- const wrap=node('div',undefined,'worktree-table'), table=node('table'), head=node('thead'), headings=node('tr'), body=node('tbody');
+ const wrap=node('div',undefined,'worktree-table'), table=node('table'), columns=['Pool slot','Branch','Treehouse status','Ticket'], head=node('thead'), headings=node('tr'), body=node('tbody');
  wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label','Observed Treehouse slots');
- for(const name of ['Pool slot','Branch','Treehouse status','Ticket']){const cell=node('th',name);cell.scope='col';headings.append(cell);}
+ for(const name of columns){const cell=node('th',name);cell.scope='col';headings.append(cell);}
+ table.setAttribute('role','table');headings.setAttribute('role','row');for(const part of [head,body])part.setAttribute('role','rowgroup');
+ for(const cell of headings.children)cell.setAttribute('role','columnheader');
  head.append(headings);table.append(head,body);wrap.append(table);pool.append(wrap);
  for(const row of data.rows){
   const tr=node('tr'), slot=node('th',row.slot), ticket=node('td');slot.scope='row';
@@ -328,7 +384,10 @@ function worktrees(){
    anchor.dataset.worktreeBranch=row.branch;anchor.dataset.worktreeSlot=row.slot;
    anchor.onclick=event=>retain(event,anchor,{branch:row.branch});branch.append(anchor);
   }else branch.textContent=row.detached?'Detached':'Unknown';
-  tr.append(slot,branch,node('td',worktreeStatuses[row.status]||'Unknown'),ticket);
+  const look=slotLooks[row.status]||'unknown', state=node('span',worktreeStatuses[row.status]||'Unknown','pill is-'+look), status=node('td');
+  state.prepend(icon(look));status.append(state);tr.append(slot,branch,status,ticket);
+  // Narrow screens stack each row. Explicit roles keep it a table for screen readers.
+  tr.setAttribute('role','row');for(const [i,cell] of [...tr.children].entries()){cell.dataset.label=columns[i];cell.setAttribute('role',i?'cell':'rowheader');}
   if(row.ticket.state==='no-active-lease'){
    const dash=node('span','—');dash.setAttribute('aria-hidden','true');ticket.append(dash,node('span','No active lease','sr-only'));
   }else if(row.ticket.state==='verified'){
@@ -374,11 +433,12 @@ function render(focus){
  const {project,key,which,child}=selection();if(child)return;
  showAllProjects=explicitProjects??(!sources.sessions?.data?.countsComplete||!members.size);
  syncWorktrees();clearTimeout(worktreeAgeTimer);
- refresh.textContent=which==='worktrees'?'Refresh Worktrees':'Refresh observations';
+ el('refresh-text').textContent=which==='worktrees'?'Refresh Worktrees':'Refresh observations';
  refresh.disabled=which==='worktrees'&&project?!worktreeAttempt?.result:refreshing||pendingPage;
- main.classList.remove('standalone-ticket');
+ standalone(false);
  renderSidebar(project,which);delete view.dataset.boardEntry;view.replaceChildren();
- view.append(node('h1',project?(which==='overview'?project.label:project.label+' / '+labels[which]):key&&which==='tickets'?'Project Tickets':showAllProjects?'All projects overview':'Active projects overview'));
+ el('page-title').textContent=project?(which==='overview'?project.label:project.label+' / '+labels[which]):key&&which==='tickets'?'Project Tickets':showAllProjects?'All projects overview':'Active projects overview';
+ trail(...(project?[which==='overview'?project.label:[project.label,route(project.key,'overview')],which==='overview'?'':labels[which]]:[key&&which==='tickets'?'Tickets':'Overview']));
  if(project)view.append(tabs(project,which));
  if(everRefreshed||sources.projects){
   const detail=sourceDetail();if(detail)view.append(detail);
@@ -390,7 +450,10 @@ function render(focus){
   }else summary(project);
  }
  if(focus)main.focus();
+ // Results arrive above Daily Facts. Keep a page that was opened at Daily Facts there.
+ if(!everRefreshed&&location.hash==='#daily')toFacts();
 }
+function toFacts(){daily.focus({preventScroll:true});daily.scrollIntoView();}
 function json(path,wanted=()=>true){
  // The listener has one data slot. Serialize reads within this document, but
  // don't start a queued detail read after its route has already been replaced.
@@ -401,10 +464,21 @@ function json(path,wanted=()=>true){
  });
  readQueue=read.catch(()=>{});return read;
 }
+/** A ticket or branch opened by its own address reads only that subject. Fill the rail afterwards. */
+async function loadRail(){
+ for(const [kind,path] of [['projects','/v2/projects'],['sessions','/v2/project-sessions']]){
+  const wanted=()=>!sources[kind]&&!refreshing&&selection().child;
+  if(!wanted())continue;
+  try{const next=await json(path,wanted);if(wanted())setSource(kind,next);}catch{if(wanted())setSource(kind,{state:'unavailable'});}
+ }
+ const {project,which,child}=selection();
+ if(!child)return;
+ reindexSessions();updateMembership();renderSidebar(project,which);
+}
 function showDetail(selection,origin){
  const {key,ticket}=selection, gen=generation;
  const host=origin?modal:view;
- if(!origin){delete view.dataset.boardEntry;main.classList.add('standalone-ticket');renderSidebar(selection.project,'tickets');}
+ if(!origin){delete view.dataset.boardEntry;standalone(true);trail(key&&[key,route(key,'overview')],key&&[labels.tickets,route(key,'tickets')],ticket||'Ticket details');renderSidebar(selection.project,'tickets');}
  const header=node('header',undefined,'ticket-detail-header'), heading=node('div');
  const title=node(origin?'h2':'h1',ticket?'Ticket '+ticket:'Ticket details');title.id='ticket-title';
  heading.append(node('p',key||'Project Tickets','ticket-kicker'),title);header.append(heading);
@@ -444,17 +518,18 @@ function showDetail(selection,origin){
    const retry=button('Retry ticket',()=>{title.tabIndex=-1;title.focus();void read();});body.replaceChildren(status,retry);
   }
  }
- void read();
+ void read().then(()=>{if(!origin&&current())void loadRail();});
 }
 function showBranch(selected,origin){
  const {key,branch}=selected,gen=generation,host=origin?modal:view;
- if(!origin){delete view.dataset.boardEntry;main.classList.add('standalone-ticket');renderSidebar(selected.project,'worktrees');}
+ if(!origin){delete view.dataset.boardEntry;standalone(true);trail(key&&[key,route(key,'overview')],key&&[labels.worktrees,route(key,'worktrees')],branch||'Branch Details');renderSidebar(selected.project,'worktrees');}
  const header=node('header',undefined,'ticket-detail-header'),heading=node('div');
  const title=node(origin?'h2':'h1','Branch Details');title.id='ticket-title';
  heading.append(node('p',key||'Worktrees','ticket-kicker'),title);header.append(heading);
  const close=origin?button('Close',dismissTicket):link('Worktrees',key?route(key,'worktrees'):'#/');header.append(close);
  const body=node('div',undefined,'ticket-detail-body branch-comparison');host.replaceChildren(header,body);
  if(origin){if(!modal.open)modal.showModal();modal.scrollTop=0;close.focus();}else main.focus();
+ if(!origin)void loadRail();
  if(!key||!branch){body.append(node('p','Branch unavailable. Open a named branch from Worktrees.'));return;}
  stopBranchDetails=comparison(body,key,branch,null,()=>gen===generation&&host.contains(body));
 }
@@ -488,7 +563,7 @@ async function verifyRestored(origin,gen){
 function navigate(initial=false){
  const selected=selection(), state=window.history.state;
  const key=JSON.stringify([location.hash,state?.ticketBoard?.id,state?.ticketOrigin]);
- if(navKey===key)return;navKey=key;generation++;dismissing=false;stopBranchDetails();stopBranchDetails=()=>{};
+ if(navKey===key)return;navKey=key;generation++;factsShown=false;openGroups.delete(selected.key);dismissing=false;stopBranchDetails();stopBranchDetails=()=>{};
  const worktreePopup=selected.child&&worktreeOrigin?.attempt===worktreeAttempt&&worktreeOrigin
   &&state?.ticketOrigin===worktreeOrigin.id&&selected.key===worktreeOrigin.project
   &&(selected.branchChild?selected.branch===worktreeOrigin.branch:selected.ticket===worktreeOrigin.ticket)?worktreeOrigin:null;
@@ -519,6 +594,9 @@ function navigate(initial=false){
   const table=view.querySelector('.worktree-table');if(table)table.scrollLeft=returnToWorktrees.tableScroll;
   window.scrollTo(returnToWorktrees.x,returnToWorktrees.y);
  }
+ if(location.hash==='#daily')toFacts();
+ else if(fromRail)window.scrollTo(0,0);
+ fromRail=false;
  if(restored){
   view.dataset.boardEntry=restored.id;
   const anchor=[...view.querySelectorAll('[data-ticket]')].find(link=>link.dataset.ticket===restored.ticket)||main;
@@ -585,29 +663,51 @@ async function readAll(){
 }
 window.addEventListener('hashchange',()=>navigate());window.addEventListener('popstate',()=>navigate());
 el('skip').onclick=event=>{event.preventDefault();main.focus();};
+document.querySelector('aside').addEventListener('click',event=>{
+ const target=event.target.closest('a');
+ if(!target||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+ menu(false);
+ const {project,which,child}=selection();
+ if(target.id==='daily-link'){factsShown=true;if(!child)renderSidebar(project,which);return;}
+ if(!target.hash)return;
+ fromRail=target.hash!==location.hash;
+ if(fromRail)return;
+ // The same page again: there is no navigation, so only return to its top.
+ factsShown=false;if(!child)renderSidebar(project,which);window.scrollTo(0,0);main.focus();
+});
 refresh.onclick=()=>{const {which,project}=selection();if(which==='worktrees'&&project){syncWorktrees(true);render(false);}else void readAll();};
 ${DAILY_SCRIPT}
+daily.querySelector('h2').prepend(icon('calendar'));
 navigate(true);
 })();`;
 
-export const PROJECT_CSS = `#daily{margin:20px 0;padding:16px;background:white;overflow-wrap:anywhere}#daily select,#daily button{margin:10px 8px 10px 0;padding:6px}#daily details{padding:10px 0;border-top:1px solid var(--line)}#daily ul{padding-left:18px}#daily summary{cursor:pointer;font-weight:600}
-:root{color-scheme:light;background:#f1f5f8;color:#203548;font:14px/1.5 system-ui,sans-serif;--line:#dce5ed;--muted:#50667a;--teal:#096e73;--navy:#15344a}
-*{box-sizing:border-box}body{margin:0}h1,h2,h3,h4,p{margin:0}h1{font-size:clamp(1.6rem,4vw,2.5rem);line-height:1.15;margin-bottom:12px}h2{font-size:1.12rem}h3,h4{font-size:1rem}a{color:var(--teal);text-underline-offset:3px}a,summary,p,h1,h2,h3,h4{overflow-wrap:anywhere}a:focus-visible,summary:focus-visible,button:focus-visible,.board:focus-visible,main:focus-visible{outline:3px solid #168b96;outline-offset:3px}summary,button{cursor:pointer}button{font:inherit;padding:5px 9px;color:var(--navy);background:white;border:1px solid #a4b5c4;border-radius:6px}.muted,#status{color:var(--muted)}.row,.scope-nav,.toolbar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
-.layout{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}aside{position:sticky;top:0;height:100vh;overflow:auto;padding:20px 15px;background:var(--navy);color:#e6f0f6}aside a{color:inherit}aside h2{margin-top:18px;color:#bad5e3;font-size:.9rem}.brand{display:block;margin-bottom:14px;color:white;font-size:1.15rem}.nav-group{border-top:1px solid #42647a;margin:9px 0;padding-top:7px}.nav-group .scope-nav{display:grid;gap:2px;margin:4px 0}.nav-group a,#all{padding:4px 7px;border-radius:4px;text-decoration:none}.nav-group a{display:flex;justify-content:space-between;gap:7px}.nav-group a[aria-current=page],#all[aria-current=page]{background:#285968;color:white}.badge{display:inline-block;padding:1px 6px;margin-left:4px;border-radius:6px;background:#dff1ef;color:#115859;font-size:.85rem;font-weight:700}
-main{width:100%;min-width:0;max-width:1500px;padding:20px clamp(14px,3vw,38px) 40px;margin:0 auto}.toolbar,#status,.scope-nav{margin-bottom:12px}.panel,.card{background:white;border:1px solid var(--line);border-radius:8px;min-width:0;padding:12px;margin-bottom:9px}.panel>*+*,.card>*+*,details>p{margin-top:5px}.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:9px}.tab{border-top:1px solid var(--line);padding-top:6px;margin-top:8px}.tab h3{margin-bottom:5px}.blocker{color:#704a09;background:#fff2d7;padding:4px}.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(185px,1fr);gap:8px;overflow-x:auto;align-items:stretch;padding:3px 3px 12px;scroll-snap-type:x proximity}.lane{background:#e8eef3;border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0;scroll-snap-align:start}.lane h3{margin-bottom:7px}.skip{position:absolute;left:8px;top:8px;background:white;padding:8px;transform:translateY(-160%);z-index:3}.skip:focus{transform:none}
-.project-filter{margin-bottom:12px}.project-filter label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.project-filter input:focus-visible{outline:2px solid #168b96;outline-offset:2px}#view>details{margin-bottom:10px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.metric{display:block;font-size:1.55rem}.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.entry{border-top:1px solid var(--line);padding-top:7px}.sidebar-history{font-size:.85rem;color:#bad5e3}
-@media(max-width:780px){.overview-columns{grid-template-columns:1fr}.layout{display:block}aside{position:static;height:auto;padding:12px 16px}aside h2{margin-top:8px}#sidebar{display:flex;flex-wrap:wrap;gap:5px 16px}.nav-group{margin:2px 0}.nav-group .scope-nav{display:flex}.brand{margin:0 0 5px}}
-.worktree-table{overflow:auto}.worktree-table:focus-visible{outline:3px solid #168b96;outline-offset:3px}.worktree-table table{width:100%;border-collapse:collapse}.worktree-table th,.worktree-table td{text-align:left;vertical-align:top;padding:.5em;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(max-width:470px){.metrics{grid-template-columns:1fr;gap:0}}
-.board{grid-auto-flow:row;grid-template-columns:repeat(6,minmax(0,1fr));align-items:start;overflow:visible;scroll-snap-type:none}.board[aria-label^=Closed]{grid-template-columns:repeat(3,minmax(0,1fr))}
-.lane h3{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:5px}.lane h3 .badge,.ticket-meta .badge{margin:0}
-.ticket-group{margin:10px 0}.ticket-paging{margin:6px 3px 8px}.board-recovery,.board-reference{font-size:.9rem;margin-bottom:5px}
-@media(max-width:730px){.board-recovery{min-height:3em}}
-.ticket-card{padding:8px;margin-bottom:6px}.ticket-card a{display:block;text-decoration:none}.ticket-card a:hover .ticket-card-title{text-decoration:underline}
-.ticket-id{display:block;color:var(--teal);font-size:.86rem;font-weight:700}.ticket-card-title{display:block;color:var(--navy);line-height:1.35;font-weight:650}
-.ticket-meta,.ticket-signal{font-size:.83rem;line-height:1.35}.ticket-meta{gap:3px 7px;color:var(--muted)}.ticket-meta .badge{font-size:inherit}
-.standalone-ticket :is(.toolbar,#status){display:none}
-@media(max-width:1200px){.board{grid-template-columns:repeat(3,minmax(0,1fr))}}
+export const PROJECT_CSS = `${THEME_CSS}
+#sidebar{display:grid;gap:1px}.nav-row{display:flex;align-items:center;border-radius:6px}.nav-row:hover,.nav-row:has([aria-current]){background:#285968}.nav-row:has([aria-current]){box-shadow:inset 3px 0 #78dbd0}.nav-row h3{flex:1;min-width:0;font-size:13px;font-weight:500}.nav-row a{display:flex;align-items:center;gap:10px;min-height:36px;padding:8px 4px 8px 9px;border-radius:6px;line-height:1.4;text-decoration:none}.nav-row a svg{width:15px}
+#sidebar :focus-visible{outline-offset:-3px}.nav-count{flex:none;padding:0 5px;color:#c5d9e6;font-size:12px;font-variant-numeric:tabular-nums}.nav-row button{flex:none;width:28px;min-height:32px;padding:0;border:0;background:none}.nav-row button:hover:enabled{background:#ffffff1c}.nav-row button svg{width:14px;height:14px}.nav-row [aria-expanded=true] svg{transform:rotate(90deg)}
+.nav-group .scope-nav{display:grid;gap:1px;margin:3px 0 7px 16px;padding-left:9px;border-left:1px solid #42647a}.nav-group .scope-nav a{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 7px;min-height:30px;padding:5px 8px;border-radius:5px;font-size:12px;text-decoration:none}.nav-group .scope-nav a:hover{background:#285968}.nav-group .scope-nav [aria-current]{font-weight:650;color:#8ae2d5}.nav-group .badge{margin:0;padding:0;background:none;color:#c5d9e6;font-weight:500}.sidebar-history{padding:2px 9px 5px;font-size:12px;color:#abc2d4}.nav-group .sidebar-history{padding-left:34px}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}.badge{display:inline-block;padding:2px 7px;border-radius:5px;background:var(--tint);color:var(--teal);font-size:12px;font-weight:600;line-height:1.4;letter-spacing:0}
+.notice{position:relative;display:flex;flex-wrap:wrap;gap:0 14px;margin:0 0 14px;padding-left:22px;font-size:12px;line-height:1.6;color:var(--mut)}.notice>svg{position:absolute;left:0;top:2px;width:15px}.notice>p{min-width:0}
+#view>.scope-nav{display:flex;flex-wrap:wrap;gap:0 4px;margin:0 0 15px;border-bottom:1px solid var(--line)}#view>.scope-nav a{display:flex;align-items:center;gap:7px;min-height:38px;margin-bottom:-1px;padding:7px 11px;border-bottom:2px solid transparent;color:var(--mut);font-size:13px;font-weight:550;text-decoration:none}#view>.scope-nav a:hover{color:var(--teal)}#view>.scope-nav [aria-current]{border-color:var(--teal);color:var(--teal);font-weight:650}#view>.scope-nav .badge{background:var(--panel);color:var(--mut)}#view>.scope-nav [aria-current] .badge{background:var(--tint);color:var(--teal)}
+#view>p{margin:0 0 9px;font-size:13px}#view>details{margin-bottom:13px}summary{color:var(--teal);font-size:13px;font-weight:550}details>p,details>ul{margin-top:6px}details>ul{padding-left:18px;list-style:disc}
+.panel{padding:0 16px 14px;overflow:visible}.panel>h2{display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-height:46px;margin:0 -16px 12px;padding:9px 16px;border-bottom:1px solid var(--line);font-size:16px}.panel>h2 svg{color:var(--teal)}.panel>*+*:not(h2),.card>*+*{margin-top:7px}.panel>h2+*{margin-top:0!important}
+.project-filter{justify-content:space-between;margin-bottom:12px;font-size:13px}.project-filter label{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:550}.project-filter input{min-height:0;width:16px;height:16px;accent-color:var(--teal)}
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr));padding:15px 0}.metrics .stat{margin:0}.metrics h2{letter-spacing:0;line-height:1.4}.metrics .metric{margin-top:auto;overflow-wrap:anywhere}
+.project-grid,.session-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px;margin-bottom:15px}.project-grid .panel,.session-grid .card{margin:0}.project-grid .panel{display:flex;flex-direction:column;font-size:13px}.project-grid h2{font-size:14px;letter-spacing:0}.project-grid h2 .badge{margin-left:auto}.project-grid .panel>.card-links{margin-top:auto;padding-top:9px}.card-links{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px}.card-links a,.overview-columns a{font-weight:600;text-decoration:none}.card-links a:hover,.overview-columns a:hover{text-decoration:underline}
+.overview-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;align-items:start;font-size:13px}.overview-columns h2 svg{color:var(--on-gold)}.overview-columns .panel+.panel h2 svg{color:var(--teal)}.entry{border-top:1px solid var(--line);margin-inline:-16px;padding:9px 16px 0}.panel>h2+.entry{border-top:0;padding-top:0}
+.card{min-width:0;padding:12px 13px;border:1px solid var(--line);border-radius:7px;background:var(--panel);font-size:13px}.session-grid .card{background:var(--soft)}.session-grid{margin:0}.tab+.tab{border-top:1px solid var(--line);padding-top:12px}.panel>.tab+.tab{margin-top:14px}.tab h3{margin-bottom:9px;font-size:13px;color:var(--mut)}
+.blocker{color:var(--on-gold);background:color-mix(in srgb,var(--gold) 13%,var(--panel));padding:4px 7px;border-radius:5px}.session-objective{overflow-wrap:anywhere}
+.panel:has(>.worktree-table),.setup{font-size:13px}.setup>p:not(.muted){display:inline-block;margin-right:22px}
+.worktree-table{margin:12px -16px 0!important;overflow:auto}.worktree-table table{width:100%;border-collapse:collapse;font-size:13px}.worktree-table :is(th,td){text-align:left;vertical-align:top;padding:11px 16px;border-top:1px solid var(--line);overflow-wrap:anywhere}.worktree-table thead th{padding-block:8px;background:var(--soft);color:var(--mut);font-size:12px;font-weight:600}.worktree-table tbody tr:last-child>*{border-bottom:1px solid var(--line)}.worktree-table tbody tr:hover{background:var(--soft)}
+.worktree-table tr>:not(:nth-child(2)){width:1%;white-space:nowrap}.worktree-table tbody :is(th,a){font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}.worktree-table a{font-weight:600;text-decoration:none}.worktree-table a:hover{text-decoration:underline}.worktree-table+p{font-size:12px}
+.ticket-group{margin:0 0 15px}.ticket-paging{margin:8px 0 10px;font-size:13px}.ticket-paging button{min-height:30px;padding:4px 10px;font-size:12px}.board-recovery,.board-reference{font-size:12px}
+.board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;align-items:start;border-radius:9px}.board[aria-label^=Closed]{grid-template-columns:repeat(3,minmax(0,1fr))}.lane{min-width:0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--soft);font-size:13px}.lane h3{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:5px;margin-bottom:9px;font-size:13px}.lane h3 .badge{background:var(--bg);color:var(--mut)}
+.ticket-card{padding:10px;box-shadow:0 1px 2px #17384b0d}.ticket-card+.ticket-card{margin-top:8px}.ticket-card a{display:block;text-decoration:none}.ticket-card a:hover .ticket-card-title{text-decoration:underline}.ticket-id{display:block;color:var(--teal);font:650 12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}.ticket-card-title{display:block;margin-top:4px;color:var(--ink);line-height:1.4;font-weight:550}.ticket-meta,.ticket-signal{font-size:12px;line-height:1.4}.ticket-meta{gap:4px 8px;color:var(--mut)}.ticket-meta .badge{padding:1px 6px;font-size:11px;background:var(--bg);color:var(--mut)}
+#daily{margin:18px 0 0;overflow-wrap:anywhere;font-size:13px;scroll-margin-top:12px}#daily>:is(select,button){margin:0 8px 10px 0}#daily details{margin:0 -16px;padding:9px 16px;border-top:1px solid var(--line)}#daily>div>p{margin-bottom:9px;color:var(--mut)}#daily details h3{margin-top:9px;font-size:13px}#daily ul{padding-left:18px;list-style:disc}#daily summary{overflow-wrap:anywhere}
+@media(max-width:1300px){.board{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:970px){.overview-columns{grid-template-columns:minmax(0,1fr);gap:0}}
+@media(max-width:800px){.nav-row a{min-height:40px}.nav-row button{width:40px;min-height:40px}.nav-group .scope-nav a{min-height:36px}}
 @media(max-width:730px){.board,.board[aria-label^=Closed]{grid-template-columns:minmax(0,1fr)}}
-.session-objective{overflow-wrap:anywhere;margin:.4rem 0}
+@media(max-width:600px){.metrics{padding:12px 0}.panel:not(.stats){padding-inline:12px}.panel>h2{margin-inline:-12px;padding-inline:12px}.entry,#daily details{margin-inline:-12px;padding-inline:12px}
+.worktree-table{margin-inline:-12px!important}.worktree-table :is(table,tbody){display:block}.worktree-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.worktree-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:12px;border-top:1px solid var(--line)}.worktree-table tbody tr>*{width:auto!important;padding:0;border:0!important;white-space:normal!important}.worktree-table tbody tr:last-child{border-bottom:1px solid var(--line)}
+.worktree-table tbody :is(th,td)::before{content:attr(data-label) " ";color:var(--mut);font:500 12px/1.4 system-ui,sans-serif}.worktree-table tbody td:nth-child(3)::before{content:none}.worktree-table tbody td:nth-child(2){grid-column:1/-1;grid-row:2}.worktree-table tbody td:nth-child(2)::before{display:block}.worktree-table tbody td:nth-child(4){grid-column:1/-1}}
 ${TICKET_DETAIL_CSS}\n${BRANCH_DETAILS_CSS}`;
