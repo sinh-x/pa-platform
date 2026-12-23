@@ -143,11 +143,11 @@ test("without Git, or with an unread ticket, the other sources stay complete and
   assert.deepEqual([states(unread.coverage), unread.records.commits.map(item => [item.ticketId, item.doubt])], [{ ...HEALTHY, ticket: ["partial", "source-unreadable"] }, [[null, "evidence-incomplete"]]]);
   chmodSync(other, 0o600);
 
-  // A run without a time could be a rival. The commit still counts, once and without a ticket.
+  // The branch decides the ticket of a commit, so a gap in the registry does not matter to it.
   getDb().exec("INSERT INTO registry_events (deployment_id, team, event, timestamp) VALUES ('d-0000a1', 'builder', 'amended', '2026-12-22T10:30:00')");
   closeDb();
   const undated = collectActivity(DAY);
-  assert.deepEqual([states(undated.coverage).registry, undated.records.commits.map(item => [item.ticketId, item.doubt])], [["partial", "event-time-missing"], [[null, "evidence-incomplete"]]]);
+  assert.deepEqual([states(undated.coverage).registry, undated.records.commits], [["partial", "event-time-missing"], whole.records.commits]);
   getDb().exec("DELETE FROM registry_events WHERE timestamp = '2026-12-22T10:30:00'");
   closeDb();
   assert.deepEqual(collectActivity(DAY).records, whole.records);

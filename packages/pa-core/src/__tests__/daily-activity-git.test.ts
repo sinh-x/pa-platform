@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
 import { buildDayView, type ActivityFilters } from "../daily-activity/day-view.js";
-import { associateDeploymentTicket, closeDb, getDb } from "../registry/index.js";
+import { closeDb, getDb } from "../registry/index.js";
 import { activityFixture, AUTHOR, dayOf, ict } from "./daily-activity-fixture.js";
 
 const DAY = dayOf(22, ict(22, "23:59:59")), PAST = dayOf(22, ict(24, "12:00:00"));
@@ -149,17 +149,6 @@ test("a planned link begins when the branch is made, not when it was planned", t
   assert.deepEqual(read().found, { Between: "linked WID-3", After: "evidence-incomplete" });
 });
 
-test("a run that PA closed can still work in its checkout, and one that ended cannot", t => {
-  const { root, git, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
-  git(widget, "worktree", "add", "-q", "-b", "feature/WID-1-x", checkout); commit(checkout, "Own", ict(22, "10:30:00"));
-  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
-  for (const [end, expected] of [[{ status: "success", exit_code: 0 }, "inferred WID-1"], [{ status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" }, "conflict"], [{ status: "success" }, "conflict"]] as const) {
-    getDb().exec("DELETE FROM registry_events; DELETE FROM deployments");
-    event("d-0000a2", "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: "WID-2" }); event("d-0000a2", "completed", ict(22, "10:00:00"), end);
-    assert.deepEqual(read().found, { Own: expected }, JSON.stringify(end));
-  }
-});
-
 test("commits brought in by a rebase are not credited, even when only the remote branch shows them", t => {
   const { git, widget, commit, read, head, branch, claim } = setup(t), base = head(widget);
   git(widget, "switch", "-q", "--detach"); const upstream = commit(widget, "Upstream", ict(22, "10:00:00"));
@@ -190,78 +179,33 @@ test("a claim on a branch that is gone still competes, however old its record is
   assert.deepEqual(read().found, { Own: "inferred WID-1" });
 });
 
-test("a run of another ticket in the same checkout at that time competes", t => {
-  const { root, git, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
-  git(widget, "worktree", "add", "-q", "-b", "feature/WID-1-x", checkout);
-  commit(checkout, "Own", ict(22, "10:00:00")); commit(checkout, "Later", ict(22, "12:00:00"));
-  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
-  const run = (id: string, ticketId: string) => {
-    event(id, "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: ticketId });
-    event(id, "completed", ict(22, "11:00:00"), { status: "success", exit_code: 0 });
-  };
-  run("d-0000a1", "WID-1");
-  assert.deepEqual(read().found, { Own: "inferred WID-1", Later: "inferred WID-1" });
-  run("d-0000a2", "WID-2");
-  assert.deepEqual(read().found, { Own: "conflict", Later: "inferred WID-1" });
-  // So does a run whose ticket may not be shown.
-  getDb().exec("DELETE FROM registry_events WHERE deployment_id = 'd-0000a2'; DELETE FROM deployments WHERE deployment_id = 'd-0000a2'");
-  assert.deepEqual(read().found, { Own: "inferred WID-1", Later: "inferred WID-1" });
-  run("d-0000a3", "GAD-1");
-  const hidden = read();
-  assert.deepEqual(hidden.found, { Own: "conflict", Later: "inferred WID-1" });
-  assert.doesNotMatch(JSON.stringify(hidden.records), /GAD/);
-});
-
-test("what a checkout has now does not hide who made a commit in it", t => {
-  const { root, git, gitAt, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), [one, two] = [join(root, "one"), join(root, "two")];
-  const add = (path: string, ...args: string[]) => gitAt(ict(22, "08:00:00"), widget, "worktree", "add", "-q", ...args, path);
-  add(one, "-b", "feature/WID-1-x"); add(two, "--detach");
-  commit(one, "Own", ict(22, "10:00:00"));
-  claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
-  const run = (id: string, path: string, fields: object = {}) => {
-    getDb().exec("DELETE FROM registry_events; DELETE FROM deployments");
-    event(id, "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: path, ticket_id: "WID-2", ...fields });
-    event(id, "completed", ict(22, "11:00:00"), { status: "success", exit_code: 0 });
-  };
-  // The other run worked elsewhere, and the log of that checkout shows it.
-  run("d-0000a2", two);
-  assert.deepEqual(read().found, { Own: "inferred WID-1" });
-  // Looking at the commit there is not making it.
-  gitAt(ict(22, "10:30:00"), two, "switch", "-q", "--detach", "feature/WID-1-x");
-  assert.deepEqual(read().found, { Own: "inferred WID-1" });
-  // A run in a subfolder uses the checkout around it.
-  mkdirSync(join(one, "deep"));
-  for (const path of [one, join(one, "deep")]) {
-    run("d-0000a2", path === one ? path : one, path === one ? {} : { worktree_root: undefined, repo: path });
-    assert.deepEqual(read().found, { Own: "conflict" }, path);
-  }
-  gitAt(ict(22, "12:00:00"), one, "switch", "-q", "--detach", base);
-  assert.deepEqual(read().found, { Own: "conflict" }, "the checkout is detached now");
-  gitAt(ict(22, "12:10:00"), one, "switch", "-q", "-c", "other");
-  assert.deepEqual(read().found, { Own: "conflict" }, "the checkout has another branch now");
-
-  // Without a log that covers the time, nobody knows.
-  const log = join(widget, ".git", "worktrees", "one", "logs", "HEAD"), lines = readFileSync(log, "utf8").split("\n");
-  const own = lines.findIndex(line => line.includes("\tcommit: ")), all = [...lines.keys()].slice(0, -1);
-  for (const [kept, expected] of [[all, "conflict"], [all.filter(index => index !== own), "evidence-incomplete"], [all.slice(own + 1), "evidence-incomplete"], [[], "evidence-incomplete"]] as const) {
-    writeFileSync(log, kept.map(index => `${lines[index]}\n`).join(""));
-    assert.deepEqual(read().found, { Own: expected }, JSON.stringify(kept));
-  }
-  git(widget, "worktree", "remove", "--force", one);
-  assert.deepEqual(read().found, { Own: "evidence-incomplete" }, "the checkout is gone");
-  add(one, "--detach");
-  assert.deepEqual(read().found, { Own: "evidence-incomplete" }, "a new checkout has the old place");
-});
-
-test("a run that had another ticket for a while competes", t => {
-  const { root, git, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
+test("the branch that a commit was made on decides its ticket, whichever run made it", t => {
+  const { root, git, gitAt, widget, commit, read, head, branch, claim, ticket, event } = setup(t), base = head(widget), checkout = join(root, "checkout");
   git(widget, "worktree", "add", "-q", "-b", "feature/WID-1-x", checkout); commit(checkout, "Own", ict(22, "10:00:00"));
   claim("WID-1", branch("feature/WID-1-x", base)); ticket("WID-2", "widget");
-  event("d-0000a1", "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: "WID-1" });
+  for (const [id, other] of [["d-0000a2", "WID-2"], ["d-0000a3", "GAD-1"]] as const) event(id, "started", ict(22, "09:30:00"), { repo_root: widget, worktree_root: checkout, ticket_id: other });
   assert.deepEqual(read().found, { Own: "inferred WID-1" });
-  for (const [expectedTicketId, ticketId] of [["WID-1", "WID-2"], ["WID-2", "WID-1"]] as const) associateDeploymentTicket({ deploymentId: "d-0000a1", expectedTicketId, ticketId, actor: "sinh", reason: "Invented" });
-  const back = read();
-  assert.deepEqual([back.found, back.records.sessions.map(run => [run.launchTicket, run.currentTicket])], [{ Own: "conflict" }, [["WID-1", "WID-1"]]]);
+  // It does not matter which branch the checkout has now, or whether it is still there.
+  gitAt(ict(22, "12:00:00"), checkout, "switch", "-q", "-c", "other", base);
+  assert.deepEqual(read().found, { Own: "inferred WID-1" });
+  git(widget, "worktree", "remove", "--force", checkout);
+  assert.deepEqual(read().found, { Own: "inferred WID-1" });
+  // A second ticket on the same branch still leaves it open.
+  claim("WID-2", branch("feature/WID-1-x", base));
+  assert.deepEqual(read().found, { Own: "conflict" });
+});
+
+test("a branch log with a gap proves only what it still shows", t => {
+  const { git, gitAt, widget, commit, read, head, branch, claim } = setup(t), base = head(widget), log = join(widget, ".git", "logs", "refs", "heads", "feature", "WID-1-x");
+  gitAt(ict(22, "08:00:00"), widget, "switch", "-q", "-c", "feature/WID-1-x");
+  commit(widget, "First", ict(22, "10:00:00")); commit(widget, "Second", ict(22, "11:00:00")); claim("WID-1", branch("feature/WID-1-x", base));
+  const lines = readFileSync(log, "utf8").split("\n"), yes = "inferred WID-1", no = "evidence-incomplete";
+  for (const [kept, First, Second] of [[[0, 1, 2], yes, yes], [[0, 2], no, yes], [[2], no, yes], [[0, 1], yes, no], [[], no, no]] as const) {
+    writeFileSync(log, kept.map(index => `${lines[index]}\n`).join(""));
+    assert.deepEqual(read().found, { First, Second }, JSON.stringify(kept));
+  }
+  writeFileSync(log, `${lines.join("\n")}damaged\n`);
+  assert.deepEqual(read().found, { First: no, Second: no });
 });
 
 test("work of a lost branch gains no ticket from the branch that took it over", t => {

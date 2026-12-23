@@ -1,24 +1,16 @@
 import { admitFields, type EligibleRepository, type FieldContext } from "./admission.js";
 import { ACTIVITY_SHARES, type ActivityBudget } from "./budget.js";
 import type { ActivityCommitRecord, ActivityEventRecord, CommitDoubt } from "./day-view.js";
-import { branchLog, checkoutLog, COMMIT_ID, reachable, readCommits, readHistory, shows, type GitCommit, type GitHistory, type RefLog } from "./git-read.js";
+import { branchLog, COMMIT_ID, madeOn, reachable, readCommits, readHistory, type GitCommit, type GitHistory, type RefLog } from "./git-read.js";
 import { gapReason } from "./line-reader.js";
 import { inLocalDay, type LocalDay } from "./local-day.js";
 import { activityKey, type CoverageReason } from "./model.js";
 import type { BranchLink, TicketLinks } from "./ticket-records.js";
 
-/** A run with every ticket it had, and the checkout it worked in, when that still exists. Internal: holds a private path. */
-export interface CheckoutUse { repo: string; path: string | undefined; tickets: string[]; from: number; to: number }
-export interface TicketEvidence {
-  links: TicketLinks;
-  uses: readonly CheckoutUse[];
-  /** False when a ticket or run could not be read, so that a competing claim may be missing. */
-  complete: boolean;
-}
 export interface CommitRead { commits: ActivityCommitRecord[]; events: ActivityEventRecord[]; reasons: Set<CoverageReason>; unavailable: boolean }
 
 /** Read the commits and annotated tags of the day in every admitted repository. */
-export function readCommitDay(day: LocalDay, access: Omit<FieldContext, "project">, evidence: TicketEvidence, budget: ActivityBudget): CommitRead {
+export function readCommitDay(day: LocalDay, access: Omit<FieldContext, "project">, links: TicketLinks, budget: ActivityBudget): CommitRead {
   const { repositories } = access.admission, read: CommitRead = { commits: [], events: [], reasons: new Set(), unavailable: false };
   let failed = 0;
   for (const [index, repository] of repositories.entries()) {
@@ -26,7 +18,7 @@ export function readCommitDay(day: LocalDay, access: Omit<FieldContext, "project
       // One slow or large repository may use half of the time and input that is left.
       const divide = index === repositories.length - 1 ? 1 : 2;
       const part = budget.share({ ...ACTIVITY_SHARES.git, collectionMs: budget.remainingMs() / divide, inputBytes: Math.floor(budget.remainingBytes() / divide) });
-      const found = readRepository(day, repository, { ...access, project: repository.key }, evidence, part, read.reasons);
+      const found = readRepository(day, repository, { ...access, project: repository.key }, links, part, read.reasons);
       read.commits.push(...found.commits);
       read.events.push(...found.events);
     } catch (error) { read.reasons.add(gapReason(error)); failed++; }
@@ -34,9 +26,9 @@ export function readCommitDay(day: LocalDay, access: Omit<FieldContext, "project
   return { ...read, unavailable: failed > 0 && failed === repositories.length };
 }
 
-function readRepository(day: LocalDay, repository: EligibleRepository, context: FieldContext, evidence: TicketEvidence, budget: ActivityBudget, reasons: Set<CoverageReason>) {
+function readRepository(day: LocalDay, repository: EligibleRepository, context: FieldContext, recorded: TicketLinks, budget: ActivityBudget, reasons: Set<CoverageReason>) {
   const { key, root } = repository, own = <T extends { repo: string }>(items: readonly T[]) => items.filter(item => item.repo === key);
-  const claims = own(evidence.links.branches), uses = own(evidence.uses), links = own(evidence.links.commits);
+  const claims = own(recorded.branches), links = own(recorded.commits);
   const history = readHistory(repository, claims.flatMap(claim => claim.head ?? []), budget);
   for (const gap of history.gaps) reasons.add(gap);
   const today = new Set([...history.local].filter(id => inLocalDay(day, history.commits.get(id)!.at)));
@@ -62,7 +54,7 @@ function readRepository(day: LocalDay, repository: EligibleRepository, context: 
   if (links.some(link => (link.authoredAt ?? -Infinity) < day.until && (link.linkedAt ?? Infinity) >= day.start
     && !(COMMIT_ID.test(link.sha) ? details.has(link.sha) || history.commits.has(link.sha) : link.sha.length >= 4 && known.some(id => id.startsWith(link.sha))))) reasons.add("linked-commit-missing");
 
-  const infer = attribute(root, history, claims, uses, evidence.complete, today, budget);
+  const infer = attribute(root, history, claims, recorded.complete, today, budget);
   const commits = [...new Set([...today, ...linked.keys()])].sort().flatMap((sha): ActivityCommitRecord[] => {
     const at = history.commits.get(sha)?.at ?? details.get(sha)!.at, subject = details.get(sha)?.subject;
     const fields = admitFields("commit", { sha, timestamp: new Date(at).toISOString(), message: subject }, context);
@@ -88,7 +80,7 @@ function readRepository(day: LocalDay, repository: EligibleRepository, context: 
 
 /** Decide which ticket a commit belongs to when nobody linked it. Every claim of
  * every admitted ticket is compared first, before any filter of the view. */
-function attribute(root: string, history: GitHistory, claims: readonly BranchLink[], uses: readonly CheckoutUse[], complete: boolean, today: ReadonlySet<string>, budget: ActivityBudget): (id: string) => { ticket?: string; doubt?: CommitDoubt } {
+function attribute(root: string, history: GitHistory, claims: readonly BranchLink[], complete: boolean, today: ReadonlySet<string>, budget: ActivityBudget): (id: string) => { ticket?: string; doubt?: CommitDoubt } {
   const { commits, branches } = history;
   const touched = new Map<string, Set<string>>(), proven = new Map<string, Set<BranchLink>>(), early = new Set<string>(), shared = new Set<string>();
   /** A branch's own line, from its tip back to the base. Without that base on it, the whole line. */
@@ -118,9 +110,9 @@ function attribute(root: string, history: GitHistory, claims: readonly BranchLin
   const held = reachable(commits, branches.filter(branch => claims.some(claim => claim.branch === branch.name)).map(branch => branch.tip));
 
   const logs = new Map<string, RefLog>();
-  const log = (kind: string, name: string, read: typeof branchLog) => {
-    const key = `${kind}:${name}`, found = logs.get(key) ?? read(root, history, name, budget);
-    logs.set(key, found);
+  const log = (name: string) => {
+    const found = logs.get(name) ?? branchLog(root, history, name, budget);
+    logs.set(name, found);
     return found;
   };
 
@@ -133,13 +125,10 @@ function attribute(root: string, history: GitHistory, claims: readonly BranchLin
     if (!own) return { doubt: early.has(id) ? "before-link" : "link-incomplete" };
     // A branch can move without a change to its ticket, so the age of that record proves nothing.
     if (!complete || history.gaps.size || untraced.some(claim => claim.ticket !== ticket)) return { doubt: "evidence-incomplete" };
+    // The branch that a commit was made on decides its ticket, whichever run made it.
     // A branch can also hold work that was made on another one, which may be gone by now.
-    const { at } = commits.get(id) as GitCommit, made = [...own].map(claim => shows(log("branch", claim.branch, branchLog), id, at, move => move.made));
-    if (!made.includes(true)) return { doubt: made.includes(undefined) ? "evidence-incomplete" : "imported" };
-    // The present branch of a checkout does not show what it had then, but its log does.
-    const rivals = uses.filter(use => use.from <= at && at <= use.to && use.tickets.some(other => other !== ticket))
-      .map(({ path }) => path === undefined ? undefined : shows(log("checkout", path, checkoutLog), id, at, move => !move.switched));
-    return rivals.includes(true) ? { doubt: "conflict" } : rivals.includes(undefined) ? { doubt: "evidence-incomplete" } : { ticket: ticket! };
+    const { at } = commits.get(id) as GitCommit, made = [...own].map(claim => madeOn(log(claim.branch), id, at));
+    return made.includes(true) ? { ticket: ticket! } : { doubt: made.includes(undefined) ? "evidence-incomplete" : "imported" };
   };
 }
 

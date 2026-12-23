@@ -1,9 +1,9 @@
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
 import { join } from "node:path";
 import { getDeploymentsDir } from "../paths.js";
-import { admitRepositories, checkoutOf, DEPLOYMENT_ID, type Admission } from "./admission.js";
+import { admitRepositories, DEPLOYMENT_ID, type Admission } from "./admission.js";
 import { ACTIVITY_SHARES, ActivityBudget } from "./budget.js";
-import { readCommitDay, type CheckoutUse } from "./commit-records.js";
+import { readCommitDay } from "./commit-records.js";
 import type { ActivityEventRecord, ActivityRecords } from "./day-view.js";
 import { readApprovals } from "./delivery-records.js";
 import { gapReason } from "./line-reader.js";
@@ -11,7 +11,7 @@ import type { LocalDay } from "./local-day.js";
 import { activityKey, type ActivitySource, type CoverageReason, type SourceCoverage } from "./model.js";
 import { wroteSince } from "./progress-read.js";
 import { readRegistryDay } from "./registry-read.js";
-import { eventsByRun, readSessions } from "./session-records.js";
+import { readSessions } from "./session-records.js";
 import { readTickets } from "./ticket-records.js";
 
 /** Read one day from PA's own records: registered projects first, then runs,
@@ -52,21 +52,7 @@ export function collectActivity(day: LocalDay, budget = new ActivityBudget()): {
 
   const wanted = [...sessions.flatMap(run => [run.launchTicket, run.currentTicket]), ...delivery.approvals.map(item => item.ticket)].filter(id => id !== null);
   const tickets = readTickets(day, wanted, access, share("tickets"));
-  // A run of another ticket may have made a commit on the branch of this one.
-  const rows = new Map(registry.deployments.map(row => [row.deployment_id, row]));
-  const launches = new Map(registry.events.filter(event => event.event === "started").map(event => [event.deployment_id, event.ticket_id]));
-  const switched = eventsByRun(registry.events.filter(event => event.event === "ticket-associated"));
-  const uses = sessions.flatMap(({ id, repo, launchTicket, currentTicket, startedAt, end }): CheckoutUse[] => {
-    // A ticket that may not be shown is still another ticket, and so is one that the run had only for a while.
-    const row = rows.get(id), between = (switched.get(id) ?? []).flatMap(event => [event.previous_ticket_id, event.ticket_id]);
-    const named = [...new Set([launchTicket ?? launches.get(id), currentTicket ?? row?.ticket_id, ...between])].filter(ticket => typeof ticket === "string");
-    // PA can close the record of a run that goes on, so only a real exit frees the checkout.
-    const exit = end?.kind === "exit" ? end.occurredAt : null;
-    return row && repo !== null && named.length ? [{ repo, path: checkoutOf(admission, row), tickets: named.map(ticket => (ticket === launchTicket || ticket === currentTicket ? tickets.resolve(ticket)?.id : undefined) ?? ticket), from: startedAt === null ? -Infinity : Date.parse(startedAt), to: exit === null ? Infinity : Date.parse(exit) }] : [];
-  });
-  // A run that is missing from the registry read, or in a worktree that was not listed, could be such a rival.
-  const complete = tickets.links.complete && registry.coverage.state === "complete" && admission.reasons.every(reason => reason === "repository-withheld");
-  const git = readCommitDay(day, access, { links: tickets.links, uses, complete }, share("git"));
+  const git = readCommitDay(day, access, tickets.links, share("git"));
   const late = share("tickets");
   for (const { ticketId } of git.commits) if (ticketId !== null) tickets.resolve(ticketId, late);
   coverage.push(covered("ticket", [...tickets.reasons, ...admission.reasons]), covered("git", [...git.reasons, ...admission.reasons], git.unavailable));

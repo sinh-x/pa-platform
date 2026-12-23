@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import type { EligibleRepository } from "./admission.js";
 import { ActivityBudgetError, type ActivityBudget } from "./budget.js";
 import { readWhole, SourceGap } from "./line-reader.js";
@@ -22,8 +22,6 @@ export interface GitHistory {
   /** Reachable from a local branch or the head of a proven worktree. */
   local: Set<string>;
   branches: GitBranch[];
-  /** The commit that each proven checkout has now. */
-  checkouts: Map<string, string>;
   tags: GitTag[];
   /** Why the history may be incomplete. Empty when all of it was read. */
   gaps: Set<CoverageReason>;
@@ -73,13 +71,13 @@ export function readHistory({ root, worktrees }: EligibleRepository, heads: read
     if (kind === "tags") tagged.push(tip);
     else if (kind === "heads" || !target) branches.push({ name: (kind === "heads" ? rest : rest.slice(1)).join("/"), tip, local: kind === "heads", symbolic: target !== "" });
   }
-  const proven = new Set([root, ...worktrees]), checkouts = new Map<string, string>(), detached: string[] = [];
+  const proven = new Set([root, ...worktrees]), detached: string[] = [];
   let path = "";
   for (const line of before.checkouts) {
     if (line.startsWith("worktree ")) path = line.slice("worktree ".length);
     else if (!proven.has(path)) continue;
     // A branch without a commit has a head of zeros.
-    else if (/^HEAD (?!0+$)/.test(line)) { const head = line.slice("HEAD ".length); checkouts.set(path, head); detached.push(head); }
+    else if (/^HEAD (?!0+$)/.test(line)) detached.push(line.slice("HEAD ".length));
   }
 
   const types = objectTypes(root, [...branches.map(branch => branch.tip), ...detached, ...tagged, ...heads], budget);
@@ -102,7 +100,7 @@ export function readHistory({ root, worktrees }: EligibleRepository, heads: read
   if (!tags.whole || tagged.some(id => !types.has(id))) gaps.add("history-incomplete");
   const after = observe();
   if (JSON.stringify(after) !== JSON.stringify(before)) gaps.add("source-changed");
-  return { commits, local: reachable(commits, starts), branches, checkouts, tags: tags.tags, gaps };
+  return { commits, local: reachable(commits, starts), branches, tags: tags.tags, gaps };
 }
 
 /** Time and subject of single commits, whether or not a branch reaches them. An ID that is missing or not a commit is left out. */
@@ -133,9 +131,9 @@ function walk(root: string, tips: readonly string[], budget: ActivityBudget, exc
   return { whole, commits: new Map(lines.map(line => { const [at, id = "", ...parents] = line.split(" "); return [id, { at: Number(at) * 1000, parents }]; })) };
 }
 
-/** One entry of the log that Git keeps for a branch or a checkout. The person and the message stay behind. */
-interface RefMove { from: string; to: string; at: number; made: boolean; switched: boolean }
-/** Newest state and history of a branch or a checkout. Without a readable log, `moves` is empty. */
+/** One entry of the log that Git keeps for a branch. The person and the message stay behind. */
+interface RefMove { from: string; to: string; at: number; made: boolean }
+/** Where a branch is now, and how it got there. Without a readable log, `moves` is empty. */
 export interface RefLog { moves: RefMove[]; tip: string | undefined }
 const LARGEST_LOG = 4 * 1024 * 1024;
 /** What Git writes when it creates a commit in place. A fast-forward, a reset or a finished rebase brings in commits from elsewhere. */
@@ -149,30 +147,17 @@ function readMoves(path: string, budget: ActivityBudget): RefMove[] {
   budget.chargeRecords(lines.length);
   const moves = lines.map(line => /^([0-9a-f]{40}) ([0-9a-f]{40}) [^\t]* (\d+) [+-]\d{4}(?:\t(.*))?$/.exec(line));
   if (moves.some(move => !move)) return [];
-  return moves.map(move => ({ from: move![1]!, to: move![2]!, at: Number(move![3]) * 1000, made: MADE.test(move![4] ?? ""), switched: (move![4] ?? "").startsWith("checkout: ") }));
+  return moves.map(move => ({ from: move![1]!, to: move![2]!, at: Number(move![3]) * 1000, made: MADE.test(move![4] ?? "") }));
 }
 
 /** The log of a local branch, whose name Git reported. */
 export const branchLog = (root: string, { branches }: GitHistory, name: string, budget: ActivityBudget): RefLog =>
   ({ moves: readMoves(join(root, ".git", "logs", "refs", "heads", name), budget), tip: branches.find(branch => branch.local && branch.name === name)?.tip });
 
-/** The log of a proven checkout. A checkout that was made again has a new log. */
-export function checkoutLog(root: string, { checkouts }: GitHistory, path: string, budget: ActivityBudget): RefLog {
-  const tip = checkouts.get(path), own = join(root, ".git");
-  if (tip === undefined) return { moves: [], tip };
-  let folder = own;
-  if (path !== root) {
-    try { folder = resolve(path, Buffer.from(readWhole(join(path, ".git"), 4096, budget)).toString("utf8").replace(/^gitdir:/, "").trim()); }
-    catch (error) { if (error instanceof ActivityBudgetError) throw error; return { moves: [], tip }; }
-    if (dirname(folder) !== join(own, "worktrees")) return { moves: [], tip };
-  }
-  return { moves: readMoves(join(folder, "logs", "HEAD"), budget), tip };
-}
-
-/** Whether a log shows a commit. Undefined when the log does not cover its time
+/** Whether a commit was made on the branch of this log. Undefined when the log does not cover its time
  * without a break: Git removes old entries, and a new log starts empty. */
-export function shows({ moves, tip }: RefLog, id: string, at: number, counts: (move: RefMove) => boolean): boolean | undefined {
-  if (moves.some(move => move.to === id && counts(move))) return true;
+export function madeOn({ moves, tip }: RefLog, id: string, at: number): boolean | undefined {
+  if (moves.some(move => move.to === id && move.made)) return true;
   const first = moves[0];
   if (!first || first.at > at) return undefined;
   const whole = moves.every((move, index) => {

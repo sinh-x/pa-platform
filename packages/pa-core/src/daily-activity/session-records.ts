@@ -71,7 +71,7 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
 }
 
 /** The registry events of each run, in recorded order. */
-export function eventsByRun(events: readonly RegistryEventRow[]): Map<string | null, RegistryEventRow[]> {
+function eventsByRun(events: readonly RegistryEventRow[]): Map<string | null, RegistryEventRow[]> {
   const runs = new Map<string | null, RegistryEventRow[]>();
   for (const event of events) {
     const own = runs.get(event.deployment_id);
