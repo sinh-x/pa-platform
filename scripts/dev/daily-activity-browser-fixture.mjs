@@ -98,7 +98,7 @@ async function browserChecks([playwright, executablePath, folder]) {
   const servers = [await startSessionDashboard({ port: 0, activity }), await startSessionDashboard({ port: 0, activity })];
   const [origin, other] = servers.map(server => `http://127.0.0.1:${server.address().port}`);
   const browser = await chromium.launch({ executablePath }), errors = [];
-  const shot = (page, name) => folder ? page.screenshot({ path: join(folder, `${name}.png`), fullPage: true }) : undefined;
+  const shot = (page, name, options = {}) => folder ? page.screenshot({ path: join(folder, `${name}.png`), fullPage: true, ...options }) : undefined;
   async function open(options = {}, { url = origin, script } = {}) {
     const context = await browser.newContext({ timezoneId: VIETNAM, viewport: { width: 1280, height: 900 }, ...options });
     if (script) await context.addInitScript(script);
@@ -111,28 +111,54 @@ async function browserChecks([playwright, executablePath, folder]) {
   }
   const ready = page => page.waitForFunction(() => !document.querySelector("#results").hasAttribute("aria-busy") && !document.querySelector("#status").textContent.startsWith("Loading"));
   const setDate = async (page, date) => { await page.fill("#date", date); await ready(page); };
-  const select = async (page, key, value) => { await page.selectOption(`#filter-${key}`, value); await ready(page); };
+  const moreFilters = async page => { if (await page.locator("#refine").isHidden()) await page.click("#more"); };
+  const select = async (page, key, value) => { if (key !== "project") await moreFilters(page); await page.selectOption(`#filter-${key}`, value); await ready(page); };
   const total = (page, name) => page.locator(`[data-total=${name}]`).innerText().then(value => value.replace(/\s+/g, " "));
   const rowIds = page => page.locator("#rows [data-row]").evaluateAll(rows => rows.map(row => row.dataset.row));
   const attentionIds = page => page.locator("#attention [data-session]").evaluateAll(rows => rows.map(row => row.dataset.session));
   const press = (page, group, name) => page.locator(group).getByRole("button", { name, exact: true }).click();
   const fits = async (page, name) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${name} scrolls sideways`);
 
+  /** The approved layout: side by side on a desktop, stacked on a narrow screen. */
+  async function layoutChecks(page, name) {
+    const boxes = await page.evaluate(() => {
+      const box = selector => { const { left, right, top, bottom, width, height } = document.querySelector(selector).getBoundingClientRect(); return { left, right, top, bottom, width, height }; };
+      const issue = "#attention li ", row = "#rows [data-row] ";
+      return { aside: box("aside"), controls: ["#date", "#zone", "#filter-project", "#more", "#clear"].map(box), stats: [...document.querySelectorAll("#totals .stat")].map((_, index) => box(`#totals .stat:nth-child(${index + 1})`)),
+        issue: [".links", ".result", ".timing", ".words"].map(part => box(issue + part)), subject: box(row + ".subject"), timeline: box(row + ".timeline"), rails: [2, 3].map(index => box(`${row}.timeline > :nth-child(${index * 2})`)), counts: box(row + ".counts"), head: box(row + ".work-head") };
+    });
+    const { aside, controls, stats, issue, subject, timeline, rails, counts, head } = boxes;
+    const columns = items => items.every((item, index) => !index || item.left >= items[index - 1].right - 1) && Math.max(...items.map(item => item.top)) < Math.min(...items.map(item => item.bottom));
+    assert.equal(stats.length, 4);
+    assert.equal(rails[0].left, rails[1].left, `${name}: both tracks share one scale`);
+    assert.equal(rails[0].width, rails[1].width);
+    if (name === "desktop") {
+      assert.equal(aside.width, 234);
+      for (const [part, items] of Object.entries({ controls, stats, issue, row: [subject, timeline, counts] })) assert.ok(columns(items), `${part} is not one row: ${JSON.stringify(items)}`);
+      assert.ok(stats[0].height <= 90 && issue[3].bottom - issue[3].top <= 48 && head.height <= 145, `not compact: ${JSON.stringify([stats[0], issue[3], head])}`);
+      assert.ok(timeline.bottom <= 900, `the first timeline ends at ${timeline.bottom}`);
+    } else {
+      assert.ok(columns(stats.slice(0, 3)) && stats[3].top >= stats[0].bottom);
+      assert.ok(counts.top >= subject.bottom && timeline.top >= counts.bottom, "a narrow row is stacked");
+      assert.ok(rails[0].width > 200, `the narrow track is ${rails[0].width} px`);
+    }
+  }
+
   try {
     // The worked day, then project X.
     const page = await open();
     await ready(page);
-    assert.match(await page.locator("#zone-note").innerText(), /Asia\/Ho_Chi_Minh, detected/);
+    assert.match(await page.locator("#zone-note").innerText(), /from this browser/);
     await setDate(page, "2026-12-22");
-    assert.match(await page.locator("#day").innerText(), /Tuesday,? 22 December 2026 · Asia\/Ho_Chi_Minh \(UTC\+07:00\)/);
+    assert.match(await page.locator("#day").innerText(), /Tue,? 22 Dec 2026 · Asia\/Ho_Chi_Minh · UTC\+07:00/);
     assert.match(await page.locator("#cutoff").innerText(), /up to 17:35/);
-    assert.match(await total(page, "sessions"), /^Sessions 3 2 started earlier · 1 only possible$/);
-    assert.match(await total(page, "commits"), /^Commits 1 1 inferred$/);
+    assert.match(await total(page, "sessions"), /^Sessions 3 2 earlier · 1 possible$/);
+    assert.match(await total(page, "commits"), /^Commits 1 1 inferred · 1 repo$/);
     assert.deepEqual(await rowIds(page), ["WID-1", "none"]);
     await shot(page, "worked-day");
     await select(page, "project", "widget");
     const xTotals = await page.locator("#totals").innerText(), reads = selections.length;
-    assert.match(await total(page, "sessions"), /^Sessions 2 1 started earlier · 0 only possible$/);
+    assert.match(await total(page, "sessions"), /^Sessions 2 1 earlier · 0 possible$/);
     for (const name of ["Start time", "Ticket ID", "Severity"]) { await press(page, "#attention-sort", name); assert.deepEqual(await rowIds(page), ["WID-1"]); }
     await press(page, "#row-filter", "Needs attention");
     assert.deepEqual(await rowIds(page), []);
@@ -141,8 +167,9 @@ async function browserChecks([playwright, executablePath, folder]) {
     await page.locator("[data-row=WID-1] button").click();
     const records22 = page.locator("[data-row=WID-1] [data-record]");
     assert.equal(await records22.count(), 3);
-    assert.match(await page.locator("[data-row=WID-1]").innerText(), /Started 06:13 · ended 06:50 · 37 min/);
-    assert.match(await page.locator("[data-row=WID-1]").innerText(), /↤ Started earlier, 21 Dec 22:00 · ended 08:00 · 10 h 0 min/);
+    const opened = (await page.locator("[data-row=WID-1]").innerText()).replace(/\s+/g, " ");
+    assert.match(opened, /Started 06:13 ?Ended 06:50 .*37 min elapsed/);
+    assert.match(opened, /Started earlier · 1 .*Started earlier, 21 Dec 22:00 ?Ended 08:00 .*10 h 0 min elapsed/);
     assert.equal(await page.locator("#totals").innerText(), xTotals);
     assert.equal(selections.length, reads, "list controls do not read again");
     assert.equal(await page.locator("main img").count(), 0, "titles stay text");
@@ -154,14 +181,14 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.match(await total(page, "sessions"), /^Sessions 1 /);
     assert.doesNotMatch(await page.locator("#rows").innerText(), /23:13/);
     await setDate(page, "2026-12-21");
-    assert.match(await page.locator("#rows").innerText(), /Started 23:13/);
+    assert.match(await page.locator("#rows").innerText(), /Started\s+23:13/);
     await page.reload(); await ready(page);
-    assert.match(await page.locator("#zone-note").innerText(), /UTC, chosen here\. The choice is saved/);
+    assert.match(await page.locator("#zone-note").innerText(), /chosen here and saved/);
     await page.click("#automatic"); await ready(page);
     assert.match(await page.locator("#day").innerText(), /Asia\/Ho_Chi_Minh/);
     const elsewhere = await open({}, { url: other });
     await ready(elsewhere);
-    assert.match(await elsewhere.locator("#zone-note").innerText(), /detected from this browser/);
+    assert.match(await elsewhere.locator("#zone-note").innerText(), /from this browser/);
     const unsaved = await open({}, { script: () => { Storage.prototype.setItem = () => { throw new Error("blocked"); }; } });
     await ready(unsaved);
     await unsaved.selectOption("#zone", "UTC"); await ready(unsaved);
@@ -201,6 +228,7 @@ async function browserChecks([playwright, executablePath, folder]) {
     await setDate(page, "2026-12-18");
     await page.evaluate(() => { window.seen = []; new MutationObserver(() => window.seen.push([...document.querySelectorAll("#rows [data-row]")].map(row => row.dataset.row).join())).observe(document.querySelector("#rows"), { childList: true }); });
     delay = 600;
+    await moreFilters(page);
     await page.selectOption("#filter-ticket", "WID-2");
     await page.waitForTimeout(100);
     await page.selectOption("#filter-ticket", "GAD-3"); await ready(page);
@@ -223,7 +251,7 @@ async function browserChecks([playwright, executablePath, folder]) {
     await page.locator("[data-row=GAD-3] button").click();
     await page.locator("[data-row=WID-1] button").click();
     const mixed = page.locator("[data-row=GAD-3]"), only = page.locator("[data-row=WID-1]");
-    assert.deepEqual([await mixed.locator("[data-record]").count(), await mixed.locator(".bar").count(), await mixed.locator(".pin").count()], [3, 1, 1]);
+    assert.deepEqual([await mixed.locator("[data-record]").count(), await mixed.locator(".bar-mark").count(), await mixed.locator(".pin").count()], [3, 1, 1]);
     assert.deepEqual([await only.locator("[data-record]").count(), await only.locator(".timeline").count()], [3, 0]);
     assert.match(await only.locator("[data-counts]").innerText(), /0 sessions\s+0 commits\s+3 ticket or delivery records/);
     await mixed.locator("[data-record^=event] summary").press("Enter");
@@ -242,9 +270,10 @@ async function browserChecks([playwright, executablePath, folder]) {
     await page.locator("[data-row=WID-2] button").click();
     await page.locator("[data-row=WID-2] [data-record^=session] summary").press("Enter");
     const closedLater = (await page.locator("[data-row=WID-2]").innerText()).replace(/\s+/g, " ");
+    assert.match(closedLater, /End time unknown/);
     assert.match(closedLater, /PA closed the record 14 Dec 09:00, recorded as partial\. Not counted in this day/);
     assert.match(closedLater, /Last progress on this day 10:20 · reported by the session Last request on this day 10:30 · a message to the session, not progress/);
-    assert.doesNotMatch(closedLater, /recorded open|so far/);
+    assert.doesNotMatch(closedLater, /recorded open|open at day end|since start/i);
     await shot(page, "closed-later");
 
     // Overlaps by keyboard only, on a desktop, at 360 px and at 200% zoom.
@@ -259,16 +288,16 @@ async function browserChecks([playwright, executablePath, folder]) {
       for (let i = 0; i < 5; i++) { await narrow.keyboard.press("Tab"); reached.add(await narrow.evaluate(() => document.activeElement.closest("[data-record]")?.dataset.record)); }
       assert.ok(!reached.has(undefined) && reached.size === 5, `${name}: reached ${[...reached]}`);
       await narrow.keyboard.press("Enter");
-      const words = await box.innerText();
+      const words = (await box.innerText()).replace(/\s+/g, " ");
       assert.match(words, /Later evidence: ended 17 Dec 02:00, recorded as partial/);
-      assert.match(words, /recorded open at the end of the day · 15 h 0 min so far/);
+      assert.match(words, /Open at day end .*15 h 0 min since start/);
       assert.equal(await narrow.locator("[data-row]:not([data-row=GAD-4]) [aria-expanded=true]").count(), 0);
       const early = await narrow.locator("[data-row=GAD-10]").innerText();
       assert.match(early, /First activity 14 Dec 21:30/);
       await press(narrow, "#row-sort", "First activity");
       assert.deepEqual(await rowIds(narrow), ["GAD-10", "WID-1", "GAD-4"]);
       // Hour labels stay readable, stacked bars do not cover each other, and edge records exist.
-      const layout = await box.evaluate(row => ({ hours: [...row.querySelectorAll(".hours span")].map(item => item.getBoundingClientRect()).map(({ left, right }) => ({ left, right })), bars: [...row.querySelectorAll(".bar")].map(item => item.getBoundingClientRect().top), pins: [...row.querySelectorAll(".pin")].map(item => item.getBoundingClientRect().top) }));
+      const layout = await box.evaluate(row => ({ hours: [...row.querySelectorAll(".hours span")].map(item => item.getBoundingClientRect()).map(({ left, right }) => ({ left, right })), bars: [...row.querySelectorAll(".bar-mark")].map(item => item.getBoundingClientRect().top), pins: [...row.querySelectorAll(".pin")].map(item => item.getBoundingClientRect().top) }));
       assert.equal(layout.hours.length, 9);
       for (const [index, hour] of layout.hours.entries()) if (index) assert.ok(hour.left > layout.hours[index - 1].right, `${name}: hour labels overlap`);
       assert.deepEqual([new Set(layout.bars).size, new Set(layout.pins).size], [3, 2]);
@@ -301,7 +330,14 @@ async function browserChecks([playwright, executablePath, folder]) {
       await setDate(dense, "2026-12-10");
       console.log(`Dense day (${name}): ${Math.round(performance.now() - started)} ms from choice to drawing`);
       assert.match(await total(dense, "tickets"), /^Tickets 11 /); assert.match(await total(dense, "sessions"), /^Sessions 85 /); assert.match(await total(dense, "commits"), /^Commits 47 /);
-      await dense.locator("#attention-more").click();
+      await dense.evaluate(() => scrollTo(0, 0));
+      await shot(dense, `dense-${name}-fold`, { fullPage: false });
+      await layoutChecks(dense, name);
+      const more = dense.locator("#attention-more");
+      assert.deepEqual([(await attentionIds(dense)).length, await more.getAttribute("aria-expanded"), await more.innerText()], [3, "false", "Show all 36 sessions ↓"]);
+      assert.equal(await dense.locator("#attention-count").innerText(), "36");
+      await more.focus(); await dense.keyboard.press("Enter");
+      assert.deepEqual([(await attentionIds(dense)).length, await more.getAttribute("aria-expanded")], [36, "true"]);
       const ids = await attentionIds(dense), rows = await rowIds(dense);
       assert.equal(new Set(ids).size, ids.length);
       await press(dense, "#attention-sort", "Start time");
@@ -312,9 +348,62 @@ async function browserChecks([playwright, executablePath, folder]) {
       assert.equal(await dense.locator("#rows [data-record^=commit]").count(), 47);
       await fits(dense, `dense ${name}`);
       for (const button of await dense.locator("#rows [data-row] [aria-expanded]").all()) await button.press("Enter");
-      await dense.locator("#attention-more").click();
+      await more.press("Enter");
+      assert.equal((await attentionIds(dense)).length, 3);
+      await dense.evaluate(() => scrollTo(0, 0));
       await shot(dense, `dense-${name}`);
+      // A ticket in the attention list opens its own row by keyboard.
+      const link = dense.locator("#attention li").first().getByRole("button"), target = await link.innerText();
+      await link.focus(); await dense.keyboard.press("Enter");
+      assert.deepEqual(await dense.evaluate(() => [document.activeElement.closest("[data-row]")?.dataset.row, document.activeElement.getAttribute("aria-expanded")]), [target, "true"]);
+      await shot(dense, `dense-${name}-open`, { fullPage: false });
+      if (name === "desktop") for (const width of [1100, 960, 810, 640, 320]) { await dense.setViewportSize({ width, height: 900 }); await fits(dense, `dense at ${width}`); }
+      await dense.context().close();
     }
+
+    // More filters: closed at first, opened by keyboard, and named on the button while closed.
+    const filters = await open();
+    await ready(filters); await setDate(filters, "2026-12-10");
+    assert.ok(await filters.locator("#refine").isHidden() && await filters.locator("#filter-project").isVisible());
+    await filters.locator("#more").focus(); await filters.keyboard.press("Enter");
+    assert.deepEqual([await filters.locator("#more").getAttribute("aria-expanded"), await filters.locator("#refine select:visible").count()], ["true", 5]);
+    await filters.keyboard.press("Tab"); // Clear is off without a filter, so the next stop is the first one.
+    assert.equal(await filters.evaluate(() => document.activeElement.id), "filter-repo");
+    await shot(filters, "filters-open", { fullPage: false });
+    await select(filters, "team", "builder"); await select(filters, "runtime", "pi");
+    await filters.locator("#more").press("Enter");
+    assert.ok(await filters.locator("#refine").isHidden());
+    assert.equal(await filters.locator("#more").innerText(), "Filters (2)");
+    assert.notEqual(await filters.locator("#more").evaluate(item => getComputedStyle(item).backgroundColor), await filters.locator("#today").evaluate(item => getComputedStyle(item).backgroundColor));
+    await filters.click("#clear"); await ready(filters);
+    assert.deepEqual([await filters.locator("#more").innerText(), await filters.locator("#clear").isDisabled()], ["Filters", true]);
+
+    // Project shortcuts come from the day itself, set the project filter, and can be undone.
+    const shortcuts = filters.locator("#projects button");
+    assert.deepEqual(await shortcuts.allInnerTexts(), ["gadget", "widget"]);
+    await shortcuts.first().focus(); await filters.keyboard.press("Enter"); await ready(filters);
+    assert.deepEqual([await filters.inputValue("#filter-project"), await shortcuts.first().getAttribute("aria-pressed"), await filters.evaluate(() => document.activeElement.dataset.project)], ["gadget", "true", "gadget"]);
+    await shortcuts.first().click(); await ready(filters);
+    assert.equal(await filters.inputValue("#filter-project"), "");
+    await filters.click("#today"); await ready(filters);
+    assert.ok(await filters.locator("#next").isDisabled(), "there is no day after today");
+    await filters.context().close();
+
+    // On a narrow screen the navigation opens from its button.
+    const small = await open({ viewport: { width: 360, height: 740 } });
+    await ready(small);
+    assert.ok(await small.locator("#nav").isHidden());
+    await small.locator("#menu").focus(); await small.keyboard.press("Enter");
+    assert.ok(await small.locator("#nav").isVisible());
+    await fits(small, "open navigation");
+    await small.context().close();
+
+    // The dark palette of the mockup.
+    const dark = await open({ colorScheme: "dark" });
+    await ready(dark); await setDate(dark, "2026-12-10");
+    assert.equal(await dark.locator(".panel").last().evaluate(item => getComputedStyle(item).backgroundColor), "rgb(24, 46, 61)");
+    await shot(dark, "dense-dark-fold", { fullPage: false });
+    await dark.context().close();
 
     // A gap is never drawn as a clean zero.
     gaps = { registry: "registry-busy", git: "budget-time" };
@@ -322,6 +411,8 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.match(await total(page, "sessions"), /^Sessions At least 2 .*The registry was busy\.$/);
     await setDate(page, "2026-12-01");
     assert.match(await total(page, "sessions"), /^Sessions Unknown The registry was busy\.$/);
+    await page.evaluate(() => scrollTo(0, 0));
+    await shot(page, "partial-read", { fullPage: false });
     assert.match(await page.locator("#rows").innerText(), /No activity was found, but some sources are incomplete/);
     assert.match(await page.locator("#coverage").innerText(), /2 of 7 sources incomplete/);
     gaps = { "file-time": "file-history-unknown" };
@@ -335,7 +426,7 @@ async function browserChecks([playwright, executablePath, folder]) {
     delay = 600;
     await page.click("#previous"); await page.click("#previous"); await ready(page);
     assert.equal(await page.inputValue("#date"), "2026-12-16");
-    assert.match(await page.locator("#day").innerText(), /16 December 2026/);
+    assert.match(await page.locator("#day").innerText(), /16 Dec 2026/);
 
     // Navigation, and a rejected date.
     await page.fill("#date", "2999-01-01");
