@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fs, fstatSync, fsyncSync, openSync, readFileSync, readdirSync,
+import { closeSync, constants as fs, fstatSync, fsyncSync, openSync, opendirSync, readFileSync, readdirSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { readProcessFingerprint, type ProcessFingerprint } from "./process-fingerprint.js";
 import { advance, digest, requireProof, validateRequest, type History, type TaskRequest } from "./task-history.js";
-import type { DeploymentTaskSnapshot } from "./task-snapshot.js";
+import { OpenTaskChildrenError, type DeploymentTaskSnapshot } from "./task-snapshot.js";
 
 interface Intent {
   version: 2;
@@ -24,7 +24,8 @@ export type Projection = { state: "unavailable" } |
     ({ state: "current" } | { state: "stale"; frozenAt: string; reason: "pending" | "divergence" }));
 
 export type Outcome = { state: "committed" | "replay"; revision: number; token: string; taskId?: number }
-  | { state: "unavailable" | "conflict" | "rejected" | "divergence" };
+  | { state: "rejected"; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
+  | { state: "unavailable" | "conflict" | "divergence" };
 
 export interface NativeSource {
   // The adapter supplies these observations independently of the request.
@@ -38,7 +39,12 @@ const body = (revision: number) => "revision-" + revision;
 
 // All names resolve through the same locked directory descriptor. Neither
 // closing an unrelated descriptor nor replacing a pathname releases flock.
-function storage(dir: number, check: () => void, fault: (step: string) => void) {
+export interface JournalReadBudget {
+  chargeRecords(): void;
+  chargeBytes(count: number): void;
+}
+
+function storage(dir: number, check: () => void, fault: (step: string) => void, budget?: JournalReadBudget) {
   const root = "/proc/self/fd/" + dir + "/";
   const path = (name: string) => root + prefix + name;
   function text(name: string) {
@@ -52,6 +58,8 @@ function storage(dir: number, check: () => void, fault: (step: string) => void) 
     try {
       const st = fstatSync(fd);
       requireProof(st.isFile() && st.uid === process.getuid?.() && !(st.mode & 0o077) && st.nlink === 1 && st.size <= limit);
+      budget?.chargeRecords();
+      budget?.chargeBytes(st.size);
       return readFileSync(fd, "utf8");
     } finally { closeSync(fd); }
   }
@@ -81,6 +89,17 @@ function storage(dir: number, check: () => void, fault: (step: string) => void) 
     fsyncSync(dir);
   }
   function count() {
+    if (budget) {
+      const folder = opendirSync(root);
+      let revisions = 0;
+      try {
+        for (let item = folder.readSync(); item; item = folder.readSync()) {
+          budget.chargeRecords();
+          if (item.name.startsWith(prefix + "revision-")) revisions++;
+        }
+      } finally { folder.closeSync(); }
+      return revisions;
+    }
     return readdirSync(root).filter(name => name.startsWith(prefix + "revision-")).length;
   }
   return { text, read, write, clear, count };
@@ -176,7 +195,7 @@ function receipt(entry: Intent, state: "committed" | "replay"): Outcome {
 
 export function taskJournal(deployDir: string, deploymentId: string, generation: string,
   check: () => void, fault: (step: string) => void = () => {}) {
-  function locked<T>(run: (disk: Disk) => T, mode: "read" | "write" = "write"): T | { state: "unavailable" } {
+  function locked<T>(run: (disk: Disk) => T, mode: "read" | "write" = "write", budget?: JournalReadBudget): T | { state: "unavailable" } {
     try {
       check();
       const fd = openSync(deployDir, fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW);
@@ -185,14 +204,18 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
         requireProof(native.lockTasks(fd, mode === "read"));
         check();
         fault("locked");
-        const result = run(storage(fd, check, fault));
+        const result = run(storage(fd, check, fault, budget));
         check();
         return result;
       } finally { closeSync(fd); }
-    } catch { return { state: "unavailable" }; }
+    } catch (error) {
+      // The reporting reader distinguishes exhausted budgets from missing data.
+      if (budget) throw error;
+      return { state: "unavailable" };
+    }
   }
 
-  function read(): Projection {
+  function read(budget?: JournalReadBudget): Projection {
     return locked<Projection>(disk => {
       const { latest, head, pending } = load(disk, deploymentId, generation);
       if (!latest || !head) return { state: "unavailable" };
@@ -202,7 +225,7 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       requireProof(digest(disk.read("current")) === digest(head));
       return reason ? { ...head, snapshot, state: "stale", frozenAt: snapshot.updatedAt, reason }
         : { ...head, snapshot, state: "current" };
-    }, "read");
+    }, "read", budget);
   }
 
   // An adapter that can observe the operation before the host write must
@@ -302,7 +325,13 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       let result: History;
       try {
         result = old?.result ?? advance(deploymentId, latest?.result, request.change, new Date().toISOString());
-      } catch { return reject("rejected"); }
+      } catch (error) {
+        if (!native && error instanceof OpenTaskChildrenError) {
+          const { parentId, action, childIds } = error;
+          return { state: "rejected", children: { parentId, action, childIds } };
+        }
+        return reject("rejected");
+      }
       let nativeSequence = latest?.nativeSequence ?? 0;
       let nativeSource = latest?.nativeSource;
       if (native) {

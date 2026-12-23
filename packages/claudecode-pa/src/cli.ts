@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { taskCall } from "@pa-platform/pa-core/task-client";
-import { formatBoundedFiveFieldDiagnostic, installedRelease, runCoreCommand } from "@pa-platform/pa-core";
+import { OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic, installedRelease, runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
 import { runClaudeTrust } from "./trust.js";
 import { runTrackedClaude } from "./run.js";
@@ -22,8 +22,9 @@ if (argv[0] === "--version" || argv[0] === "-V") {
     const { view } = await taskCall(process.env, { action: "cancel", id });
     if (view.state !== "current" || !view.snapshot.tasks.some(t => t.id === id && t.status === "cancelled")) throw Error();
     console.log(`PA cancelled task #${id}. The native task remains unchanged. No further PA action is needed.`);
-  } catch {
-    console.error("PA could not confirm task cancellation.\n" + formatBoundedFiveFieldDiagnostic({
+  } catch (error) {
+    if (error instanceof OpenTaskChildrenError) console.error(openChildrenDiagnostic(error));
+    else console.error("PA could not confirm task cancellation.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "The PA task state is uncertain. Native tasks are unchanged", source: "Tracked Claude task owner",
       reason: "The arguments, launch or saved update could not be verified",
       correction: "Inspect the PA task record with the session owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to the tracked session",

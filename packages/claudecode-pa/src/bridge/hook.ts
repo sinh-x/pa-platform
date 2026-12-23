@@ -163,6 +163,12 @@ async function main(): Promise<void> {
   // Only the launcher-generated hook command selects tracking. An environment
   // marker inherited by a nested managed deployment cannot change its hook mode.
   const trackOnly = process.argv[3] === "--track-only";
+  // Only an explicitly observation-only command with a selected task reader
+  // may reserve native changes in a launch that has no evaluator.
+  const duties = process.env.PA_HOOK_DUTIES?.split(",");
+  const tasks = trackOnly && process.env.PA_TASK_SOCKET && duties?.includes("claudecode.accepted-task-events");
+  const observe = tasks && event === "PreToolUse" && process.argv[4] === "--observe-only" &&
+    !duties?.includes("claudecode.tool-check") && !process.env.PA_HOOK_SOCKET;
   // Once stdout is flushed, a stalled observation must not hold this
   // one-shot process open through the reserved delivery margin.
   function finish(output = "") {
@@ -171,8 +177,12 @@ async function main(): Promise<void> {
   try {
     const raw = readFileSync(0, "utf8");
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
-    const tasks = trackOnly && process.env.PA_TASK_SOCKET &&
-      process.env.PA_HOOK_DUTIES?.split(",").includes("claudecode.accepted-task-events");
+    if (observe) {
+      handle(event, payload, process.env, true, {});
+      if (!time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
+      finish();
+      return;
+    }
     if (trackOnly && event === "PreToolUse") {
       if (!await trackedPreTool(payload, process.env, undefined, finish, time)) {
         if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
@@ -188,6 +198,7 @@ async function main(): Promise<void> {
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {
+    if (observe) return;
     if (event === "PreToolUse") {
       // Never log the raw payload or exception. A logging fault cannot undo a denial.
       const reason = trackOnly ? trackedToolDenial("invalid-call") : "PA safety gate could not evaluate this tool call.";

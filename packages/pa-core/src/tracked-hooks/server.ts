@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { readProcessFingerprint } from "../deploy/repository-admission.js";
@@ -38,6 +38,8 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
   const active = new Set<Socket>();
   const service = evaluator(binding, generation, () => lease.eligible(), undefined, monotonic);
   const dir = mkdtempSync(`/tmp/pa-hook-${binding.budget}-`);
+  const directory = lstatSync(dir, { bigint: true });
+  let endpoint: { dev: bigint; ino: bigint } | undefined;
   const path = dir + "/peer";
   const server = createServer({ allowHalfOpen: true }, socket => {
     active.add(socket);
@@ -106,12 +108,18 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
     for (const socket of active) socket.destroy();
     service.dispose();
     server.close();
-    try { unlinkSync(path); } catch { /* already closed */ }
-    try { rmdirSync(dir); } catch { /* retain unexpected contents */ }
+    try {
+      const parent = lstatSync(dir, { bigint: true });
+      if (parent.dev !== directory.dev || parent.ino !== directory.ino) return;
+      const peer = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (peer && endpoint && peer.isSocket() && peer.dev === endpoint.dev && peer.ino === endpoint.ino) unlinkSync(path);
+      rmdirSync(dir);
+    } catch { /* preserve replaced or unverified endpoints */ }
   }
   try {
     const fd = open(path, 0);
     if (!Number.isInteger(fd) || fd < 0) throw Error();
+    endpoint = lstatSync(path, { bigint: true });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen({ fd }, resolve);

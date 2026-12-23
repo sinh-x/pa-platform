@@ -604,11 +604,12 @@ export function unverifiedSaveNotice(savedAt: string, now: Date): string {
 
 /** Only the Pi owner can independently attest the selected branch AND task revision. */
 export function readTaskPublication(path: string, id: string, runtime?: string,
-  confirmsPi?: (snapshot: DeploymentTaskSnapshot, sha256: string) => boolean, now: Date = new Date()): TaskPublication {
+  confirmsPi?: (snapshot: DeploymentTaskSnapshot, sha256: string) => boolean, now: Date = new Date(), legacyOnly = false): TaskPublication {
   try {
     const dir = dirname(path);
     const owner = resolve(dir, "task-owner.json");
     if (existsSync(owner)) {
+      if (legacyOnly) return { notice: TASK_TIMING_UNAVAILABLE };
       const record = JSON.parse(readFileSync(owner, "utf8"));
       if (record.deployment !== id || (runtime && record.runtime !== runtime) || !record.generation) throw Error();
       const view = taskJournal(dir, id, record.generation, () => {}).read();

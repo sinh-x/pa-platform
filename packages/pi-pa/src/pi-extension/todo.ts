@@ -12,6 +12,8 @@ import {
   createDeploymentTaskSnapshot,
   deploymentTaskSnapshotPath,
   deploymentTaskStatusMarker,
+  OpenTaskChildrenError,
+  openChildrenDiagnostic,
   taskDisplayRows,
   sanitizeDeploymentTaskText,
   startPiTaskPublisher,
@@ -159,7 +161,12 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
         async execute(operation: string, input: TodoInput) {
           const selected = selection;
           if (disposed || epoch === undefined) throw Error("Task list unavailable. Check the current session before changing tasks.");
-          const result = await taskCall(env, input as TaskCommand, { operation, epoch }).catch(() => undefined);
+          const result = await taskCall(env, input as TaskCommand, { operation, epoch }).catch(error => {
+            if (!disposed && selected === selection && error instanceof OpenTaskChildrenError) {
+              throw Error(openChildrenDiagnostic(error));
+            }
+            return undefined;
+          });
           if (!result || selected !== selection || disposed || result.view.state !== "current") {
             throw Error("PA could not confirm this task operation. Inspect the list before retrying.");
           }

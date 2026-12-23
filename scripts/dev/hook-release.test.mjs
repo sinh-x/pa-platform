@@ -278,6 +278,52 @@ test('a start or failure during removal restores the release', t => {
   assert.equal(existsSync(target), false);
 });
 
+test('withdrawal checks the published name and digest before blocking a shared closure', async t => {
+  const { root, authority, packages, location, a } = retained(t);
+  publish(authority, release(a.closure, packages, 'a2'));
+  const b = release(closure(root, 'b', { 'hooks/shared/tool-check/index.mjs': 'export const name = "b";\n' }), packages, 'b');
+  publish(authority, b);
+  const leases = ['a', 'a2', 'b'].map(name => {
+    activate(authority, name);
+    const lease = openAuthority(location, packages).acquire('pi.interactive', false);
+    t.after(() => lease.dispose());
+    return lease;
+  });
+  const path = join(authority, 'releases/a.json'), original = readFileSync(path);
+  const ledger = join(authority, 'ledger.json'), before = readFileSync(ledger);
+  fs.chmodSync(path, 0o600);
+  for (const replacement of [b.record, JSON.stringify({ ...JSON.parse(b.record), generation: 'a' })]) {
+    writeFileSync(path, replacement);
+    assert.throws(() => withdraw(authority, 'a'), /does not match the ledger/);
+    assert.throws(() => activate(authority, 'a'), /does not match the ledger/);
+    assert.deepEqual(readFileSync(ledger), before);
+  }
+  writeFileSync(path, original);
+  withdraw(authority, 'a');
+  await Promise.all(leases.map(lease => lease.refresh()));
+  assert.deepEqual(leases.map(lease => lease.eligible()), [false, false, true]);
+  assert.throws(() => activate(authority, 'a2'), /not eligible/);
+});
+
+test('rollback verifies the catalog even if the closure file count is unchanged', t => {
+  const { root, authority, packages, target } = retained(t);
+  publish(authority, release(closure(root, 'b', { 'hooks/shared/tool-check/index.mjs': 'export const name = "b";\n' }), packages, 'b'));
+  activate(authority, 'b');
+  const path = join(target, 'hooks/default-selection.json'), original = readFileSync(path);
+  fs.chmodSync(dirname(path), 0o755);
+  fs.chmodSync(path, 0o644);
+  writeFileSync(path, '{}');
+  assert.throws(() => activate(authority, 'a'));
+  assert.equal(status(authority).current, 'b');
+  renameSync(path, path + '.extra');
+  assert.throws(() => activate(authority, 'a'));
+  assert.equal(status(authority).current, 'b');
+  renameSync(path + '.extra', path);
+  writeFileSync(path, original);
+  activate(authority, 'a');
+  assert.equal(status(authority).current, 'a');
+});
+
 test('rollback keeps the files of sessions that use the later release', t => {
   const lab = retained(t), { authority, root, packages, location } = lab;
   const b = release(closure(root, 'b', { 'hooks/shared/tool-check/index.mjs': 'export const name = "b";\n' }), packages, 'b');

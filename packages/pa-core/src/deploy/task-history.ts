@@ -93,7 +93,7 @@ export function advance(deploymentId: string, previous: History | undefined, cha
   } else {
     const store = new TodoStore(() => updatedAt);
     store.restore({ ...current, action: "list" });
-    const result = store.apply(change satisfies TodoInput, { rejectConcurrentStart: true, transferParent: true });
+    const result = store.apply(change satisfies TodoInput, { rejectConcurrentStart: true, transferParent: true, throwOpenChildren: true });
     requireProof(!result.error);
     if (change.action === "add") planning.add(nextId);
     ({ tasks, nextId } = result);

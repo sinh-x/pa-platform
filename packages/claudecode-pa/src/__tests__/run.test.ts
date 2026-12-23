@@ -949,6 +949,41 @@ function allowCalls(f: Fixture, h: ReturnType<typeof harness>) {
   execFileSync("git", ["init", "-q", f.work]);
 }
 
+test("Claude reserves task changes without an evaluator and withholds history until the result", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    allowCalls(f, h);
+    rmSync(join(h.deps.releaseOwner().root, "hooks/shared/tool-check/rules.mjs"));
+    const store = nativeStore();
+    const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
+    assert.equal(await runTrackedClaude([], { ...h.deps, nativeReader: store.reader, hookScriptPath: built("bridge/hook.js"),
+      run: async (binary, args, { env, onPid, cwd }) => {
+        const settings = readSettings({ binary, args, env, cwd });
+        assert.match(JSON.stringify(settings.hooks.PreToolUse), /--track-only --observe-only/);
+        assert.equal(env.PA_HOOK_SOCKET, undefined);
+        const host = commandHost(f.work, env);
+        onPid!(host.pid);
+        const list = env.CLAUDE_CODE_TASK_LIST_ID!;
+        const view = () => readTaskPublication(deploymentTaskSnapshotPath(env.PA_DEPLOYMENT_DIR!), env.PA_DEPLOYMENT_ID!, "claudecode");
+        try {
+          for (const operation of ["first", "second"]) {
+            const change = { action: "add", text: operation } as const;
+            const payload = store.event(f.work, list, operation, change);
+            assert.deepEqual(await host.run([built("bridge/hook.js"), "PreToolUse", "--track-only", "--observe-only"], payload),
+              { status: 0, out: "", err: "" });
+            store.accept(operation, change);
+            if (operation === "second") assert.match(view().notice!, /Native tasks differ/);
+            store.prove(list, operation);
+            assert.deepEqual(await host.run([built("bridge/hook.js"), "PostToolUse", "--track-only"], payload),
+              { status: 0, out: "", err: "" });
+            assert.equal(view().snapshot?.tasks.at(-1)?.text, operation);
+          }
+          return { exitCode: 0 };
+        } finally { host.kill(); }
+      } }), 0, h.stderr.join("\n"));
+  });
+});
+
 test("two accepted Claude updates without an intermediate observation withhold the list in either order", async () => {
   await withFixture(async f => {
     const h = harness(f);

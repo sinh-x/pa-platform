@@ -199,9 +199,12 @@ export function publish(authority, { closure, record: bytes, decision }) {
   });
 }
 
-function released(authority, generation) {
+function released(authority, generation, ledger) {
+  if (!generationName.test(generation) || !Object.hasOwn(ledger.releases, generation)) fail('This release is not published');
   const bytes = readFileSync(join(authority, 'releases', generation + '.json'));
-  return { record: parseRecord(bytes), id: sha256(bytes) };
+  const record = parseRecord(bytes), id = sha256(bytes);
+  if (id !== ledger.releases[generation] || record.generation !== generation) fail(`The saved record for ${generation} does not match the ledger`);
+  return { record, id };
 }
 
 /** Select a published release for new launches. Rollback uses the same check. */
@@ -209,7 +212,7 @@ export function activate(authority, generation) {
   return update(authority, (ledger, save) => {
     if (generation !== null) {
       if (!ledger.releases[generation]) fail('This release is not published');
-      const { record, id } = released(authority, generation);
+      const { record, id } = released(authority, generation, ledger);
       if (!admitted(ledger, record, id, ledger.purpose)) fail('This release is not eligible');
       verifyClosure(join(authority, 'closures', identityOf(record.files)), record.files);
       for (const { root } of record.dispatchers) verifyDispatcher(record, root);
@@ -222,7 +225,7 @@ export function activate(authority, generation) {
 /** Withdrawals only accumulate. No other command removes one. */
 export function withdraw(authority, generation) {
   return update(authority, (ledger, save) => {
-    const closure = identityOf(released(authority, generation).record.files);
+    const closure = identityOf(released(authority, generation, ledger).record.files);
     if (ledger.withdrawn.some(item => item.generation === generation)) return;
     ledger.withdrawn.push({ generation, closure });
     save();
@@ -290,9 +293,8 @@ export function retire(authority, generation) {
     const id = ledger.releases[generation];
     if (!id) fail('This release is not published');
     // Check every record first. A changed one could name another closure.
-    const closures = Object.fromEntries(Object.entries(ledger.releases).map(([name, digest]) => {
-      const { record, id } = released(authority, name);
-      if (id !== digest || record.generation !== name) fail(`The saved record for ${name} does not match the ledger`);
+    const closures = Object.fromEntries(Object.keys(ledger.releases).map(name => {
+      const { record } = released(authority, name, ledger);
       return [name, identityOf(record.files)];
     }));
     const endedOnly = () => {
@@ -337,7 +339,7 @@ export function status(authority) {
   const ledger = readLedger(authority), found = references(authority);
   return { purpose: ledger.purpose, revision: ledger.revision, current: ledger.current, withdrawn: ledger.withdrawn,
     releases: Object.keys(ledger.releases).map(generation => {
-      const { record, id } = released(authority, generation);
+      const { record, id } = released(authority, generation, ledger);
       const open = usedBy(found, generation).filter(item => !item.ended);
       return { generation, eligible: admitted(ledger, record, id, ledger.purpose), closure: identityOf(record.files),
         sessions: open.length, unconfirmed: open.filter(item => !item.running).map(item => join('leases', item.name)) };

@@ -373,18 +373,18 @@ not enable the optional tool bridge or record a transcript pointer.
 With a trusted SessionStart hook, a fresh interactive session shows its verified
 identity and **No task added yet**. Missing or unreadable task evidence stays
 unavailable. Without the hook, the footer shows **PA · Waiting for first task**. When
-Codex first adds a task with `cxpa task add`, PA associates the list with the
-native thread ID from that shell command. The private digest is for display
-only. It grants no hook permissions or access to a transcript. The
-[optional SessionStart hook](#optional-pa-hooks) can also identify the thread.
-If both are present they must agree.
+Codex first adds a task with `cxpa task add`, PA saves it in the current
+launch's task list. Switching threads within that launch keeps the list.
+Opening a transcript in a separate launch does not transfer its tasks.
+Display access grants no hook permissions or access to a transcript.
 
-The launcher limits the footer to the current deployment. Switching threads
-hides its tasks until you return. The optional plugin in `share/pa-codex/plugin`
+Older sessions without a launch task owner use a private thread digest for
+display. Switching threads hides those tasks until you return.
+The optional plugin in `share/pa-codex/plugin`
 can be selected manually in `/statusline`. It ignores unrelated legacy launches
 and requires one verified match.
 
-**PA unavailable** means PA could not verify the current thread or read its
+**PA unavailable** means PA could not verify the session or read its
 progress. Older sessions cannot adopt an existing list from a later command.
 Use `pa status <deployment-id>` to read it. For new work, start
 `pa run codex` with the updated PA and `cxpa` on your PATH.

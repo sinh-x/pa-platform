@@ -537,6 +537,33 @@ const footerText = (out: string): string => {
   return JSON.stringify(JSON.parse(text));
 };
 
+test("Codex reports open children only on a confirmed refusal and permits retry", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const call = (...args: string[]) => host.run([built("cli.js"), "task", ...args]);
+      try {
+        assert.equal((await call("add", "Parent")).status, 0);
+        assert.equal((await call("start", "1")).status, 0);
+        assert.equal((await call("add", "Child", "--parent", "1")).status, 0);
+        const before = (await call("list")).out;
+        for (const action of ["complete", "cancel"]) {
+          const reply = await call(action, "1");
+          assert.equal(reply.status, 1);
+          assert.equal(reply.out, "");
+          assert.match(reply.err, /Task #1 remains open.*Unfinished children block closure \(#2\).*Resume Action:/s);
+          assert.equal((await call("list")).out, before);
+        }
+        assert.equal((await call("cancel", "2")).status, 0);
+        assert.equal((await call("complete", "1")).status, 0);
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
 test("Codex task channel accepts subfolders and verified ticket changes only", async t => {
   await codexFixture(t, async (root, launch, log) => {
     const sub = join(root, "packages", "sample");

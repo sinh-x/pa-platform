@@ -845,6 +845,8 @@ test("F3 V3 Pi Todo recovers from each owner fault without losing or repeating h
           assert.equal(await apply(operation, change), false);
           assert.deepEqual(savedTasks(dir), before);
         } });
+        await assert.rejects(host.todo("L", "close-parent", { action: "cancel", id: 8 }),
+          /Task #8 remains open.*Unfinished children block closure \(#9\)/s);
         // A reply computed for branch X arrives after X to Y to X. Matching
         // text and a familiar branch do not make the old frame current.
         const held = faults.delay();

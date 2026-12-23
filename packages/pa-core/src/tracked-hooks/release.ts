@@ -46,7 +46,7 @@ export function verifyClosure(root: string, pins: ReleaseLease["pins"]) {
   // An unlisted sibling was never reviewed, even if nothing imports it yet.
   const present = readdirSync(root, { recursive: true, withFileTypes: true }).filter(item => !item.isDirectory());
   if (present.length !== closureFiles.length || Object.keys(pins).length !== closureFiles.length) throw Error();
-  for (const file of modules) checkedFile(root, file, pins);
+  for (const file of closureFiles) checkedFile(root, file, pins);
   return join(root, entry);
 }
 
@@ -92,7 +92,6 @@ export function checkedContext(binding: HookBinding) {
   const { policy, root, pins, runtime, mode } = binding;
   if (!policy || JSON.stringify(identity(root.path)) !== JSON.stringify(root) ||
       JSON.stringify(identity(policy.temp.path)) !== JSON.stringify(policy.temp)) throw Error();
-  checkedFile(root.path, selection, pins);
   return { entry: verifyClosure(root.path, pins), options: { runtime, mode, tmpdir: policy.temp.path, additions: policy.additions } };
 }
 

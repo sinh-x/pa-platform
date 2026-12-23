@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureOwner } from "./tracked-hooks-owner.js";
 import { bindingDigest, bindHooks } from "../tracked-hooks/release.js";
@@ -27,6 +27,33 @@ test("handoff consumes a retained binding once and rejects replacement or cancel
   assert.deepEqual(held.binding, binding);
   assert.throws(() => owner.claim("valid", digest));
   held.lease.dispose();
+});
+
+test("check cleanup preserves replacement sockets, files and directories", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-cleanup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { lease, binding } = bindHooks("pi", true, {}, false, fixtureOwner(root));
+  for (const kind of ["normal", "file", "directory", "socket"]) {
+    const launch = () => serveChecks({ lease: lease!, binding: binding! }, "generation", root);
+    const service = await launch(), path = service.env.PA_HOOK_SOCKET, dir = dirname(path);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    if (kind === "directory") {
+      renameSync(dir, join(root, "moved"));
+      mkdirSync(dir);
+    }
+    if (kind === "file" || kind === "socket") renameSync(path, join(root, kind));
+    if (kind === "file") writeFileSync(path, "sentinel");
+    if (kind === "socket") {
+      const other = await launch();
+      renameSync(other.env.PA_HOOK_SOCKET, path);
+      t.after(() => other[Symbol.dispose]());
+    }
+    service[Symbol.dispose]();
+    assert.equal(existsSync(dir), kind !== "normal");
+    if (kind === "file") assert.equal(readFileSync(path, "utf8"), "sentinel");
+    if (kind === "socket") assert.ok(existsSync(path));
+  }
+  lease!.dispose();
 });
 
 for (const runtime of ["pi", "claudecode", "codex"] as const) for (const headless of [false, true]) {

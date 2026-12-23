@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomUUID } from "node:crypto";
+import { OpenTaskChildrenError } from "../deploy/task-snapshot.js";
 import { Socket } from "node:net";
 import { nativeSocket, receive } from "./channel.js";
 import type { Projection, TaskChange } from "./tasks.js";
@@ -56,7 +57,15 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
       const timer = setTimeout(() => socket.destroy(), Math.max(1, deadline - performance.now()));
       socket.once("close", () => { clearTimeout(timer); reject(Error()); });
       receive(socket, reply => {
-        if (reply.id !== id || performance.now() >= deadline || !reply.delivery) return reject(Error());
+        if (reply.id !== id || performance.now() >= deadline) return reject(Error());
+        if (reply.openChildren && !reply.delivery && (command.action === "complete" || command.action === "cancel")) {
+          const { parentId, action, childIds } = reply.openChildren as Partial<OpenTaskChildrenError>;
+          if (parentId === command.id && action === command.action && Array.isArray(childIds) &&
+              childIds.length && childIds.every(id => Number.isSafeInteger(id) && id > 0)) {
+            return reject(new OpenTaskChildrenError(parentId, action, childIds));
+          }
+        }
+        if (!reply.delivery) return reject(Error());
         resolve(reply.delivery as TaskDelivery);
       }, 6 * 1024 * 1024); // Snapshot limit plus the reply envelope.
       socket.end(message);
