@@ -26,7 +26,7 @@ const entries = {
   'pa-core': ['cli/launcher.js', 'tracked-hooks/worker.js', 'tracked-hooks/fresh-worker.js'],
   'claudecode-pa': ['cli.js', 'bridge/hook.js', 'bridge/statusline.js'],
   'codex-pa': ['cli.js', 'statusline.js', 'bridge/hook.js', 'bridge/status-start.js'],
-  'pi-pa': ['run.js', 'track-extension.js', 'session-utilities-extension.js'],
+  'pi-pa': ['run.js', 'track-extension.js', 'session-utilities-extension.js', 'run-data-worker.js'],
 };
 // The Pi command also opens unrelated administration routes. Bind its bytes
 // and follow only the tracked route above.

@@ -1,6 +1,6 @@
 import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
-import { faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
+import { faultCorpus, holdLock, isolationMatrix, ownerFaults, savedTasks, throughNested,
   type Change, type Row, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { piHost } from "./tracked-pi-host.js";
@@ -542,6 +542,33 @@ test("tracked data worker uses the ordinary local ticket owner without managed a
   });
 });
 
+test("Pi shutdown lets delayed activity finish without utilities before a real host exits", async () => {
+  await withFixture(async f => {
+    const path = join(f.root, "ending.jsonl");
+    const extension = new URL("../../dist/track-extension.js", import.meta.url);
+    execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.open;
+      fs.open = async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return open(...args);
+      };
+      syncBuiltinESMExports();
+      const handlers = {};
+      const register = (await import(${JSON.stringify(extension.href)})).default;
+      register({ on: (name, h) => handlers[name] = h }, {
+        PA_RUN_UTILITIES: "0", PA_HOOK_DUTIES: "pi.launch-tracking",
+        PA_DEPLOYMENT_ID: "d-fixture", PA_ACTIVITY_LOG: ${JSON.stringify(path)}
+      });
+      handlers.input({ text: "hello" });
+      await handlers.session_shutdown({ reason: "quit" });
+      process.exit(0);
+    `], { cwd: f.work, timeout: 5000 });
+    assert.deepEqual(readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line).partType), ["user_prompt", "session_end"]);
+  });
+});
+
 test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", async () => {
   await withFixture(async f => {
     const h = harness(f);
@@ -561,7 +588,7 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
       handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
       // A broken context must not throw into Pi.
       handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
-      handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
+      await handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
     ];
     assert.deepEqual(results, [undefined, undefined, undefined, undefined, undefined, undefined]);
     assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
@@ -772,6 +799,10 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
           await call({ action: "complete", id: i });
         }
         const original = await call({ action: "start", id: 7 });
+        await assert.rejects(call({ action: "start", id: 8 }), /did not change the saved list.*#7 is already in progress/s);
+        await assert.rejects(call({ action: "delete", id: 7 }), /unstarted/);
+        await assert.rejects(call({ action: "complete", id: 1 }), /#1 is already closed/);
+        await assert.rejects(call({ action: "cancel", id: 99 }), /#99 does not exist/);
         const count = data => data.tasks.filter(t => t.status === "completed").length;
         assert.equal(count(original), 3);
         const late = assert.rejects(call({ action: "list" }));
@@ -831,7 +862,11 @@ test("F3 V3 Pi Todo recovers from each owner fault without losing or repeating h
       const dir = opts.env.PA_DEPLOYMENT_DIR!;
       let serial = 0;
       const apply = (operation: string, change: Change | { action: "list" }) => host.todo("L", operation, change).then(() => true, error => {
-        assert.match(String(error.message), /^PA could not confirm this task operation\. Inspect the list before retrying\.$/);
+        const uncertain = /^PA could not confirm this task operation\. Inspect the list before retrying\.$/;
+        if (operation === "fault-ack" || operation === "fault-writer" || operation === "fault-pointer" ||
+            operation === "fault-switched") assert.match(String(error.message), uncertain);
+        else if (operation === "fault-lock") assert.match(String(error.message), /holds the task list lock/);
+        else assert.match(String(error.message), /^(?:PA refused this task change|PA could not confirm this task operation)/);
         return false;
       });
       const read = () => host.todo("L", "read-" + ++serial, { action: "list" }).then(
@@ -845,6 +880,11 @@ test("F3 V3 Pi Todo recovers from each owner fault without losing or repeating h
           assert.equal(await apply(operation, change), false);
           assert.deepEqual(savedTasks(dir), before);
         } });
+        const release = await holdLock(dir, true);
+        const retry = host.todo("L", "overlap", { action: "update", id: 6, text: "updated" });
+        const released = new Promise<void>(resolve => setTimeout(resolve, 30)).then(release);
+        const [saved] = await Promise.all([retry, released]);
+        assert.equal(saved.details.tasks[5]!.text, "updated");
         await assert.rejects(host.todo("L", "close-parent", { action: "cancel", id: 8 }),
           /Task #8 remains open.*Unfinished children block closure \(#9\)/s);
         // A reply computed for branch X arrives after X to Y to X. Matching

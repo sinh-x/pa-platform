@@ -1,6 +1,6 @@
 // Pi extension for `ppa run`. Only tool_call can block execution; activity
 // recording is best effort and never changes tool results.
-import { callback, decisionTime, recordActivity, type Check } from "@pa-platform/pa-core/tracked-hooks";
+import { activityDrained, callback, decisionTime, recordActivity, type Check } from "@pa-platform/pa-core/tracked-hooks";
 import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -101,5 +101,14 @@ export default function registerPaTrackExtension(pi: TrackPi, env: NodeJS.Proces
   });
   observe("tool_result", event => record(event["isError"] === true ? "error" : "tool_result", bounded(event["content"] ?? ""), "tool_result", { tool: event["toolName"] }));
   observe("agent_settled", () => record("text", "turn finished", "turn_end"));
-  observe("session_shutdown", event => record("text", "Pi session ended", "session_end", { reason: event["reason"] }));
+  if (tracking) pi.on("session_shutdown", async event => {
+    // The host may exit as soon as handlers settle. Allow a bounded flush,
+    // without adding disk latency to tool decisions or holding a stuck exit.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      record("text", "Pi session ended", "session_end", { reason: event?.reason });
+      await Promise.race([activityDrained(), new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]);
+    } catch { /* best effort */ }
+    finally { clearTimeout(timer); }
+  });
 }

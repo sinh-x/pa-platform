@@ -18,7 +18,7 @@ const reference: Check = async call => {
   }
   return checkTrackedToolCall("other", { path: req.paths }, req.cwd);
 };
-import { commandHost, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
+import { commandHost, holdLock, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
   type Change, type Row } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
@@ -573,6 +573,13 @@ test("Codex reports open children only on a confirmed refusal and permits retry"
       const call = (...args: string[]) => host.run([built("cli.js"), "task", ...args]);
       try {
         assert.equal((await call("add", "Parent")).status, 0);
+        const release = await holdLock(env.PA_DEPLOYMENT_DIR!, true);
+        try {
+          const busy = await call("start", "1");
+          assert.equal(busy.status, 1);
+          assert.match(busy.err, /did not change the saved list.*holds the task list lock/s);
+          assert.equal(JSON.parse((await call("list")).out).tasks[0].status, "pending");
+        } finally { await release(); }
         assert.equal((await call("start", "1")).status, 0);
         assert.equal((await call("add", "Child", "--parent", "1")).status, 0);
         const before = (await call("list")).out;
@@ -585,6 +592,20 @@ test("Codex reports open children only on a confirmed refusal and permits retry"
         }
         assert.equal((await call("cancel", "2")).status, 0);
         assert.equal((await call("complete", "1")).status, 0);
+        assert.equal((await call("add", "Active")).status, 0);
+        assert.equal((await call("add", "Another")).status, 0);
+        assert.equal((await call("start", "3")).status, 0);
+        const active = (await call("list")).out;
+        for (const [action, id, reason] of [["start", "4", /#3 is already in progress/], ["delete", "3", /unstarted/],
+          ["complete", "1", /#1 is already closed/], ["cancel", "99", /#99 does not exist/]] as const) {
+          const reply = await call(action, id);
+          assert.equal(reply.status, 1);
+          assert.equal(reply.out, "");
+          assert.match(reply.err, /did not change the saved list.*Resume Action:/s);
+          assert.match(reply.err, reason);
+          assert.ok(reply.err.length < 2000);
+        }
+        assert.equal((await call("list")).out, active);
         return { exitCode: 0 };
       } finally { host.kill(); }
     } });
@@ -641,7 +662,11 @@ test("F3 V3 Codex task CLI recovers from each owner fault without losing or repe
         }
         return reply;
       };
-      const apply = async (_: string, change: Change) => (await call(taskArgs(change))).status === 0;
+      const apply = async (operation: string, change: Change) => {
+        const reply = await call(taskArgs(change));
+        if (operation === "fault-ack") assert.match(reply.err, /could not be confirmed/);
+        return reply.status === 0;
+      };
       const read = async (): Promise<Row[] | undefined> => {
         const reply = await call(["task", "list"]);
         return reply.status === 0 ? JSON.parse(reply.out).tasks : undefined;

@@ -39,6 +39,7 @@ export function evaluator(binding: HookBinding, generation: string, eligible: ()
   let pending: ((message?: unknown) => void) | undefined;
   let closed = false;
   let stopping = false;
+  let waiting = false;
   function retire() {
     if (!worker || stopping) return;
     stopping = true;
@@ -65,7 +66,25 @@ export function evaluator(binding: HookBinding, generation: string, eligible: ()
   return {
     async check(call: NativeCall, budget = 2000, entered = now()): Promise<string | undefined> {
       const deadline = entered + Math.min(binding.budget, budget);
-      if (!Number.isFinite(deadline) || now() >= deadline || closed || pending || stopping) return unavailable;
+      if (!Number.isFinite(deadline) || now() >= deadline || closed || pending || waiting) return unavailable;
+      // A failed Pi worker stays quarantined until close. Give the next call
+      // only its own remaining time to observe that retirement, never a retry.
+      if (stopping && worker && binding.runtime === "pi") {
+        waiting = true;
+        const previous = worker;
+        try {
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(finish, Math.max(0, deadline - now()));
+            function finish() {
+              previous.off("close", finish);
+              clearTimeout(timer);
+              resolve();
+            }
+            previous.once("close", finish);
+          });
+        } finally { waiting = false; }
+      }
+      if (stopping || closed || pending || now() >= deadline) return unavailable;
       try {
         if (!eligible()) return unavailable;
         const id = randomUUID();

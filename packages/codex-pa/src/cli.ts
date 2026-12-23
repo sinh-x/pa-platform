@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { installedRelease, OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
-import { TaskSizeError } from "@pa-platform/pa-core/task-client";
+import { TaskRefusalError } from "@pa-platform/pa-core/task-client";
 import { trackedTask, trackedReport, TaskLockConflict } from "./session-tools.js";
 import { runTrackedCodex } from "./run.js";
 
@@ -12,7 +12,7 @@ if (process.argv[2] === "task" || process.argv[2] === "report") {
     const result = await (task ? trackedTask : trackedReport)(process.argv.slice(3));
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error instanceof TaskSizeError) console.error(error.message);
+    if (error instanceof TaskRefusalError) console.error(error.message);
     else if (error instanceof OpenTaskChildrenError) console.error(openChildrenDiagnostic(error));
     else if (error instanceof TaskLockConflict) {
       console.error("Task update blocked.\n" + formatBoundedFiveFieldDiagnostic({

@@ -38,7 +38,49 @@ export interface TaskDelivery {
   waiting?: boolean;
 }
 
-export class TaskSizeError extends Error {
+export class TaskRefusalError extends Error {}
+
+function taskRefusal(value: unknown): Error {
+  if (!value || typeof value !== "object") return Error();
+  const { reason, taskId } = value as Record<string, unknown>;
+  const identified = typeof taskId === "number" && Number.isSafeInteger(taskId) && taskId > 0;
+  let cause: string, resume: string;
+  switch (reason) {
+    case "busy":
+      cause = "Another operation holds the task list lock.";
+      resume = "Wait for that operation to finish, check the current list and retry if still needed.";
+      break;
+    case "prerequisite":
+      cause = "The request did not meet the task prerequisites.";
+      resume = "Check the arguments, parent and dependencies before submitting a corrected request.";
+      break;
+    default:
+      if (!identified) return Error();
+      if (reason === "missing") {
+        cause = `Task #${taskId} does not exist in this list.`;
+        resume = "Use an ID from the current list.";
+      } else if (reason === "closed") {
+        cause = `Task #${taskId} is already closed.`;
+        resume = "Leave its history intact. Add a new task if more work is needed.";
+      } else if (reason === "active") {
+        cause = `Task #${taskId} is already in progress.`;
+        resume = "Finish or cancel the active task before starting another unrelated task.";
+      } else if (reason === "delete") {
+        cause = `Only unstarted, unreferenced plans can be deleted. Task #${taskId} does not qualify.`;
+        resume = "Keep its history. Cancel the task if the work has been abandoned.";
+      } else return Error();
+  }
+  return new TaskRefusalError([
+    "PA refused this task change.",
+    "Condition: This request did not change the saved list.",
+    "Source: Tracked task owner.",
+    "Reason: " + cause,
+    "Correction: Inspect the current task list. Impact: read-only. Actor: agent. Approval: none. Prerequisite: task access.",
+    "Resume Action: " + resume,
+  ].join("\n"));
+}
+
+export class TaskSizeError extends TaskRefusalError {
   constructor() {
     super([
       "PA refused this task change. The saved list is unchanged.",
@@ -71,6 +113,7 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
       socket.once("close", () => { clearTimeout(timer); reject(Error()); });
       receive(socket, reply => {
         if (reply.id !== id || performance.now() >= deadline) return reject(Error());
+        if (reply.refusal && !reply.delivery && !reply.openChildren && !reply.oversized) return reject(taskRefusal(reply.refusal));
         if (reply.oversized === true && !reply.delivery && !reply.openChildren) return reject(new TaskSizeError());
         if (reply.openChildren && !reply.delivery && (command.action === "complete" || command.action === "cancel")) {
           const { parentId, action, childIds } = reply.openChildren as Partial<OpenTaskChildrenError>;

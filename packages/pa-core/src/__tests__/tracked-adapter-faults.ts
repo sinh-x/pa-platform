@@ -69,12 +69,12 @@ export function ownerFaults(t: TestContext) {
 }
 
 /** Another process holds the real kernel lock on the launch directory. */
-export async function holdLock(dir: string) {
+export async function holdLock(dir: string, shared = false) {
   const native = fileURLToPath(new URL("../../dist/pi-task-peer.node", import.meta.url));
   const child = spawn(process.execPath, ["-e", `
     const fs = require("node:fs");
     const fd = fs.openSync(process.argv[1], fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
-    process.send(require(process.argv[2]).lockTasks(fd));
+    process.send(require(process.argv[2]).lockTasks(fd, ${shared}));
     setInterval(() => {}, 1000);
   `, dir, native], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
   assert.equal((await once(child, "message"))[0], true);

@@ -23,8 +23,27 @@ export type Projection = { state: "unavailable" } |
   ({ revision: number; token: string; snapshot: DeploymentTaskSnapshot } &
     ({ state: "current" } | { state: "stale"; frozenAt: string; reason: "pending" | "divergence" }));
 
+type Refusal = "busy" | "missing" | "closed" | "active" | "delete" | "prerequisite";
+
+// Only classify validated requests refused before publication. Never forward
+// exception strings or task text from the owner to another process.
+function refusal(change: TaskRequest["change"], snapshot?: DeploymentTaskSnapshot): { reason: Refusal; taskId?: number } {
+  const rows = snapshot?.tasks ?? [];
+  if ("id" in change) {
+    const task = rows.find(row => row.id === change.id);
+    if (!task) return { reason: "missing", taskId: change.id };
+    if (task.status === "completed" || task.status === "cancelled") return { reason: "closed", taskId: task.id };
+    if (change.action === "delete") return { reason: "delete", taskId: task.id };
+    if (change.action === "start") {
+      const active = rows.find(row => row.status === "in_progress" && row.id !== task.id && row.id !== task.parentId);
+      if (active) return { reason: "active", taskId: active.id };
+    }
+  }
+  return { reason: "prerequisite" };
+}
+
 export type Outcome = { state: "committed" | "replay"; revision: number; token: string; taskId?: number }
-  | { state: "rejected"; oversized?: true; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
+  | { state: "rejected"; oversized?: true; refusal?: ReturnType<typeof refusal>; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
   | { state: "unavailable" | "conflict" | "divergence" };
 
 export interface NativeSource {
@@ -195,13 +214,15 @@ function receipt(entry: Intent, state: "committed" | "replay"): Outcome {
 
 export function taskJournal(deployDir: string, deploymentId: string, generation: string,
   check: () => void, fault: (step: string) => void = () => {}) {
-  function locked<T>(run: (disk: Disk) => T, mode: "read" | "write" = "write", budget?: JournalReadBudget): T | { state: "unavailable" } {
+  function locked<T>(run: (disk: Disk) => T, mode: "read" | "write" = "write", budget?: JournalReadBudget, busy?: T): T | { state: "unavailable" } {
     try {
       check();
       const fd = openSync(deployDir, fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW);
       try {
         const native = createRequire(import.meta.url)("../../dist/pi-task-peer.node");
-        requireProof(native.lockTasks(fd, mode === "read"));
+        const acquired = native.lockTasks(fd, mode === "read");
+        if (acquired === false && busy !== undefined) return busy;
+        requireProof(acquired);
         check();
         fault("locked");
         const result = run(storage(fd, check, fault, budget));
@@ -330,6 +351,7 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
           const { parentId, action, childIds } = error;
           return { state: "rejected", children: { parentId, action, childIds } };
         }
+        if (resolveOperation && !native) return { state: "rejected", refusal: refusal(request.change, latest?.result.snapshot) };
         return reject("rejected");
       }
       // Keep the last confirmed list readable. The transport also needs room
@@ -364,7 +386,7 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       if (native) disk.clear("native");
       fault("ack");
       return receipt(entry, "committed");
-    });
+    }, "write", undefined, resolveOperation && !native ? { state: "rejected", refusal: { reason: "busy" } } : undefined);
   }
   function submit(operation: string, change: TaskRequest["change"]) {
     return apply({ operation, change, predecessor: null }, undefined, true);

@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareInventory, inventoryFile, scan } from '../release/hook-inventory.mjs';
 import { installedObserver, receiptProblems, steps, unexplained, variants } from '../release/hook-receipt.mjs';
-import { activate, approvedManifest, compareFiles, describeClosure, findDuplicates, initialize, moduleReach, publish, retire, status, verifyManifest, withdraw } from '../release/hook-release.mjs';
+import { activate, approvedManifest, compareFiles, describeClosure, describeDispatcher, findDuplicates, initialize, moduleReach, publish, retire, status, verifyManifest, withdraw } from '../release/hook-release.mjs';
 import { closureFiles, identityOf, openAuthority, pidNamespace, sha256 } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
 
 const manifest = JSON.parse(readFileSync(approvedManifest, 'utf8'));
@@ -21,6 +21,23 @@ function folder(t) {
   t.after(() => spawnSync('chmod', ['-R', 'u+w', root]) && rmSync(root, { recursive: true }));
   return root;
 }
+test('dispatcher pins the Pi data worker and the helpers reached only through it', t => {
+  const root = fileURLToPath(new URL('../../packages/', import.meta.url));
+  const { files } = describeDispatcher(root);
+  const copy = folder(t);
+  for (const name of Object.keys(files)) {
+    mkdirSync(dirname(join(copy, name)), { recursive: true });
+    fs.copyFileSync(join(root, name), join(copy, name));
+  }
+  for (const file of ['run-data-worker.js', 'tracked-reference.js', 'pi-extension/tool-result.js']) {
+    const name = 'pi-pa/dist/' + file;
+    assert.ok(files[name], name);
+    fs.appendFileSync(join(copy, name), ' ');
+    assert.deepEqual(compareFiles(describeDispatcher(copy).files, files), [{ name, state: 'changed' }]);
+    fs.copyFileSync(join(root, name), join(copy, name));
+  }
+});
+
 function closure(root, name, edits = {}) {
   const target = join(root, name);
   for (const file of closureFiles) {

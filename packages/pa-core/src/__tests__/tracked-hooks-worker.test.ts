@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fork } from "node:child_process";
 import test from "node:test";
 import { bindHooks } from "../tracked-hooks/release.js";
@@ -67,23 +66,41 @@ export function evaluate(request) {
   writeFileSync(join(lease.root, entry), code);
   lease.pins[entry] = createHash("sha256").update(code).digest("hex");
   const { binding } = bindHooks("pi", false, {}, false, () => lease);
-  const service = evaluator(binding!, "L", lease.eligible,
-    () => fork(new URL("../../dist/tracked-hooks/worker.js", import.meta.url), [], { execArgv: [], env: {}, silent: true }));
+  let running = 0, peak = 0;
+  const service = evaluator(binding!, "L", lease.eligible, () => {
+    const worker = fork(new URL("../../dist/tracked-hooks/worker.js", import.meta.url), [], { execArgv: [], env: {}, silent: true });
+    peak = Math.max(peak, ++running);
+    worker.once("close", () => { running--; });
+    return worker;
+  });
   t.after(() => service.dispose());
   assert.equal(await service.check(call), undefined);
   let effects = 0;
   if (!await service.check({ ...call, input: { command: "hang" } }, 80)) effects++;
   assert.equal(effects, 0);
-  assert.ok(await service.check(call));
-  for (let i = 0; !service.drained && i < 100; i++) await sleep(10);
-  assert.ok(service.drained);
   assert.equal(await service.check(call), undefined);
   if (!await service.check({ ...call, cwd: root + "/blocked-lookup" }, 80)) effects++;
   assert.equal(effects, 0);
-  assert.ok(await service.check(call));
-  for (let i = 0; !service.drained && i < 100; i++) await sleep(10);
-  assert.ok(service.drained);
   assert.equal(await service.check(call), undefined);
+  assert.ok(await service.check({ ...call, input: { command: "pwd", cmd: "other" } }));
+  assert.equal(await service.check(call), undefined);
+  assert.equal(peak, 1);
+  assert.equal(running, 1);
+});
+
+test("a missing worker close consumes only the next call's budget and never starts a replacement", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-stop-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { binding } = bindHooks("pi", false, {}, false, fixtureOwner(root));
+  let starts = 0;
+  const child = Object.assign(new EventEmitter(), { send() { child.emit("disconnect"); }, kill() {} });
+  const service = evaluator(binding!, "L", () => true, () => { starts++; return child as unknown as ChildProcess; });
+  t.after(() => service.dispose());
+  assert.ok(await service.check(call));
+  assert.ok(await service.check(call, 30));
+  assert.equal(starts, 1);
+  child.emit("close");
+  assert.ok(service.drained);
 });
 
 test("one normalized request contains shell patch and all secondary operands", () => {

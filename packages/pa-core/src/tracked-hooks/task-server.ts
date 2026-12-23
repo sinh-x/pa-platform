@@ -87,7 +87,8 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
     socket.setTimeout(2500, () => socket.destroy());
     socket.once("close", () => clients.delete(socket));
     const selected = epoch;
-    receive(socket, message => {
+    receive(socket, message => { void dispatch(message).catch(() => socket.destroy()); });
+    async function dispatch(message: Record<string, unknown>) {
       if (!membership || selected !== epoch || message.deployment !== launch.deploymentId ||
           (message.epoch !== undefined && message.epoch !== epoch) || typeof message.operation !== "string") throw Error();
       const command = message.command as TaskCommand;
@@ -109,9 +110,18 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
             role === "startup" || role === "native" ? command.action !== "initialize" :
             role === "pi" || role === "codex" ? command.action === "external" ||
               (role === "codex" && command.action === "initialize") : true) throw Error();
-        const outcome = tasks.submit?.(message.operation, command as TaskChange);
-        if (outcome?.state === "rejected" && (outcome.children || outcome.oversized) && tasks.valid()) {
-          socket.end(JSON.stringify({ id: message.id, openChildren: outcome.children, oversized: outcome.oversized }));
+        // Only a lock miss before any journal access may be retried. Never
+        // retry an uncertain save or wait through an epoch change.
+        const until = performance.now() + 100;
+        let outcome = tasks.submit?.(message.operation, command as TaskChange);
+        while (outcome?.state === "rejected" && outcome.refusal?.reason === "busy" && performance.now() < until) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          if (socket.destroyed || selected !== epoch || !tasks.valid()) throw Error();
+          if (performance.now() >= until) break;
+          outcome = tasks.submit?.(message.operation, command as TaskChange);
+        }
+        if (outcome?.state === "rejected" && (outcome.children || outcome.oversized || outcome.refusal) && tasks.valid()) {
+          socket.end(JSON.stringify({ id: message.id, openChildren: outcome.children, oversized: outcome.oversized, refusal: outcome.refusal }));
           return;
         }
         if (outcome?.state !== "committed" && outcome?.state !== "replay") throw Error();
@@ -122,7 +132,7 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
         !lstatSync(launch.deployDir + "/tasks-v2-pending", { throwIfNoEntry: false });
       if (!tasks.valid() || (!read && command.action !== "invalidate" && command.action !== "native" && view.state !== "current")) throw Error();
       socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view, waiting } }));
-    });
+    }
   });
   function close() {
     epoch++;

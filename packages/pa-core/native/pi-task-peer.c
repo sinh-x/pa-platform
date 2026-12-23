@@ -2,6 +2,7 @@
 // The listener is bound here so libuv never owns or unlinks its pathname.
 #define _GNU_SOURCE
 #include <node_api.h>
+#include <errno.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -76,8 +77,10 @@ static napi_value lock_tasks(napi_env env, napi_callback_info info) {
         (argc == 2 && napi_get_value_bool(env, args[1], &read_only) != napi_ok) ||
         napi_get_value_int32(env, args[0], &fd) != napi_ok || fd < 0 ||
         fcntl(fd, F_GETFD) != FD_CLOEXEC || fstat(fd, &st) || !S_ISDIR(st.st_mode) ||
-        st.st_uid != getuid() || (st.st_mode & 077) || flock(fd, (read_only ? LOCK_SH : LOCK_EX) | LOCK_NB) ||
-        napi_get_boolean(env, true, &result) != napi_ok) return NULL;
+        st.st_uid != getuid() || (st.st_mode & 077)) return NULL;
+    int acquired = flock(fd, (read_only ? LOCK_SH : LOCK_EX) | LOCK_NB) == 0;
+    if (!acquired && errno != EWOULDBLOCK) return NULL;
+    if (napi_get_boolean(env, acquired, &result) != napi_ok) return NULL;
     return result;
 }
 

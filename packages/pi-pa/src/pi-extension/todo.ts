@@ -27,7 +27,7 @@ import {
   type ActivityEvent,
   type DeploymentTaskSnapshot,
 } from "@pa-platform/pa-core";
-import { hasTaskOwner, taskCall, TaskSizeError, type TaskCommand } from "@pa-platform/pa-core/task-client";
+import { hasTaskOwner, taskCall, TaskRefusalError, type TaskCommand } from "@pa-platform/pa-core/task-client";
 import { resolve } from "node:path";
 import { auditPiValueFromEnvironment } from "../diagnostics.js";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -162,7 +162,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
           const selected = selection;
           if (disposed || epoch === undefined) throw Error("Task list unavailable. Check the current session before changing tasks.");
           const result = await taskCall(env, input as TaskCommand, { operation, epoch }).catch(error => {
-            if (!disposed && selected === selection && error instanceof TaskSizeError) throw error;
+            if (!disposed && selected === selection && error instanceof TaskRefusalError) throw error;
             if (!disposed && selected === selection && error instanceof OpenTaskChildrenError) {
               throw Error(openChildrenDiagnostic(error));
             }
