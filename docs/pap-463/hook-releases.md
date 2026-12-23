@@ -26,6 +26,11 @@ The settings `PA_RUN_CONTEXT`, `PA_RUN_UTILITIES`, `PA_RUN_TOOLS`,
 setting for one launch removes only the tool check. The full list is in
 [inventory.json](inventory.json).
 
+The Pi lifecycle rows list the handlers PA registers for tracked tasks and
+views. Each utility has its own row for each event it handles. Optional
+editors forward events chosen by the bundled vendor factories. The inventory
+covers their build and launch switches and excludes vendor callbacks.
+
 ## How a release is selected
 
 Three independent facts must agree at launch.

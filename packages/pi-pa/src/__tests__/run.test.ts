@@ -362,6 +362,22 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
 });
 
+test("Pi lifecycle inventory matches actual registrations with and without context", () => {
+  const inventory = JSON.parse(readFileSync(new URL("../../../../docs/pap-463/inventory.json", import.meta.url), "utf8"));
+  const ids = inventory.rows.map((row: { id: string }) => row.id) as string[];
+  for (const [context, mode] of [["0", "foreground"], ["1", "foreground"], ["1", "headless"]] as const) {
+    const events: string[] = [];
+    const host = { on: (event: string) => { events.push(event); }, registerTool() {}, registerCommand() {} } as PiRuntime;
+    registerSessionUtilities(host, { PA_TRACK_ONLY: "1", PA_TASK_SOCKET: "unavailable", PA_DEPLOYMENT_ID: "d-abc123",
+      PA_DEPLOYMENT_DIR: "/unused", PA_PI_EXECUTION_MODE: mode, PA_RUN_CONTEXT: context, PA_RUN_EDITORS: "0" });
+    const matching = ids.filter(id => id.startsWith(context === "0" ? "pi-lifecycle:todo:" : "pi-lifecycle:") &&
+      (mode === "foreground" || !id.startsWith("pi-lifecycle:agent-context-ui:")));
+    const names = (rows: string[]) => rows.map(id => id.split(":")[2]).sort();
+    assert.notDeepEqual(names(matching.filter(id => id !== "pi-lifecycle:todo:session_before_switch")), events.sort());
+    assert.deepEqual(names(matching), events);
+  }
+});
+
 test("session utilities add only todo, question and read-only panels; a tracked run publishes only its task list", async t => {
   const root = mkdtempSync(join(tmpdir(), "ppa-utilities-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1002,7 +1018,10 @@ test("F3 V4 Pi withholds every implicit surface from nested and copied launches"
             { name: "todo add", shows: seen, run: who => todo(who, { action: "add", text: "Extra" }) },
             { name: "session start", silent: true, run: async who => {
               if (who === "nested") return nested({ action: "initialize" });
-              await (who === "owner" ? outer : inner).event(who, "session_start");
+              const host = who === "owner" ? outer : inner;
+              const before = (await host.screen(who)).draws;
+              await host.event(who, "session_start");
+              assert.doesNotMatch((await host.screen(who)).frames.slice(before).join(" "), /No task added yet/);
               return { ok: true, text: "" };
             } },
             { name: "context text", shows: seen, run: who => command(who, ["context"]) },
@@ -1010,6 +1029,12 @@ test("F3 V4 Pi withholds every implicit surface from nested and copied launches"
             ...(headless ? [] : [{ name: "status footer", shows: seen, run: footer }]),
           ];
           await isolationMatrix(t, headless ? "pi headless" : "pi interactive", dirs[0], dirs[1], surfaces, /L-private/, /M-own/);
+          if (!headless) {
+            const frames = (await inner.screen("copied")).frames.join(" ");
+            assert.doesNotMatch(frames, /TST-1|L-private/);
+            assert.ok(!frames.includes(L.PA_DEPLOYMENT_ID!));
+            assert.match((await inner.screen("own")).status!, /M-own/);
+          }
           const saved = savedTasks(dirs[0]);
           for (const argv of [["status", L.PA_DEPLOYMENT_ID!], ["context", "--deployment", L.PA_DEPLOYMENT_ID!, "--json"]]) {
             const named = await command("own", argv);

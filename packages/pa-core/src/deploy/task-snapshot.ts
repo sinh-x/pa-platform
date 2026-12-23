@@ -588,6 +588,8 @@ export interface TaskPublication {
   frozenAt?: string;
   /** A Pi list whose session branch was not confirmed current: frozen at its save. */
   unverifiedSave?: true;
+  /** Internal revision binding for the Pi display challenge. */
+  journalToken?: string;
 }
 
 /**
@@ -617,6 +619,10 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       if (view.state === "stale") return { snapshot: view.snapshot, frozenAt: view.frozenAt,
         notice: view.reason === "divergence" ? "Native tasks differ from the PA save. Timer stopped. Ask the session owner to reconcile the change."
           : "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
+      if (record.runtime === "pi" && !confirmsPi?.(view.snapshot, view.token)) {
+        return { snapshot: view.snapshot, journalToken: view.token, frozenAt: view.snapshot.updatedAt,
+          unverifiedSave: true, notice: unverifiedSaveNotice(view.snapshot.updatedAt, now) };
+      }
       return { snapshot: view.snapshot };
     }
     if (claudeTaskLaunch(path, id)) {

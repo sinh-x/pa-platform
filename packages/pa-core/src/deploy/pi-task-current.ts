@@ -118,17 +118,23 @@ function receive(socket: Socket, deadline: number, complete: (text: string) => v
   });
 }
 
-export function startPiTaskPublisher(id: string, sessionId: string) {
+export function startPiTaskPublisher(id: string, sessionId: string | (() => Promise<string | undefined>)) {
   const owner = localIdentity(id);
-  if (owner.pid !== process.pid || owner.session !== sessionId) return unavailable();
+  if (owner.pid !== process.pid || (typeof sessionId === "string" && owner.session !== sessionId)) return unavailable();
   let generation = 0;
   let current: string | undefined;
   const server = createServer({ allowHalfOpen: true }, socket => {
     receive(socket, performance.now() + 150, text => {
       const nonce = text.slice(0, 64);
-      if (current && /^[a-f0-9]{64}$/.test(nonce) && text === [nonce, id, owner.key, current].join(":")) {
-        socket.end(text + ":" + generation);
-      } else socket.destroy();
+      if (!/^[a-f0-9]{64}$/.test(nonce) || !text.startsWith([nonce, id, owner.key, ""].join(":"))) return socket.destroy();
+      const selected = generation;
+      const reply = (token?: string) => {
+        if (token && selected === generation && text === [nonce, id, owner.key, token].join(":")) {
+          socket.end(text + ":" + selected);
+        } else socket.destroy();
+      };
+      if (typeof sessionId === "string") reply(current);
+      else void sessionId().then(reply, () => socket.destroy());
     });
   });
   server.maxConnections = 4;
@@ -144,7 +150,7 @@ export function startPiTaskPublisher(id: string, sessionId: string) {
   }
   const invalidate = () => { current = undefined; generation++; };
   return {
-    sessionId,
+    sessionId: owner.session as string,
     invalidate,
     published(snapshot: DeploymentTaskSnapshot) {
       if (snapshot.deploymentId === id) current = digest(JSON.stringify(snapshot) + "\n");
@@ -164,10 +170,11 @@ async function exchange(path: string, pid: number, request: string, deadline: nu
   let socket: Socket;
   try { socket = new Socket({ fd, readable: true, writable: true, allowHalfOpen: true }); }
   catch (error) { closeSync(fd); throw error; }
-  return new Promise<boolean>(resolve => {
-    socket.once("close", () => resolve(false));
+  return new Promise<string | undefined>(resolve => {
+    socket.once("close", () => resolve(undefined));
     receive(socket, deadline, reply => {
-      resolve(reply.startsWith(request + ":") && /^[1-9]\d{0,15}$/.test(reply.slice(request.length + 1)));
+      const generation = reply.slice(request.length + 1);
+      resolve(reply.startsWith(request + ":") && /^[1-9]\d{0,15}$/.test(generation) ? generation : undefined);
       socket.destroy();
     });
     if (performance.now() >= deadline) socket.destroy();
@@ -187,11 +194,17 @@ export async function humanTaskPublication(path: string, id: string, runtime: st
     if (performance.now() >= deadline || path !== deploymentTaskSnapshotPath(privateDir(id))) return saved;
     const owner = binding(id);
     const endpoint = evidence(owner.path, true);
-    const sha = digest(JSON.stringify(saved.snapshot) + "\n");
-    const request = [randomBytes(32).toString("hex"), id, owner.key, sha].join(":");
-    if (performance.now() < deadline && await exchange(owner.path, owner.pid, request, deadline) &&
-        performance.now() < deadline && binding(id).key === owner.key && evidence(owner.path, true) === endpoint) {
-      return readTaskPublication(path, id, runtime, (_, actual) => actual === sha && performance.now() < deadline, now);
+    const sha = saved.journalToken ?? digest(JSON.stringify(saved.snapshot) + "\n");
+    const confirm = () => exchange(owner.path, owner.pid, [randomBytes(32).toString("hex"), id, owner.key, sha].join(":"), deadline);
+    if (performance.now() >= deadline) return saved;
+    const selected = await confirm();
+    if (!selected || performance.now() >= deadline) return saved;
+    // A delayed X response must not resume time after X → Y → X. Require
+    // a fresh nonce on the same selection, endpoint and journal revision.
+    if (saved.journalToken && selected !== await confirm()) return saved;
+    if (performance.now() < deadline && binding(id).key === owner.key && evidence(owner.path, true) === endpoint) {
+      const checked = readTaskPublication(path, id, runtime, (_, actual) => actual === sha && performance.now() < deadline, now);
+      if (checked.snapshot && !checked.notice) return checked;
     }
   } catch { /* Missing, late or changed evidence never unfreezes a task. */ }
   return saved;

@@ -12,7 +12,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type 
 import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "./context-text.js";
-import { hasTaskOwner, taskCall } from "@pa-platform/pa-core/task-client";
+import { hasTaskOwner, observeTasks } from "@pa-platform/pa-core/task-client";
 import type { TodoDetails } from "./todo.js";
 import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
@@ -98,6 +98,7 @@ export function piGitWidgetLines(groups: StatusGroup[], width: number, style?: S
 
 export interface ContextUiModuleOptions {
   collector?: ContextCollectorDependencies;
+  observe?: typeof observeTasks;
   limiter?: ContextRefreshLimiter;
   lifecycle?: PiSessionLifecycle;
   associateTicket?: typeof associateDeploymentTicket;
@@ -135,7 +136,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const onResize = () => publish();
   let resizeListening = false;
   let refreshInput: ContextRefreshInput = { cwd: process.cwd() };
-  let snapshot = initialContextSnapshot(refreshInput, options.collector);
+  let snapshot: PaContextSnapshot;
   let sidebar: ContextSidebarComponent | undefined;
   let overlayHandle: OverlayHandle | undefined;
   let overlayHidden = true;
@@ -154,6 +155,11 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const taskEnv = collector.env ?? process.env;
   const owned = taskEnv.PA_TRACK_ONLY === "1" &&
     (!!taskEnv.PA_TASK_SOCKET || !!taskEnv.PA_DEPLOYMENT_DIR && hasTaskOwner(taskEnv.PA_DEPLOYMENT_DIR));
+  const observe = options.observe ?? observeTasks;
+  const withheld = () => initialContextSnapshot({
+    cwd: refreshInput.cwd, todo: { ...emptyTodoDetails(), notice: "Task state unavailable" },
+  }, { env: {} });
+  snapshot = owned ? withheld() : initialContextSnapshot(refreshInput, options.collector);
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
   let refreshPending = false;
@@ -203,6 +209,17 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       while (refreshPending && !disposed) {
         refreshPending = false;
         const generation = observationGeneration;
+        // Never seed, collect or publish a launch projection from copied
+        // environment variables. Bind both sides of a slow registry read.
+        const proof = owned ? await observe(taskEnv).catch(() => undefined) : undefined;
+        if (disposed || generation !== observationGeneration) continue;
+        if (owned && !proof) {
+          snapshot = withheld();
+          gitSummary = undefined;
+          lastRegistryAttempt = undefined;
+          publish();
+          continue;
+        }
         const started = now();
         const due = detailRefreshing || forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
           || snapshot.repository.cwd !== refreshInput.cwd;
@@ -215,8 +232,16 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
           collectContext(snapshot, input, { ...collector, skipRegistry: !due }).finally(() => { registryInFlight = false; }),
           readGitSummary?.(input.cwd, gitController.signal).catch(() => undefined),
         ]);
-        if (owned && !disposed && generation === observationGeneration) {
-          const result = await taskCall(taskEnv, { action: "observe" }).catch(() => undefined);
+        if (proof && !disposed && generation === observationGeneration) {
+          const result = await observe(taskEnv, proof).catch(() => undefined);
+          if (disposed || generation !== observationGeneration) continue;
+          if (!result) {
+            snapshot = withheld();
+            gitSummary = undefined;
+            lastRegistryAttempt = undefined;
+            publish();
+            continue;
+          }
           next.todo = todoContext(result?.view.state === "current" ? { ...result.view.snapshot, action: "list" }
             : { ...emptyTodoDetails(), notice: "Task state unavailable" });
         }
@@ -253,7 +278,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
   const startPeriodicRefresh = () => {
     stopPeriodicRefresh();
-    if (disposed || !snapshot.deployment.id) return;
+    if (disposed || (!owned && !snapshot.deployment.id)) return;
     periodicRefreshTimer = (options.setInterval ?? setInterval)(requestRefresh, CONTEXT_REFRESH_INTERVAL_MS);
     periodicRefreshTimer.unref?.();
   };
@@ -317,7 +342,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       return;
     }
     currentContext = context;
-    if ((!overlayHandle || overlayHidden) && snapshot.deployment.id) {
+    if ((!overlayHandle || overlayHidden) && (owned || snapshot.deployment.id)) {
       // Withhold current-ticket claims while opening against a live observation.
       // An already-running registry observation can serve the detail open too.
       detailRefreshing = true;
@@ -469,7 +494,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       todo: owned ? undefined : todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
     };
     refreshInput.thinking = pi.getThinkingLevel?.();
-    snapshot = initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
+    snapshot = owned ? withheld() : initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
     gitSummary = undefined;
     if (context.mode === "tui" && !resizeListening && process.stdout.isTTY) { process.stdout.on("resize", onResize); resizeListening = true; }
     forceRegistry = true;
@@ -501,7 +526,9 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     pi.on?.(event, () => {
       observationGeneration++;
       gitController?.abort();
-      snapshot.todo = todoContext({ ...emptyTodoDetails(), notice: "Task state unavailable" });
+      snapshot = withheld();
+      gitSummary = undefined;
+      forceRegistry = true;
       publish();
     });
   }

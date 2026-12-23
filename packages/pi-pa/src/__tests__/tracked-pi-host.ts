@@ -19,14 +19,14 @@ export function piHost(cwd: string, env: NodeJS.ProcessEnv) {
     const instances = new Map();
     function load(name, env) {
       const handlers = new Map(), tools = new Map();
-      const screen = { status: undefined, draws: 0 };
+      const screen = { status: undefined, draws: 0, frames: [] };
       const pi = new Proxy({
         on(event, handler) { handlers.set(event, [...handlers.get(event) ?? [], handler]); },
         registerTool(tool) { tools.set(tool.name, tool); },
         getThinkingLevel: () => "off", getActiveTools: () => [], getAllTools: () => [],
       }, { get: (target, key) => target[key] ?? (() => undefined) });
       const ui = new Proxy({ theme: plain, setStatus(id, text) {
-        if (id === "pa-context") { screen.status = text; screen.draws++; }
+        if (id === "pa-context") { screen.status = text; screen.draws++; screen.frames.push(text); }
       } }, { get: (target, key) => target[key] ?? (() => undefined) });
       const context = { cwd: process.cwd(), hasUI: true, mode: "rpc", ui, model: { provider: "demo", id: "test" },
         sessionManager: { getBranch: () => [], getEntries: () => [], getSessionId: () => "session" } };
@@ -85,7 +85,7 @@ export function piHost(cwd: string, env: NodeJS.ProcessEnv) {
     event: (name: string, event: string) => send<void>("event", { name, event }),
     todo: (name: string, operation: string, input: object) =>
       send<{ details: { tasks: Record<string, unknown>[]; nextId: number }; text: string }>("tool", { name, operation, input }),
-    screen: (name: string) => send<{ status?: string; draws: number }>("screen", { name }),
+    screen: (name: string) => send<{ status?: string; draws: number; frames: string[] }>("screen", { name }),
     run: (argv: string[], input = "", selected = env) => send<{ status: number | null; out: string; err: string }>("run", { argv, input, env: selected }),
     kill() { child.kill(); },
   };

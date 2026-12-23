@@ -33,6 +33,17 @@ export function scan() {
   add('pi-extension', all(pi, /"(?:\.\/)?([\w-]+-extension)\.js"/g));
   add('pi-tool', [...all(pi, /\b(pa_[a-z]+)\b/g), ...['todo', 'question'].flatMap(name => all(read(`packages/pi-pa/src/pi-extension/${name}.ts`), /^ {4}name: "(\w+)",$/gm))]);
   add('pi-event', all(read('packages/pi-pa/src/track-extension.ts'), /(?:observe|pi\.on)\("(\w+)"/g));
+  // A single event can be owned independently by several utilities. Keep
+  // loop registrations, and exclude the legacy Todo publisher below v2.
+  for (const owner of ['todo', 'context-ui', 'git-context-ui', 'agent-context-ui']) {
+    const source = read('packages/pi-pa/src/pi-extension/' + owner + '.ts');
+    const body = owner === 'todo' ? source.split('const publish = options.sessionLocalOnly')[0] : source;
+    const events = all(body, /pi\.on\?\.\("(\w+)"/g);
+    for (const [, variable, names, registered] of body.matchAll(/for \(const (\w+) of \[([^\]]+)\](?: as const)?\)\s*\{?\s*pi\.on\?\.\((\w+),/g)) {
+      if (variable === registered) events.push(...all(names, /"(\w+)"/g));
+    }
+    add('pi-lifecycle:' + owner, events);
+  }
   const flake = read('flake.nix');
   add('build', [...all(flake, /^ {8}(enable\w+) \? /gm), ...all(flake, /^ {8}(hookInstallation) \? /gm)]);
   return [...found].sort();

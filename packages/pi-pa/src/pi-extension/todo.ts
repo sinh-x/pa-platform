@@ -142,6 +142,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
       let epoch: number | undefined;
       let disposed = false;
       const detach = async () => {
+        invalidate();
         const selected = ++selection;
         epoch = undefined;
         const result = await taskCall(env, { action: "invalidate" }).catch(() => undefined);
@@ -150,10 +151,20 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
       for (const event of ["session_before_tree", "session_before_switch", "session_before_fork", "session_tree"]) pi.on?.(event, detach);
       pi.on?.("session_start", async () => {
         disposed = false;
+        if (!peer && env.PA_DEPLOYMENT_ID) {
+          try {
+            peer = startPiTaskPublisher(env.PA_DEPLOYMENT_ID, async () => {
+              const selected = selection;
+              if (disposed || epoch === undefined) return;
+              const result = await taskCall(env, { action: "observe" }, { epoch, timeout: 100 });
+              if (!disposed && selection === selected && result.view.state === "current") return result.view.token;
+            });
+          } catch { /* Human inspection keeps the saved duration without a verified launch. */ }
+        }
         await detach();
         if (epoch !== undefined) await taskCall(env, { action: "initialize" }, { epoch }).catch(() => undefined);
       });
-      pi.on?.("session_shutdown", async () => { disposed = true; await detach(); });
+      pi.on?.("session_shutdown", async () => { disposed = true; close(); await detach(); });
       const tool = createTodoTool(store);
       pi.registerTool?.({
         ...tool, parameters: todoParams(true),
