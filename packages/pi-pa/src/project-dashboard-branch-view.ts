@@ -118,10 +118,15 @@ function ticketTabs(host,data,current){
 
 export const BRANCH_DETAILS_CSS = `
 .branch-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-.branch-tabs [aria-selected=true]{background:#dff1ef;border-color:var(--teal);font-weight:700}
-[role=tabpanel]:focus-visible,.branch-patch:focus-visible{outline:3px solid #168b96;outline-offset:2px}
+.branch-tabs [aria-selected=true]{background:var(--tint);border-color:color-mix(in srgb,var(--teal) 42%,var(--line));color:var(--teal)}
 .branch-comparison{min-width:0}.branch-comparison>p,[role=tabpanel]>label{display:block;margin:0 0 8px}
-[role=tabpanel] select{max-width:100%;font:inherit;color:inherit}
-.branch-counts{width:fit-content;background:#dff1ef;color:#115859;padding:2px 8px;border-radius:6px;font-weight:700}
+.branch-counts{width:fit-content;background:var(--tint);color:var(--teal);padding:2px 8px;border-radius:5px;font-weight:650}
 ${BRANCH_REVIEW_CSS}
+.branch-review-modes [aria-pressed=true]{background:var(--tint);border-color:color-mix(in srgb,var(--teal) 42%,var(--line));color:var(--teal)}
+.branch-commit-select,.branch-review-tree input{padding:6px 10px;color:var(--ink);background:var(--panel);border-color:var(--line)}.branch-commit-select:focus-visible{outline:3px solid #308cec;outline-offset:2px}
+.branch-insertions{color:var(--on-green)}.branch-deletions{color:var(--on-red)}
+.branch-file-link{justify-content:flex-start;min-height:30px;padding:4px 8px;font-size:12px}.branch-file-link[aria-current=true]{background:var(--tint)}.branch-review-tree nav ul{list-style:none}
+.branch-diff-card,.branch-hunk,.branch-patch-notice{background:var(--panel)}.branch-diff-card summary{background:var(--soft)}
+.branch-hunk{background:color-mix(in srgb,var(--blue) 14%,var(--panel))}.branch-patch-notice{background:color-mix(in srgb,var(--gold) 16%,var(--panel))}
+.branch-diff-row.add{background:color-mix(in srgb,var(--green) 14%,var(--panel))}.branch-diff-row.delete{background:color-mix(in srgb,var(--red) 13%,var(--panel))}
 `;
