@@ -42,6 +42,7 @@
           piNode = pkgs.nodejs_24;
           packageJson = builtins.fromJSON (builtins.readFile ./package.json);
           treehouse = pkgs.callPackage ./nix/treehouse.nix {};
+          observer = pkgs.callPackage ./nix/treehouse-observe.nix {};
           dashboardTreehouse = pkgs.callPackage ./nix/treehouse-dashboard.nix {};
           reviewProvenance = pkgs.writeText "review-runtime-provenance.json" (builtins.toJSON {
             schemaVersion = "pa-review-runtime/v1";
@@ -191,6 +192,19 @@
             install -Dm755 scripts/pap-167-pi-retry-smoke.mjs $share/scripts/pap-167-pi-retry-smoke.mjs
             cp packages/pa-core/package.json $share/packages/pa-core/package.json
             cp -r packages/pa-core/dist $share/packages/pa-core/dist
+            # Both launchers import this same store module. Unsupported systems
+            # retain the source sentinel and cannot start observation.
+            ${pkgs.lib.optionalString (system == "x86_64-linux") ''
+              helper="${observer}/bin/treehouse-observe"
+              test -x "$helper"
+              digest=$(sha256sum "$helper" | cut -d' ' -f1)
+              substituteInPlace "$share/packages/pa-core/dist/worktree-return/observer-selection.js" \
+                --replace-fail '@PA_OBSERVER@' "$helper" \
+                --replace-fail '@PA_OBSERVER_DIGEST@' "$digest" \
+                --replace-fail '@PA_OBSERVER_VERSION@' 'v${observer.version}' \
+                --replace-fail '@PA_OBSERVER_PROTOCOL@' 'pa-treehouse-observation/v1' \
+                --replace-fail '@PA_OBSERVER_GIT@' '${pkgs.git}/bin'
+            ''}
             ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
               for host in ${pkgs.nodejs_22}/bin/node ${piNode}/bin/node; do
                 "$host" -e 'if (typeof require(process.argv[1]) !== "function") process.exit(1)' "$share/packages/pa-core/dist/pi-task-peer.node"
@@ -372,6 +386,8 @@
           pa-platform = defaultPaPlatform;
           ppa = defaultPaPlatform;
           default = defaultPaPlatform;
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          treehouse-observe = (pkgsFor system).callPackage ./nix/treehouse-observe.nix {};
         });
 
 

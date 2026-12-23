@@ -33,7 +33,15 @@ export function operatorTerminal(assertOperator: () => void = assertUnmanagedOpe
         const finish = (error?: Error) => {
           if (complete) return; complete = true;
           process.stdin.off("data", input); process.stdin.off("end", ended); process.stdin.off("error", failed);
-          process.stdin.setRawMode(wasRaw); if (wasFlowing !== true) process.stdin.pause(); process.stderr.write("\n");
+          // A foreground handoff can make setRawMode emit EIO synchronously.
+          // Never accept the response if terminal restoration failed.
+          const restoreFailed = () => { error = new Error("Operator terminal restoration failed"); };
+          process.stdin.once("error", restoreFailed);
+          try { process.stdin.setRawMode(wasRaw); }
+          catch { restoreFailed(); }
+          finally { process.stdin.off("error", restoreFailed); }
+          if (wasFlowing !== true) process.stdin.pause();
+          process.stderr.write("\n");
           const result = Buffer.from(data.subarray(0, length)); data.fill(0);
           if (error) { result.fill(0); reject(error); } else resolve(result);
         };

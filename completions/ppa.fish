@@ -126,3 +126,8 @@ complete -c ppa -n '__fish_seen_subcommand_from operation' -l format -r -a pa-op
 complete -c ppa -n '__fish_seen_subcommand_from operation; and __fish_seen_subcommand_from run' -l command -r -d 'Safe bounded shell command'
 complete -c ppa -n '__fish_seen_subcommand_from operation; and __fish_seen_subcommand_from run' -l timeout -r -d 'Per-operation seconds (max 14400)'
 complete -c ppa -n __pa_run_active -l provider -x -a 'openai openai-codex anthropic deepseek' -d 'Model provider'
+
+complete -c ppa -n __fish_use_subcommand -a worktree -d 'Inspect or return ticket worktrees'
+complete -c ppa -f -n '__fish_seen_subcommand_from worktree; and test (count (commandline -opc)) -eq 2' -a 'list return'
+complete -c ppa -f -n '__fish_seen_subcommand_from worktree; and __fish_seen_subcommand_from return; and test (count (commandline -opc)) -eq 3' -l slot -r -d 'Physical slot number'
+complete -c ppa -f -n '__fish_seen_subcommand_from worktree; and __fish_seen_subcommand_from return; and test (count (commandline -opc)) -eq 3' -l all-done -d 'Confirm eligible Done worktrees individually'

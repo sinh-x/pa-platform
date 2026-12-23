@@ -30,6 +30,8 @@ import { ModelChoiceError, resolveTrackedModel, trackedModelConfig, trackedPairD
 import { bindTrackedExecutable, checkTrackedEffort, effortModel, isReasoningEffort, requestedEffortText, resolveTrackedEffort,
   TRACKED_EFFORT_HELP, trackedEffortNotStarted, type ReasoningEffort, type TrackedEffort, type TrackedEffortEvidenceReader,
   type TrackedEffortIssue, type TrackedExecutable } from "./tracked-effort.js";
+import { recordBinding } from "../worktree-return/binding.js";
+import type { WorktreeBinding } from "../worktree-return/state.js";
 import { observeTrackedCheckout } from "./tracked-checkout.js";
 import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicket, type TrackedWorktree, type TrackedWorktreeDependencies } from "./tracked-worktree.js";
 
@@ -345,7 +347,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, "Codex background execution is unavailable", "Check the parent launch settings"));
     return 1;
   }
-  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader);
+  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   const denyEffort = (issue: TrackedEffortIssue, level?: ReasoningEffort): number => {
@@ -488,11 +490,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     }
     return true;
   };
+  let lease: WorktreeBinding | undefined;
   let worktree: TrackedWorktree | undefined;
   if (parsed.ticketWorktree) {
     const blocked = new Error("Worktree start blocked");
     try {
       worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
+        onLease: value => { lease = value; },
         beforeSwitch: cwd => { if (!claimTarget(cwd)) throw blocked; } }, deps.worktree);
     } catch (error) {
       if (error !== blocked) io.stderr(trackedWorktreeNotStarted(error));
@@ -610,13 +614,22 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 0;
   }
 
+  if (selected) {
+    try {
+      if (!lease) throw new Error();
+      recordBinding(lease, selected.kind === "reused" ? "reuse" : "start", env, deps.worktree);
+    } catch {
+      lease = undefined;
+      io.stderr("Launch continues, but PA could not verify the saved lease binding. The repository operator should check the ticket and lease before relying on return preview.");
+    }
+  }
   const modelLabel = intent.model ?? (intent.nativeSelector ? "native-selected" : runtime.defaultModel);
   const provider = intent.provider ?? runtime.provider;
   const startedAt = new Date().toISOString();
   let launcher: ReturnType<typeof holdTrackedLock> | undefined;
   using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   const recorded = true;
-  const session: SupervisedSession = { duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
+  const session: SupervisedSession = { lease, duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
     generation: sessionId, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName };
   if (parsed.headless && codex) {
     session.version = 2;
@@ -706,14 +719,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
-  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeReader);
+  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeReader, deps.worktree);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
   if (transcript) io.stdout(`Transcript: ${transcript}`);
   return exitCode;
 }
 
-interface SupervisedSession extends LaunchReceipt { duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean }
+interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean }
 
 /** Another running session of the same team and mode in the same folder, other than the caller. Codex child exit does not establish launcher settlement. */
 function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string; conservative?: boolean }): string | undefined {
@@ -755,9 +768,9 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   try {
     const serialized = JSON.stringify(session);
     writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    if (session.version) {
+    if (session.version || session.lease) {
       env = { ...env, PA_HEADLESS_DIGEST: launchDigest(serialized, env) };
-      writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
+      if (session.version) writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
     }
     try { verifyStart(session); }
     catch { cancel(); io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
@@ -798,7 +811,7 @@ function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
-async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeReader): Promise<number> {
+async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeReader, worktree?: TrackedWorktreeDependencies): Promise<number> {
   let session: SupervisedSession;
   let claimed: { deployDir: string; team: string } | undefined;
   let supervisor: ReturnType<typeof holdTrackedLock> | undefined;
@@ -820,6 +833,8 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     }
     const raw = readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8");
     session = JSON.parse(raw) as SupervisedSession;
+    if (session.lease && (env.PA_HEADLESS_DIGEST !== launchDigest(raw, env) ||
+        session.lease.path !== session.cwd || session.lease.ticket !== env.PA_TICKET_ID)) throw Error("launch file does not match");
     if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args)) throw Error("launch file does not match");
     if (runtime.runtime === "codex") {
       if (!((session.version === 1 && session.selection === undefined) || (session.version === 2 && session.selection !== undefined)) ||
@@ -863,7 +878,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     }
   } catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
   using retention = { [Symbol.dispose]() { held?.lease.dispose(); } };
-  return await superviseChild(session, runtime, io, childEnv, run, held, observer);
+  return await superviseChild(session, runtime, io, childEnv, run, held, observer, worktree);
 }
 
 // A missing or unreadable launch receipt must not promote staged success.
@@ -875,7 +890,7 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();
@@ -924,6 +939,10 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     return { exitCode: 127, errorMessage: "Codex process startup failed" };
   });
 
+  if (session.lease) {
+    try { recordBinding(session.lease, "exit", env, worktree); }
+    catch { io.stderr("PA could not verify the final branch binding. Session exit handling continues. The repository operator should reconcile the lease and ticket branch before relying on return preview."); }
+  }
   if (!recorded) return result.exitCode;
   try {
     const native = runtime.runtime !== "codex" ? undefined : !codexOutcomeIntact(deployDir, env.PA_CODEX_LAUNCH)

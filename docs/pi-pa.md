@@ -854,6 +854,86 @@ Verified success, failure, or crash handling refreshes authenticated `headSha`
 and finalizes PA ticket/worktree slots, permits, mutation leases, and borrowers.
 Builder finalization never returns the Treehouse checkout.
 
+### Return an integrated ticket worktree
+
+From the registered repository, open a standalone terminal outside any agent
+session. Start with `ppa worktree list` to see free capacity and preliminary
+checks. Choose one of these forms.
+
+```bash
+ppa worktree return PAP-433
+ppa worktree return --slot 12
+ppa worktree return --all-done
+```
+
+A single selection can precede Done. Bulk selection skips tickets outside Done
+and prompts once per eligible checkout. Inspect the full HEAD and local
+integration proof, lease identity and generated paths. Check for external use
+yourself because process visibility may be incomplete. Type the fresh code
+only if the checkout is idle. Enter keeps it leased. A terminal cannot establish
+human identity against another program controlling that same terminal.
+
+Before each confirmation, check the slot-relative list of directories, regular
+files (including hidden files) and symlinks. A directory moves as a unit to
+recoverable Trash. Symlink targets stay in place. An incomplete, unsafe or
+oversized list blocks confirmation. See the ticket audit for recovery IDs.
+If a request is interrupted, preserve the records and have the operator verify
+the original lease before proceeding. Never repeat an uncertain request.
+If the original lease is absent, use the exact `ppa worktree-return reconcile
+--lease` command and digest printed with the pending operation. This records
+the observed release without resubmitting it. Reconciliation and advanced
+`ppa worktree-return preview` require trusted observer coverage, which is
+unavailable in this build. Preserve the receipt and ask the PA maintainer
+to verify the original lease and ticket audit. A different lease in that
+slot can be returned only after PA verifies the new assignment, checks
+that the earlier lease is absent from the entire pool and obtains fresh
+confirmation. This leaves the old receipt unresolved and never retries it.
+
+Even after a successful rollback, PA retains the attempt record. Check the
+original files against the Trash IDs and ask the PA maintainer to investigate
+the interrupted preparation. Do not clear the audit or retry the same lease.
+No Done update, launch or built-in timer schedules a return. Existing user
+units and saved policy records remain operator-managed.
+
+#### Generated files and Trash
+
+Use `ppa worktree-return policy show --repo <key>` to inspect the saved patterns.
+The default is empty. Manual return has one exception for the ignored root
+symlink `.pre-commit-config.yaml` pointing directly to
+`/nix/store/<32-character Nix hash>-pre-commit-config.json`. PA checks the link
+text without opening its target. For example, if `ppa worktree list` flags
+that link in slot 12, use `ppa worktree return --slot 12` to review it.
+The prompt includes a line like this one.
+
+```text
+symlink ".pre-commit-config.yaml" (one-time confirmation outside the manifest)
+```
+
+The code confirms this lease and the complete displayed inventory once.
+It saves no policy. Ordinary preview still requires manifest coverage.
+Other unlisted files, including a regular copy of that config, block return.
+PA also refuses recognizable private or local settings even under a listed
+directory. It checks names and filesystem identities without reading file
+contents, so review the list for sensitive data yourself.
+Keep any user data out of approved directories. Review each pattern and its
+contents with the repository owner before configuring it.
+
+The policy file is `$PA_PLATFORM_DATA/worktree-return/policy.json`. The data
+directory defaults to `~/.local/share/pa-platform`. Use operator-owned real
+directories (mode 0700) and a regular file (mode 0600), without symlinks or
+hard links. For a new policy only, this example allows ignored files under
+the top-level `dist` directory of the illustrative repository `sample`.
+
+```json
+{"repos":{"sample":{"manifest":["dist/**"]}}}
+```
+
+Patterns are repository-relative. A single `*` matches within one component.
+Use `**` as a whole component for descendants. Avoid broad patterns.
+Preserve existing repositories, revisions and audit history. Ask the policy
+owner to coordinate any edits while no other operation is running. Always
+check the paths in the confirmation prompt before agreeing.
+
 ### Conditional return requires Sinh's fresh approval
 
 Return is a separate operator-approved action, never deploy cleanup. First prove
@@ -864,14 +944,14 @@ persist that approval and all identities in a durable ticket comment. If the
 approval, comment, or any identity check is missing or changed, stop and retain
 the lease.
 
-Only after those gates may the agent make one non-force conditional attempt:
+Only after those gates may PPA make one non-force conditional attempt:
 
 ```bash
 treehouse return --if-lease-id <exact-lease-id> --if-lease-holder <exact-holder> <exact-physical-path>
 ```
 
 Never add `--force`, and never invoke return automatically. A nonzero result
-preserves the lease and is reported as a blocker; PPA provides no lifecycle
+leaves the outcome unverified and is reported as a blocker; PPA provides no lifecycle
 command to retry, prune, or destroy it.
 
 ### PAP-189 implementation evidence
