@@ -20,6 +20,22 @@ function select(paths) {
   return plan;
 }
 
+test('selected timing-sensitive files run serially while ordinary Pi files stay pooled', () => {
+  const pi = 'packages/pi-pa/src/__tests__/';
+  const expected = [
+    core + '__tests__/document-reader-worker.test.ts',
+    ...['builder-phase-intake', 'herdr-exit-cleanup', 'local-source-security', 'pi-background-runner',
+      'pi-context-ticket', 'pi-deploy', 'pi-native-host', 'pi-template-cli'].map(name => pi + name + '.test.ts'),
+  ];
+  const { selected } = select(undefined);
+  assert.deepEqual(selected.filter(e => e.serial).map(e => e.file).sort(), expected);
+  const affected = select(['packages/pi-pa/src/document-session.ts']).selected;
+  for (const file of expected.filter(file => file.startsWith(pi) && !file.endsWith('/pi-deploy.test.ts'))) {
+    assert.ok(affected.some(e => e.file === file && e.serial), file);
+  }
+  assert.ok(affected.some(e => e.file === pi + 'pi-question.test.ts' && !e.serial));
+});
+
 test('adapters, manifest readers and cross-package references', () => {
   for (const paths of [[codex], [codex, manifest], ['packages/codex-pa/src/bridge/hook.ts'], ['packages/claudecode-pa/src/run.ts']]) {
     const pkg = paths[0].split('/')[1];

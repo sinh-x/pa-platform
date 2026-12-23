@@ -118,3 +118,6 @@ export type * from "./types.js";
 export type * from "./runtime-api/index.js";
 export { dashboardFactsWorker, validDashboardDay } from "./facts/dashboard-read.js";
 export * from "./worktree-return/manual-return.js";
+export { ACTIVITY_LIMITS } from "./daily-activity/budget.js";
+export { localTime, resolveLocalDay, type LocalDay } from "./daily-activity/local-day.js";
+export { NO_TICKET, SESSION_OUTCOMES, type ActivityDayView, type ActivityFilters } from "./daily-activity/day-view.js";
