@@ -66,6 +66,29 @@ or inconsistent observation leaves the reservation unresolved. A later
 matching result can reconcile that intent. The owner must supply the reader
 again on a detached launch. A callback alone cannot establish freshness.
 
+## Automatic views and exact inspection
+
+Every automatic view uses the current launch owner. A nested launch that
+inherits another launch's IDs receives none of that launch's tasks, objective
+or ticket, and it cannot change them. Its own IDs show its own list. A person
+or program can still name another deployment to inspect it. That read changes
+nothing.
+
+`context --json` adds `todo.notice`, and `todo.frozenAt` when a save time is
+known, if the launch owner cannot prove that the list is current. Treat those
+rows as history. The other fields are unchanged. An older Pi save without a
+launch task owner keeps its existing JSON fields. Its text view shows the save
+notice.
+
+A Codex task command creates a new operation ID each time. After an uncertain
+result, read the list before you try again. Pi Todo and Claude native events
+carry a stable ID, so the same operation can be delivered again without a
+second effect.
+
+When a tool check reaches its deadline, PA blocks that call. If a native task
+call was already reserved, the list stays withheld until its owner supplies a
+matching result.
+
 ## Tool decisions
 
 An active check must produce a timely native decision before effects. An
@@ -78,3 +101,9 @@ starts a monotonic clock before renderer imports. Git has at most 100 ms and
 stops by 350 ms from entry. Input and lookup stop by 400 ms, leaving at least
 100 ms for startup overhead, output and exit. An expired lookup cannot supply
 verified task data.
+
+Each list read hashes every saved revision again. A process remembers which
+exact chains it has verified, so an unchanged long history does not repeat the
+full comparison. A changed byte always requires full verification.
+The limits use elapsed time. A saturated computer can delay a new process long
+enough to show `PA unavailable` or `git ?`. PA never shows older task data instead.

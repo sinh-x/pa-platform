@@ -28,11 +28,15 @@ interface ContextResult extends PaContextSnapshot {
 // Task timing and publication notices belong to the human display. Preserve
 // the existing JSON task shape for all context views, including the active row.
 function contextJson(result: ContextResult): string {
-  const { tasks, completed, total, active } = result.todo;
+  const { tasks, completed, total, active, notice, frozenAt, unverifiedSave } = result.todo;
   const project = ({ id, text, status, order, dependencies }: typeof tasks[number]) =>
     ({ id, text, status, order, dependencies });
   return JSON.stringify({ ...result, todo: {
     tasks: tasks.map(project), total, completed, active: active && project(active),
+    // A launch owner can prove that its save is stale or unavailable. Say so,
+    // or a machine reader would take these rows as current. An older Pi save
+    // keeps its existing JSON shape.
+    ...(notice && !unverifiedSave ? { notice, frozenAt } : {}),
   } }, null, 2);
 }
 

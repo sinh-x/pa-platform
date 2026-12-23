@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants as fs, fstatSync, fsyncSync, openSync, readFileSync, readdirSync,
   renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -41,7 +41,7 @@ const body = (revision: number) => "revision-" + revision;
 function storage(dir: number, check: () => void, fault: (step: string) => void) {
   const root = "/proc/self/fd/" + dir + "/";
   const path = (name: string) => root + prefix + name;
-  function read(name: string) {
+  function text(name: string) {
     let fd;
     try {
       fd = openSync(path(name), fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK);
@@ -52,11 +52,12 @@ function storage(dir: number, check: () => void, fault: (step: string) => void) 
     try {
       const st = fstatSync(fd);
       requireProof(st.isFile() && st.uid === process.getuid?.() && !(st.mode & 0o077) && st.nlink === 1 && st.size <= limit);
-      const bytes = readFileSync(fd, "utf8");
-      const record = JSON.parse(bytes);
-      requireProof(record && JSON.stringify(record) === bytes);
-      return record;
+      return readFileSync(fd, "utf8");
     } finally { closeSync(fd); }
+  }
+  function read(name: string) {
+    const bytes = text(name);
+    return bytes === undefined ? undefined : parse(bytes);
   }
   function write(name: string, record: unknown) {
     const bytes = JSON.stringify(record);
@@ -82,8 +83,20 @@ function storage(dir: number, check: () => void, fault: (step: string) => void) 
   function count() {
     return readdirSync(root).filter(name => name.startsWith(prefix + "revision-")).length;
   }
-  return { read, write, clear, count };
+  return { text, read, write, clear, count };
 }
+
+function parse(bytes: string) {
+  const record = JSON.parse(bytes);
+  requireProof(record && JSON.stringify(record) === bytes);
+  return record;
+}
+
+// Every read hashes the complete saved chain again. This remembers only the
+// chains whose exact bytes this process already proved, never their contents.
+// A changed byte or predecessor yields another key and full verification.
+const proven = new Map<string, string>();
+const chain = (previous: string, bytes: string) => createHash("sha256").update(previous).update(bytes).digest("hex");
 
 type Disk = ReturnType<typeof storage>;
 type Pointer = { revision: number; token: string };
@@ -113,12 +126,21 @@ function load(disk: Disk, deploymentId: string, generation: string) {
     }
     requireProof(digest(advance(deploymentId, latest?.result, request.change, result.snapshot.updatedAt)) === digest(result));
   }
+  let link = chain("", JSON.stringify([deploymentId, generation]));
   for (let i = 1; i <= (head?.revision ?? 0); i++) {
-    const entry: Intent = disk.read(body(i));
-    verify(entry, i);
+    const bytes = disk.text(body(i));
+    requireProof(bytes !== undefined);
+    link = chain(link, bytes);
+    const known = proven.get(link);
+    const entry: Intent = known ? JSON.parse(bytes) : parse(bytes);
+    if (!known) verify(entry, i);
     operations.set(entry.request.operation, entry);
     latest = entry;
-    token = digest(entry);
+    token = known ?? digest(entry);
+    if (!known) {
+      if (proven.size >= 4096) proven.clear();
+      proven.set(link, token);
+    }
   }
   requireProof(!head || head.token === token);
   if (pending) {

@@ -196,6 +196,33 @@ test("V3 missing pointer, symlink and corrupt body fail closed", t => {
   }
 });
 
+test("V3 a long history is hashed again on every read and a proven prefix never hides a change", t => {
+  const x = fixture(t);
+  x.commit(add);
+  for (let i = 0; i < 150; i++) x.commit({ action: "update", id: 1, text: "text " + i });
+  const healthy = x.current();
+  assert.equal(healthy.revision, 151);
+  // The same bytes prove nothing for another launch or deployment.
+  assert.equal(taskJournal(x.root, "d-test", "Y", noop).read().state, "unavailable");
+  assert.equal(taskJournal(x.root, "d-other", "X", noop).read().state, "unavailable");
+  for (const revision of [1, 75, 151]) {
+    const file = join(x.root, "tasks-v2-revision-" + revision);
+    const bytes = readFileSync(file, "utf8");
+    const { request } = JSON.parse(bytes);
+    const changed = bytes.replaceAll(JSON.stringify(request.change.text), JSON.stringify(request.change.text + "!"));
+    for (const bad of [changed, bytes + " ", bytes.slice(0, -1)]) {
+      assert.notEqual(bad, bytes);
+      writeFileSync(file, bad);
+      assert.equal(x.read().state, "unavailable");
+      assert.equal(x.apply(first).state, "unavailable");
+    }
+    writeFileSync(file, bytes);
+    assert.deepEqual(x.current(), healthy);
+  }
+  x.commit({ action: "update", id: 1, text: "healthy successor" });
+  assert.equal(x.current().revision, 152);
+});
+
 function writer(root: string, request: TaskRequest, pause: string) {
   const module = new URL("../../dist/deploy/task-journal.js", import.meta.url);
   return spawn(process.execPath, ["--input-type=module", "-e", `

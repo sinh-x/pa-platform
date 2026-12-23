@@ -1,6 +1,9 @@
 import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
+import { faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
+  type Change, type Row, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
+import { piHost } from "./tracked-pi-host.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -8,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, creationDigest, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
@@ -814,5 +818,167 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
       return { exitCode };
     };
     assert.equal(await runTrackedPi([], { ...h.deps, run }), 0, h.stderr.join("\n"));
+  });
+});
+
+test("F3 V3 Pi Todo recovers from each owner fault without losing or repeating history", async t => {
+  await withFixture(async f => {
+    const faults = ownerFaults(t);
+    const h = harness(f);
+    const result = await runTrackedPi([], { ...h.deps, run: async (_, __, opts) => {
+      const host = piHost(f.work, opts.env);
+      opts.onPid!(host.pid);
+      const dir = opts.env.PA_DEPLOYMENT_DIR!;
+      let serial = 0;
+      const apply = (operation: string, change: Change | { action: "list" }) => host.todo("L", operation, change).then(() => true, error => {
+        assert.match(String(error.message), /^PA could not confirm this task operation\. Inspect the list before retrying\.$/);
+        return false;
+      });
+      const read = () => host.todo("L", "read-" + ++serial, { action: "list" }).then(
+        ({ details }) => details.tasks as unknown as Row[], () => undefined);
+      try {
+        await host.load("L");
+        await host.event("L", "session_start");
+        assert.deepEqual(await read(), []);
+        await faultCorpus(t, faults, { host: "pi", dir, replays: true, apply, read, async refuse(operation, change) {
+          const before = savedTasks(dir);
+          assert.equal(await apply(operation, change), false);
+          assert.deepEqual(savedTasks(dir), before);
+        } });
+        // A reply computed for branch X arrives after X to Y to X. Matching
+        // text and a familiar branch do not make the old frame current.
+        const held = faults.delay();
+        const late = read();
+        await held.computed;
+        for (const event of ["session_before_tree", "session_tree", "session_before_tree", "session_tree"]) await host.event("L", event);
+        assert.equal(await apply("newest", { action: "update", id: 6, text: "newest" }), true);
+        held.release();
+        assert.equal(await late, undefined);
+        assert.equal((await read())![5]!.text, "newest");
+        for (const order of [["start", "delete"], ["delete", "start"]] as const) {
+          assert.equal(await apply("race-" + order[0], { action: "add", text: "Race" }), true);
+          const { id } = (await read())!.at(-1)!;
+          const [first, second] = await Promise.all(order.map(action => apply(action + id, { action, id })));
+          assert.notEqual(first, second);
+          const started = (order[0] === "start") === first;
+          assert.equal((await read())!.find(row => row.id === id)?.status, started ? "in_progress" : undefined);
+          if (started) {
+            assert.equal(await apply("protected-" + id, { action: "delete", id }), false);
+            assert.equal(await apply("cancel-" + id, { action: "cancel", id }), true);
+          } else {
+            // Replaying the accepted delete or a stale add restores nothing.
+            assert.equal(await apply("delete" + id, { action: "delete", id }), true);
+            assert.equal(await apply("race-" + order[0], { action: "add", text: "Race" }), true);
+            assert.equal((await read())!.some(row => row.id === id), false);
+          }
+        }
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, h.stderr.join("\n"));
+  });
+});
+
+test("F3 V4 Pi withholds every implicit surface from nested and copied launches", async t => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  registered:\n    path: ${f.work}\n`);
+    execFileSync("git", ["init", "-q", f.work]);
+    const h = harness(f);
+    const cli = fileURLToPath(new URL("../../../claudecode-pa/dist/cli.js", import.meta.url));
+    const client = new URL("../../../pa-core/dist/tracked-hooks/task-client.js", import.meta.url).href;
+    for (const headless of [false, true]) {
+      const args = headless ? ["--headless", "--objective", "Observe"] : [];
+      const start = async (ticket: string, inherited: NodeJS.ProcessEnv, run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof piHost>) => Promise<void>) => {
+        let env = inherited;
+        if (headless) assert.equal(await runTrackedPi([...args, "--ticket", ticket], { ...h.deps, env, run: assert.fail as never, detach: async opts => {
+          env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+          return true;
+        } }), 0, h.stderr.join("\n"));
+        assert.equal(await runTrackedPi(headless ? [] : ["--ticket", ticket], { ...h.deps, env, run: async (_, __, opts) => {
+          const host = piHost(f.work, opts.env);
+          opts.onPid!(host.pid);
+          try { await run(opts.env, host); } finally { host.kill(); }
+          return { exitCode: 0 };
+        } }), 0, h.stderr.join("\n"));
+      };
+      await start("TST-1", process.env, async (L, outer) => {
+        await start("TST-2", L, async (M, inner) => {
+          assert.notEqual(M.PA_DEPLOYMENT_ID, L.PA_DEPLOYMENT_ID);
+          assert.notEqual(M.PA_TASK_SOCKET, L.PA_TASK_SOCKET);
+          const dirs = [L.PA_DEPLOYMENT_DIR!, M.PA_DEPLOYMENT_DIR!] as const;
+          type From = "owner" | "nested" | "copied" | "own";
+          // Pi runs its tools in process. A nested Pi is a child of L's Pi, so
+          // the same client call goes through another process there.
+          const nested = async (command: object) => {
+            const reply = await outer.run(["--input-type=module", "-e",
+              `import { taskCall } from ${JSON.stringify(client)};
+               taskCall(process.env, ${JSON.stringify(command)}).then(r => console.log(JSON.stringify(r)), () => { process.exitCode = 1; });`]);
+            return { ok: reply.status === 0, text: reply.out + reply.err };
+          };
+          await inner.load("copied", L);
+          for (const command of [{ action: "initialize" }, { action: "invalidate" }]) assert.equal((await nested(command)).ok, false);
+          await inner.event("copied", "session_start");
+          for (const dir of dirs) assert.equal(savedTasks(dir).pointer, undefined);
+          await outer.load("owner");
+          await inner.load("own");
+          await outer.event("owner", "session_start");
+          await inner.event("own", "session_start");
+          for (const dir of dirs) assert.equal(savedTasks(dir).pointer?.revision, 1);
+          let serial = 0;
+          const todo = async (who: From, input: { action: string; text?: string; id?: number }) => {
+            if (who === "nested") return nested(input);
+            const host = who === "owner" ? outer : inner;
+            return host.todo(who, "matrix-" + ++serial, input).then(({ text }) => ({ ok: true, text }), error => ({ ok: false, text: String(error.message) }));
+          };
+          for (const [who, text] of [["owner", "L-private"], ["own", "M-own"]] as const) {
+            assert.ok((await todo(who, { action: "add", text })).ok);
+            assert.ok((await todo(who, { action: "start", id: 1 })).ok);
+          }
+          const command = async (who: From, argv: string[]) => {
+            const reply = who === "owner" ? await outer.run([cli, ...argv]) : who === "nested" ? await outer.run(throughNested([cli, ...argv]))
+              : await inner.run([cli, ...argv], "", who === "copied" ? L : M);
+            return { ok: reply.status === 0, text: reply.out + reply.err };
+          };
+          const seen = /L-private|M-own/;
+          const footer = async (who: From) => {
+            // The nested process has no Pi screen. Its display request is the
+            // same observation that the status refresh sends.
+            if (who === "nested") return nested({ action: "observe" });
+            const host = who === "owner" ? outer : inner;
+            const { draws } = await host.screen(who);
+            await host.event(who, "turn_end");
+            let view = await host.screen(who);
+            for (let i = 0; i < 100 && (view.draws === draws || (who !== "copied" && !seen.test(view.status ?? ""))); i++) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+              view = await host.screen(who);
+            }
+            assert.ok(view.draws > draws, "the status was not refreshed");
+            return { ok: seen.test(view.status ?? ""), text: view.status ?? "" };
+          };
+          const surfaces: Surface[] = [
+            { name: "todo list", shows: seen, run: who => todo(who, { action: "list" }) },
+            { name: "todo add", shows: seen, run: who => todo(who, { action: "add", text: "Extra" }) },
+            { name: "session start", silent: true, run: async who => {
+              if (who === "nested") return nested({ action: "initialize" });
+              await (who === "owner" ? outer : inner).event(who, "session_start");
+              return { ok: true, text: "" };
+            } },
+            { name: "context text", shows: seen, run: who => command(who, ["context"]) },
+            { name: "context JSON", shows: seen, run: who => command(who, ["context", "--json"]) },
+            ...(headless ? [] : [{ name: "status footer", shows: seen, run: footer }]),
+          ];
+          await isolationMatrix(t, headless ? "pi headless" : "pi interactive", dirs[0], dirs[1], surfaces, /L-private/, /M-own/);
+          const saved = savedTasks(dirs[0]);
+          for (const argv of [["status", L.PA_DEPLOYMENT_ID!], ["context", "--deployment", L.PA_DEPLOYMENT_ID!, "--json"]]) {
+            const named = await command("own", argv);
+            assert.ok(named.ok, named.text);
+            assert.match(named.text, /L-private/);
+          }
+          assert.equal((await command("own", ["context", "--deployment", "d-000fff", "--json"])).ok, false);
+          assert.deepEqual(savedTasks(dirs[0]), saved);
+        });
+        assert.match((await outer.todo("owner", "after", { action: "list" })).text, /L-private/);
+      });
+    }
   });
 });

@@ -16,17 +16,19 @@ const reference: Check = async call => {
   }
   return checkTrackedToolCall("other", { path: req.paths }, req.cwd);
 };
+import { commandHost, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
+  type Change, type Row } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
 import { sessionTask, sessionReport } from "../session-tools.js";
@@ -502,4 +504,189 @@ test("catalog loss preserves the original conversation without publishing or eva
     assert.equal(calls, 0);
     assert.ok(!existsSync(join(dir, "deployment-tasks.json")));
   }
+});
+
+async function codexFixture(t: TestContext, run: (root: string, launch: typeof runTrackedCodex, log: string[]) => Promise<void>) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pa-codex-f3-")));
+  const saved = process.env;
+  const binary = join(root, "codex");
+  t.after(() => { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
+    PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, PA_RUN_SESSION_START: "1" };
+  mkdirSync(join(root, "teams"));
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(join(root, "config.yaml"), `repos:\n  fixture:\n    path: ${root}\n    prefix: FIX\n`);
+  writeFileSync(binary, `#!/bin/sh
+if [ "$1" = "--help" ] || [ "$1 $2" = "exec --help" ]; then printf '%s\\n' --approve-for-me --no-daemon --json
+elif [ "$5 $6" = "features list" ]; then echo "tui_extensions_statusline stable true"; echo "hooks stable true"
+else exit 1; fi
+`, { mode: 0o700 });
+  const log: string[] = [];
+  const io = { stdout: (s: string) => { log.push(s); }, stderr: (s: string) => { log.push(s); } };
+  const releaseOwner = fixtureOwner(root);
+  await run(root, (args, options) => runTrackedCodex(args, { releaseOwner, cwd: root, io, ...options }), log);
+}
+
+const built = (name: string) => fileURLToPath(new URL("../../dist/" + name, import.meta.url));
+const taskArgs = (change: Change) => ["task", change.action, ...("id" in change ? [String(change.id)] : []),
+  ...("text" in change ? [change.text] : []), ...("parentId" in change && change.parentId ? ["--parent", String(change.parentId)] : [])];
+const footerRequest = (cwd: string) => JSON.stringify({ id: 1, method: "resources/read", params: { uri: "ui://pa-task-status/footer",
+  _meta: { "com.openai/codex-statusline-state": { thread: { id: "thread-1", workspace: { cwd } } } } } });
+const footerText = (out: string): string => {
+  const { text } = JSON.parse(out).result.contents[0];
+  return JSON.stringify(JSON.parse(text));
+};
+
+test("F3 V3 Codex task CLI recovers from each owner fault without losing or repeating history", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const faults = ownerFaults(t);
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const dir = env.PA_DEPLOYMENT_DIR!;
+      const call = async (args: string[]) => {
+        const reply = await host.run([built("cli.js"), ...args]);
+        if (reply.status !== 0) {
+          assert.equal(reply.out, "");
+          assert.ok(reply.err.length <= 2000);
+          assert.match(reply.err, /Resume Action:/);
+          assert.doesNotMatch(reply.err, /interrupted|after |tasks-v2/);
+        }
+        return reply;
+      };
+      const apply = async (_: string, change: Change) => (await call(taskArgs(change))).status === 0;
+      const read = async (): Promise<Row[] | undefined> => {
+        const reply = await call(["task", "list"]);
+        return reply.status === 0 ? JSON.parse(reply.out).tasks : undefined;
+      };
+      const footer = async () => footerText((await host.run([built("statusline.js")], footerRequest(root))).out);
+      try {
+        // The CLI creates one identity per command, so it cannot replay or
+        // conflict. The owner still finishes an interrupted save exactly once.
+        await faultCorpus(t, faults, { host: "codex", dir, replays: false, apply, read, async refuse(_, change) {
+          const before = savedTasks(dir);
+          assert.equal(await apply("", change), false);
+          assert.deepEqual(savedTasks(dir), before);
+        } });
+        // A footer holding an older owner reply cannot draw that frame.
+        assert.match(await footer(), /4\/9/);
+        const held = faults.delay();
+        const late = footer();
+        await held.computed;
+        assert.equal(await apply("", { action: "complete", id: 6 }), true);
+        held.release();
+        assert.doesNotMatch(await late, /4\/9/);
+        assert.match(await footer(), /5\/9/);
+        // Two overlapping commands compete for one unstarted plan.
+        for (const order of [["start", "delete"], ["delete", "start"]] as const) {
+          assert.equal(await apply("", { action: "add", text: "Race" }), true);
+          const id = (await read())!.at(-1)!.id;
+          const [first, second] = await Promise.all(order.map(action => apply("", { action, id })));
+          assert.notEqual(first, second);
+          const row = (await read())!.find(task => task.id === id);
+          const started = (order[0] === "start") === first;
+          assert.equal(row?.status, started ? "in_progress" : undefined);
+          if (started) {
+            assert.equal(await apply("", { action: "delete", id }), false);
+            assert.equal(await apply("", { action: "cancel", id }), true);
+          } else assert.equal(await apply("", { action: "start", id }), false);
+        }
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("F3 V4 Codex withholds every implicit surface from nested and copied launches", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const store = new TicketStore();
+    const tickets = ["L", "M"].map(title => store.create({ title, project: "fixture", status: "implementing" } as Parameters<TicketStore["create"]>[0]).id);
+    const report = (env: NodeJS.ProcessEnv, ticket: string) => {
+      const dir = join(env.PA_DEPLOYMENT_DIR!, "artifacts/reports");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "session.html"), "<h1>Fixture</h1>");
+      store.attach(ticket, `deployments/${env.PA_DEPLOYMENT_ID}/artifacts/reports/session.html`, "operator");
+    };
+    for (const headless of [false, true]) {
+      // A second supervisor starts M while L is still live, from L's environment.
+      const start = async (ticket: string, inherited: NodeJS.ProcessEnv, run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof commandHost>) => Promise<void>) => {
+        let env = inherited;
+        const args = ["--ticket", ticket, ...(headless ? ["--headless", "--objective", "Observe"] : [])];
+        if (headless) assert.equal(await launch(args, { env, run: assert.fail, detach: async opts => {
+          env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+          return true;
+        } }), 0, log.join("\n"));
+        assert.equal(await launch(headless ? [] : args, { env, run: async (_, __, opts) => {
+          const host = commandHost(root, opts.env);
+          opts.onPid!(host.pid);
+          try { await run(opts.env, host); } finally { host.kill(); }
+          return { exitCode: 0 };
+        } }), 0, log.join("\n"));
+      };
+      await start(tickets[0]!, process.env, async (L, outer) => {
+        report(L, tickets[0]!);
+        await start(tickets[1]!, L, async (M, inner) => {
+          assert.notEqual(M.PA_DEPLOYMENT_ID, L.PA_DEPLOYMENT_ID);
+          assert.notEqual(M.PA_TASK_SOCKET, L.PA_TASK_SOCKET);
+          report(M, tickets[1]!);
+          const from = {
+            owner: (argv: string[], input: string) => outer.run(argv, input),
+            nested: (argv: string[], input: string) => outer.run(throughNested(argv), input),
+            copied: (argv: string[], input: string) => inner.run(argv, input, L),
+            own: (argv: string[], input: string) => inner.run(argv, input),
+          };
+          const call = async (who: keyof typeof from, argv: string[], input = "") => {
+            const { status, out, err } = await from[who](argv, input);
+            return { ok: status === 0, text: out + err };
+          };
+          const dirs = [L.PA_DEPLOYMENT_DIR!, M.PA_DEPLOYMENT_DIR!] as const;
+          // Before any list exists, a foreign startup event cannot create one.
+          const event = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "thread-1", cwd: root });
+          const observe = [built("bridge/status-start.js")];
+          for (const who of ["nested", "copied"] as const) {
+            assert.deepEqual(await call(who, observe, event), { ok: true, text: "" });
+            for (const dir of dirs) assert.equal(savedTasks(dir).pointer, undefined);
+          }
+          assert.deepEqual(await call("owner", observe, event), { ok: true, text: "" });
+          // A headless launch selects no startup observation.
+          assert.equal(savedTasks(dirs[0]).pointer?.revision, headless ? undefined : 1);
+          assert.equal(savedTasks(dirs[1]).pointer, undefined);
+          assert.equal((await call("owner", [built("cli.js"), "task", "add", "L-private"])).ok, true);
+          assert.equal((await call("own", [built("cli.js"), "task", "add", "M-own"])).ok, true);
+          const command = (name: string, argv: string[], shows?: RegExp) => ({ name, shows, run: (who: keyof typeof from) => call(who, argv) });
+          const context = [fileURLToPath(new URL("../../../claudecode-pa/dist/cli.js", import.meta.url)), "context"];
+          const seen = /L-private|M-own/;
+          await isolationMatrix(t, headless ? "codex headless" : "codex interactive", dirs[0], dirs[1], [
+            command("task list", [built("cli.js"), "task", "list"], seen),
+            command("task add", [built("cli.js"), "task", "add", "Extra"], seen),
+            command("report list", [built("cli.js"), "report", "list"], /reports\/session\.html/),
+            command("context text", context, seen),
+            command("context JSON", [...context, "--json"], seen),
+            { name: "startup observation", silent: true, run: who => call(who, observe, event) },
+            ...(headless ? [] : [{ name: "footer", shows: seen, run: async (who: keyof typeof from) => {
+              if (!savedTasks(dirs[0]).requests.some(row => row.change.action === "start")) {
+                for (const side of ["owner", "own"] as const) await call(side, [built("cli.js"), "task", "start", "1"]);
+              }
+              const { text } = await call(who, [built("statusline.js")], footerRequest(root));
+              const shown = footerText(text);
+              return { ok: !shown.includes("PA unavailable"), text: shown };
+            } }]),
+          ], new RegExp("L-private|" + L.PA_DEPLOYMENT_ID + "|" + tickets[0]), /M-own|session\.html/);
+          // Named inspection by the same user stays available and read-only.
+          const saved = savedTasks(dirs[0]);
+          const named = await call("own", [...context, "--deployment", L.PA_DEPLOYMENT_ID!, "--json"]);
+          assert.ok(named.ok, named.text);
+          assert.match(named.text, /L-private/);
+          const status = await call("own", [context[0]!, "status", L.PA_DEPLOYMENT_ID!]);
+          assert.ok(status.ok);
+          assert.match(status.text, /L-private/);
+          assert.equal((await call("own", [...context, "--deployment", "d-000fff", "--json"])).ok, false);
+          assert.deepEqual(savedTasks(dirs[0]), saved);
+        });
+        // M ended. L still answers.
+        assert.match((await outer.run([built("cli.js"), "task", "list"])).out, /L-private/);
+      });
+    }
+  });
 });
