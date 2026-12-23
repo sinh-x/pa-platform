@@ -53,6 +53,9 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
       let entered: number | undefined;
       let callId: string | undefined;
       frames(socket, async request => {
+        // Withdrawals reach a running launch. Read them for every call, both
+        // before the evaluator starts and before its answer is confirmed.
+        await lease.refresh?.();
         if (!attachment.valid() || !lease.eligible() || request.generation !== generation ||
             typeof request.id !== "string" || request.id.length !== 36) throw Error();
         if (!callId && Object.keys(request).length === 3 && validEntry(request.entered)) {
@@ -82,7 +85,12 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
     receive(socket, request => {
       if (request.generation !== generation || !attachment.valid() || typeof request.id !== "string" ||
           request.id.length !== 36 || !validEntry(request.entered) || !request.call) return socket.destroy();
-      void service.check(request.call as NativeCall, binding.budget, request.entered).then(reason => {
+      const { entered } = request;
+      void (async () => {
+        await lease.refresh?.();
+        return service.check(request.call as NativeCall, binding.budget, entered);
+      })().then(async reason => {
+        await lease.refresh?.();
         if (!attachment.valid() || !lease.eligible() || !validEntry(request.entered)) return socket.destroy();
         socket.end(JSON.stringify({ id: request.id, generation, reason: reason ?? null }));
       }).catch(() => socket.destroy());

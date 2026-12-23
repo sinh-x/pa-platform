@@ -7,6 +7,12 @@ If a required check fails, PA keeps the failed deployment and any selected check
 No session starts. An unavailable optional feature affects only that feature and its dependents.
 A dry run skips these checks and creates no launch record.
 
+Tracking, the tool check, Pi utilities and context views load from the hook
+release that the installation selects. The default package selects none. The
+session then starts with native permissions, and one warning lists what is
+missing. The [release guide](pap-463/hook-releases.md) explains selection,
+rollback and moving older settings. The observations below predate this change.
+
 ## Starting and delegating
 
 If the selected mode declares `require_ticket: true`, pass `--ticket <ID>` or set `PA_TICKET_ID`. This applies to the default mode too, including during `--dry-run`. The presence check does not look up the ticket. The separate `--ticket-worktree` option still needs an **explicit** ticket ID. It is optional, not a prerequisite for running Builder.

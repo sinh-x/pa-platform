@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
+import { installedRelease, OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic } from "@pa-platform/pa-core";
 import { trackedTask, trackedReport, TaskLockConflict } from "./session-tools.js";
 import { runTrackedCodex } from "./run.js";
 
@@ -32,7 +32,7 @@ if (process.argv[2] === "task" || process.argv[2] === "report") {
   console.error("Use pa run codex --help for Codex options.");
   process.exitCode = 1;
 } else {
-  try { process.exitCode = await runTrackedCodex(process.argv.slice(3)); }
+  try { process.exitCode = await runTrackedCodex(process.argv.slice(3), { releaseOwner: installedRelease() }); }
   catch {
     console.error("Codex launch could not be confirmed.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "PA could not finish processing the launch",

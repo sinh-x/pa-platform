@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { selectHooks } from "./selection.js";
 const entry = "hooks/shared/tool-check/index.mjs";
 const modules = [entry, ...["paths", "patch", "rules", "shell"].map(name => `hooks/shared/tool-check/${name}.mjs`)];
 const selection = "hooks/default-selection.json";
+export const closureFiles: readonly string[] = [selection, ...modules];
 
 /** Supplied by the installation owner independently of the profile and package.
  * The owner holds the immutable closure until dispose and checks withdrawals
@@ -21,6 +22,8 @@ export interface ReleaseLease {
   readonly pins: Readonly<Record<string, string>>;
   readonly unavailable: ReadonlySet<string>;
   eligible(): boolean;
+  /** Reads the current withdrawals for one active call without blocking. */
+  refresh?(): Promise<void>;
   dispose(): void;
 }
 export type ReleaseOwner = (route: string, preview: boolean) => ReleaseLease | undefined;
@@ -40,6 +43,9 @@ function checkedFile(root: string, name: string, pins: ReleaseLease["pins"]) {
 }
 
 export function verifyClosure(root: string, pins: ReleaseLease["pins"]) {
+  // An unlisted sibling was never reviewed, even if nothing imports it yet.
+  const present = readdirSync(root, { recursive: true, withFileTypes: true }).filter(item => !item.isDirectory());
+  if (present.length !== closureFiles.length || Object.keys(pins).length !== closureFiles.length) throw Error();
   for (const file of modules) checkedFile(root, file, pins);
   return join(root, entry);
 }

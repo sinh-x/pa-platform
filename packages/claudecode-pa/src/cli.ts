@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { taskCall } from "@pa-platform/pa-core/task-client";
-import { formatBoundedFiveFieldDiagnostic, runCoreCommand } from "@pa-platform/pa-core";
+import { formatBoundedFiveFieldDiagnostic, installedRelease, runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
 import { runClaudeTrust } from "./trust.js";
 import { runTrackedClaude } from "./run.js";
@@ -33,7 +33,7 @@ if (argv[0] === "--version" || argv[0] === "-V") {
   }
 } else if (argv[0] === "run") {
   // Thin tracked launch: records the session and shares skills; no admission or tool gates.
-  process.exitCode = await runTrackedClaude(argv.slice(1));
+  process.exitCode = await runTrackedClaude(argv.slice(1), { releaseOwner: installedRelease() });
 } else if (argv[0] === "trust") {
   process.exitCode = await runClaudeTrust(argv.slice(1));
 } else if (argv[0] === "profile") {

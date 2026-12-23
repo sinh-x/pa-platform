@@ -35,11 +35,20 @@ support. Its trusted interactive SessionStart can publish an initial empty list
 under the existing task lock. The read-only provider cannot bind a new thread.
 
 The shared tracked-session-start entry checks native IDs and private launch
-evidence for the Pi and Claude transcript pointers and the opt-in Codex
-display hook. With a selected catalog and supported hooks, interactive Codex can register
+evidence for the Pi and Claude transcript pointers and the Codex display hook. With a selected catalog and supported hooks, interactive Codex can register
 the packaged startup observer through session flags unless PA_RUN_SESSION_START=0. It writes only the
 display digest and initial task snapshot. Existing tool gates, managed
 admission, transcript authority and the first-task fallback stay separate.
+
+The packaged tracked CLIs take their hook release from
+`tracked-hooks/installation.ts`. A file written by the build names the
+installation's authority. No argument, environment value or profile can name
+one, and a missing file selects no hooks. The supervisor claims the launcher's
+exact release once. Each active check reads withdrawals before and after it
+runs. This changes no managed route, native tool binding or operation. The
+flake adds one optional build value for that file. Digests renewed for the
+flake, the core index, the release and check owners and the three tracked CLIs
+record source review only.
 
 For tracked Pi on Linux, the launcher records a display-only child fingerprint
 and pins it to the PID event. The existing todo publisher can bind one private

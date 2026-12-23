@@ -206,6 +206,19 @@ Manual releases are the boundary for publishing from `main` and creating tags.
 
 Use `corepack pnpm bump:refresh-hash` when only the Nix dependency hash needs to be refreshed outside a version release.
 
+## PAPC Hook Releases
+
+A PA release never selects or approves a PAPC hook release. The hook release
+owner does that with [separate commands](pap-463/hook-releases.md).
+
+Before you publish PA, run the Nix smoke with the approved PAPC archive in
+`PAP463_D02_ARCHIVE`. The result must say `hook-smoke closures=4/4`. The value
+`0/4` means that nobody tested the hooks with this package.
+
+A new PA build has new file digests or a new store path. An installation that
+uses hooks needs an activated release record for that build before it switches
+packages. Without one, new sessions start with native permissions and a warning.
+
 ## CI Expectations
 
 See [CI reliability and check delivery](ci-reliability.md) for event coverage,

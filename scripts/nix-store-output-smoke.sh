@@ -188,7 +188,8 @@ for variant in "${variant_names[@]}"; do
     done
     test "$(cat "$smoke_root/path-pi-args")" = --version
     preview=$(unset PA_PPA_PI_BIN; "$store_output/bin/pa" run pi --dry-run)
-    [[ "$preview" == *"pi --session-id "*"track-extension.js"* ]]
+    # No hook release is selected here. The hook trials check both extensions.
+    [[ "$preview" == *"pi --session-id "* && "$preview" != *"--extension"* ]]
   fi
   if [[ "$variant" == neither ]]; then
     "$store_output/libexec/pa-platform-node" scripts/dev/check-ppa-api-boundary.mjs "$store_output/bin/ppa"
@@ -201,10 +202,9 @@ for variant in "${variant_names[@]}"; do
     export PATH="$smoke_root/empty-bin"
     "$store_output/bin/pa" run codex --help >/dev/null
     preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
-    [[ "$preview" == *"tui.status_line_provider="*"pa-task-status"* ]]
-    [[ "$preview" == *"$store_output/share/pa-platform/packages/codex-pa/dist/statusline.js"* ]]
-    native=$(PA_RUN_CONTEXT=0 "$store_output/bin/pa" run codex --dry-run)
-    [[ "$native" != *"tui.status_line_provider="* ]]
+    # This package selects no hook release, so it must add no footer. The hook
+    # trials below check the footer of the same package with a release.
+    [[ "$preview" != *"tui.status_line_provider="* && "$preview" != *"mcp_servers."* ]]
     [[ "$preview" == *"codex --approve-for-me --no-daemon"* ]]
     [[ "$preview" != *"--approve-for-me"*"--approve-for-me"* ]]
     # Probe standalone behavior without inheriting a tracked caller's launch.
@@ -393,4 +393,14 @@ done
 for variant in "${variant_names[@]}"; do
   printf 'nix-smoke output variant=%s path=%s\n' "$variant" "${outputs[$variant]}" >&2
 done
+
+# The approved PAPC archive is a release input, not a repository file. With it,
+# try the hooks on all four packages. Without it, claim nothing about them.
+if [[ -n "${PAP463_D02_ARCHIVE:-}" ]]; then
+  hook_receipt=${PAP463_HOOK_RECEIPT:-$smoke_root/hook-receipt.json}
+  node scripts/release/hook-receipt.mjs --archive "$PAP463_D02_ARCHIVE" --work "$smoke_root/hooks" --evidence "$hook_receipt"
+  node scripts/release/hook-receipt.mjs --verify "$hook_receipt" >&2
+else
+  printf 'hook-smoke closures=0/4 status=not-run reason=PAP463_D02_ARCHIVE-is-not-set\n' >&2
+fi
 printf '%s\n' "$selected_output"

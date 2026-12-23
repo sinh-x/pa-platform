@@ -91,6 +91,10 @@ matching result.
 
 ## Tool decisions
 
+Each check reads the installation's withdrawal list before and after it runs.
+The [release guide](hook-releases.md) describes that list. [Qualification](qualification.md)
+lists the host observations that are still open.
+
 An active check must produce a timely native decision before effects. An
 expired, malformed, lost or revoked result denies the operation. A subsequent
 call needs a fresh decision after worker retirement. The synthetic 1,500 ms
