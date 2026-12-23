@@ -486,7 +486,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       if (error !== blocked) io.stderr(trackedWorktreeNotStarted(error));
       return 1;
     }
-    if (worktree.kind === "would-acquire") io.stdout("Worktree: would acquire a free worktree. The preview uses the primary repository because the path is not assigned yet.");
+    if (worktree.kind === "would-acquire") io.stdout("Worktree: would ask Treehouse for a worktree. This preview requested none. The primary repository stands in for the unassigned path.");
     else {
       io.stdout(`Worktree: ${worktree.cwd} (branch ${worktree.branch}, ${parsed.dryRun ? "would reuse; no branch switched" : worktree.kind})`);
       if (worktree.warning) io.stderr(teamInstruction
@@ -587,7 +587,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   if (parsed.dryRun) {
     const effortNote = effort ? `${requestedEffortText(effort)}\n` : "";
-    io.stdout(`Dry run: nothing was started or recorded.\n${effortNote}Would run in ${cwd}:\n  ${codex ? "codex" : command.binary} ${codex ? command.args.map(a => a.includes(" ") ? JSON.stringify(a) : a).join(" ") : command.args.join(" ")}\nPrimer: ${primerPath}`);
+    const summary = parsed.ticketWorktree
+      ? "No session started or was registered. PA saved the preview primer."
+      : "nothing was started or recorded.";
+    io.stdout(`Dry run: ${summary}\n${effortNote}Would run in ${cwd}:\n  ${codex ? "codex" : command.binary} ${codex ? command.args.map(a => a.includes(" ") ? JSON.stringify(a) : a).join(" ") : command.args.join(" ")}\nPrimer: ${primerPath}`);
     return 0;
   }
 

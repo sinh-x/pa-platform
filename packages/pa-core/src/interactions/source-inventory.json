@@ -287,7 +287,7 @@
     "packages/pa-core/src/operations/delegate.ts": "58efc971a5b1a56faab1c99bd7ec47fe7b53a631d26981e0bf54389a628b7507",
     "packages/pa-core/src/operations/builder-manager-caller.ts": "c3ecb3d114d1cefb1bd6bd2645c376f870cf33f1fce270722d08ff0e74842de9",
     "packages/pa-core/src/tracked-tool-safety.ts": "ea21a55e889335e6a1dfe96340ec21fa00e3bf65bf847e2995f2c74f818328a7",
-    "packages/pa-core/src/deploy/tracked-run.ts": "708a8bf5707d0b5ea5b3e454d62f9e5221d840955d9c865b2cda52982b716638",
+    "packages/pa-core/src/deploy/tracked-run.ts": "b65351c70ccf7fcedc7ba3c28fa57c80efebe86869637a5bb843a7c767bbd8aa",
     "packages/pa-core/src/deploy/tracked-effort.ts": "a1e3fd913d4a1a519ae1e85e16173408e8099fbbe55e8a3ace26555e814389da",
     "packages/pa-core/src/deploy/tracked-native-options.ts": "ea2316aa61834a76392d06c517ef4c1d7d5668302b4478693cc2f2aaf691850f",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "674659dd203221f0fe55d549e19df8fc76c08293774c088ea65b0c2d8923d322",
