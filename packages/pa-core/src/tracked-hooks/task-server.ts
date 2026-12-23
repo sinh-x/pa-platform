@@ -110,8 +110,8 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
             role === "pi" || role === "codex" ? command.action === "external" ||
               (role === "codex" && command.action === "initialize") : true) throw Error();
         const outcome = tasks.submit?.(message.operation, command as TaskChange);
-        if (outcome?.state === "rejected" && outcome.children && tasks.valid()) {
-          socket.end(JSON.stringify({ id: message.id, openChildren: outcome.children }));
+        if (outcome?.state === "rejected" && (outcome.children || outcome.oversized) && tasks.valid()) {
+          socket.end(JSON.stringify({ id: message.id, openChildren: outcome.children, oversized: outcome.oversized }));
           return;
         }
         if (outcome?.state !== "committed" && outcome?.state !== "replay") throw Error();

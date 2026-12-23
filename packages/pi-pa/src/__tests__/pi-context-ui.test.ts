@@ -345,6 +345,60 @@ test("refresh limiter never overlaps and runs the latest coalesced request after
   await limiter.dispose();
 });
 
+test("Pi replaces an interrupted sidebar registry read after an owned Todo or tree change", async () => {
+  for (const change of ["todo", "tree"]) {
+    const events = new Map<string, (event: unknown, context: unknown) => unknown>();
+    let toggle: ((args: string, context: unknown) => unknown) | undefined;
+    let sidebar: ContextSidebarComponent | undefined;
+    let release!: () => void;
+    const delay = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    registerContextUiModuleWithOptions({
+      on: ((name: string, handler: (event: unknown, context: unknown) => unknown) => events.set(name, handler)) as never,
+      registerCommand: (_name, options) => { toggle = options.handler; },
+    }, {
+      limiter: new ContextRefreshLimiter(0),
+      collector: {
+        env: { PA_TRACK_ONLY: "1", PA_TASK_SOCKET: "unavailable", PA_DEPLOYMENT_ID: "d-detail", PA_TEAM: "builder" },
+        gitLookup: async () => ({ available: true, branch: "example" }),
+        deploymentLookup: async () => {
+          const call = ++calls;
+          if (call === 2) await delay;
+          return { status: "running", ticket: call >= 3 ? "PAP-NEW" : "PAP-OLD" };
+        },
+      },
+    });
+    const context = { mode: "tui", hasUI: true, cwd: "/repo", sessionManager: { getBranch: () => [] },
+      ui: { setStatus() {}, notify() {},
+        custom: async (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => ContextSidebarComponent,
+          options: { onHandle: (handle: unknown) => void }) => {
+          sidebar = factory({ requestRender() {} }, { fg: (_: string, text: string) => text, bold: (text: string) => text }, {}, () => {});
+          options.onHandle({ setHidden() {}, focus() {}, unfocus() {}, hide() {} });
+        },
+      } };
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    try {
+      events.get("session_start")!({}, context);
+      await tick();
+      toggle!("", context);
+      await tick();
+      assert.equal(calls, 2);
+      if (change === "todo") events.get("tool_result")!({ toolName: "todo" }, context);
+      else {
+        events.get("session_before_tree")!({}, context);
+        events.get("session_tree")!({}, context);
+      }
+      release();
+      await tick();
+      await tick();
+      assert.match(sidebar!.render(120).join("\n"), /Current ticket: PAP-NEW \(registry\)/);
+    } finally {
+      release();
+      await events.get("session_shutdown")!({}, context);
+    }
+  }
+});
+
 test("Pi polls Git every 2 s, rechecks the registry on TTL/detail, and cleans up its timer", async () => {
   const events = new Map<string, (event: unknown, context: unknown) => unknown>();
   let command: ((args: string, context: unknown) => unknown) | undefined;

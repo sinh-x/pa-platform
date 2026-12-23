@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { taskCall } from "@pa-platform/pa-core/task-client";
+import { taskCall, TaskSizeError } from "@pa-platform/pa-core/task-client";
 import { OpenTaskChildrenError, openChildrenDiagnostic, formatBoundedFiveFieldDiagnostic, installedRelease, runCoreCommand } from "@pa-platform/pa-core";
 import { createDefaultClaudeHooks } from "./deploy.js";
 import { runClaudeTrust } from "./trust.js";
@@ -23,7 +23,8 @@ if (argv[0] === "--version" || argv[0] === "-V") {
     if (view.state !== "current" || !view.snapshot.tasks.some(t => t.id === id && t.status === "cancelled")) throw Error();
     console.log(`PA cancelled task #${id}. The native task remains unchanged. No further PA action is needed.`);
   } catch (error) {
-    if (error instanceof OpenTaskChildrenError) console.error(openChildrenDiagnostic(error));
+    if (error instanceof TaskSizeError) console.error(error.message);
+    else if (error instanceof OpenTaskChildrenError) console.error(openChildrenDiagnostic(error));
     else console.error("PA could not confirm task cancellation.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "The PA task state is uncertain. Native tasks are unchanged", source: "Tracked Claude task owner",
       reason: "The arguments, launch or saved update could not be verified",

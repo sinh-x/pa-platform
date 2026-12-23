@@ -223,6 +223,34 @@ test("only real Codex effort launches require the configuration switch in the se
   } }), 0);
 });
 
+test("Codex preview matches startup selection and both probes drop inherited channels", async t => {
+  const f = fixture(t);
+  const channels = ["PA_TASK_SOCKET", "PA_TASK_OWNER", "PA_HOOK_GENERATION", "PA_HOOK_SOCKET", "PA_HOOK_OWNER", "PA_HOOK_DUTIES"];
+  const base = { ...f.env, ...Object.fromEntries(channels.map(key => [key, "outer"])) };
+  writeFileSync(f.binary, `#!${process.execPath}
+const presence = ${JSON.stringify(channels)}.some(key => key in process.env);
+require("node:fs").appendFileSync(process.env.HOME + "/probes", process.argv.at(-1) + " " + presence + "\\n");
+console.log("--approve-for-me\\n--no-daemon\\ntui_extensions_statusline stable true\\nhooks stable true");
+`, { mode: 0o700 });
+  const choices = [undefined, "0", "1"];
+  for (const setting of choices) {
+    const env = setting ? { ...base, PA_RUN_SESSION_START: setting } : base;
+    assert.equal(await runTrackedCodex(["--dry-run"], { ...f.deps, env, run: assert.fail }), 0);
+    assert.equal(f.stdout.at(-1)!.match(/hooks\.SessionStart=/g)?.length ?? 0, setting === "0" ? 0 : 1);
+  }
+  assert.ok(!existsSync(f.witness) && !existsSync(f.env.PA_REGISTRY_DB!));
+  for (const setting of choices) {
+    const env = setting ? { ...base, PA_RUN_SESSION_START: setting } : base;
+    assert.equal(await runTrackedCodex([], { ...f.deps, env, run: async (_, args, opts) => {
+      assert.equal(args.filter(arg => arg.startsWith("hooks.SessionStart=")).length, setting === "0" ? 0 : 1);
+      assert.ok(opts.env.PA_TASK_SOCKET);
+      for (const key of channels) assert.notEqual(opts.env[key], "outer");
+      return { exitCode: 0 };
+    } }), 0);
+  }
+  assert.equal(readFileSync(f.witness, "utf8"), "--help false\nlist false\n".repeat(3));
+});
+
 test("each Codex probe observes one committed receipt before dispatch in both modes", async t => {
   const f = fixture(t);
   writeFileSync(f.binary, `#!${process.execPath}

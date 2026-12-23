@@ -204,7 +204,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
         refreshPending = false;
         const generation = observationGeneration;
         const started = now();
-        const due = forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
+        const due = detailRefreshing || forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
           || snapshot.repository.cwd !== refreshInput.cwd;
         forceRegistry = false;
         if (due) lastRegistryAttempt = started;
@@ -221,6 +221,9 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
             : { ...emptyTodoDetails(), notice: "Task state unavailable" });
         }
         if (!disposed && generation === observationGeneration) {
+          // An invalidated detail read hands its refresh to the next observation.
+          // Only the current generation can publish the ticket and clear the wait.
+          if (due) detailRefreshing = false;
           snapshot = next;
           // A summary for another directory is never shown; an absent read is unknown.
           gitSummary = readGitSummary && refreshInput.cwd === input.cwd ? git ?? { state: "unavailable", comparison: { state: "unknown" } } : undefined;
@@ -317,16 +320,9 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     if ((!overlayHandle || overlayHidden) && snapshot.deployment.id) {
       // Withhold current-ticket claims while opening against a live observation.
       // An already-running registry observation can serve the detail open too.
-      const generation = observationGeneration;
       detailRefreshing = true;
       ticketReader.observe(detailSnapshot());
-      const live = registryInFlight ? refreshFlight : refreshNow(true);
-      void live?.finally(() => {
-        if (disposed || generation !== observationGeneration) return;
-        detailRefreshing = false;
-        ticketReader.observe(detailSnapshot());
-        sidebar?.requestRender();
-      });
+      if (!registryInFlight) void refreshNow(true);
     }
     if (!overlayHandle) {
       ensureOverlay(context);

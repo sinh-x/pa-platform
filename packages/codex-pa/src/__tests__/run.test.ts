@@ -1,3 +1,5 @@
+import { taskJournal } from "../../../pa-core/src/deploy/task-journal.js";
+import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES } from "../../../pa-core/src/deploy/task-snapshot.js";
 import { mapRequest } from "../../../pa-core/src/tracked-hooks/request.js";
 import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import type { Check } from "@pa-platform/pa-core/tracked-hooks";
@@ -536,6 +538,32 @@ const footerText = (out: string): string => {
   const { text } = JSON.parse(out).result.contents[0];
   return JSON.stringify(JSON.parse(text));
 };
+
+test("Codex reports an oversized change on stderr and preserves the list", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      try {
+        const dir = env.PA_DEPLOYMENT_DIR!;
+        const { generation } = JSON.parse(readFileSync(join(dir, "task-owner.json"), "utf8"));
+        const journal = taskJournal(dir, env.PA_DEPLOYMENT_ID!, generation, () => {});
+        const text = "x".repeat(MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES - 1024);
+        assert.equal(journal.submit("seed", { action: "add", text }).state, "committed");
+        const reply = await host.run([built("cli.js"), "task", "add", "y".repeat(1024)]);
+        assert.equal(reply.status, 1);
+        assert.equal(reply.out, "");
+        assert.match(reply.err, /saved list is unchanged.*5 MiB.*Resume Action:/s);
+        assert.ok(reply.err.length < 2000);
+        const view = journal.read();
+        assert.equal(view.state, "current");
+        assert.equal(view.snapshot.nextId, 2);
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
 
 test("Codex reports open children only on a confirmed refusal and permits retry", async t => {
   await codexFixture(t, async (root, launch, log) => {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { taskJournal, type NativeSource } from "../deploy/task-journal.js";
+import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES } from "../deploy/task-snapshot.js";
 import { advance, type TaskChange, type TaskRequest } from "../deploy/task-history.js";
 import { launchTasks, taskPublication } from "../tracked-hooks/tasks.js";
 
@@ -48,6 +49,20 @@ function fixture(t: TestContext) {
   }
   return { ...journal, root, current, request, commit, reject };
 }
+
+test("V3 a task edit crossing the delivery limit preserves the last readable revision", t => {
+  const x = fixture(t);
+  // Use a large owner seed so the crossing change itself fits in one client message.
+  const text = "é".repeat((MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES - 2048) / 2);
+  assert.equal(x.submit("seed", { action: "add", text }).state, "committed");
+  const prior = x.current();
+  const change = { action: "add", text: "🙂".repeat(1024) } as const;
+  assert.deepEqual(x.submit("too-big", change), { state: "rejected", oversized: true });
+  assert.equal(x.current().token, prior.token);
+  assert.equal(x.current().snapshot.nextId, 2);
+  assert.equal(x.submit("smaller", add).state, "committed");
+  assert.equal(x.current().snapshot.nextId, 3);
+});
 
 test("V3 owner resolves a repeated tool intent against its original predecessor", t => {
   const x = fixture(t);

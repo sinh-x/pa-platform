@@ -80,7 +80,7 @@ export interface TrackedRuntime {
   readonly help?: string;
   validate?(request: TrackedRunRequest): { error: string; correction: string } | undefined;
   /** Executable probes run only after the launch receipt has been confirmed. */
-  probe?(launch: TrackedLaunch, confirm: () => void): { args: string[]; display?: { footer: boolean; statusStart: boolean } } | { error: string; correction: string };
+  probe?(launch: TrackedLaunch, confirm: () => void, env: NodeJS.ProcessEnv): { args: string[]; display?: { footer: boolean; statusStart: boolean } } | { error: string; correction: string };
   preflight?(request: TrackedRunRequest, effort?: { executable?: TrackedExecutable }): { error: string; correction: string } | { effortIssue: TrackedEffortIssue } | undefined;
   /** Effort checks only; no extra executable resolution on a native-default launch. */
   readonly effort?: { binary: string; evidence?: TrackedEffortEvidenceReader };
@@ -670,7 +670,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (runtime.probe) {
     let result: ReturnType<NonNullable<TrackedRuntime["probe"]>>;
     try {
-      result = runtime.probe(launch, () => verifyStart(session));
+      result = runtime.probe(launch, () => verifyStart(session), { ...env });
       if ("args" in result) {
         Object.assign(hooks, hooks.disposition(result.display));
         bindFinalArgs(session, result.args, [...hooks.selected.keys()]);

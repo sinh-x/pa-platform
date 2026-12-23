@@ -4,7 +4,7 @@ import { closeSync, constants as fs, fstatSync, fsyncSync, openSync, opendirSync
 import { createRequire } from "node:module";
 import { readProcessFingerprint, type ProcessFingerprint } from "./process-fingerprint.js";
 import { advance, digest, requireProof, validateRequest, type History, type TaskRequest } from "./task-history.js";
-import { OpenTaskChildrenError, type DeploymentTaskSnapshot } from "./task-snapshot.js";
+import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, OpenTaskChildrenError, type DeploymentTaskSnapshot } from "./task-snapshot.js";
 
 interface Intent {
   version: 2;
@@ -24,7 +24,7 @@ export type Projection = { state: "unavailable" } |
     ({ state: "current" } | { state: "stale"; frozenAt: string; reason: "pending" | "divergence" }));
 
 export type Outcome = { state: "committed" | "replay"; revision: number; token: string; taskId?: number }
-  | { state: "rejected"; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
+  | { state: "rejected"; oversized?: true; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
   | { state: "unavailable" | "conflict" | "divergence" };
 
 export interface NativeSource {
@@ -331,6 +331,11 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
           return { state: "rejected", children: { parentId, action, childIds } };
         }
         return reject("rejected");
+      }
+      // Keep the last confirmed list readable. The transport also needs room
+      // for its reply envelope. Native changes already made must stay stale.
+      if (Buffer.byteLength(JSON.stringify(result.snapshot)) + 1 > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) {
+        return native ? { state: "divergence" } : { state: "rejected", oversized: true };
       }
       let nativeSequence = latest?.nativeSequence ?? 0;
       let nativeSource = latest?.nativeSource;

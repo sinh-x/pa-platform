@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { OpenTaskChildrenError } from "../deploy/task-snapshot.js";
+import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, OpenTaskChildrenError } from "../deploy/task-snapshot.js";
 import { Socket } from "node:net";
 import { nativeSocket, receive } from "./channel.js";
 import type { Projection, TaskChange } from "./tasks.js";
@@ -38,6 +38,19 @@ export interface TaskDelivery {
   waiting?: boolean;
 }
 
+export class TaskSizeError extends Error {
+  constructor() {
+    super([
+      "PA refused this task change. The saved list is unchanged.",
+      "Condition: The requested change would make the saved task list too large.",
+      "Source: Tracked task owner.",
+      "Reason: The full list must fit within 5 MiB so PA can return it to the session.",
+      "Correction: Inspect the list for text you can shorten. Impact: read-only. Actor: agent. Approval: none. Prerequisite: task access.",
+      "Resume Action: Shorten the proposed text or an editable task description, then retry the change.",
+    ].join("\n"));
+  }
+}
+
 // Never retry an uncertain write. A caller retaining an operation identifier
 // can ask the same launch owner to reconcile it.
 export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, options: {
@@ -58,6 +71,7 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
       socket.once("close", () => { clearTimeout(timer); reject(Error()); });
       receive(socket, reply => {
         if (reply.id !== id || performance.now() >= deadline) return reject(Error());
+        if (reply.oversized === true && !reply.delivery && !reply.openChildren) return reject(new TaskSizeError());
         if (reply.openChildren && !reply.delivery && (command.action === "complete" || command.action === "cancel")) {
           const { parentId, action, childIds } = reply.openChildren as Partial<OpenTaskChildrenError>;
           if (parentId === command.id && action === command.action && Array.isArray(childIds) &&
@@ -67,7 +81,7 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
         }
         if (!reply.delivery) return reject(Error());
         resolve(reply.delivery as TaskDelivery);
-      }, 6 * 1024 * 1024); // Snapshot limit plus the reply envelope.
+      }, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES + 1024 * 1024); // Snapshot limit plus the reply envelope.
       socket.end(message);
     });
   } finally { socket.destroy(); }
