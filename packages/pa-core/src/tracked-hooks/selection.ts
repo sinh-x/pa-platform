@@ -106,7 +106,8 @@ export function selectHooks(runtime: TrackedRuntimeName, headless: boolean, env:
         "Unavailable for this launch: " + omissions.join(", ") + ".",
         conflicts.size ? "Two registrations use the same ID." : "",
         lost.includes(runtime + ".tool-check") ? "PA tool protection is unavailable." : "",
-        lost.some(id => id.endsWith(".utilities") || id.endsWith(".accepted-task-events")) ? "PA task continuity is unverified." : "",
+        lost.includes("claudecode.accepted-task-events") ? "Use Claude Code's own task list. PA cannot confirm its updates or cancellations."
+          : lost.includes("pi.utilities") ? "PA task continuity is unverified." : "",
         `If you need these features, stop and ask the ${owner} owner to ${conflicts.size ? "correct the conflicting registration" : "verify the approved package and adapters"} before a new launch.`,
       ].filter(Boolean).join(" ");
     return { route, valid, selected, resources, lost, warning, claims, conflicts, causes };

@@ -298,6 +298,20 @@ test("V3 real F1 receipt, display separation, X to Y to X, revocation and v1 iso
   assert.equal(readFileSync(join(root, "deployment-tasks.json"), "utf8"), "X\n");
 });
 
+test("a context read can overlap a footer read while writers stay excluded", t => {
+  const x = fixture(t);
+  x.commit(add);
+  const next = x.request(add);
+  const outcomes: string[] = [];
+  const footer = taskJournal(x.root, "d-test", "X", noop, step => {
+    if (step === "reader") outcomes.push(x.read().state, x.apply(next).state);
+  });
+  assert.equal(footer.read().state, "current");
+  assert.deepEqual(outcomes, ["current", "unavailable"]);
+  assert.equal(x.apply(next).state, "committed");
+  assert.equal(x.current().snapshot.tasks.length, 2);
+});
+
 test("V3 preflight survives a lost native notification, mixed scan and lost acknowledgement", t => {
   const x = fixture(t);
   const original = x.commit(add);

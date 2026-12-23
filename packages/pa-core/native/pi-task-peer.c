@@ -67,14 +67,16 @@ static napi_value credentials(napi_env env, napi_callback_info info) {
 // Borrow the private launch directory descriptor. Closing it releases the
 // lock even on process death. Never create or remove a lock pathname.
 static napi_value lock_tasks(napi_env env, napi_callback_info info) {
-    napi_value args[1], result;
-    size_t argc = 1;
+    napi_value args[2], result;
+    size_t argc = 2;
+    bool read_only = false;
     int32_t fd;
     struct stat st;
-    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc != 1 ||
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc < 1 ||
+        (argc == 2 && napi_get_value_bool(env, args[1], &read_only) != napi_ok) ||
         napi_get_value_int32(env, args[0], &fd) != napi_ok || fd < 0 ||
         fcntl(fd, F_GETFD) != FD_CLOEXEC || fstat(fd, &st) || !S_ISDIR(st.st_mode) ||
-        st.st_uid != getuid() || (st.st_mode & 077) || flock(fd, LOCK_EX | LOCK_NB) ||
+        st.st_uid != getuid() || (st.st_mode & 077) || flock(fd, (read_only ? LOCK_SH : LOCK_EX) | LOCK_NB) ||
         napi_get_boolean(env, true, &result) != napi_ok) return NULL;
     return result;
 }

@@ -255,8 +255,8 @@ export interface Reply { status: number | null; out: string; err: string }
 export function commandHost(cwd: string, env: NodeJS.ProcessEnv) {
   const child = spawn(process.execPath, ["-e", `
     const { spawn } = require("node:child_process");
-    process.on("message", ({ id, argv, input, env }) => {
-      const p = spawn(process.execPath, argv, { env, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 });
+    process.on("message", ({ id, argv, input, env, cwd }) => {
+      const p = spawn(process.execPath, argv, { env, cwd, stdio: ["pipe", "pipe", "pipe"], timeout: 15000 });
       let out = "", err = "";
       p.stdout.on("data", chunk => { out += chunk; });
       p.stderr.on("data", chunk => { err += chunk; });
@@ -270,9 +270,9 @@ export function commandHost(cwd: string, env: NodeJS.ProcessEnv) {
   let id = 0;
   return {
     pid: child.pid!,
-    run(argv: string[], input = "", selected = env): Promise<Reply> {
+    run(argv: string[], input = "", selected = env, directory = cwd): Promise<Reply> {
       const reply = new Promise<Reply>(resolve => { waiting.set(++id, resolve); });
-      child.send({ id, argv, input, env: selected });
+      child.send({ id, argv, input, env: selected, cwd: directory });
       return reply;
     },
     kill() { child.kill(); },

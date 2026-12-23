@@ -7,7 +7,7 @@ import { nativeSocket, receive } from "./channel.js";
 import { launchMembership } from "./membership.js";
 import { launchTasks, type NativeSource, type TaskRequest, type TaskChange } from "./tasks.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
-import type { NativeEvent, TaskCommand } from "./task-client.js";
+import { inLaunchDirectory, type NativeEvent, type TaskCommand } from "./task-client.js";
 
 type Launch = LaunchReceipt & { duties: string[] };
 function parent(pid: number) {
@@ -47,7 +47,7 @@ function identify(launch: Launch, pid: number, runtime: number) {
 export async function serveTasks(launch: Launch, reader?: NativeReader) {
   const nativeRequests = new Map<string, { request: TaskRequest; session: string }>();
   function acceptNative(tasks: NonNullable<ReturnType<typeof launchTasks>>, event: NativeEvent, operation: string) {
-    if (event.list !== launch.generation || !event.session || !operation ||
+    if (!reader || event.list !== launch.generation || !event.session || !operation ||
         !["add", "delete", "external"].includes(event.change.action)) throw Error();
     const prior = tasks.read();
     const known = nativeRequests.get(operation);
@@ -60,7 +60,7 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
       nativeRequests.set(operation, { request, session: event.session });
     }
     if (event.phase === "reserve") return;
-    const source = reader && nativeObservation(reader, event, operation);
+    const source = nativeObservation(reader, event, operation);
     if (!source || event.phase !== "result") throw Error();
     const checked: NativeSource = {
       stamp: () => source.stamp(),
@@ -155,10 +155,11 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
         const birth = readProcessFingerprint(peer.pid);
         const role = identify(launch, peer.pid, pid);
         if (!birth || !role || (roles.has(channel) && roles.get(channel) !== role) ||
-            realpathSync(`/proc/${pid}/cwd`) !== realpathSync(launch.cwd)) return;
+            !inLaunchDirectory(launch.cwd, `/proc/${pid}/cwd`) ||
+            !inLaunchDirectory(launch.cwd, `/proc/${peer.pid}/cwd`)) return;
         roles.set(channel, role);
         return { channel, generation: launch.generation, runtime, role: readers.has(channel) || role === "display" ? "display" : "tasks",
-          process: birth, checkout: realpathSync(`/proc/${peer.pid}/cwd`) };
+          process: birth, checkout: launch.cwd };
       });
     },
     [Symbol.dispose]: close,

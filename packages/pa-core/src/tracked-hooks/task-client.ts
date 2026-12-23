@@ -1,9 +1,26 @@
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import { nativeSocket, receive } from "./channel.js";
 import type { Projection, TaskChange } from "./tasks.js";
+
+// Do not run Git or rely on inherited Git variables on the callback path.
+// A nested repository, submodule or linked worktree starts a new boundary.
+export function inLaunchDirectory(root?: string, directory?: string): boolean {
+  if (!root || !directory || !isAbsolute(root) || !isAbsolute(directory)) return false;
+  try {
+    const launch = realpathSync(root);
+    let current = realpathSync(directory);
+    const path = relative(launch, current);
+    if (path === ".." || path.startsWith(".." + sep) || isAbsolute(path)) return false;
+    while (current !== launch) {
+      if (lstatSync(join(current, ".git"), { throwIfNoEntry: false })) return false;
+      current = dirname(current);
+    }
+    return true;
+  } catch { return false; }
+}
 
 export type NativeEvent = {
   action: "native";

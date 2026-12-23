@@ -546,6 +546,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const release = bindHooks(runtime.runtime, !!parsed.headless, env, parsed.dryRun, deps.releaseOwner);
   using retention = { [Symbol.dispose]() { release.lease?.dispose(); } };
   const { hooks } = release;
+  if (!deps.nativeReader && hooks.selected.delete("claudecode.accepted-task-events")) {
+    hooks.causes.add("adapter");
+    Object.assign(hooks, hooks.disposition());
+  }
   const helpers = runtime.runtime === "pi" && !hooks.selected.has("pi.utilities")
     ? "omitted: Todo, Question, pa_bulletin, pa_registry, pa_status, pa_ticket" : runtime.sessionHelpers;
   let primer: string;
@@ -630,11 +634,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   const recorded = true;
   const session: SupervisedSession = { lease, duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
-    generation: sessionId, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName };
+    generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName };
   if (parsed.headless && codex) {
     session.version = 2;
     session.runtime = "codex";
-    session.ticket = ticket;
     session.mode = mode?.id;
     session.branch = selected?.branch;
     // This tuple is independent of argv and covered by the existing handoff digest.
@@ -714,7 +717,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       try {
         if (!owner?.offer) throw Error();
         owner.offer(session.generation, release.lease, release.binding);
-      } catch { io.stderr(startFailure(deploymentId, "binding")); return 1; }
+      } catch { return failedBinding(session, io); }
     }
     return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
       () => { if (release.binding) owner?.cancel?.(session.generation); });
@@ -869,16 +872,34 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
   const childEnv = { ...env };
   delete childEnv[PA_HEADLESS_SUPERVISOR_ENV];
   delete childEnv.PA_HEADLESS_DIGEST;
-  let held: ReturnType<ReturnType<typeof installationOwner>["claim"]> | undefined;
+  // Take the single-use start before claiming the release. A duplicate
+  // supervisor must never settle an attempt already owned by another process.
   try {
-    verifyStart(session);
-    if (session.release) {
+    if (session.runtimeName !== runtime.runtime) throw Error();
+    verifyStart(session, true);
+  } catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
+  let held: HeldRelease | undefined;
+  if (session.release) {
+    try {
       if (!owner?.claim) throw Error();
       held = owner.claim(session.generation, session.release);
-    }
-  } catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
+    } catch { return failedBinding(session, io); }
+  }
   using retention = { [Symbol.dispose]() { held?.lease.dispose(); } };
-  return await superviseChild(session, runtime, io, childEnv, run, held, observer, worktree);
+  return await superviseChild(session, runtime, io, childEnv, run, held, observer, worktree, true);
+}
+
+// Only before handoff, or under the exclusive start claim before spawn.
+function failedBinding(session: SupervisedSession, io: TrackedRunIo, cause: "binding" | "tasks" = "binding") {
+  const { deploymentId, team } = session;
+  try {
+    const { event } = reconcileTerminalRegistryEventIfAbsent({ deployment_id: deploymentId, team,
+      timestamp: new Date().toISOString(), event: "completed", status: "failed", exit_code: 1,
+      summary: "PA could not prepare the session connections. The runtime did not start." });
+    if (event.event !== "completed" || event.status !== "failed") throw Error();
+  } catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
+  io.stderr(startFailure(deploymentId, cause));
+  return 1;
 }
 
 // A missing or unreadable launch receipt must not promote staged success.
@@ -890,11 +911,11 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies, claimed = false): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();
-    verifyStart(session, true);
+    verifyStart(session, !claimed);
   } catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
   const { label } = runtime;
   const cli = runtime.runtime === "codex" ? "pa" : runtime.cli;
@@ -914,11 +935,14 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
       if (!held || !held.lease.eligible() || bindingDigest(held.binding) !== session.release) throw Error();
       connection = await serveChecks(held, session.generation, cwd);
     }
-  } catch { io.stderr(startFailure(deploymentId, "binding")); return 1; }
+  } catch { return failedBinding(session, io); }
   using channel = connection;
   let owner: Awaited<ReturnType<typeof serveTasks>> | undefined;
-  try { owner = await serveTasks(session, observer); }
-  catch { io.stderr(startFailure(deploymentId, "binding")); return 1; }
+  try {
+    if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
+    owner = await serveTasks(session, observer);
+  }
+  catch { return failedBinding(session, io, "tasks"); }
   using taskChannel = owner;
   Object.assign(env, taskChannel.env);
   try { verifyStart(session); }

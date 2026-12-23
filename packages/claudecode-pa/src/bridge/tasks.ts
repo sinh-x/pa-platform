@@ -1,4 +1,4 @@
-import { taskCall, type NativeEvent } from "@pa-platform/pa-core/task-client";
+import { inLaunchDirectory, taskCall, type NativeEvent } from "@pa-platform/pa-core/task-client";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -305,7 +305,7 @@ export async function trackedTaskEvent(event: string, payload: TaskPayload & { t
   env: NodeJS.ProcessEnv, timeout = 1000) {
   const session = payload.session_id;
   const list = env.CLAUDE_CODE_TASK_LIST_ID;
-  if (!session || !list || list !== env.PA_CPA_SESSION_ID || payload.cwd !== env.PA_REPO) return;
+  if (!session || !list || list !== env.PA_CPA_SESSION_ID || !inLaunchDirectory(env.PA_REPO, payload.cwd)) return;
   if (event === "SessionStart" || event === "SessionEnd") {
     await taskCall(env, { action: "invalidate" }, { timeout });
     if (event === "SessionStart" && session === list) await taskCall(env, { action: "initialize" }, { timeout });

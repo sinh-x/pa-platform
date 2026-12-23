@@ -26,10 +26,10 @@ import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import test, { type TestContext } from "node:test";
-import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
+import { TicketStore, associateDeploymentTicket, closeDb, getDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
 import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
@@ -536,6 +536,38 @@ const footerText = (out: string): string => {
   const { text } = JSON.parse(out).result.contents[0];
   return JSON.stringify(JSON.parse(text));
 };
+
+test("Codex task channel accepts subfolders and verified ticket changes only", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const sub = join(root, "packages", "sample");
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(join(root, "tickets"), { recursive: true });
+    for (const id of ["FIX-1", "FIX-2"]) {
+      writeFileSync(join(root, "tickets", id + ".json"), JSON.stringify({ id, project: "fixture", title: id }));
+    }
+    const result = await launch(["--ticket", "FIX-1"], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const deploymentId = env.PA_DEPLOYMENT_ID!;
+      const call = (cwd: string, ...args: string[]) => host.run([built("cli.js"), "task", ...args], "", env, cwd);
+      try {
+        assert.equal((await call(sub, "add", "First")).status, 0);
+        associateDeploymentTicket({ deploymentId, expectedTicketId: "FIX-1", ticketId: "FIX-2", actor: "operator", reason: "fixture" });
+        assert.match((await call(sub, "list")).out, /First/);
+        const next = await call(sub, "add", "Second");
+        assert.equal(next.status, 0, next.err);
+        assert.deepEqual(JSON.parse(next.out).tasks.map((task: Row) => task.id), [1, 2]);
+        execFileSync("git", ["init", "-q", sub]);
+        assert.notEqual((await call(sub, "list")).status, 0);
+        assert.notEqual((await call(dirname(root), "list")).status, 0);
+        getDb().prepare("UPDATE deployments SET ticket_id = ? WHERE deployment_id = ?").run("FIX-1", deploymentId);
+        assert.notEqual((await call(root, "list")).status, 0);
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
 
 test("F3 V3 Codex task CLI recovers from each owner fault without losing or repeating history", async t => {
   await codexFixture(t, async (root, launch, log) => {

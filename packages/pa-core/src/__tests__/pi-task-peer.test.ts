@@ -7,7 +7,7 @@ import { humanTaskPublication, recordTrackedPiChild } from "../deploy/pi-task-cu
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
@@ -17,6 +17,22 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const addon = fileURLToPath(new URL("../../dist/pi-task-peer.node", import.meta.url));
+
+test("Linux build stops without headers and cannot leave a stale task peer", { skip: process.platform !== "linux" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-peer-build-"));
+  try {
+    mkdirSync(join(root, "scripts"));
+    mkdirSync(join(root, "dist"));
+    const output = join(root, "dist/pi-task-peer.node");
+    const script = join(root, "scripts/build-task-peer.mjs");
+    writeFileSync(output, "stale");
+    writeFileSync(script, readFileSync(new URL("../../scripts/build-task-peer.mjs", import.meta.url)));
+    const result = spawnSync(process.execPath, [script], { env: { PATH: "", NO_COLOR: "1" }, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /PA build stopped.*Node.js headers and C compiler/);
+    assert.equal(existsSync(output), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("V14: a connected peer must be the pinned child, including after a crash", {
   skip: process.platform !== "linux" || !existsSync(addon), timeout: 10000,

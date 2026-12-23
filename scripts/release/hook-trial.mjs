@@ -17,7 +17,7 @@ const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const runtimes = ['pi', 'claudecode', 'codex'];
 const routes = runtimes.flatMap(runtime => [{ runtime, headless: false }, { runtime, headless: true }]);
 const name = route => route.runtime + (route.headless ? '.headless' : '.interactive');
-const duties = { 'pi.interactive': 4, 'pi.headless': 3, 'claudecode.interactive': 4, 'claudecode.headless': 3, 'codex.interactive': 3, 'codex.headless': 1 };
+const duties = { 'pi.interactive': 4, 'pi.headless': 3, 'claudecode.interactive': 3, 'claudecode.headless': 2, 'codex.interactive': 3, 'codex.headless': 1 };
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
 /** Extract the approved archive after checking its digest. */
@@ -232,7 +232,10 @@ export async function trial({ installation, closure, authority, root, report = (
     const first = await startAll();
     await every(first, async session => {
       assert.equal(session.duties.split(',').length, duties[name(session.route)], session.err);
-      assert.doesNotMatch(session.err, /PA will continue with native permissions/);
+      if (session.runtime === 'claudecode') {
+        assert.ok(!session.duties.includes('accepted-task-events'));
+        assert.match(session.err, /Unavailable for this launch: accepted task updates\./);
+      } else assert.doesNotMatch(session.err, /PA will continue with native permissions/);
       allowed(await lab.check(session, ordinary));
       denied(await lab.check(session, secondOperand), protectedPath);
       allowed(await lab.check(session, { command: 'pwd' }, 'Bash'));

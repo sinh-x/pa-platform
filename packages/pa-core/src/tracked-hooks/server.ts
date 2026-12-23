@@ -34,7 +34,7 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
   const role = binding.runtime === "pi" ? "runtime" : "hook";
   const open = nativeSocket();
   let membership: ReturnType<typeof launchMembership> | undefined;
-  let previous: ReturnType<typeof readProcessFingerprint>;
+  const workers = new Map<Socket, { birth: NonNullable<ReturnType<typeof readProcessFingerprint>>; deadline: number }>();
   const active = new Set<Socket>();
   const service = evaluator(binding, generation, () => lease.eligible(), undefined, monotonic);
   const dir = mkdtempSync(`/tmp/pa-hook-${binding.budget}-`);
@@ -60,23 +60,28 @@ export async function serveChecks(held: HeldRelease, generation: string, cwd: st
             typeof request.id !== "string" || request.id.length !== 36) throw Error();
         if (!callId && Object.keys(request).length === 3 && validEntry(request.entered)) {
           entered = request.entered;
-          // Keep the quarantine beyond socket close. Only observed worker
-          // retirement permits another fresh callback for this launch.
-          if (previous) {
+          // Healthy callbacks have independent channels. Keep expired or
+          // disconnected workers quarantined until their retirement is proven.
+          for (const [channel, { birth: previous, deadline }] of workers) {
             const current = readProcessFingerprint(previous.pid);
-            if (current?.bootId === previous.bootId && current.startTimeTicks === previous.startTimeTicks) throw Error();
+            if (current?.bootId === previous.bootId && current.startTimeTicks === previous.startTimeTicks) {
+              if (channel.destroyed || channel.readableEnded || monotonic() >= deadline) throw Error();
+              continue;
+            }
             if (!current) {
               try { process.kill(previous.pid, 0); throw Error(); }
               catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
             }
+            workers.delete(channel);
           }
           const peer = open.credentials((socket as unknown as { _handle: { fd: number } })._handle.fd);
           const birth = readProcessFingerprint(peer.pid);
           if (!birth || !attachment.valid()) throw Error();
-          previous = birth;
+          workers.set(socket, { birth, deadline: entered + binding.budget });
           callId = request.id;
           socket.write(JSON.stringify({ id: callId, generation, binding }) + "\n");
         } else if (validEntry(entered) && request.id === callId && request.done === true && Object.keys(request).length === 3 && socket.writable && !socket.writableEnded) {
+          workers.delete(socket);
           socket.end(JSON.stringify({ id: callId, generation, valid: true }) + "\n");
         } else throw Error();
       });

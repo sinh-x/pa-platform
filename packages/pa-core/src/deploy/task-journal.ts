@@ -176,13 +176,13 @@ function receipt(entry: Intent, state: "committed" | "replay"): Outcome {
 
 export function taskJournal(deployDir: string, deploymentId: string, generation: string,
   check: () => void, fault: (step: string) => void = () => {}) {
-  function locked<T>(run: (disk: Disk) => T): T | { state: "unavailable" } {
+  function locked<T>(run: (disk: Disk) => T, mode: "read" | "write" = "write"): T | { state: "unavailable" } {
     try {
       check();
       const fd = openSync(deployDir, fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW);
       try {
         const native = createRequire(import.meta.url)("../../dist/pi-task-peer.node");
-        requireProof(native.lockTasks(fd));
+        requireProof(native.lockTasks(fd, mode === "read"));
         check();
         fault("locked");
         const result = run(storage(fd, check, fault));
@@ -202,7 +202,7 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       requireProof(digest(disk.read("current")) === digest(head));
       return reason ? { ...head, snapshot, state: "stale", frozenAt: snapshot.updatedAt, reason }
         : { ...head, snapshot, state: "current" };
-    });
+    }, "read");
   }
 
   // An adapter that can observe the operation before the host write must

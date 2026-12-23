@@ -51,6 +51,10 @@ history only. The installed source provider remains unqualified.
 
 ### Claude owner observation v1
 
+Without an ordered reader, PA warns at launch and omits task updates. Native
+Claude tasks still work. PA makes no reservation for them. The positive
+adapter tests supply a fixture reader.
+
 The installation owner supplies `nativeReader` to the foreground or detached
 supervisor. Its synchronous `read(list)` returns an independently verified,
 complete observation or no value. Keep this reader local and bounded. Never
@@ -97,7 +101,8 @@ lists the host observations that are still open.
 
 An active check must produce a timely native decision before effects. An
 expired, malformed, lost or revoked result denies the operation. A subsequent
-call needs a fresh decision after worker retirement. The synthetic 1,500 ms
+call needs a fresh decision after the failed worker retires. Healthy calls
+can overlap on separate connections. The synthetic 1,500 ms
 window reserves 200 ms for startup and 300 ms for response, leaving 1,000 ms
 from entry. Measure the complete invocation separately. The Claude status
 command has a separate 500 ms limit from invocation through exit. Its entry

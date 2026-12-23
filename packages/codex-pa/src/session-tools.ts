@@ -7,16 +7,19 @@ import { getDeploymentDir, getDeploymentEvents, listRepos, queryDeploymentStatus
 import { TodoStore, type TodoInput } from "@pa-platform/pa-core/task-store";
 import { createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, readDeploymentTaskSnapshot, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core/task-snapshot";
 
-function owner(env: NodeJS.ProcessEnv) {
+function owner(env: NodeJS.ProcessEnv, forTaskChannel = false) {
   const id = env.PA_DEPLOYMENT_ID;
   if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_TRACK_ONLY !== "1" || !env.PA_CODEX_LAUNCH) throw Error();
   const dir = getDeploymentDir(id);
   if (env.PA_DEPLOYMENT_DIR !== dir || realpathSync(dir) !== dir) throw Error();
   const row = queryDeploymentStatus(id);
   if (row?.status !== "running" || row.runtime !== "codex" || row.team !== env.PA_TEAM ||
-      (row.mode ?? "") !== env.PA_MODE || (row.ticket_id ?? "") !== env.PA_TICKET_ID) throw Error();
+      (row.mode ?? "") !== env.PA_MODE || (!forTaskChannel && (row.ticket_id ?? "") !== env.PA_TICKET_ID)) throw Error();
   const starts = getDeploymentEvents(id).filter(event => event.event === "started");
   const start = starts[0];
+  // The task owner independently checks the current ticket against recorded
+  // associations. Only the immutable launch ticket belongs in the child env.
+  if (forTaskChannel && (start?.ticket_id ?? "") !== env.PA_TICKET_ID) throw Error();
   const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
   if (starts.length !== 1 || start?.note !== "cxpa-run/v1 track-only" || start.runtime !== "codex" ||
       start.repo !== row.repo || launch.cwd !== row.repo || launch.nonce !== env.PA_CODEX_LAUNCH) throw Error();
@@ -44,7 +47,7 @@ function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
 
 export async function trackedTask(args: readonly string[], env = process.env) {
   if (!env.PA_TASK_SOCKET && !hasTaskOwner(owner(env).dir)) return sessionTask(args, env);
-  const { id } = owner(env);
+  const { id } = owner(env, true);
   const [action, value, text] = args;
   const command = action === "update" || action === "delete"
     ? { action, id: Number(value), ...(action === "update" ? { text } : {}) }

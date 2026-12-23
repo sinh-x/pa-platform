@@ -396,7 +396,8 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
     assert.deepEqual(rows.map(row => row.event), ["started", "pid", "completed"]);
     assert.equal(rows.at(-1)!.status, "success");
     assert.match(retained.stdout.join("\n"), /recorded as success/);
-    assert.equal(retained.stderr.length, 0);
+    assert.equal(retained.stderr.length, 1);
+    assert.match(retained.stderr[0]!, /Unavailable for this launch: accepted task updates\./);
   });
 });
 
@@ -662,7 +663,7 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         const owner = h.deps.releaseOwner;
         if (state === "missing-check") rmSync(join(owner().root, "hooks/shared/tool-check/rules.mjs"));
         const missing = state === "absent";
-        const warnings = missing || state === "missing-check" ? 1 : 0;
+        const warnings = 1; // The packaged dependencies have no ordered task reader.
         const deps = { ...h.deps, env, releaseOwner: missing ? undefined : owner };
         let handoff: NodeJS.ProcessEnv | undefined;
         const args = headless ? ["--headless", "--objective", "Check the fixture"] : [];
@@ -676,6 +677,8 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         assert.equal(h.stderr.length, warnings);
         assert.doesNotMatch(h.stdout.join(" "), /PA tool protection is unavailable/);
         const [launch] = h.launches;
+        assert.match(h.stderr[0]!, /accepted task updates/);
+        assert.ok(!launch!.env.PA_HOOK_DUTIES?.includes("accepted-task-events"));
         const settings = readSettings(launch!);
         assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? (missing ? undefined : "1"));
         assert.equal(launch!.env.PA_CPA_SESSION_ID, launch!.env.CLAUDE_CODE_TASK_LIST_ID);
@@ -740,6 +743,83 @@ test("Claude status bounds process lifetime and reaps delayed Git even on cold e
   });
 });
 
+test("Claude settles a rejected release handoff and admits the next launch", async () => {
+  await withFixture(async f => {
+    for (const phase of ["offer", "claim"] as const) {
+      const h = harness(f);
+      const owner = h.deps.releaseOwner;
+      owner[phase] = () => { throw Error("private fixture"); };
+      let handoff: NodeJS.ProcessEnv | undefined;
+      const args = ["--headless", "--objective", "Observe"];
+      const start = () => runTrackedClaude(args, { ...h.deps, detach: async opts => {
+        handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        return true;
+      } });
+      assert.equal(await start(), phase === "offer" ? 1 : 0);
+      if (phase === "claim") assert.equal(await runTrackedClaude([], { ...h.deps, env: handoff }), 1);
+      assert.equal(h.launches.length, 0);
+      const failure = h.stderr.at(-1)!;
+      assert.match(failure, /selected hook connection/);
+      assert.doesNotMatch(failure, /private fixture|deployment registry/);
+      assert.ok(failure.length <= 2000);
+      for (const field of ["Condition", "Source", "Reason", "Correction", "Resume Action"])
+        assert.equal(failure.split(field + ":").length, 2);
+      const id = failure.match(/d-[0-9a-f]{6}/)![0];
+      assert.equal(queryDeploymentStatuses().find(row => row.deploy_id === id)?.status, "failed");
+      h.deps.releaseOwner = fixtureOwner(f.root);
+      assert.equal(await start(), 0, h.stderr.join("\n"));
+      assert.equal(await runTrackedClaude([], { ...h.deps, env: handoff }), 0);
+      assert.equal(h.launches.length, 1);
+    }
+  });
+});
+
+test("overlapping Claude checks each run once and omitted task updates never reserve", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const lease = h.deps.releaseOwner();
+    const entry = "hooks/shared/tool-check/index.mjs";
+    const counter = join(f.root, "evaluations");
+    const code = `import { appendFileSync } from "node:fs";
+      export const api = "pa-tool-check/v1";
+      export const createContext = options => options;
+      export async function evaluate(req) {
+        const name = req.paths[0] ?? "task";
+        appendFileSync(${JSON.stringify(counter)}, name + "\\n");
+        await new Promise(resolve => setTimeout(resolve, name === "hung" ? 5000 : 250));
+        return { api, decision: "pass" };
+      }`;
+    writeFileSync(join(lease.root, entry), code);
+    lease.pins[entry] = createHash("sha256").update(code).digest("hex");
+    const hook = built("bridge/hook.js");
+    assert.equal(await runTrackedClaude([], { ...h.deps, hookScriptPath: hook, run: async (_, __, { env, onPid }) => {
+      const host = commandHost(f.work, env);
+      onPid!(host.pid);
+      const invoke = async (fields: object, event = "PreToolUse") => {
+        const reply = await host.run([hook, event, "--track-only"],
+          JSON.stringify({ cwd: f.work, session_id: env.PA_CPA_SESSION_ID, ...fields }));
+        assert.equal(reply.status, 0, reply.err);
+        return reply.out;
+      };
+      const read = (path: string) => invoke({ tool_use_id: path, tool_name: "Read", tool_input: { path } });
+      try {
+        assert.deepEqual(await Promise.all([read("a"), read("b")]), ["", ""]);
+        const add = { tool_use_id: "one", tool_name: "TaskCreate", tool_input: { subject: "Plan" } };
+        assert.equal(await invoke(add), "");
+        await invoke({ ...add, tool_response: { task: { id: "1", subject: "Plan" } } }, "PostToolUse");
+        assert.equal(await invoke({ ...add, tool_use_id: "two" }), "");
+        assert.equal(existsSync(join(env.PA_DEPLOYMENT_DIR!, "tasks-v2-native")), false);
+        const [hung, healthy] = await Promise.all([read("hung"), read("c")]);
+        assert.match(hung, /could not evaluate its security rules/);
+        assert.equal(healthy, "");
+        assert.deepEqual(readFileSync(counter, "utf8").trim().split("\n").sort(), ["a", "b", "c", "hung", "task", "task"]);
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } }), 0, h.stderr.join("\n"));
+    assert.match(h.stderr[0]!, /accepted task updates/);
+  });
+});
+
 test("headless Claude denies before reservation and withholds unconfirmed native changes", async () => {
   await withFixture(async f => {
     const h = harness(f);
@@ -755,7 +835,7 @@ test("headless Claude denies before reservation and withholds unconfirmed native
     lease.pins[entry] = createHash("sha256").update(code).digest("hex");
     let handoff: NodeJS.ProcessEnv | undefined;
     const hook = fileURLToPath(new URL("../../dist/bridge/hook.js", import.meta.url));
-    const deps = { ...h.deps, hookScriptPath: hook };
+    const deps = { ...h.deps, hookScriptPath: hook, nativeReader: { source: "fixture", read() { return undefined; } } };
     assert.equal(await runTrackedClaude(["--headless", "--objective", "Observe"], { ...deps, detach: async opts => {
       handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
       return true;
@@ -789,7 +869,9 @@ test("headless Claude denies before reservation and withholds unconfirmed native
           opts.env.PA_DEPLOYMENT_ID!, "claudecode");
         try {
           await invoke("SessionStart");
-          const add = { tool_use_id: "accepted", tool_name: "TaskCreate", tool_input: { subject: "Plan" } };
+          const sub = join(f.work, "nested");
+          mkdirSync(sub);
+          const add = { cwd: sub, tool_use_id: "accepted", tool_name: "TaskCreate", tool_input: { subject: "Plan" } };
           const deny = await invoke("PreToolUse", { ...add, tool_use_id: "denied", tool_input: { ...add.tool_input, path: "protected" } });
           assert.equal(JSON.parse(deny).hookSpecificOutput.permissionDecision, "deny");
           assert.equal(view().notice, undefined);
@@ -866,6 +948,46 @@ function allowCalls(f: Fixture, h: ReturnType<typeof harness>) {
   writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  registered:\n    path: ${f.work}\n`);
   execFileSync("git", ["init", "-q", f.work]);
 }
+
+test("two accepted Claude updates without an intermediate observation withhold the list in either order", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    allowCalls(f, h);
+    const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
+    for (const order of [[1, 2], [2, 1]]) {
+      const store = nativeStore();
+      assert.equal(await runTrackedClaude([], { ...h.deps, nativeReader: store.reader, hookScriptPath: built("bridge/hook.js"),
+        run: async (_, __, { env, onPid }) => {
+          const host = commandHost(f.work, env);
+          onPid!(host.pid);
+          const list = env.CLAUDE_CODE_TASK_LIST_ID!;
+          const view = () => readTaskPublication(deploymentTaskSnapshotPath(env.PA_DEPLOYMENT_DIR!), env.PA_DEPLOYMENT_ID!, "claudecode");
+          const send = async (phase: string, operation: string, change: Change) => {
+            const payload = store.event(f.work, list, operation, change);
+            assert.deepEqual(await host.run([built("bridge/hook.js"), phase, "--track-only"], payload), { status: 0, out: "", err: "" });
+          };
+          try {
+            for (const id of [1, 2]) {
+              const change = { action: "add", text: "Row " + id } as const;
+              store.accept("add" + id, change);
+              store.prove(list, "add" + id);
+              await send("PostToolUse", "add" + id, change);
+            }
+            assert.equal(view().snapshot?.tasks.length, 2);
+            const edit = (id: number) => ({ action: "update", id, text: "Edited " + id } as const);
+            for (const id of [1, 2]) await send("PreToolUse", "edit" + id, edit(id));
+            for (const id of [1, 2]) store.accept("edit" + id, edit(id));
+            for (const id of order) {
+              store.prove(list, "edit" + id);
+              await send("PostToolUse", "edit" + id, edit(id));
+              assert.match(view().notice!, /Native tasks differ/);
+            }
+            return { exitCode: 0 };
+          } finally { host.kill(); }
+        } }), 0, h.stderr.join("\n"));
+    }
+  });
+});
 
 test("F3 V3 Claude native events recover from each owner fault with independent evidence only", async t => {
   await withFixture(async f => {
@@ -967,7 +1089,7 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
       const start = async (ticket: string, inherited: NodeJS.ProcessEnv, nativeReader: NativeReader,
         run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof commandHost>) => Promise<void>) => {
         let env = inherited;
-        const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js") };
+        const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js"), nativeReader };
         const args = ["--ticket", ticket, ...(headless ? ["--headless", "--objective", "Observe"] : [])];
         if (headless) assert.equal(await runTrackedClaude(args, { ...deps, env, run: assert.fail, detach: async opts => {
           env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };

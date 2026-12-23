@@ -4,20 +4,22 @@ import { join } from "node:path";
 import { getDb } from "../registry/db.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 
-export type StartFailure = "reservation" | "preparation" | "binding" | "unconfirmed";
+export type StartFailure = "reservation" | "preparation" | "binding" | "tasks" | "unconfirmed";
 
 export function startFailure(id: string, cause: StartFailure) {
   const ref = /^d-[0-9a-f]{6}$/.test(id) ? id : "this launch";
   const binding = cause === "binding";
+  const tasks = cause === "tasks";
   const uncertain = cause === "unconfirmed";
   return "PA stopped before starting the runtime.\n" + formatBoundedFiveFieldDiagnostic({
-    condition: `PA could not verify the ${uncertain ? "saved start" : binding ? "selected hook connection" : "private launch files"} for ${ref}. The runtime did not start`,
+    condition: `PA could not verify the ${uncertain ? "saved start" : binding ? "selected hook connection" : tasks ? "task connection" : "private launch files"} for ${ref}. The runtime did not start`,
     source: uncertain ? "PA deployment registry" : "PA launch preparation",
     reason: uncertain ? "The original write may have succeeded. Without a confirmed record PA cannot track this launch safely"
-      : binding ? "PA saved the launch but could not confirm the selected release and its private connection. The record and checkout are retained"
+      : tasks ? "PA could not open a private task connection. The failed launch record and any checkout are retained"
+      : binding ? "PA could not confirm the selected release or its private connection. The failed launch record and any checkout are retained"
       : cause === "reservation" ? "PA could not reserve a new private directory. Existing files may belong to another launch"
       : "PA could not confirm the session identity and primer. Prepared files may remain",
-    correction: `Ask the PA ${uncertain ? "registry" : "launch"} owner to reconcile the original attempt. Impact: none for this request. Actor: operator. Approval: none to ask. Prerequisite: the launch reference ${ref}. The owner must verify authority before any repair`,
+    correction: `Ask the PA ${uncertain ? "registry" : "launch"} owner to ${tasks ? "check the installed native module and access to the private session directory" : binding ? "check the selected release and its connection" : "reconcile the original attempt"}. Impact: none for this request. Actor: operator. Approval: none to ask. Prerequisite: the launch reference ${ref}. The owner must verify authority before any repair`,
     resumeAction: "Wait until the owner confirms the original outcome and says a fresh launch is safe. A new launch changes state and PA checks admission again",
   }, 1900);
 }
@@ -25,7 +27,7 @@ export function startFailure(id: string, cause: StartFailure) {
 export interface LaunchReceipt {
   deploymentId: string; deployDir: string; cwd: string; team: string;
   binary: string; args: string[]; generation: string; startedAt: string;
-  identityFile: string; runtimeName: string; finalCodex?: boolean;
+  identityFile: string; runtimeName: string; finalCodex?: boolean; ticket?: string;
 }
 
 function fingerprint(launch: LaunchReceipt) {
@@ -69,10 +71,13 @@ export function verifyStart(launch: LaunchReceipt, claim = false) {
     AND e.timestamp = d.started_at AND d.started_at = ? AND d.team = e.team AND d.team = ?
     AND d.repo = e.repo AND d.repo = ? AND d.runtime = e.runtime AND d.runtime = ?
     AND d.repo_root IS e.repo_root AND d.worktree_root IS e.worktree_root
-    AND d.ticket_id IS e.ticket_id AND d.mode IS e.mode AND d.primer = e.primer AND d.primer = ?
+    AND e.ticket_id IS ? AND d.ticket_id IS (SELECT t.ticket_id FROM registry_events t
+      WHERE t.deployment_id = e.deployment_id AND t.event IN ('started', 'ticket-associated')
+      ORDER BY t.id DESC LIMIT 1)
+    AND d.mode IS e.mode AND d.primer = e.primer AND d.primer = ?
     AND r.digest = ? AND (SELECT count(*) FROM registry_events WHERE deployment_id = e.deployment_id AND event = 'started') = 1`)
     .all(launch.deploymentId, launch.startedAt, launch.team, launch.cwd, launch.runtimeName,
-      `deployments/${launch.deploymentId}/primer.md`, digest);
+      launch.ticket ?? null, `deployments/${launch.deploymentId}/primer.md`, digest);
   if (rows.length !== 1) throw Error();
   if (claim && launch.runtimeName === "codex" &&
       readFileSync(join(launch.deployDir, "codex-outcome"), "utf8") !== launch.generation) throw Error();
