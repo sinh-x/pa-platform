@@ -368,6 +368,32 @@ test("a read runs nothing from the repository, contacts nobody, changes nothing 
   assert.ok(![root, AUTHOR, "example.invalid"].some(text => JSON.stringify([first.records, first.git]).includes(text)));
 });
 
+test("an attribution deadline preserves day membership and exact links", t => {
+  const { git, widget, commit, read, head, branch, ticket, change } = setup(t), base = head(widget);
+  git(widget, "switch", "-q", "-c", "feature/WID-1-x");
+  const linked = commit(widget, "Linked", ict(22, "10:00:00"));
+  const own = commit(widget, "Own", ict(22, "11:00:00"));
+  ticket("WID-1", "widget", { linkedBranches: [branch("feature/WID-1-x", base)], linkedCommits: [{ repo: "widget", sha: linked }] });
+  change("WID-1", "commented", ict(22, "10:30:00"), { comments: [0, 1] });
+  const full = new ActivityBudget();
+  assert.deepEqual(read(DAY, full).found, { Linked: "linked WID-1", Own: "inferred WID-1" });
+  // The last Git input is the branch log. Expire when it has been charged,
+  // before any of its moves can support an inference.
+  let expired = false;
+  class Deadline extends ActivityBudget {
+    override chargeBytes(bytes: number) {
+      super.chargeBytes(bytes);
+      if (this.used.bytes === full.used.bytes) expired = true;
+    }
+  }
+  const result = read(DAY, new Deadline(ACTIVITY_LIMITS, () => expired ? 20_000 : 0));
+  assert.equal(expired, true);
+  assert.deepEqual(result.reasons, ["budget-time"]);
+  assert.deepEqual(result.records.commits.map(c => c.sha).sort(), [own, linked].sort());
+  assert.deepEqual(result.found, { Linked: "linked WID-1", Own: "evidence-incomplete" });
+  assert.deepEqual(result.totals().count, { state: "partial", value: 2, reasons: ["budget-time"] });
+});
+
 test("a time or size limit ends the Git process and is reported", t => {
   const fixture = setup(t), { root, widget, commit, read } = fixture, pid = join(root, "pid");
   commit(widget, "Own", ict(22, "10:00:00"));

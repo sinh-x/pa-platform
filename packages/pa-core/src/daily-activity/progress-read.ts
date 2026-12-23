@@ -1,3 +1,4 @@
+import { lstatSync, realpathSync } from "node:fs";
 import { getActivityLogPath } from "../activity/index.js";
 import { deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, readTaskPublication } from "../deploy/task-snapshot.js";
 import type { ActivityBudget } from "./budget.js";
@@ -29,11 +30,29 @@ type Note = (evidence: Evidence, at: number) => void;
  * Only the last of each kind is kept, so one action that was logged in two
  * shapes cannot count twice. */
 export function readProgress(run: RunWindow, budget: ActivityBudget): ProgressRead {
+  // The root was resolved by readSessions. A deployment must be a real
+  // directory directly below it, and remain the same through both reads.
+  let before;
+  try {
+    before = lstatSync(run.folder, { bigint: true });
+    if (!before.isDirectory() || realpathSync(run.folder) !== run.folder) throw new SourceGap("source-unsafe");
+  } catch (error) {
+    const reason = gapReason(error);
+    return { activity: [], log: [reason], tasks: reason === "source-missing" ? [] : [reason] };
+  }
   const last = new Map<Evidence, number>();
   const note: Note = (evidence, at) => {
     if (at >= run.from && at < run.to && at > (last.get(evidence) ?? -Infinity)) last.set(evidence, at);
   };
-  const log = readLog(run, budget, note), tasks = readTasks(run, budget, note);
+  const log = readLog(run, budget, note);
+  if (log.includes("source-changed")) last.clear();
+  const tasks = readTasks(run, budget, note);
+  try {
+    const after = lstatSync(run.folder, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || realpathSync(run.folder) !== run.folder) throw new SourceGap("source-changed");
+  } catch {
+    return { activity: [], log: ["source-changed"], tasks: ["source-changed"] };
+  }
   const activity = [...last].map(([evidence, at]) => ({ at: new Date(at).toISOString(), evidence }));
   return { activity: activity.sort((a, b) => a.evidence < b.evidence ? 1 : -1), log, tasks };
 }
@@ -43,6 +62,8 @@ const writtenBefore = (path: string, from: number) => Number(inspectFile(path).m
 
 /** True when a run's log or task list was written at or after a time, or cannot be checked. */
 export function wroteSince(id: string, folder: string, from: number): boolean {
+  try { if (!lstatSync(folder).isDirectory()) return true; }
+  catch (error) { return gapReason(error) !== "source-missing"; }
   return [getActivityLogPath(id, folder), deploymentTaskSnapshotPath(folder)].some(path => {
     try { return !writtenBefore(path, from); } catch (error) { return gapReason(error) !== "source-missing"; }
   });

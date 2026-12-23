@@ -1,5 +1,5 @@
 import { admitFields, type EligibleRepository, type FieldContext } from "./admission.js";
-import { ACTIVITY_SHARES, type ActivityBudget } from "./budget.js";
+import { ACTIVITY_SHARES, ActivityBudgetError, type ActivityBudget } from "./budget.js";
 import type { ActivityCommitRecord, ActivityEventRecord, CommitDoubt } from "./day-view.js";
 import { branchLog, COMMIT_ID, madeOn, reachable, readCommits, readHistory, type GitCommit, type GitHistory, type RefLog } from "./git-read.js";
 import { gapReason } from "./line-reader.js";
@@ -54,7 +54,20 @@ function readRepository(day: LocalDay, repository: EligibleRepository, context: 
   if (links.some(link => (link.authoredAt ?? -Infinity) < day.until && (link.linkedAt ?? Infinity) >= day.start
     && !(COMMIT_ID.test(link.sha) ? details.has(link.sha) || history.commits.has(link.sha) : link.sha.length >= 4 && known.some(id => id.startsWith(link.sha))))) reasons.add("linked-commit-missing");
 
-  const infer = attribute(root, history, claims, recorded.complete, today, budget);
+  // Membership and exact links are already known. If the proof runs out of
+  // budget, stop looking up branches but keep those independent facts.
+  let lookup: ReturnType<typeof attribute> | undefined;
+  const infer = (sha: string) => {
+    try {
+      lookup ??= attribute(root, history, claims, recorded.complete, today, budget);
+      return lookup(sha);
+    } catch (error) {
+      if (!(error instanceof ActivityBudgetError)) throw error;
+      reasons.add(error.reason);
+      lookup = () => ({ doubt: "evidence-incomplete" });
+      return lookup(sha);
+    }
+  };
   const commits = [...new Set([...today, ...linked.keys()])].sort().flatMap((sha): ActivityCommitRecord[] => {
     const at = history.commits.get(sha)?.at ?? details.get(sha)!.at, subject = details.get(sha)?.subject;
     const fields = admitFields("commit", { sha, timestamp: new Date(at).toISOString(), message: subject }, context);

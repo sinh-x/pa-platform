@@ -172,6 +172,30 @@ async function browserChecks([playwright, executablePath, folder]) {
     assert.equal(selections.length, before);
     await lost.selectOption("#zone", VIETNAM); await ready(lost);
     assert.equal(selections.length, before + 1);
+    // Reset while a refresh is pending. Neither that reply nor a retry
+    // without a zone can restore the previous day.
+    const requests = [];
+    lost.on("request", request => { if (request.url().includes("/v2/activity?")) requests.push(request.url()); });
+    const pending = lost.waitForRequest("**/v2/activity?*");
+    const gate = Promise.withResolvers();
+    await lost.route("**/v2/activity?*", async route => {
+      await gate.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await lost.click("#refresh"); await pending;
+      await lost.click("#automatic");
+      await lost.getByText("Choose a time zone to load the day.").waitFor();
+      assert.ok(await lost.locator("#results").isHidden());
+    } finally { gate.resolve(); }
+    await ready(lost);
+    assert.equal(requests.length, 1);
+    assert.equal(await lost.inputValue("#date"), "");
+    for (const id of ["day", "cutoff", "coverage"]) assert.equal(await lost.locator("#" + id).textContent(), "");
+    assert.ok(await lost.locator("#results").isHidden());
+    await lost.selectOption("#zone", "UTC"); await ready(lost);
+    assert.ok(await lost.locator("#results").isVisible());
+    assert.match(await lost.locator("#day").innerText(), /UTC/);
 
     // A slow reply for the first choice never replaces the second one.
     await setDate(page, "2026-12-18");

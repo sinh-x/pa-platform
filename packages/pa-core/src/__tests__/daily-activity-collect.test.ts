@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ACTIVITY_LIMITS, ACTIVITY_SHARES, ActivityBudget } from "../daily-activity/budget.js";
 import { collectActivity } from "../daily-activity/collect.js";
+import { buildDayView } from "../daily-activity/day-view.js";
 import type { SourceCoverage } from "../daily-activity/model.js";
 import { closeDb, getDb } from "../registry/index.js";
 import { activityFixture, dayOf, ict } from "./daily-activity-fixture.js";
@@ -141,7 +142,15 @@ test("without Git, or with an unread ticket, the other sources stay complete and
   chmodSync(other, 0);
   const unread = collectActivity(DAY);
   assert.deepEqual([states(unread.coverage), unread.records.commits.map(item => [item.ticketId, item.doubt])], [{ ...HEALTHY, ticket: ["partial", "source-unreadable"] }, [[null, "evidence-incomplete"]]]);
+  const view = buildDayView({ day: DAY, ...unread });
+  assert.deepEqual(view.totals.commits.count, { state: "known", value: 1 });
+  const unknown = { state: "unknown", value: null, reasons: ["source-unreadable"] };
+  assert.deepEqual(view.rows.find(row => row.ticketId === "WID-1")?.commits.count, unknown);
+  for (const filters of [{ ticket: "WID-1" }, { ticket: "WID-1", project: "widget" }]) {
+    assert.deepEqual(buildDayView({ day: DAY, ...unread, filters }).totals.commits.count, unknown);
+  }
   chmodSync(other, 0o600);
+  assert.deepEqual(buildDayView({ day: DAY, ...collectActivity(DAY), filters: { ticket: "WID-1" } }).totals.commits.count, { state: "known", value: 1 });
 
   // The branch decides the ticket of a commit, so a gap in the registry does not matter to it.
   getDb().exec("INSERT INTO registry_events (deployment_id, team, event, timestamp) VALUES ('d-0000a1', 'builder', 'amended', '2026-12-22T10:30:00')");

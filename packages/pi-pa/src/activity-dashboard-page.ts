@@ -118,11 +118,20 @@ async function request(params,run){
   if(response.ok)return body;
   if(body.error!=='busy'||attempt||run!==revision)throw Error(body.error);
   await new Promise(done=>setTimeout(done,200));
+  if(run!==revision)return;
  }
+}
+function clearDay(){
+ view=null;records=null;results.hidden=true;
+ for(const id of ['day','cutoff'])el(id).textContent='';
+ el('coverage').replaceChildren();
 }
 async function load(){
  revision++;zoneNote();
- if(!(override||detected)){status.textContent='Choose a time zone to load the day.';return;}
+ if(!(override||detected)){
+  clearDay();el('date').value=chosenDate;
+  status.textContent='Choose a time zone to load the day.';return;
+ }
  status.textContent='Loading activity…'+(view?' The previous selection stays below until it is ready.':'');
  results.setAttribute('aria-busy','true');
  if(running)return;
@@ -135,12 +144,11 @@ async function load(){
    if(run===revision)show(next);
   }catch(error){
    if(run!==revision)continue;
-   view=null;results.hidden=true;
-   for(const id of ['day','cutoff'])el(id).textContent='';el('coverage').replaceChildren();
+   clearDay();
    status.textContent=error.name==='TimeoutError'?'Loading took too long. Use Refresh to try again.'
     :PROBLEMS[error.message]||'The activity for this day could not be read. Use Refresh to try again.';
   }
- }while(run!==revision);
+ }while(run!==revision&&(override||detected));
  results.removeAttribute('aria-busy');running=false;
 }
 

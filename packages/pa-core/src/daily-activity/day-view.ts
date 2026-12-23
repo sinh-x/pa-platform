@@ -274,8 +274,9 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
     possible: items.filter(run => run.possible).length,
     outcomes: Object.fromEntries(SESSION_OUTCOMES.map(outcome => [outcome, items.filter(run => run.outcome === outcome).length])) as Record<SessionOutcome, number>,
   });
-  const commitTotals = (items: readonly MergedCommit[]): CommitTotals => {
-    const matched = items.filter(matches), count = countActivity(matched.length, evidence(["git"]));
+  const commitTotals = (items: readonly MergedCommit[], byTicket: boolean): CommitTotals => {
+    // An unread ticket can prevent attribution without changing the repository's object count.
+    const matched = items.filter(matches), count = countActivity(matched.length, evidence(byTicket ? ["git", "ticket"] : ["git"]));
     const inferred = matched.filter(commit => commit.association === "inferred").length;
     // Without knowing which run made a commit, it neither matches nor fails a run filter.
     if (!byRun || items.every(commit => commit.run.state !== "unknown")) return { count, inferred };
@@ -301,7 +302,7 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
       status: ticket?.status ?? null,
       statusObserved: localOrNull(ticket?.statusObservedAt ?? null),
       sessions: { ...sessionTotals(rowSessions), ids: rowSessions.map(run => run.id) },
-      commits: { ...commitTotals(here(candidates)), keys: rowCommits.map(commit => commit.key) },
+      commits: { ...commitTotals(here(candidates), true), keys: rowCommits.map(commit => commit.key) },
       events: rowEvents.map(({ event }) => event.key),
       first: local(first),
       attention: rowSessions.some(run => flagged.has(run.id)),
@@ -317,7 +318,7 @@ export function buildDayView(input: { day: LocalDay; records: ActivityRecords; c
     coverage, omitted,
     totals: {
       tickets: countActivity(rowIds.filter(id => id !== null).length, evidence(TICKET_SOURCES)),
-      commits: commitTotals(candidates),
+      commits: commitTotals(candidates, filters.ticket !== undefined),
       sessions: sessionTotals(sessions),
       inSeveralRows: [...sessions, ...commits].filter(item => associations(item).filter(ticket => inScope(item.repo, ticket)).length > 1).length,
     },

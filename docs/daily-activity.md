@@ -39,7 +39,7 @@ A day runs from its first local instant up to the first instant of the next date
 
 Repeated reads of one event collapse by source and native ID. Events at the same instant stay separate, in source order, then by source name and ID.
 
-A count of zero needs complete evidence. With a gap, a count is either a partial number or null with a reason.
+A count of zero needs complete evidence. With a gap, a count is either a partial number or null with a reason. Commit counts for a ticket row or a ticket or project filter depend on both ticket and Git coverage. A missing ticket can leave the repository count intact while the count for a particular ticket is unknown.
 
 ## The day view
 
@@ -83,7 +83,7 @@ The data route uses the same host, origin, cookie and header guards as the other
 
 The page shows the date and cutoff, coverage, filters, totals, Needs attention and the ticket rows, in that order. A filter, date or zone change reads again, and a late reply for an earlier choice is dropped. Sorting, the Needs attention list filter and opening rows happen in the browser and never change the totals.
 
-The time zone starts as Automatic, which uses the browser's own zone. A chosen zone is saved for that dashboard address, so another port starts as Automatic again.
+The time zone starts as Automatic, which uses the browser's own zone. A chosen zone is saved for that dashboard address, so another port starts as Automatic again. If the browser cannot supply a zone, resetting to Automatic hides the previous day and ignores any pending reply until you choose a zone.
 
 ### Try it with invented data
 
@@ -129,7 +129,7 @@ The system may already have cached the files for a cold read.
 
 Only a real exit ends the work of a run. PA can close the record of a run that goes on, so requests and progress after such a closing still count, on that day and later. The newest 16,000 such closings are checked, and more than that gives `source-over-limit`. A file time after the closing does not count.
 
-A request is a user's message to a run. It keeps an open run in the day and is shown as **Last request**, but it is never progress.
+A request is a user's message to a run. It keeps an open run in the day and is shown as **Last request**, but it is never progress. Before accepting activity or task evidence, the reader checks that the deployment folder is a real directory at its expected location and that its identity is unchanged across the read.
 
 | Evidence | Read from |
 |---|---|
@@ -153,6 +153,7 @@ Finding no file change proves nothing about a past day, or when a file was writt
 **What counts.** A commit belongs to the day of its committer time. The author time is not used. A commit counts when a local branch or the head of a proven worktree reaches it. Backup branches and detached worktree heads are included.
 
 - One full commit ID counts once per repository, however many checkouts or branches show it.
+- If the budget runs out while checking branch history for attribution, the reader keeps commits already placed in the day and their exact links. It reports the gap and leaves unproven associations unassigned.
 - A commit, its rebased copy and its squash are three commits. The view does not say that they are the same change, and three commits are not three deliveries.
 - History that only a remote-tracking branch, a tag or a stash reaches is not counted. Such a commit counts only when a ticket links its full ID.
 

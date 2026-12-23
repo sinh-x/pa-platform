@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { collectActivity } from "../daily-activity/collect.js";
+import { ActivityBudget } from "../daily-activity/budget.js";
+import { readProgress } from "../daily-activity/progress-read.js";
 import { buildDayView } from "../daily-activity/day-view.js";
 import type { LocalDay } from "../daily-activity/local-day.js";
 import type { ActivitySource } from "../daily-activity/model.js";
@@ -57,6 +59,38 @@ test("the worked day has three sessions, and only a nested file suggests that th
   assert.deepEqual([after.view.totals.sessions.count.value, after.view.totals.sessions.possible], [3, 0]);
   assert.equal(after.run("d-000003")?.lastActivity?.at.time, "15:10:00");
   assert.equal(JSON.stringify(first).includes("report.html"), false);
+});
+
+test("an aliased deployment folder cannot supply progress even with the expected ID", t => {
+  const { root, start, folder, log, tasks } = setup(t), id = "d-000001";
+  start(id, ict(21, "09:00:00"));
+  log(id, [line(id, ict(22, "10:00:00"))]);
+  tasks(id, [{ startedAt: ict(22, "11:00:00") }]);
+  assert.equal(collect().run(id)?.lastActivity?.at.time, "11:00:00");
+  const other = join(root, "other");
+  renameSync(folder(id), other);
+  symlinkSync(other, folder(id));
+  const result = collect();
+  assert.equal(result.run(id), undefined);
+  assert.deepEqual(result.reasons("activity-log"), ["source-unsafe"]);
+  assert.deepEqual(result.reasons("task"), ["source-unsafe"]);
+});
+
+test("replacing the folder during a log read invalidates already observed activity", t => {
+  const { root, folder, log } = setup(t), id = "d-000001";
+  const path = log(id, [line(id, ict(22, "10:00:00"))]);
+  class SwapFolder extends ActivityBudget {
+    override chargeRecords() {
+      super.chargeRecords();
+      const old = join(root, "old");
+      renameSync(folder(id), old);
+      mkdirSync(folder(id));
+      renameSync(join(old, "activity.jsonl"), path);
+    }
+  }
+  const result = readProgress({ id, runtime: "pi", folder: folder(id), from: TODAY.start, to: TODAY.until }, new SwapFolder());
+  assert.deepEqual(result.activity, []);
+  assert.deepEqual(result.log, ["source-changed"]);
 });
 
 test("only dated signals inside the day count for a run that spans it", t => {
