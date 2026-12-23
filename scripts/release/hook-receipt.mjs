@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileS
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { sha256 } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
 import { approvedManifest, compareFiles, describeDispatcher, verifyManifest } from './hook-release.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
@@ -25,8 +26,36 @@ const evaluate = expr => nix(['eval', '--raw', '--impure', '--expr', `(${expr}).
 const build = expr => nix(['build', '--impure', '--no-link', '--print-out-paths', '--expr', expr]);
 const packagesOf = output => join(output, 'share/pa-platform/packages');
 
+const observerModule = 'pa-core/dist/worktree-return/observer-selection.js';
+/** The local observer module after exactly the values that flake.nix writes. */
+export function installedObserver(source, { helper, digest, version, git }) {
+  const values = { OBSERVER: helper, OBSERVER_DIGEST: digest, OBSERVER_VERSION: 'v' + version, OBSERVER_PROTOCOL: 'pa-treehouse-observation/v1', OBSERVER_GIT: git + '/bin' };
+  for (const [name, value] of Object.entries(values)) {
+    const parts = source.split(`@PA_${name}@`);
+    assert.equal(parts.length, 2, `The local observer module needs one @PA_${name}@`);
+    source = parts.join(value);
+  }
+  assert.doesNotMatch(source, /@PA_/, 'The local observer module has an unknown placeholder');
+  return source;
+}
+
+/** Local PA files with the observer values this flake selects. The digest
+ * comes from the helper file itself, never from a package or a record. */
+export function expectedFiles() {
+  const root = join(checkout, 'packages'), { files } = describeDispatcher(root);
+  const selected = JSON.parse(nix(['eval', '--json', '--impure', '--expr', `let flake = ${flake()}; system = builtins.currentSystem; in
+    if system != "x86_64-linux" then null else let observer = flake.packages.\${system}.treehouse-observe; in
+    { helper = "\${observer}/bin/treehouse-observe"; version = observer.version; git = "\${flake.inputs.nixpkgs.legacyPackages.\${system}.git}"; }`]));
+  // Other systems keep the placeholders and cannot start the observer.
+  if (!selected) return files;
+  const digest = sha256(readFileSync(selected.helper));
+  console.error(`hook-smoke observer=${selected.helper} sha256=${digest} version=v${selected.version} git=${selected.git}/bin`);
+  return { ...files, [observerModule]: sha256(installedObserver(readFileSync(join(root, observerModule), 'utf8'), { ...selected, digest })) };
+}
+let expected;
+
 /** What the current flake and the store say about one selection. */
-export function observe(variant, authority, local) {
+export function observe(variant, authority) {
   const output = evaluate(constructor(variant)), bound = evaluate(constructor(variant, authority));
   // A commit changes the package version label, and so its path.
   if ([output, bound].some(path => !existsSync(path))) return { output, bound };
@@ -34,13 +63,14 @@ export function observe(variant, authority, local) {
   return { output, bound, location: JSON.parse(readFileSync(join(packagesOf(bound), 'pa-core/dist/tracked-hooks/installation.json'), 'utf8')),
     unbound: !existsSync(join(packagesOf(output), 'pa-core/dist/tracked-hooks/installation.json')),
     fromPackage: compareFiles(files, describeDispatcher(packagesOf(output)).files),
-    fromLocal: compareFiles(files, local).map(item => ({ ...item, sha256: files[item.name] })) };
+    fromLocal: compareFiles(files, expected ??= expectedFiles()).map(item => ({ ...item, sha256: files[item.name] })) };
 }
 
 const vendor = 'pi-pa/dist/pi-extension/vendor/';
-// Every tracked PA file must equal the independent local build, with these
-// exceptions. Nix compiles the peer addon with its own toolchain. The editor
-// selection writes the manifest and factory list and adds its own bundles.
+// Every tracked PA file must equal the independent local build with the
+// observer values above. These are the only exceptions. Nix compiles the peer
+// addon with its own toolchain. The editor selection writes the manifest and
+// factory list and adds its own bundles.
 const compiled = 'pa-core/dist/pi-task-peer.node';
 const rewritten = [compiled, 'pi-pa/package.json', 'pi-pa/dist/pi-extension/bundled-editor-factories.js'];
 export function unexplained(variant, rows) {
@@ -89,12 +119,11 @@ export async function record({ archive, work, evidence }) {
   const manifest = JSON.parse(readFileSync(approvedManifest, 'utf8'));
   const closure = build(`(${flake()}).lib.mkPapcHooks builtins.currentSystem (/. + ${JSON.stringify(realpathSync(archive))})`);
   assert.deepEqual(verifyManifest(closure, manifest), []);
-  const local = describeDispatcher(join(checkout, 'packages')).files;
   const names = Object.keys(variants), rows = {}, observed = {};
   for (const variant of names) {
     const authority = join(realpathSync(work), 'authority-' + variant);
     rows[variant] = { output: evaluate(constructor(variant)), authority, bound: build(constructor(variant, authority)) };
-    observed[variant] = observe(variant, authority, local);
+    observed[variant] = observe(variant, authority);
   }
   // Two at a time keeps the timed denials meaningful on a busy computer.
   const waiting = [...names];
@@ -135,9 +164,8 @@ export async function record({ archive, work, evidence }) {
 
 export function verify(path) {
   const receipt = JSON.parse(readFileSync(path, 'utf8'));
-  const local = describeDispatcher(join(checkout, 'packages')).files;
   const observed = Object.fromEntries(Object.entries(receipt.variants ?? {}).filter(([name]) => Object.hasOwn(variants, name))
-    .map(([name, row]) => [name, observe(name, row.authority, local)]));
+    .map(([name, row]) => [name, observe(name, row.authority)]));
   return receiptProblems(receipt, observed, JSON.parse(readFileSync(approvedManifest, 'utf8')));
 }
 

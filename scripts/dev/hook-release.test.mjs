@@ -8,11 +8,12 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareInventory, inventoryFile, scan } from '../release/hook-inventory.mjs';
-import { receiptProblems, steps, variants } from '../release/hook-receipt.mjs';
+import { installedObserver, receiptProblems, steps, unexplained, variants } from '../release/hook-receipt.mjs';
 import { activate, approvedManifest, compareFiles, describeClosure, findDuplicates, initialize, moduleReach, publish, retire, status, verifyManifest, withdraw } from '../release/hook-release.mjs';
 import { closureFiles, identityOf, openAuthority, pidNamespace, sha256 } from '../../packages/pa-core/dist/tracked-hooks/installation.js';
 
 const manifest = JSON.parse(readFileSync(approvedManifest, 'utf8'));
+const observerModule = 'pa-core/dist/worktree-return/observer-selection.js';
 const tool = fileURLToPath(new URL('../release/hook-release.mjs', import.meta.url));
 
 function folder(t) {
@@ -316,6 +317,7 @@ test('a receipt needs four separate installed trials', () => {
     'skipped step': receipt => { receipt.variants.both.trial.observations.pop(); },
     'changed hook': receipt => { receipt.variants.both.trial.files[closureFiles[1]] = '0'.repeat(64); },
     'other authority': (_, observed) => { observed.both.location.authority = '/other'; },
+    'changed observer': (_, observed) => { observed.both.fromLocal.push({ name: observerModule, state: 'changed' }); },
     'changed dispatcher': (_, observed) => { observed.both.fromLocal.push({ name: 'pa-core/dist/tracked-hooks/server.js', state: 'changed' }); },
     'unselected editor': (_, observed) => { observed.neither.fromLocal.push(...bundles('both')); },
     'missing editor': (_, observed) => { observed.both.fromLocal.pop(); },
@@ -327,6 +329,36 @@ test('a receipt needs four separate installed trials', () => {
   };
   for (const [name, change] of Object.entries(refused)) assert.ok(make(change).length, name);
   assert.deepEqual(receiptProblems('capture-fixture stdout status=success', {}, manifest), ['The record is not a hook receipt']);
+});
+
+test('the installed observer must hold exactly the values the flake selects', () => {
+  const source = readFileSync(new URL('../../packages/' + observerModule, import.meta.url), 'utf8');
+  const inputs = { helper: '/nix/store/observer/bin/treehouse-observe', digest: sha256('helper'), version: '3.1.8', git: '/nix/store/git' };
+  const good = installedObserver(source, inputs);
+  const values = { OBSERVER: inputs.helper, OBSERVER_DIGEST: inputs.digest, OBSERVER_VERSION: 'v3.1.8', OBSERVER_PROTOCOL: 'pa-treehouse-observation/v1', OBSERVER_GIT: '/nix/store/git/bin' };
+  for (const value of Object.values(values)) assert.ok(good.includes(`"${value}"`), value);
+  const problems = (variant, installed) => {
+    const bundles = ['pi-vimmode', 'proper-base'].filter((_, i) => variants[variant][i]).map(file => ({ name: `pi-pa/dist/pi-extension/vendor/${file}.js`, state: 'extra' }));
+    return unexplained(variant, [...compareFiles({ [observerModule]: sha256(installed) }, { [observerModule]: sha256(good) }), ...bundles]);
+  };
+  const refused = {
+    'wrong path': installedObserver(source, { ...inputs, helper: '/nix/store/other/bin/treehouse-observe' }),
+    'wrong digest': installedObserver(source, { ...inputs, digest: sha256('other') }),
+    'wrong version': installedObserver(source, { ...inputs, version: '3.1.9' }),
+    'wrong Git': installedObserver(source, { ...inputs, git: '/nix/store/other-git' }),
+    'unexpected edit': good + '\n',
+    'no substitution': source,
+    ...Object.fromEntries(Object.entries(values).map(([name, value]) => ['missing ' + name, good.replace(`"${value}"`, `"@PA_${name}@"`)])),
+  };
+  for (const variant of Object.keys(variants)) {
+    assert.deepEqual(problems(variant, good), [], variant);
+    for (const [label, installed] of Object.entries(refused)) {
+      assert.deepEqual(problems(variant, installed), [{ name: observerModule, state: 'changed' }], `${variant} ${label}`);
+    }
+  }
+  // A changed source cannot silently drop or add a value.
+  assert.throws(() => installedObserver(good, inputs), /needs one @PA_OBSERVER@/);
+  assert.throws(() => installedObserver(source + '"@PA_OBSERVER_NEW@"', inputs), /unknown placeholder/);
 });
 
 test('repeated PA hook entries are found only in the named files', t => {

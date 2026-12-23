@@ -28,9 +28,12 @@ authority refuses. They call no provider.
 
 The Nix command builds the four editor selections, binds each one to its own
 authority and runs the whole trial on each. `--verify` evaluates the flake
-again, reads the store and compares each package with the local build. It
-refuses a missing selection, a repeated output or captured text in place of a
-trial. A new commit changes the package label and path, so verify a receipt from
+again, reads the store and compares each package with the local build. Nix also
+writes five values into the worktree observer module. The comparison takes the
+helper path, version and Git path from the flake and the digest from the helper
+file. It refuses any other byte in that module. The command also refuses a
+missing selection, a repeated output or captured text in place of a trial.
+A new commit changes the package label and path, so verify a receipt from
 the same commit and Git state. Without `PAP463_D02_ARCHIVE` the smoke reports `closures=0/4`.
 
 Each trial covers:
