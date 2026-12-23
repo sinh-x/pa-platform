@@ -2,16 +2,20 @@ import type { WorktreeBinding } from "../worktree-return/state.js";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
-import { formatBoundedFiveFieldDiagnostic, loadReposYaml } from "../repos.js";
+import { formatBoundedFiveFieldDiagnostic, loadReposYaml, MAX_REPOSITORY_DIAGNOSTIC_CHARS } from "../repos.js";
 import { TicketStore } from "../tickets/store.js";
-import { deriveTreehouseLeaseHolder, TreehouseClient, type TreehouseLeaseEvidence } from "./treehouse.js";
+import { deriveTreehouseLeaseHolder, TreehouseClient, TreehouseCommandExitError, type TreehouseStatusEntry, type TreehouseLeaseEvidence } from "./treehouse.js";
 
 // Match the holder grammar used by the managed Builder without invoking its admission.
 export { CANONICAL_TICKET_ID_PATTERN as trackedWorktreeTicket } from "../tickets/validate.js";
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 
-type Failure = "repository" | "key" | "treehouse" | "full" | "duplicates" | "checkout" | "allocation";
+type Failure = "repository" | "key" | "treehouse" | "refused" | "duplicates" | "checkout" | "allocation";
 class WorktreeSelectionError extends Error {
+  #selection = true;
+  static is(error: unknown): error is WorktreeSelectionError {
+    return typeof error === "object" && error !== null && #selection in error;
+  }
   constructor(readonly kind: Failure, readonly mayHaveLeased = false) { super(kind); }
 }
 
@@ -95,6 +99,12 @@ function selectBranch(git: NonNullable<TrackedWorktreeDependencies["git"]>, cwd:
   return branch === linked ? { branch } : { branch, warning: "The linked branch could not be confirmed after the switch." };
 }
 
+// Compare endpoints only. Process activity and row order can change between reads.
+function leasePicture(entries: readonly TreehouseStatusEntry[]): string {
+  return JSON.stringify(entries.map(row =>
+    JSON.stringify([row.path, row.leased, row.leaseId, row.leaseHolder])).sort());
+}
+
 /** Explicit checkout routing only. No PA custody, managed admission or ticket updates. */
 export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv; onLease?: (lease: WorktreeBinding) => void; beforeSwitch?: (cwd: string) => void }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
   const env = noGitOverrides(input.env);
@@ -116,12 +126,24 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
   let lease: Partial<TreehouseLeaseEvidence> & { path: string };
   if (existing) lease = existing;
   else {
-    if (!snapshot.hasAvailable) throw new WorktreeSelectionError("full");
     if (input.dryRun) return { kind: "would-acquire", repoRoot };
+    let acquired: TreehouseLeaseEvidence;
     try {
-      const acquired = treehouse.getLease(repoRoot, holder, { noFetch: true });
+      acquired = treehouse.getLease(repoRoot, holder, { noFetch: true });
+    } catch (error) {
+      let refused = false;
+      try {
+        if (error instanceof TreehouseCommandExitError && error.operation === "get") {
+          const after = inspect();
+          refused = after.matching.length === 0 && leasePicture(after.entries) === leasePicture(snapshot.entries);
+        }
+      } catch { /* An unreadable follow-up leaves the request outcome uncertain. */ }
+      if (refused) throw new WorktreeSelectionError("refused");
+      throw new WorktreeSelectionError("allocation", true);
+    }
+    try {
       const { matching } = inspect();
-      if (matching.length !== 1 || matching[0]!.path !== acquired.path || matching[0]!.leaseId !== acquired.leaseId) throw new Error("unverified lease");
+      if (acquired.leaseHolder !== holder || matching.length !== 1 || matching[0]!.path !== acquired.path || matching[0]!.leaseId !== acquired.leaseId) throw new Error("unverified lease");
       lease = matching[0]!;
     } catch { throw new WorktreeSelectionError("allocation", true); }
   }
@@ -151,27 +173,35 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
 }
 
 export function trackedWorktreeNotStarted(error: unknown): string {
-  const kind = error instanceof WorktreeSelectionError ? error.kind : "treehouse";
-  const possibleLease = error instanceof WorktreeSelectionError && error.mayHaveLeased;
+  const selection = WorktreeSelectionError.is(error) ? error : undefined;
+  const kind = selection?.kind ?? "treehouse";
+  const possibleLease = selection?.mayHaveLeased;
   const reasons: Record<Failure, string> = {
     repository: "A primary Git repository could not be found from the current directory",
     key: "The repository key could not be determined uniquely",
     treehouse: "Treehouse was unavailable or its pool status could not be read",
-    full: "The Treehouse pool has no available worktree for this ticket",
+    refused: "Treehouse refused the request and returned no lease. The follow-up check found the same slots and leases and no lease for this ticket. The cause is unknown",
     duplicates: "More than one worktree is leased to this ticket",
     checkout: "The selected path could not be verified as a linked checkout of this repository",
     allocation: "Treehouse did not confirm a unique lease after the allocation request",
   };
-  return "Session not started: no runtime process or deployment record was created.\n" + formatBoundedFiveFieldDiagnostic({
+  const headline = "Session not started: no runtime process or deployment record was created.\n";
+  if (kind === "refused") return headline + formatBoundedFiveFieldDiagnostic({
+    condition: "PA requested a ticket worktree and could not select one",
+    source: "Tracked launch worktree lookup",
+    reason: reasons.refused,
+    correction: "Ask the repository and Treehouse owners to check the original request and pool. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: preserve the request evidence",
+    resumeAction: "Retry only after the owners resolve the cause and confirm it is safe. PA checks admission and worktree selection again",
+  }, MAX_REPOSITORY_DIAGNOSTIC_CHARS - headline.length);
+  return headline + formatBoundedFiveFieldDiagnostic({
     condition: `Ticket worktree selection did not finish${possibleLease ? "; a lease may remain" : "; PA requested no new lease"}`,
     source: "Tracked launch worktree lookup",
     reason: reasons[kind],
     correction: kind === "repository" ? "Locate the intended repository (impact: read-only; actor: operator; approval: none; prerequisite: a Git checkout)"
       : kind === "key" ? "Inspect the repository keys (impact: read-only; actor: operator; approval: none; prerequisite: access to the PA configuration)"
-      : kind === "treehouse" ? "Ask the operator to verify Treehouse (impact: none; actor: requester; approval: none to ask; prerequisite: access to the operator)"
-      : "Run treehouse status (impact: read-only; actor: operator; approval: none; prerequisite: this repository and Treehouse)",
-    resumeAction: possibleLease ? "Retry only after the existing pool and checkout are verified; lease selection is checked again"
-      : kind === "repository" ? "Retry from the intended Git checkout; repository and pool selection are checked again"
-      : "Retry only after the reported issue is resolved; worktree selection is checked again",
-  });
+      : "Ask the repository and Treehouse owners to verify the slot, lease, ticket, bindings, users, pending work, Git state, seeding and hooks. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: preserve the evidence",
+    resumeAction: kind === "repository" ? "Retry from the intended Git checkout; repository and pool selection are checked again"
+      : kind === "key" ? "Retry only after the reported issue is resolved; worktree selection is checked again"
+      : "Stop if uncertain. Retry only after owners reconcile the evidence, recheck for changes and confirm a safe, readable pool. PA checks admission and selection again",
+  }, MAX_REPOSITORY_DIAGNOSTIC_CHARS - headline.length);
 }
