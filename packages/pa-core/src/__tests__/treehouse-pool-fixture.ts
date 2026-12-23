@@ -52,6 +52,9 @@ export interface TreehousePoolFixtureOptions {
   readonly binary?: string;
   /** Existing temp parent owned by the calling test. */
   readonly tempParent?: string;
+  readonly maxTrees?: number;
+  /** Record the physical checkout for each successful submodule hook. */
+  readonly traceHooks?: boolean;
   /** Add a nested submodule `deep/gamma` inside mods/alpha (ignores `*.log`). Default false. */
   readonly grandchild?: boolean;
 }
@@ -75,7 +78,9 @@ export function createTreehousePoolFixture(options: TreehousePoolFixtureOptions 
     // hooks are ignored), so the disposable HOME carries the submodule hook.
     const treehouseConfig = join(env["XDG_CONFIG_HOME"]!, "treehouse");
     mkdirSync(treehouseConfig, { recursive: true });
-    writeFileSync(join(treehouseConfig, "config.toml"), "[hooks]\npost_create = [\"git submodule update --init --recursive\"]\n");
+    const limit = options.maxTrees === undefined ? "" : `max_trees = ${options.maxTrees}\n`;
+    const hook = "git submodule update --init --recursive" + (options.traceHooks ? ' && pwd -P >> "$HOME/hooks.log"' : "");
+    writeFileSync(join(treehouseConfig, "config.toml"), limit + `[hooks]\npost_create = ${JSON.stringify([hook])}\n`);
 
     const sources = POOL_SUBMODULES.map((path) => {
       const source = join(dir, "sources", path.replace("/", "-"));
