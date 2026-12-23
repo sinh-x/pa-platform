@@ -291,7 +291,7 @@
     "packages/pa-core/src/deploy/tracked-effort.ts": "a1e3fd913d4a1a519ae1e85e16173408e8099fbbe55e8a3ace26555e814389da",
     "packages/pa-core/src/deploy/tracked-native-options.ts": "ea2316aa61834a76392d06c517ef4c1d7d5668302b4478693cc2f2aaf691850f",
     "packages/pa-core/src/deploy/tracked-worktree.ts": "a7227b2b24dfbaf99d4eb673806de9ddb078e1d85d7bdfedb3aeb73b577363d0",
-    "packages/pa-core/src/deploy/treehouse.ts": "87189911696f0f640d114acd3b3ae560cae0ca920b6e9e1410996e12b7de41c4",
+    "packages/pa-core/src/deploy/treehouse.ts": "74ecd0788de489c5a8791bf91fa03ae351cbd9882ad4ece5bd3bb1a5b7d607be",
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
     "packages/claudecode-pa/src/bridge/passive-hook.ts": "7b8309a5d4b91f5dfcc9fe51a473430223e4e19ed3b745a068b080eb3147ab88",
     "packages/claudecode-pa/src/index.ts": "a3303e18aafe514184164f3131723cc45fb1d26eeecfdc922475f81888a07aa9",
