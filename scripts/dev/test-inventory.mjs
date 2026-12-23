@@ -40,6 +40,7 @@ export const serialOnly = {
   'packages/pi-pa/src/__tests__/pi-context-ticket.test.ts': 'case 8 failed with eight workers on 68cd156',
   'packages/pi-pa/src/__tests__/pi-deploy.test.ts': 'reached the 600 s file limit with eight workers',
   'packages/pi-pa/src/__tests__/pi-native-host.test.ts': 'case 14 failed with eight workers',
+  'packages/pi-pa/src/__tests__/pi-template-cli.test.ts': 'case 1 failed with eight workers on 3f45701',
 };
 export const stages = ['build', 'drivers', 'boundary', 'validation', 'ordinary', 'pi-scripts', 'plugins', 'restore'];
 

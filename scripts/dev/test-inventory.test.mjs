@@ -25,7 +25,7 @@ test('selected timing-sensitive files run serially while ordinary Pi files stay 
   const expected = [
     core + '__tests__/document-reader-worker.test.ts',
     ...['builder-phase-intake', 'herdr-exit-cleanup', 'local-source-security', 'pi-background-runner',
-      'pi-context-ticket', 'pi-deploy', 'pi-native-host'].map(name => pi + name + '.test.ts'),
+      'pi-context-ticket', 'pi-deploy', 'pi-native-host', 'pi-template-cli'].map(name => pi + name + '.test.ts'),
   ];
   const { selected } = select(undefined);
   assert.deepEqual(selected.filter(e => e.serial).map(e => e.file).sort(), expected);

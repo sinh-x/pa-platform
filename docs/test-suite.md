@@ -40,11 +40,13 @@ The root driver `system-pi.test.mjs` checks file selection for launch and packag
 
 Run `corepack pnpm test` before first review, on the exact final candidate, before release, after fallback and for changes to retiring features. Keep all required review-fix, integration, installed and release checks. The Builder Manager guide requires a complete run after every accepted fix until its owner changes the rule under PAPC-137. The review-fix guide asks for affected checks. A routine result cannot waive the stricter rule.
 
-`corepack pnpm test` runs the complete inventory, including manual and retiring files. Preview it with `--list`. The pool defaults to half the available parallelism rounded down, with at least one worker and at most eight. Set a positive worker count with `--jobs`, for example `corepack pnpm test --jobs 2`. After the pool finishes, eight files run one at a time when selected. This adds their combined duration to the pool time without changing coverage or deadlines.
+`corepack pnpm test` runs the complete inventory, including manual and retiring files. Preview it with `--list`. The pool defaults to half the available parallelism rounded down, with at least one worker and at most eight. Set a positive worker count with `--jobs`, for example `corepack pnpm test --jobs 2`. After the pool finishes, nine files run one at a time when selected. This adds their combined duration to the pool time without changing coverage or deadlines.
 
 The original four are Core’s `document-reader-worker.test.ts` and Pi’s `pi-background-runner.test.ts`, `pi-deploy.test.ts` and `pi-native-host.test.ts`.
 
-Across two eight-worker runs on `68cd156`, four more Pi files had failures. In isolation, `builder-phase-intake.test.ts` passed all 24 cases, `herdr-exit-cleanup.test.ts` all 52, `local-source-security.test.ts` all 24 and `pi-context-ticket.test.ts` all 8. Running these files after the pool reduces contention. The isolated passes do not establish the cause of every failure.
+Across two eight-worker runs on `68cd156`, four more Pi files had failures. In isolation, `builder-phase-intake.test.ts` passed all 24 cases, `herdr-exit-cleanup.test.ts` all 52, `local-source-security.test.ts` all 24 and `pi-context-ticket.test.ts` all 8. On `3f45701`, all 108 cases in those four files passed after the pool.
+
+In that same run on `3f45701`, case 1 of `pi-template-cli.test.ts` failed after 165.46 seconds in the eight-worker pool. It passed alone with the same limits. Running these five files after the pool reduces contention. The timings do not identify the failed assertion or establish the cause.
 
 `test:run:parallel` is an alias for the default. Use `corepack pnpm test:serial` for the original isolated chain with its Core build. Setting `--jobs 1` keeps the new runner and limits its pool to one worker.
 
@@ -495,13 +497,18 @@ Run `node scripts/dev/test-coverage-map.mjs` to regenerate the rows. Each stage 
 | `packages/pi-pa/src/__tests__/pi-background-runner.test.ts` | case 20 failed with eight workers on `c529319`. All 41 cases passed in isolation before and after that run. |
 | `packages/pi-pa/src/__tests__/pi-deploy.test.ts` | reached the 600 s file limit with eight workers |
 | `packages/pi-pa/src/__tests__/pi-native-host.test.ts` | case 14 failed with eight workers |
+| `packages/pi-pa/src/__tests__/builder-phase-intake.test.ts` | cases 21, 7 and 8 failed with eight workers on `68cd156` |
+| `packages/pi-pa/src/__tests__/herdr-exit-cleanup.test.ts` | case 51 failed with eight workers on `68cd156` |
+| `packages/pi-pa/src/__tests__/local-source-security.test.ts` | case 8 failed with eight workers on `68cd156` |
+| `packages/pi-pa/src/__tests__/pi-context-ticket.test.ts` | case 8 failed with eight workers on `68cd156` |
+| `packages/pi-pa/src/__tests__/pi-template-cli.test.ts` | case 1 failed with eight workers on `3f45701` |
 
 <details>
 <summary>Source files and prerequisite stages</summary>
 
 Inventory of 316 entries. Tags overlap.
 
-- stage 8, pa-core 177, serial 8, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
+- stage 8, pa-core 177, serial 9, PAP-426 6, manual 9, claudecode-pa 4, codex-pa 6, pi-pa 121, PAP-415 2
 - test:routine — always 6, when affected 302, only when the feature changes 8
 - test:develop-fast — always 19, never 296, portable replacement 1
 - test:code — always 303, never 12, portable replacement 1
@@ -771,7 +778,7 @@ Inventory of 316 entries. Tags overlap.
 | `packages/pi-pa/src/__tests__/pi-prepared-workflow.test.ts` | pi-pa, PAP-426 | only when the feature changes | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-primer-transport.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-question.test.ts` | pi-pa | when affected | never | always | always |
-| `packages/pi-pa/src/__tests__/pi-template-cli.test.ts` | pi-pa | when affected | never | always | always |
+| `packages/pi-pa/src/__tests__/pi-template-cli.test.ts` | pi-pa, serial | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-template-tool.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-todo.test.ts` | pi-pa | when affected | never | always | always |
 | `packages/pi-pa/src/__tests__/pi-treehouse.test.ts` | pi-pa | when affected | never | always | always |
