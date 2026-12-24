@@ -44,11 +44,14 @@ class IsolationTests(unittest.TestCase):
             trial.assert_not_called()
 
     def test_dependency_missing(self):
-        with patch.object(probe.shutil, "which", return_value=None):
+        with patch.object(sys, "argv", ["probe"]), \
+                patch.object(probe.shutil, "which", return_value=None) as which:
             self.unavailable()
+            which.assert_any_call("bwrap")
 
     def test_launch_failure(self):
-        with patch.object(probe, "sandbox", return_value=["bwrap"]), \
+        with patch.object(sys, "argv", ["probe"]), \
+                patch.object(probe, "sandbox", return_value=["bwrap"]), \
                 patch.object(probe.subprocess, "Popen", side_effect=PermissionError) as launch:
             self.unavailable()
             launch.assert_called_once()
