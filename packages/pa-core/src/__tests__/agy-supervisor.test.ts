@@ -19,6 +19,10 @@ function events(job: Job, ...names: string[]) {
   }).join(""));
 }
 
+function expectedObjective(a: Launch["scope"]["assignment"]) {
+  return `${a.ticket} ${a.phase} parent ${a.parent} start ${a.start}: follow brief ${a.brief} sha256 ${a.digest}`;
+}
+
 function fixture(t: TestContext, pane = false) {
   const root = mkdtempSync(join(tmpdir(), "agy-supervision-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -126,8 +130,12 @@ for (const pane of [false, true]) {
       assert.deepEqual(plan(scope, child), printed);
       assert.equal(printed.args.includes("--result-ref"), child === "agy");
       const echo = "pa() { printf '%s\\n' \"$@\"; }\n" + printed.command;
+      const expectedArgs = ["--team", "builder", "--mode", "implement", "--ticket", f.a.ticket, "--ticket-worktree",
+        ...(!pane ? ["--headless"] : []), "--objective", expectedObjective(f.a),
+        ...(child === "agy" ? ["--result-ref", f.a.declaration.ref] : [])];
+      assert.deepEqual(printed.args, expectedArgs);
       assert.deepEqual(execFileSync("/bin/sh", ["-c", echo], { encoding: "utf8" }).trimEnd().split("\n"),
-        ["run", child === "claudecode" ? "claude" : child, ...printed.args]);
+        ["run", child === "claudecode" ? "claude" : child, ...expectedArgs]);
       if (child === "agy") assert.ok("error" in planAgy(printed.args));
       assert.throws(() => f.s.read(f.intent));
       assert.deepEqual(f.notices, []);
@@ -172,6 +180,27 @@ for (const pane of [false, true]) {
     writeFileSync(f.a.brief, "changed");
     assert.throws(() => f.s.takeover(f.intent));
     assert.deepEqual(f.notices, []);
+  });
+}
+
+for (const child of ["agy", "codex"] as const) {
+  test(`Builder objective limit counts UTF-16 units for an ${child} child`, t => {
+    const { a, launch } = fixture(t);
+    a.child = child;
+    const brief = `${a.brief}-🚀`;
+    writeFileSync(brief, readFileSync(a.brief));
+    a.brief = brief;
+    a.phase += "x".repeat(1024 - expectedObjective(a).length);
+    const objective = expectedObjective(a);
+    assert.equal(objective.length, 1024);
+    const { args } = plan(launch.scope);
+    assert.equal(args[args.indexOf("--objective") + 1], objective);
+
+    a.phase += "x";
+    const tooLong = expectedObjective(a);
+    assert.equal(tooLong.length, 1025);
+    assert.equal([...tooLong].length, 1024);
+    assert.throws(() => plan(launch.scope));
   });
 }
 

@@ -109,7 +109,8 @@ export function plan(scope: Scope, requested = scope.assignment.child) {
   requireProof(a.declaration.kind === "pair" && a.declaration.effects.filter(e => e.kind === "phase").length === 1 &&
     a.declaration.effects.some(e =>
     e.kind === "phase" && e.operation === "change" && e.target === a.checkout && e.id === a.obligation && e.before === a.start));
-  const objective = [a.ticket, a.phase, "parent", a.parent, "start", a.start, "follow brief", a.brief, "sha256", a.digest].join(" ");
+  const objective = `${a.ticket} ${a.phase} parent ${a.parent} start ${a.start}: follow brief ${a.brief} sha256 ${a.digest}`;
+  requireProof(objective.length <= 1024);
   const args = ["--team", "builder", "--mode", "implement", "--ticket", a.ticket, "--ticket-worktree",
     ...(a.route === "background" ? ["--headless"] : []), "--objective", objective];
   const cli = a.child === "claudecode" ? "claude" : a.child;
