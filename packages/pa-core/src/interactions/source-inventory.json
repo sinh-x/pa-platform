@@ -351,7 +351,7 @@
     "packages/pa-core/src/deploy/process-fingerprint.ts": "85dd718ae6b3a5fc0dc77fe23d4fc8d4d6f67fc3a1e89755e40df49650e9e503",
     "packages/pa-core/src/tracked-hooks/task-client.ts": "85f07c7aaf0d8be3cc31d8c6ca7ad5d57c88bfb543481fd0908f9ce258fbf6d0",
     "packages/pa-core/src/tracked-hooks/task-server.ts": "c703d62327ef6966423e61879a2e12d2658f2341c44885b042fa78099024695a",
-    "packages/pa-core/src/interactions/catalogue.ts": "b3c8e155d2254dbaeb3a62882d09ef83fcf88150c73a646ad77fe9b001decfbb",
+    "packages/pa-core/src/interactions/catalogue.ts": "e3e4920a57faab0cff18c7ceb1ba3b2a31eeb701f7ee075ff6087b113c8e8b1b",
     "packages/pa-core/src/tracked-hooks/native-observation.ts": "90ef272fe78801606d71390c15cd25496805037ea42d4adedc432abe5b4a7044",
     "packages/pa-core/src/worktree-return/checkout.ts": "13e4d8ffc622a1e0c2ec5301c5147875f2e8274d09732f5805c66134fbd89151",
     "packages/pa-core/src/worktree-return/coverage.ts": "8c1c51e6b3d75202b23fd928f6d5f68bb35522af54c742792c9cd41e2620f9bb",
