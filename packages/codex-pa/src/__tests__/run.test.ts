@@ -126,6 +126,7 @@ fi
             ...(enabled === "true" ? ["codex.startup-observation"] : [])].join(","));
           assert.equal(messages.length, 1);
           assert.match(messages[0]!, /hook protection is unverified/);
+          assert.match(messages[0]!, /block tools if they cannot verify the original conversation, even without the tool check/);
           assert.equal(messages[0]!.includes("context view"), !footer);
           assert.equal(messages[0]!.includes("startup display"), enabled !== "true");
           if (enabled !== "true") assert.match(messages[0]!, /PA adapter owner/);
@@ -499,6 +500,8 @@ test("catalog loss preserves the original conversation without publishing or eva
     let calls = 0;
     const send = (hook_event_name: string, session_id: string) =>
       handle(JSON.stringify({ hook_event_name, session_id, cwd: root }), env, async () => { calls++; return undefined; });
+    assert.equal((await send("PreToolUse", "first"))?.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(calls, 0);
     for (const thread of ["first", "second"]) assert.equal(await send("SessionStart", thread), undefined);
     assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8"), "first\n");
     assert.equal(await send("PreToolUse", "first"), undefined);

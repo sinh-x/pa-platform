@@ -685,7 +685,23 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         const plugin = launch!.args[launch!.args.indexOf("--plugin-dir") + 1]!;
         assert.equal(existsSync(join(plugin, "commands/context.md")), !missing);
         assert.equal(!!settings.statusLine, !missing && !headless && state !== "context-off");
-        assert.equal(!!settings.hooks.PreToolUse, !missing && state !== "missing-check");
+        assert.equal(!!settings.hooks.PreToolUse, !missing);
+        if (state === "missing-check") {
+          const before = settings.hooks.PreToolUse![0]!.hooks[0]!.command;
+          assert.match(before, /--track-only --observe-only$/);
+          if (value === undefined) {
+            // The second tool fails before PostToolUse. Both attempts count.
+            for (const tool_name of ["Read", "Write"]) {
+              assert.equal(runCallback(launch!, before, JSON.stringify({ tool_name, tool_input: { file_path: ".env" } })), "");
+              if (tool_name === "Read") assert.equal(runCallback(launch!, settings.hooks.PostToolUse![0]!.hooks[0]!.command,
+                JSON.stringify({ tool_name, tool_response: "ok" })), "");
+            }
+            const rows = readFileSync(launch!.env.PA_ACTIVITY_LOG!, "utf8").trim().split("\n").map(line => JSON.parse(line));
+            assert.deepEqual(rows.filter(row => row.partType === "tool_call").map(row => row.metadata.tool), ["Read", "Write"]);
+            assert.equal(rows.filter(row => row.partType === "tool_result").length, 1);
+            assert.equal(rows.some(row => row.partType === "tool_denied"), false);
+          }
+        }
         assert.equal(!!settings.hooks.PostToolUse, !missing);
         assert.equal(!!settings.hooks.SessionStart, !missing);
         assert.notEqual(launch!.env.PA_HOOK_GENERATION, "foreign");

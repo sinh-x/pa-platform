@@ -808,7 +808,13 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
         });
         let id = 0;
         const call = async input => (await tool.execute(String(++id), input)).details;
-        await handlers.session_start();
+        const missInvalidation = async event => {
+          const socket = process.env.PA_TASK_SOCKET;
+          delete process.env.PA_TASK_SOCKET;
+          try { await handlers[event](); } finally { process.env.PA_TASK_SOCKET = socket; }
+        };
+        await missInvalidation("session_start");
+        assert.deepEqual((await call({ action: "list" })).tasks, []);
         for (let i = 0; i < 8; i++) await call({ action: "add", text: "same" });
         for (let i = 1; i <= 3; i++) {
           await call({ action: "start", id: i });
@@ -831,7 +837,7 @@ test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shu
         ], { encoding: "utf8" });
         assert.equal(nested.status, 0, nested.stderr);
         await handlers.session_before_tree();
-        await handlers.session_tree();
+        await missInvalidation("session_tree");
         assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
         await call({ action: "complete", id: 7 });
         await handlers.session_before_fork();

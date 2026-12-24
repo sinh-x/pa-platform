@@ -329,16 +329,21 @@ export function finalizeTrackedSession(input: { deploymentId: string; team: stri
   return reconcileTerminalRegistryEventIfAbsent(event).event;
 }
 
-export async function runTrackedSession(argv: readonly string[], runtime: TrackedRuntime, deps: TrackedRunDependencies = {}): Promise<number> {
-  const io = deps.io ?? { stdout: line => process.stdout.write(`${line}\n`), stderr: line => process.stderr.write(`${line}\n`) };
-  const env = { ...(deps.env ?? process.env) };
-  // Nested launch preparation and probes must not inherit a caller's channel.
+/** Apply after combining parent and launch settings, before any new owner binds. */
+export function clearTrackedChannels(env: NodeJS.ProcessEnv): void {
   delete env.PA_TASK_SOCKET;
   delete env.PA_TASK_OWNER;
   delete env.PA_HOOK_GENERATION;
   delete env.PA_HOOK_SOCKET;
   delete env.PA_HOOK_OWNER;
   delete env.PA_HOOK_DUTIES;
+}
+
+export async function runTrackedSession(argv: readonly string[], runtime: TrackedRuntime, deps: TrackedRunDependencies = {}): Promise<number> {
+  const io = deps.io ?? { stdout: line => process.stdout.write(`${line}\n`), stderr: line => process.stderr.write(`${line}\n`) };
+  const env = { ...(deps.env ?? process.env) };
+  // Nested launch preparation and probes must not inherit a caller's channel.
+  clearTrackedChannels(env);
   const requestCwd = deps.cwd ?? process.cwd();
   const { cli, label } = runtime;
   const supervised = env[PA_HEADLESS_SUPERVISOR_ENV];
@@ -690,7 +695,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   if (codex) {
     io.stdout(`Codex Auto-review (initial conversation, workspace-write). Model: ${intent.model ?? "native default"} (${intent.source}).`);
-    const trust = "PA hook protection is unverified. Check /hooks in Codex. Protected workflows are unavailable.";
+    const trust = "PA hook protection is unverified. Check /hooks in Codex. Protected workflows are unavailable. When active, PA hooks block tools if they cannot verify the original conversation, even without the tool check. Start a fresh launch for a new conversation.";
     io.stderr((hooks.warning ?? "Codex can continue with native permissions.") + " " + trust);
   }
   if (!codex && hooks.warning) io.stderr(hooks.warning);

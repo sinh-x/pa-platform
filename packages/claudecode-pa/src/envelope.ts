@@ -52,9 +52,9 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   for (const event of CLAUDE_HOOK_EVENTS) {
     if (input.trackOnly && input.trackedRoute !== undefined) {
       if (!input.trackedRoute) continue;
-      if (event === "PreToolUse" ? !input.check && !input.tasks : event === "PostToolUse" ? !input.tasks && !input.tracking : !input.tracking) continue;
+      if (event === "PreToolUse" ? !input.check && !input.tasks && !input.tracking : event === "PostToolUse" ? !input.tasks && !input.tracking : !input.tracking) continue;
     }
-    const observe = input.trackOnly && input.trackedRoute && event === "PreToolUse" && !input.check && input.tasks;
+    const observe = input.trackOnly && input.trackedRoute && event === "PreToolUse" && !input.check && (input.tasks || input.tracking);
     hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}${input.trackOnly ? " --track-only" : ""}${observe ? " --observe-only" : ""}` }] }];
   }
   const settingsPath = resolve(root, "settings.json");

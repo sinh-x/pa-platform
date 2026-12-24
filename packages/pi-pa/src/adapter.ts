@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readSession } from "./session-owner.js";
-import { assertRepositoryIsolationIngressAvailable, assertRepositoryIsolationResumeAvailable, queryReadonlyOrdinaryResume, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
+import { clearTrackedChannels, assertRepositoryIsolationIngressAvailable, assertRepositoryIsolationResumeAvailable, queryReadonlyOrdinaryResume, RepositoryIsolationUnavailableError } from "@pa-platform/pa-core";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
@@ -301,6 +301,7 @@ export class PiAdapter implements RuntimeAdapter {
     const plan = opts.executionPlan;
     const env = withoutParentLeaseCapability({ ...this.env, ...opts.env });
     delete env["PA_TRACK_ONLY"];
+    clearTrackedChannels(env);
     const managerRegistered = this.builderManagerLaunches.delete(opts.deployId);
     // A bare (plain interactive) builder/manager is an ordinary session, not the native Manager host route.
     const bareSession = plan?.repositoryAdmission?.plainInteractive === true;

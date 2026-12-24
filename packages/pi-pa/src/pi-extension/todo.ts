@@ -141,12 +141,17 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
       let selection = 0;
       let epoch: number | undefined;
       let disposed = false;
+      let reconnect = false;
       const detach = async () => {
+        reconnect = false;
         invalidate();
         const selected = ++selection;
         epoch = undefined;
         const result = await taskCall(env, { action: "invalidate" }).catch(() => undefined);
-        if (selected === selection && !disposed) epoch = result?.epoch;
+        if (selected === selection && !disposed) {
+          epoch = result?.epoch;
+          reconnect = !result;
+        }
       };
       for (const event of ["session_before_tree", "session_before_switch", "session_before_fork", "session_tree"]) pi.on?.(event, detach);
       pi.on?.("session_start", async () => {
@@ -170,6 +175,16 @@ export function createTodoModule(options: TodoModuleOptions = {}): PiExtensionMo
         ...tool, parameters: todoParams(true),
         description: "Manage launch tasks. Update edits a task. Delete removes only an unstarted, unreferenced plan. Cancel retains its history.",
         async execute(operation: string, input: TodoInput) {
+          // A lost invalidation reply leaves the selection unknown. Request a
+          // fresh epoch before the next operation, never replay a task change.
+          if (!disposed && reconnect) {
+            const next = selection + 1;
+            await detach();
+            if (!disposed && selection === next && epoch !== undefined) {
+              await taskCall(env, { action: "initialize" }, { epoch }).catch(() => undefined);
+            }
+            if (selection !== next) throw Error("Task list unavailable. Check the current session before changing tasks.");
+          }
           const selected = selection;
           if (disposed || epoch === undefined) throw Error("Task list unavailable. Check the current session before changing tasks.");
           const result = await taskCall(env, input as TaskCommand, { operation, epoch }).catch(error => {
