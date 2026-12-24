@@ -40,6 +40,8 @@ export interface DeployMode {
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
   codex_model?: string;
+  agy_model?: string;
+  agy_reasoning_effort?: string;
   /** Tracked run only. The winning preference is validated at launch. */
   reasoning_effort?: string;
   /** Mode-level preferred runtime; overrides the team's. */
@@ -88,6 +90,8 @@ export interface TeamConfig {
   /** Native provider/model preference for tracked Pi runs only. */
   pi_model?: string;
   codex_model?: string;
+  agy_model?: string;
+  agy_reasoning_effort?: string;
   /** Tracked run only. The winning preference is validated at launch. */
   reasoning_effort?: string;
   /** Preferred runtime for a generic `pa deploy`; a direct ppa/cpa launch ignores it. */
