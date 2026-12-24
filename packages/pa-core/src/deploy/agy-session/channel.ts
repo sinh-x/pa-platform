@@ -106,9 +106,13 @@ export function channel(host: Host) {
     requireProof(getDb().name === getRegistryDbPath() && loadReposYaml()[project]?.path === repoRoot);
     const row = queryDeploymentStatus(deploymentId);
     const starts = getDeploymentEvents(deploymentId).filter(e => e.event === "started");
-    requireProof(row?.status === "running" && row.started_at === startedAt && row.team === team &&
-      row.mode === mode && row.repo_root === repoRoot && (row.worktree_root ?? row.repo_root) === checkout &&
-      starts.length === 1 && (starts[0]!.ticket_id ?? null) === binding.launchTicket);
+    const start = starts[0];
+    requireProof(starts.length === 1 && start.runtime === "agy" && start.team === team &&
+      start.mode === mode && start.timestamp === startedAt && start.repo_root === repoRoot &&
+      (start.worktree_root ?? start.repo_root) === checkout && start.repo === checkout &&
+      (start.ticket_id ?? null) === binding.launchTicket);
+    requireProof(row?.runtime === "agy" && row.status === "running" && row.started_at === startedAt && row.team === team &&
+      row.mode === mode && row.repo === checkout && row.repo_root === repoRoot && (row.worktree_root ?? row.repo_root) === checkout);
     return row.ticket_id ?? null;
   }
   return { binding, current, directory };

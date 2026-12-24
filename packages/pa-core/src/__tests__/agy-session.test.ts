@@ -7,9 +7,8 @@ import test, { type TestContext } from "node:test";
 import { BulletinStore } from "../bulletins/store.js";
 import { controlledSession } from "../deploy/agy-session/session.js";
 import type { Host } from "../deploy/agy-session/channel.js";
-import { emitStartedEvent } from "../deploy/events.js";
-import { closeDb } from "../registry/db.js";
-import { queryDeploymentStatus } from "../registry/index.js";
+import { closeDb, getDb } from "../registry/db.js";
+import { appendRegistryEvent, queryDeploymentStatus } from "../registry/index.js";
 import { statusVersion } from "../tickets/status-intent.js";
 import { TicketStore } from "../tickets/store.js";
 
@@ -31,8 +30,9 @@ function fixture(t: TestContext) {
     execFileSync("git", ["init", "-q", "-b", "topic", checkout]);
     writeFileSync(join(checkout, "example"), "changed");
     const start = { deploymentId, mode: "implement", team: "builder", repoRoot: root, worktreeRoot: checkout };
-    // No agy registration. Exercise ordinary owner semantics on disposable registry rows.
-    emitStartedEvent(start);
+    appendRegistryEvent({ event: "started", deployment_id: deploymentId, runtime: "agy",
+      team: start.team, mode: start.mode, timestamp: new Date().toISOString(),
+      repo: checkout, worktree_root: checkout, repo_root: root });
     const binding = { ...start, startedAt: queryDeploymentStatus(deploymentId)!.started_at, project: "fixture",
       launchTicket: null, checkout, conversation: "root-" + deploymentId, generation: "first", processFingerprint: "pid-start-" + deploymentId };
     const live = { binding: structuredClone(binding), turn: "one", active: true };
@@ -222,4 +222,18 @@ test("independent process cannot forge peer proof and a turn change during a fra
   host.allowDelivery = () => { live.active = false; return true; };
   assert.equal((await receive(event(), '{"action":"registry"}')).state, "unconfirmed");
   assert.throws(() => readFileSync(join(directory, "activity.jsonl")), { code: "ENOENT" });
+});
+
+test("both historical start and projection must corroborate the agy channel", async t => {
+  const a = fixture(t).launch();
+  await a.ok({ action: "status" });
+  for (const table of ["registry_events", "deployments"]) {
+    for (const runtime of [null, "codex"]) {
+      getDb().prepare("UPDATE " + table + " SET runtime = ?").run(runtime);
+      assert.equal((await a.send({ action: "status" })).state, "blocked");
+    }
+    getDb().prepare("UPDATE " + table + " SET runtime = 'agy'").run();
+  }
+  getDb().prepare("UPDATE registry_events SET mode = 'manager'").run();
+  assert.equal((await a.send({ action: "status" })).state, "blocked");
 });
