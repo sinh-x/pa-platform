@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MAX_TREEHOUSE_JSON_BYTES, SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, deriveTreehouseLeaseHolder,
+  MAX_TREEHOUSE_JSON_BYTES, SUPPORTED_TREEHOUSE_VERSION, TreehouseClient, TreehouseCommandExitError, deriveTreehouseLeaseHolder,
   type TreehouseCommandResult, type TreehouseCommandRunner,
 } from "../deploy/treehouse.js";
 
@@ -190,4 +190,61 @@ test("an unsupported or unreadable Treehouse version stops before any JSON comma
   }
   const exact = new TreehouseClient({ run: args => args[0] === "--version" ? result(`v${SUPPORTED_TREEHOUSE_VERSION}`) : result([lease]) });
   assert.equal(exact.status("/repo").length, 1, "the version without a trailing newline is accepted");
+});
+
+test("tracked command exits identify get separately from verification status without probes", () => {
+  const calls: string[] = [];
+  const tracked = new TreehouseClient({ protocol: "validated-json", run: ([operation]) => {
+    calls.push(operation!);
+    return result("", 1, "command failed");
+  } });
+  for (const operation of ["get", "status"]) {
+    assert.throws(() => operation === "get" ? tracked.getLease("/repo", HOLDER) : tracked.status("/repo"), (error) => {
+      assert.ok(error instanceof TreehouseCommandExitError);
+      assert.equal(error.operation, operation);
+      assert.equal(error.status, 1);
+      assert.equal(error.cause, undefined);
+      return assertDiagnostic(error, /command failed/);
+    });
+  }
+  assert.deepEqual(calls, ["get", "status"]);
+});
+
+const spawnError = new Error("spawn failed");
+const timeout = new Error("timed out");
+const ordinaryFailures: [string, TreehouseCommandResult][] = [
+  ["spawn error with numeric status", { ...result("", 1), error: spawnError }],
+  ["timeout", { ...result(""), status: null, error: timeout }],
+  ["signal or null status", { ...result(""), status: null }],
+  ["exit 127", result("", 127)],
+  ["empty success", result("")],
+  ["malformed success", result("{")],
+  ["oversized success", result(Buffer.alloc(MAX_TREEHOUSE_JSON_BYTES + 1))],
+];
+for (const [label, response] of ordinaryFailures) {
+  test(`tracked get excludes ${label} from completed exit evidence`, () => {
+    const calls: string[][] = [];
+    const tracked = new TreehouseClient({ protocol: "validated-json", run: (args) => {
+      calls.push([...args]);
+      return response;
+    } });
+    assert.throws(() => tracked.getLease("/repo", HOLDER, { noFetch: true }), (error) => {
+      assert.ok(error instanceof Error && !(error instanceof TreehouseCommandExitError));
+      if (response.error) assert.equal(error.cause, response.error);
+      if (response.status === 127) assert.match((error.cause as Error).message, /command unavailable/);
+      return assertDiagnostic(error, /Treehouse/);
+    });
+    assert.deepEqual(calls, [["get", "--lease", "--lease-holder", HOLDER, "--json", "--no-fetch"]]);
+  });
+}
+
+test("failed pinned version probe is not a get exit", () => {
+  const calls: string[][] = [];
+  const pinned = new TreehouseClient({ run: (args) => {
+    calls.push([...args]);
+    return result("", 1);
+  } });
+  assert.throws(() => pinned.getLease("/repo", HOLDER), (error) =>
+    error instanceof Error && !(error instanceof TreehouseCommandExitError));
+  assert.deepEqual(calls, [["--version"]]);
 });
