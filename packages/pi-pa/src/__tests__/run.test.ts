@@ -1,3 +1,4 @@
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
 import { faultCorpus, holdLock, isolationMatrix, ownerFaults, savedTasks, throughNested,
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, creationDigest, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, closeDb, creationDigest, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
 import type { PiRuntime, PiToolDefinition } from "../pi-extension/index.js";
 import { runLocalDataTool } from "../run-data-worker.js";
@@ -35,6 +36,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
   for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
+  writeRogueOne(root);
   writeFileSync(join(teams, "builder.yaml"), JSON.stringify(builder));
   writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
   writeFileSync(join(config, "config.yaml"), "repos: {}\n");
@@ -119,7 +121,7 @@ test("ppa run keeps the operator's Pi profile, records the session and shares th
   });
 });
 
-test("ppa run keeps the agent's completion, reports a crash and starts plain Pi without a team", async () => {
+test("ppa run keeps the agent's completion, reports a crash and defaults to Rogue-One", async () => {
   await withFixture(async f => {
     const done = harness(f, launch => {
       writePiForegroundCompletion(launch.env["PA_DEPLOYMENT_DIR"]!, { type: "registry_complete", deploymentId: launch.env["PA_DEPLOYMENT_ID"]!, status: "success", timestamp: new Date().toISOString(), summary: "All done" });
@@ -130,7 +132,7 @@ test("ppa run keeps the agent's completion, reports a crash and starts plain Pi 
     assert.equal(await runTrackedPi(["--", "--thinking", "low"], done.deps), 0);
     const id = done.launches[0]!.env["PA_DEPLOYMENT_ID"]!;
     assert.equal(getDeploymentEvents(id).at(-1)!.status, "success");
-    assert.equal(getDeploymentEvents(id)[0]!.team, UNASSIGNED_TEAM);
+    assert.equal(getDeploymentEvents(id)[0]!.team, "rogue-one");
     // Passthrough arguments reach Pi unchanged and no kickoff message is added.
     assert.deepEqual(done.launches[0]!.args.slice(-2), ["--thinking", "low"]);
     assert.ok(!done.launches[0]!.args.includes("--model") && !done.launches[0]!.args.includes("--provider"));
@@ -1052,6 +1054,22 @@ test("F3 V4 Pi withholds every implicit surface from nested and copied launches"
         });
         assert.match((await outer.todo("owner", "after", { action: "list" })).text, /L-private/);
       });
+    }
+  });
+});
+
+test("PAP-466 bare and explicit Rogue-One share the role, only explicit requests kickoff", async () => {
+  await withFixture(async f => {
+    for (const args of [[], ["--team", "rogue-one"], ["--objective", "User work"]]) {
+      const h = harness(f);
+      assert.equal(await runTrackedPi(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const { args: argv, env } = h.launches[0]!;
+      assert.deepEqual([env.PA_TEAM, env.PA_MODE], ["rogue-one", "rogue-one"]);
+      const path = argv[argv.indexOf("--append-system-prompt") + 1]!;
+      assert.match(readFileSync(path, "utf8"), /ROLE-466/);
+      assert.equal(argv.filter(arg => /Begin the work|wait for the user/.test(arg)).length, args.length ? 1 : 0);
+      if (!args.length) assert.ok(argv.slice(argv.indexOf(path) + 1).every((arg, i) => i % 2 ? arg.startsWith("/") : arg === "--extension"));
     }
   });
 });

@@ -17,7 +17,7 @@ import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
 import { captureTeamInstruction, TeamInstructionError } from "../teams/team-instruction.js";
 import { loadTeamConfig } from "../teams/index.js";
-import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
+import type { DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import type { NativeReader } from "../tracked-hooks/native-observation.js";
@@ -37,7 +37,7 @@ import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicke
 
 /** Set for a tracked session: adapters record activity and apply shared tool-call safety, not managed admission. */
 export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
-/** Registry team label for a session started without `--team`. */
+/** Legacy registry label for pre-default sessions. */
 export const UNASSIGNED_TEAM = "general";
 export const TRACKED_KICKOFF_PROMPT = "Begin the work described in your system prompt.";
 /** Internal: names the deployment a detached `run --headless` supervisor must run. Not an operator option. */
@@ -71,6 +71,8 @@ export interface TrackedLaunch {
   /** When selected for an effort check, use this same executable for the launch. */
   readonly executable?: TrackedExecutable;
   readonly skills: ReadonlyArray<{ name: string; path: string }>;
+  /** Interactive role initialization carries no assignment, even with an explicit kickoff. */
+  readonly initializeOnly?: boolean;
   /** Kickoff for team or objective launches when the adapter owns the initial prompt. */
   readonly prompt?: string;
 }
@@ -127,7 +129,7 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     ...(runtime.helpNotes ?? []),
     "",
     "Options:",
-    "  --team <name>       Share this team's instructions and skills",
+    "  --team <name>       Select a team (default: rogue-one)",
     "  --mode <id>         Team mode (default: the team's default mode)",
     "  --ticket <id>       Link the session to a ticket (required by some modes)",
     "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
@@ -174,7 +176,7 @@ function parseOptions(argv: readonly string[], runtime: Pick<TrackedRuntime, "cl
     if (!valueFlags.has(name)) return { error: `the option ${name.slice(0, 40)} is not a ${runtime.cli} run option` };
     const value = inline ?? argv[++index];
     if (runtime.runtime === "codex" && inline === undefined && value?.startsWith("--")) return { error: `the option ${name} needs a value` };
-    if (value === undefined || value === "") return { error: `the option ${name} needs a value` };
+    if (value === undefined || !value.trim()) return { error: `the option ${name} needs a value` };
     const invalidValueChar = name === "--model" ? /[^A-Za-z0-9._/:\[\]-]/ : /[^A-Za-z0-9._/:-]/;
     if (name !== "--objective" && (value.length > 128 || !/^[A-Za-z0-9]/.test(value) || invalidValueChar.test(value))) {
       return { error: `the value of ${name} must start with a letter or digit, be at most 128 characters, and use only letters, digits and . _ / : -${name === "--model" ? " [ ]" : ""}` };
@@ -294,8 +296,8 @@ function contextBlock(input: Identity): string {
   return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective: ${input.objective ?? "none"}\n</deployment-context>`;
 }
 
-/** Primer for a session without a team, or when the team primer could not be built. */
-function plainPrimer(runtime: TrackedRuntime, input: Identity): string {
+/** Codex wrapper before required team composition. */
+function codexPrimerHeader(runtime: TrackedRuntime, input: Identity): string {
   return ["# PA Session Primer", "", `Runtime: ${runtime.runtime}`, `Team: ${input.team}`, `Mode: ${input.mode ?? "default"}`, "", `> **Ticket:** ${input.ticket ?? "none"}`, "",
     ...(input.objective ? ["## Objective", input.objective, ""] : []), contextBlock(input), "", closingInstructions(runtime.cli, input.deploymentId), ""].join("\n");
 }
@@ -365,30 +367,33 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
 
-  let team: TeamConfig | undefined, mode: DeployMode | undefined;
-  if (parsed.team) {
-    try { team = loadTeamConfig(parsed.team, undefined, "tracked"); }
-    catch (error) {
-      if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
-      io.stderr(codex ? notStarted(runtime, "PA could not load the selected team", "Check the team name and configuration")
-        : notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`));
-      return 1;
-    }
-    const modeId = parsed.mode ?? team.default_mode;
-    mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
-    if (codex && (mode?.session_kind === "managed" || mode?.document_profile || mode?.capability_policy)) {
-      io.stderr(notStarted(runtime, "the selected mode requires managed capabilities unavailable on Codex", "Check the team's supported launch routes"));
-      return 1;
-    }
-    if (codex && mode?.requires?.length) {
-      io.stderr(notStarted(runtime, "PA cannot verify the runtime capabilities required by this mode on Codex",
-        "Check which runtime supports the selected mode with the team owner"));
-      return 1;
-    }
-    if (codex && modeId && !mode) { io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration")); return 1; }
-    if (parsed.mode && !mode) { io.stderr(notStarted(runtime, `the team ${team.name} has no mode ${parsed.mode}`, `run ${cli} deploy ${team.name} --list-modes to list its modes, or leave --mode out`)); return 1; }
+  const selectedTeam = parsed.team ?? "rogue-one";
+  let team: TeamConfig;
+  try {
+    team = loadTeamConfig(selectedTeam, undefined, "tracked");
+    if (team.name !== selectedTeam) throw new Error("Team identity mismatch");
+  } catch (error) {
+    if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
+    io.stderr(notStarted(runtime, parsed.team ? "PA could not load the selected team" : "PA could not load the default team rogue-one",
+      "Check the team name and configuration"));
+    return 1;
   }
-  const teamName = team?.name ?? UNASSIGNED_TEAM;
+  const teamName = team.name;
+  const modeId = parsed.mode ?? team.default_mode;
+  const mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
+  if (!mode && (modeId || teamName === "rogue-one")) {
+    io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration and default mode"));
+    return 1;
+  }
+  if (codex && (mode?.session_kind === "managed" || mode?.document_profile || mode?.capability_policy)) {
+    io.stderr(notStarted(runtime, "the selected mode requires managed capabilities unavailable on Codex", "Check the team's supported launch routes"));
+    return 1;
+  }
+  if (codex && mode?.requires?.length) {
+    io.stderr(notStarted(runtime, "PA cannot verify the runtime capabilities required by this mode on Codex",
+      "Check which runtime supports the selected mode with the team owner"));
+    return 1;
+  }
   const ticket = parsed.ticket ?? (env["PA_TICKET_ID"] || undefined);
   if (mode?.require_ticket === true && !ticket?.trim()) {
     io.stderr(notStarted(runtime, `mode ${mode.id} needs a ticket`, "Add --ticket <ID> for the intended ticket"));
@@ -444,7 +449,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   let teamInstruction;
-  try { teamInstruction = team && captureTeamInstruction(team); }
+  try { teamInstruction = captureTeamInstruction(team); }
   catch (error) {
     if (!(error instanceof TeamInstructionError)) throw error;
     io.stderr(error.diagnostic());
@@ -573,8 +578,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   let primer: string;
   if (codex) {
     try {
-      primer = plainPrimer(runtime, identity);
-      if (team) primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
+      primer = codexPrimerHeader(runtime, identity);
+      primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
         TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
@@ -583,20 +588,18 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
       return 1;
     }
-  } else if (team) {
+  } else {
     try {
       primer = generatePrimer({
-        runtime: runtime.runtime, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
+        runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
         templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
         extraInstructions: contextBlock(identity),
       });
     } catch (error) {
-      if (teamInstruction) return blockedPrimer("composition", error);
-      io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
-      primer = plainPrimer(runtime, identity);
+      return blockedPrimer("composition", error);
     }
-  } else primer = plainPrimer(runtime, identity);
+  }
   const checkout = observeTrackedCheckout(cwd, env);
   primer += ["", "## Launch facts", "Observed at launch (information only).",
     codex ? "Launch: tracked Codex. No managed admission, writer lease, custody or isolation." : `Launch: tracked run (${cli} run). No managed admission, writer lease, custody or isolation. ${hooks.selected.has(`${runtime.runtime}.tool-check`) ? "PA requested checks on tool commands and file paths." : "PA tool protection is unavailable."} Runtime permissions still apply. No native Manager, phase, document or checkout owners.`,
@@ -609,16 +612,20 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const primerPath = resolve(deployDir, "primer.md");
   try {
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
-    if (teamInstruction && !readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
-  } catch (error) {
-    if (teamInstruction) return blockedPrimer("save");
-    throw error;
+    if (!readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
+  } catch {
+    return blockedPrimer("save");
   }
 
   const sessionId = randomUUID();
-  const launch: TrackedLaunch = { hooks, deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
+  const initializeOnly = teamName === "rogue-one" && !parsed.objective && !parsed.headless;
+  const kickoff = (codex || parsed.passthrough.length === 0) && !!(parsed.team || parsed.objective);
+  const launch: TrackedLaunch = {
+    hooks, initializeOnly, deploymentId, deployDir, primerPath, sessionId, cwd, skills,
+    request: { ...parsed, model: intent.model, provider: intent.provider },
     ...(effort ? { effort, executable } : {}),
-    ...((codex || parsed.passthrough.length === 0) && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
+    ...(kickoff ? { prompt: initializeOnly
+      ? "Apply the Rogue-One role and wait for the user's first request." : TRACKED_KICKOFF_PROMPT } : {}) };
   let built;
   try {
     built = runtime.command(launch);
@@ -677,7 +684,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     root = selected?.repoRoot ?? checkout.checkoutRoot;
     saveStart(session, () => emitTrackedStart({
       deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
-      agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },
+      agents: mode?.agents ?? team.agents.map(agent => agent.name), models: { team: modelLabel },
       ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: selected?.cwd ?? root } : {}),
       runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
     }));

@@ -26,7 +26,8 @@ Set PA_RUN_CONTEXT=0 to keep your usual footer.
                       Use pa status with the returned deployment ID
   --ticket-worktree   Select the retained checkout for an explicit --ticket
   --auto              Already enabled. Adds no second approval flag
-  --team <name>       Share team instructions and skills
+  --team <name>       Select a team (default: rogue-one)
+                      Omit both --team and --objective for one primer setup turn before your first task.
   --mode <id>         Select a mode of that team
   --ticket <ID>       Associate a ticket (required by some modes)
   --objective <text>  Start work from the private primer
@@ -107,9 +108,19 @@ function footerSettings(binary: string, env: NodeJS.ProcessEnv, launch: Paramete
   return { args, statusStart: false };
 }
 
+// The current adapter has only the kickoff transport. A verified passive
+// channel can supply the role instead, never alongside an initialization turn.
+export function codexStartup(path: string, transport: { passive: boolean; kickoff: boolean }) {
+  if (transport.passive) return [];
+  if (!transport.kickoff) throw new Error("No Codex primer transport");
+  return [`Read the PA primer at ${JSON.stringify(path)} first. Apply the Rogue-One role and mandatory policies. Read only the primer and required role resources. If a read fails, report incomplete setup and stop. Do not start tasks, ticket actions or project work. Wait for the user's first request.`];
+}
+
 function interactiveArgs(launch: Parameters<TrackedRuntime["command"]>[0], footer: string[] = []) {
+  const startup = launch.initializeOnly
+    ? codexStartup(launch.primerPath, { passive: false, kickoff: true }) : [kickoff(launch.primerPath)];
   return ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, launch.effort?.level),
-    ...launch.request.passthrough, ...footer, ...(launch.prompt ? [kickoff(launch.primerPath)] : [])];
+    ...launch.request.passthrough, ...footer, ...startup];
 }
 
 function backgroundArgs(path: string, model?: string, effort?: ReasoningEffort) {
@@ -180,11 +191,11 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
     command(launch) {
       const effort = launch.effort?.level;
       const launchBinary = launch.executable?.path ?? binary;
-      const args = interactiveArgs(launch, launch.request.dryRun ? footerSettings(launchBinary, env, launch)?.args : undefined);
       if (launch.request.headless) return {
         binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env) ?? binary),
         args: backgroundArgs(launch.primerPath, launch.request.model, effort), env: { PA_CODEX_LAUNCH: launch.sessionId },
       };
+      const args = interactiveArgs(launch, launch.request.dryRun ? footerSettings(launchBinary, env, launch)?.args : undefined);
       return { binary: launchBinary, args, env: { PA_CODEX_LAUNCH: launch.sessionId } };
     },
   };

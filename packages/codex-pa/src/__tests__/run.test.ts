@@ -1,3 +1,4 @@
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import { taskJournal } from "../../../pa-core/src/deploy/task-journal.js";
 import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES } from "../../../pa-core/src/deploy/task-snapshot.js";
 import { mapRequest } from "../../../pa-core/src/tracked-hooks/request.js";
@@ -32,7 +33,7 @@ import { dirname, join } from "node:path";
 import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import test, { type TestContext } from "node:test";
 import { TicketStore, associateDeploymentTicket, closeDb, getDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
-import { codexRuntime, runTrackedCodex } from "../run.js";
+import { codexStartup, codexRuntime, runTrackedCodex } from "../run.js";
 import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
@@ -50,6 +51,7 @@ test("reject conflicting controls, hidden switches, prompts and invalid backgrou
   }
   const errors: string[] = [];
   const io = { stdout: assert.fail, stderr: (s: string) => errors.push(s) };
+  writeRogueOne(root);
   for (const bin of ["/missing/secret", process.execPath]) {
     assert.equal(await runTrackedCodex([], { cwd: root, env: { ...process.env, PA_CXPA_CODEX_BIN: bin }, io, run: assert.fail }), 1);
   }
@@ -71,7 +73,7 @@ test("private preview, live kickoff, native hook identity, registry and interrup
   try {
     process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
       PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, PA_TICKET_ID: "PAP-2" };
-    mkdirSync(join(root, "teams"));
+    writeRogueOne(root);
     mkdirSync(join(root, "skills/global/demo"), { recursive: true });
     writeFileSync(join(root, "skills/global/demo/SKILL.md"), "skill body");
     writeFileSync(join(root, "teams/demo.yaml"), JSON.stringify({ name: "demo", description: "Demo", objective: "Work",
@@ -107,7 +109,8 @@ fi
 `, { mode: 0o700 });
     assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
       run: async (_, argv) => {
-        assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
+        assert.match(argv.at(-1)!, /Wait for the user/);
+        assert.deepEqual(argv.slice(0, -1), ["--approve-for-me", "--no-daemon"]);
         return { exitCode: 0 };
       } }), 0);
     for (const enabled of ["true", "false", "missing", "failed"]) {
@@ -161,7 +164,10 @@ fi
           if (explicit) {
             assert.equal(argv.at(-1)?.startsWith("Read the PA primer"), true);
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
-          } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon", "-c", settings[0], "-c", settings[1]]);
+          } else {
+            assert.match(argv.at(-1)!, /Wait for the user/);
+            assert.deepEqual(argv.slice(0, -1), ["--approve-for-me", "--no-daemon", "-c", settings[0], "-c", settings[1]]);
+          }
           const env = opts.env;
           // The launcher itself is not the Codex child. Copied environment
           // values alone cannot authorize any implicit task operation.
@@ -385,7 +391,7 @@ test("protected modes stop before probing a runtime, even without a trusted hook
   const witness = join(root, "started");
   process.env = { HOME: root, PATH: saved.PATH, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root,
     PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, NO_COLOR: "1" };
-  mkdirSync(join(root, "teams"));
+  writeRogueOne(root);
   writeFileSync(binary, '#!/bin/sh\necho started > "$HOME/started"\n', { mode: 0o700 });
   writeFileSync(join(root, "teams", "fixture.yaml"), JSON.stringify({ name: "fixture", agents: [],
     default_mode: "guarded", deploy_modes: [
@@ -417,6 +423,7 @@ test("tracked report reader resolves its own non-primary link and preserves all 
   try {
     process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_CONFIG: root, PA_PLATFORM_HOME: root,
       PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
+    writeRogueOne(root);
     execFileSync("git", ["init", "-q"], { cwd: root });
     writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --no-daemon\n', { mode: 0o700 });
     writeFileSync(join(root, "config.yaml"), `repos:\n  fixture:\n    path: ${root}\n    prefix: FIX\n`);
@@ -518,7 +525,7 @@ async function codexFixture(t: TestContext, run: (root: string, launch: typeof r
   t.after(() => { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); });
   process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
     PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, PA_RUN_SESSION_START: "1" };
-  mkdirSync(join(root, "teams"));
+  writeRogueOne(root);
   execFileSync("git", ["init", "-q", root]);
   writeFileSync(join(root, "config.yaml"), `repos:\n  fixture:\n    path: ${root}\n    prefix: FIX\n`);
   writeFileSync(binary, `#!/bin/sh
@@ -802,6 +809,33 @@ test("F3 V4 Codex withholds every implicit surface from nested and copied launch
         // M ended. L still answers.
         assert.match((await outer.run([built("cli.js"), "task", "list"])).out, /L-private/);
       });
+    }
+  });
+});
+
+test("PAP-466 Codex initializes once through the available transport without assigning work", async t => {
+  assert.deepEqual(codexStartup("primer", { passive: true, kickoff: true }), []);
+  assert.deepEqual(codexStartup("primer", { passive: true, kickoff: false }), []);
+  assert.throws(() => codexStartup("primer", { passive: false, kickoff: false }));
+  await codexFixture(t, async (_, launch, log) => {
+    for (const flags of [[], ["--model", "chosen", "--", "--no-alt-screen"], ["--team", "rogue-one"], ["--objective", "User work"]]) {
+      let calls = 0;
+      assert.equal(await launch(flags, { run: async (_, argv, { env }) => {
+        calls++;
+        const path = join(env.PA_DEPLOYMENT_DIR!, "primer.md");
+        assert.deepEqual([env.PA_TEAM, env.PA_MODE], ["rogue-one", "rogue-one"]);
+        assert.match(readFileSync(path, "utf8"), /ROLE-466/);
+        assert.equal(argv.filter(arg => arg.includes(path)).length, 1);
+        const prompt = argv.at(-1)!;
+        if (flags.includes("--objective")) assert.match(prompt, /begin the assigned work/);
+        else {
+          assert.deepEqual([prompt], codexStartup(path, { passive: false, kickoff: true }));
+          assert.match(prompt, /report incomplete setup and stop.*Wait for the user's first request/);
+          assert.doesNotMatch(prompt, /begin the assigned work/);
+        }
+        return { exitCode: 0 };
+      } }), 0, log.join("\n"));
+      assert.equal(calls, 1);
     }
   });
 });

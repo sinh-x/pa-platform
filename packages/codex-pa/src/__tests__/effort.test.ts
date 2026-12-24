@@ -1,3 +1,4 @@
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -20,6 +21,7 @@ function fixture(t: TestContext) {
     PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
   const help = (path: string, config = true) => writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> "$HOME/probes"\n` +
     `printf '%s\\n' --approve-for-me --no-daemon --json${config ? " '  -c, --config <key=value>'" : ""}\n`, { mode: 0o700 });
+  writeRogueOne(root);
   help(binary);
   const stdout: string[] = [], stderr: string[] = [];
   const deps = { releaseOwner: fixtureOwner(root), cwd: root, env, io: { stdout: (line: string) => stdout.push(line), stderr: (line: string) => stderr.push(line) } };
@@ -29,7 +31,7 @@ function fixture(t: TestContext) {
 test("Codex previews and interactive launches keep the independent model and emit one fixed effort assignment", async t => {
   const f = fixture(t);
   const dir = join(f.root, "teams");
-  mkdirSync(dir);
+  mkdirSync(dir, { recursive: true });
   const team = join(dir, "effort.yaml");
   const config = "name: effort\nobjective: Fixture\ncodex_model: fixed\nreasoning_effort: medium\ndefault_mode: analyze\ndeploy_modes:\n- id: analyze\n  reasoning_effort: high\n- id: inspect\n";
   writeFileSync(team, config);
@@ -55,7 +57,8 @@ test("Codex previews and interactive launches keep the independent model and emi
   }
   assert.equal(await runTrackedCodex([], { ...f.deps, run: async (path, argv) => {
     assert.equal(path, f.binary);
-    assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
+    assert.match(argv.at(-1)!, /Wait for the user/);
+    assert.deepEqual(argv.slice(0, -1), ["--approve-for-me", "--no-daemon"]);
     return { exitCode: 0 };
   } }), 0);
   assert.equal(readFileSync(team, "utf8"), config);
@@ -175,7 +178,8 @@ test("Codex needs positive model stability and an exact active capability match 
   for (const [level, model, evidence] of [["high", "chosen", active], ["max", "custom", active], ["high", "chosen", coupled]] as const) {
     assert.equal(await runTrackedCodex(["--effort", level, "--model", model], { ...f.deps, effortEvidence: evidence, run: async (path, argv) => {
       assert.equal(path, f.binary);
-      assert.deepEqual(argv, ["--approve-for-me", "--no-daemon", "--model", model, "-c", effortArg(level)]);
+      assert.match(argv.at(-1)!, /Wait for the user/);
+      assert.deepEqual(argv.slice(0, -1), ["--approve-for-me", "--no-daemon", "--model", model, "-c", effortArg(level)]);
       return { exitCode: 0 };
     } }), 0);
   }

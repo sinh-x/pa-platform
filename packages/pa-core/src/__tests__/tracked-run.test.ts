@@ -1,3 +1,4 @@
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import { checkSelection, damagePrimer, writeMarkers } from "./team-instruction-fixture.js";
 import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
@@ -604,5 +605,84 @@ test("a changed primer invalidates a detached start before child entry", async (
       } }), 0);
     assert.equal(await runTrackedSession([], adapter, { ...deps, env }), 1);
     assert.match(errors.at(-1)!, /could not verify the saved start/);
+  } finally { f.cleanup(); }
+});
+
+test("PAP-466 validates raw inputs first and requires a complete tracked role before dispatch", async () => {
+  const f = builderFixture();
+  const home = join(f.dir, "home");
+  try {
+    for (const runtime of ["pi", "claudecode", "codex"] as const) {
+      const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+      const errors: string[] = [];
+      const refuse = async (args: string[], reason: RegExp) => {
+        errors.length = 0;
+        assert.equal(await runTrackedSession(args, adapter, { cwd: f.repo, env: { NO_COLOR: "1" },
+          run: assert.fail, detach: assert.fail, io: { stdout: assert.fail, stderr: s => errors.push(s) } }), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, reason);
+        assert.ok(errors[0]!.length <= 2000);
+        assert.doesNotMatch(errors[0]!, /basic primer|PRIVATE|\x1b/);
+        for (const field of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(field + ":").length, 2);
+      };
+      rmSync(join(home, "teams/rogue-one.yaml"));
+      await refuse(["--mode", "rogue-one"], /--mode needs --team/);
+      await refuse(["--headless"], /--headless needs/);
+      await refuse(["--headless", "--objective", "   "], /needs a value/);
+      await refuse([], /default team rogue-one/);
+      writeRogueOne(home);
+      await refuse(["--team", "rogue-one", "--mode", "bad"], /mode is unavailable/);
+      for (const flags of [[], ["--team", "rogue-one"]]) {
+        writeRogueOne(home, { agents: [{ name: "lead", role: "Lead", instruction: "PRIVATE.md" }] });
+        await refuse(flags, /primer composition|team instructions/);
+        writeRogueOne(home, { global_docs: ["PRIVATE.md"] });
+        const guide = join(home, "PRIVATE.md");
+        await refuse(flags, /Required workflow guide #1/);
+        writeFileSync(guide, "# <Title>\n<Section>\n<Body>");
+        await refuse(flags, /Required workflow guide #1 is empty or contains only a template/);
+        rmSync(guide);
+      }
+      assert.equal(existsSync(process.env.PA_REGISTRY_DB!), false);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("PAP-466 independent requests beside legacy general use distinct bindings and the resolved PAP-438 input", async () => {
+  const f = builderFixture();
+  try {
+    const adapter: TrackedRuntime = { runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "fixture",
+      sessionFileName: "id", command: () => ({ binary: "pi", args: [] }) };
+    const prior: DeploymentStatus[] = [
+      { deploy_id: "d-aaaaaa", status: "running", team: "general", repo: f.repo, started_at: new Date().toISOString() },
+      { deploy_id: "d-bbbbbb", status: "running", team: "rogue-one", mode: "rogue-one", repo: f.dir, started_at: new Date().toISOString() },
+    ];
+    const before = structuredClone(prior);
+    const ids = new Set<string>();
+    const errors: string[] = [];
+    for (const flags of [[], ["--team", "rogue-one"], ["--team", "rogue-one"], []]) {
+      const args = ["--headless", "--objective", "same", ...flags];
+      assert.equal(await runTrackedSession(args, adapter, {
+        cwd: f.repo, runningSessions: () => prior, run: assert.fail, io: { stdout() {}, stderr: s => errors.push(s) },
+        detach: async ({ deploymentId, env }) => {
+          ids.add(deploymentId);
+          assert.deepEqual({ team: env.PA_TEAM, mode: env.PA_MODE }, { team: "rogue-one", mode: "rogue-one" });
+          assert.equal(env.PA_DEPLOYMENT_ID, deploymentId);
+          return true;
+        },
+      }), 0, errors.join("\n"));
+    }
+    assert.equal(ids.size, 4);
+    assert.deepEqual(prior, before);
+    // Until PAP-438 lands the existing owner still blocks a live matching pair.
+    for (const team of ["rogue-one", "other"]) {
+      if (team === "other") writeFileSync(join(f.dir, "home/teams/other.yaml"), JSON.stringify({
+        name: team, objective: "Other", agents: [], default_mode: "rogue-one", deploy_modes: [{ id: "rogue-one" }],
+      }));
+      assert.equal(await runTrackedSession(["--headless", "--team", team], adapter, {
+        cwd: f.repo, runningSessions: () => [{ ...prior[1]!, repo: f.repo, team }], detach: assert.fail, run: assert.fail,
+        io: { stdout: assert.fail, stderr: s => errors.push(s) },
+      }), 1);
+      assert.match(errors.at(-1)!, /d-bbbbbb/);
+    }
   } finally { f.cleanup(); }
 });
