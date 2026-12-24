@@ -5,9 +5,10 @@ import { closeDb } from "../registry/db.js";
 import { createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, writeDeploymentTaskSnapshot } from "../deploy/task-snapshot.js";
 import { humanTaskPublication, recordTrackedPiChild } from "../deploy/pi-task-current.js";
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { taskJournal } from "../deploy/task-journal.js";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
@@ -18,6 +19,22 @@ import { fileURLToPath } from "node:url";
 
 const addon = fileURLToPath(new URL("../../dist/pi-task-peer.node", import.meta.url));
 
+test("Linux build stops without headers and cannot leave a stale task peer", { skip: process.platform !== "linux" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "pa-peer-build-"));
+  try {
+    mkdirSync(join(root, "scripts"));
+    mkdirSync(join(root, "dist"));
+    const output = join(root, "dist/pi-task-peer.node");
+    const script = join(root, "scripts/build-task-peer.mjs");
+    writeFileSync(output, "stale");
+    writeFileSync(script, readFileSync(new URL("../../scripts/build-task-peer.mjs", import.meta.url)));
+    const result = spawnSync(process.execPath, [script], { env: { PATH: "", NO_COLOR: "1" }, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /PA build stopped.*Node.js headers and C compiler/);
+    assert.equal(existsSync(output), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("V14: a connected peer must be the pinned child, including after a crash", {
   skip: process.platform !== "linux" || !existsSync(addon), timeout: 10000,
 }, async t => {
@@ -25,9 +42,11 @@ test("V14: a connected peer must be the pinned child, including after a crash", 
   const path = join(root, "task-current.sock");
   const open = createRequire(import.meta.url)(addon);
   const child = spawn(process.execPath, ["-e", `
-    const fd = require(process.argv[1])(process.argv[2], 0);
+    const open = require(process.argv[1]);
+    const fd = open(process.argv[2], 0);
+    if (open.credentials(fd) !== undefined) throw Error("accepted listener");
     require("node:net").createServer(s => {
-      s.on("data", data => { process.send(data.toString()); s.end("confirmed"); });
+      s.on("data", data => { process.send({ data: data.toString(), peer: open.credentials(s._handle.fd) }); s.end("confirmed"); });
     }).listen({fd}, () => process.send("ready"));
   `, addon, path], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill(); rmSync(root, { recursive: true, force: true }); });
@@ -36,10 +55,15 @@ test("V14: a connected peer must be the pinned child, including after a crash", 
   assert.equal(open(path, process.pid), undefined, "same user, wrong process");
   assert.equal(open(path, 0), undefined, "cannot replace another listener");
   const socket = new Socket({ fd: open(path, child.pid), readable: true, writable: true });
+  const fd = (socket as unknown as { _handle: { fd: number } })._handle.fd;
+  for (const invalid of [-1, NaN, Infinity, fd + 0.5, fd + 2 ** 32, String(fd), null]) {
+    assert.equal(open.credentials(invalid), undefined);
+  }
+  assert.deepEqual(open.credentials(fd), { pid: child.pid, uid: process.getuid!() });
   const reply = once(socket, "data");
   const received = once(child, "message");
   socket.write("challenge");
-  assert.equal((await received)[0], "challenge");
+  assert.deepEqual((await received)[0], { data: "challenge", peer: { pid: process.pid, uid: process.getuid!() } });
   assert.equal((await reply)[0].toString(), "confirmed");
   socket.destroy();
   const exited = once(child, "exit");
@@ -50,9 +74,7 @@ test("V14: a connected peer must be the pinned child, including after a crash", 
   assert.equal(lstatSync(path).ino, ino);
 });
 
-test("a tracked child confirms only its live publication and loses authority on invalidation or replacement", {
-  skip: process.platform !== "linux" || !existsSync(addon), timeout: 20000,
-}, async t => {
+function trackedFixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "pa-pi-"));
   const original = process.env;
   const id = "d-123abc", session = randomUUID(), repo = join(home, "repo");
@@ -69,6 +91,66 @@ test("a tracked child confirms only its live publication and loses authority on 
   emitTrackedStart({ deploymentId: id, runtime: "pi", binary: "ppa", team: "demo", repo, repoRoot: repo, worktreeRoot: repo,
     startedAt, note: "ppa-run/v1 track-only" });
   const path = deploymentTaskSnapshotPath(dir);
+  return { dir, id, path, repo, session, now, earlier, startedAt };
+}
+
+test("Pi journal timers require a live child on the same selection and revision", {
+  skip: process.platform !== "linux" || !existsSync(addon), timeout: 20000,
+}, async t => {
+  const { dir, id, path, repo, startedAt } = trackedFixture(t);
+  const journal = taskJournal(dir, id, "G", () => {});
+  writeFileSync(join(dir, "task-owner.json"), JSON.stringify({ deployment: id, runtime: "pi", generation: "G" }), { mode: 0o600 });
+  assert.equal(journal.submit("add", { action: "add", text: "Live work" }).state, "committed");
+  assert.equal(journal.submit("start", { action: "start", id: 1 }).state, "committed");
+  const view = journal.read();
+  assert.equal(view.state, "current");
+  const at = (minutes: number) => new Date(Date.parse(view.snapshot.updatedAt) + minutes * 60_000);
+  const status = async (minutes: number) => {
+    const out: string[] = [];
+    assert.equal(await runCoreCommand(["status", id], { now: at(minutes),
+      io: { stdout: line => out.push(line), stderr: line => assert.fail(line) } }), 0);
+    return out.join("");
+  };
+  const module = new URL("../../dist/deploy/pi-task-current.js", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { startPiTaskPublisher } from "${module}";
+    let peer, current, change, calls;
+    process.on("message", msg => {
+      peer ??= startPiTaskPublisher(process.argv[1], async () => {
+        if (change && ++calls === 2) peer.invalidate();
+        return current;
+      });
+      peer.invalidate();
+      current = msg.token;
+      change = msg.change;
+      calls = 0;
+      process.send("ready");
+    });
+  `, id], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => { child.kill(); });
+  const select = async (token: string, change = false) => {
+    const reply = once(child, "message");
+    child.send({ token, change });
+    assert.equal((await reply)[0], "ready");
+  };
+  const pid = child.pid!;
+  const piTaskLaunchDigest = recordTrackedPiChild(id, pid, startedAt, repo);
+  emitPidEvent({ deploymentId: id, team: "demo", pid, piTaskLaunchDigest });
+  for (const minutes of [5, 8]) assert.match(await status(minutes), /saved 0s/);
+  await select("0".repeat(64));
+  assert.match(await status(8), /saved 0s/);
+  await select(view.token, true);
+  assert.match(await status(8), /saved 0s/);
+  await select(view.token);
+  assert.match(await status(8), /running 8m/);
+  assert.equal(journal.submit("extra", { action: "add", text: "Next" }).state, "committed");
+  assert.ok((await humanTaskPublication(path, id, "pi", true, at(8))).unverifiedSave);
+});
+
+test("a tracked child confirms only its live publication and loses authority on invalidation or replacement", {
+  skip: process.platform !== "linux" || !existsSync(addon), timeout: 20000,
+}, async t => {
+  const { dir, id, path, repo, session, now, earlier, startedAt } = trackedFixture(t);
   const snapshot = createDeploymentTaskSnapshot({ deploymentId: id, updatedAt: earlier(5), nextId: 2,
     tasks: [{ id: 1, text: "Verify timing", startedAt: earlier(7), status: "in_progress", order: 1, dependencies: [] }] });
   writeDeploymentTaskSnapshot(path, snapshot);

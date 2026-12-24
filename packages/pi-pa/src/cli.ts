@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 
 if (process.argv[2] === "run") {
   // Thin tracked launch (PAP-419): records the session and shares skills; no admission or tool gates.
+  const { installedRelease } = await import("@pa-platform/pa-core");
   const { runTrackedPi } = await import("./run.js");
-  process.exitCode = await runTrackedPi(process.argv.slice(3));
+  process.exitCode = await runTrackedPi(process.argv.slice(3), { releaseOwner: installedRelease() });
 } else if (process.argv[2] === "sessions") {
   const io = { stdout: (s: string) => process.stdout.write(`${s}\n`), stderr: (s: string) => process.stderr.write(`${s}\n`) };
   if (process.argv[3] === "dashboard") {

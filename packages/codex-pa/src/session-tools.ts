@@ -1,3 +1,4 @@
+import { hasTaskOwner, observeTasks, taskCall } from "@pa-platform/pa-core/task-client";
 import { taskThreadDigest, taskThreadFile } from "./events.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
@@ -6,16 +7,19 @@ import { getDeploymentDir, getDeploymentEvents, listRepos, queryDeploymentStatus
 import { TodoStore, type TodoInput } from "@pa-platform/pa-core/task-store";
 import { createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, readDeploymentTaskSnapshot, writeDeploymentTaskSnapshot } from "@pa-platform/pa-core/task-snapshot";
 
-function owner(env: NodeJS.ProcessEnv) {
+function owner(env: NodeJS.ProcessEnv, forTaskChannel = false) {
   const id = env.PA_DEPLOYMENT_ID;
   if (!id || !/^d-[a-f0-9]{6}$/.test(id) || env.PA_TRACK_ONLY !== "1" || !env.PA_CODEX_LAUNCH) throw Error();
   const dir = getDeploymentDir(id);
   if (env.PA_DEPLOYMENT_DIR !== dir || realpathSync(dir) !== dir) throw Error();
   const row = queryDeploymentStatus(id);
   if (row?.status !== "running" || row.runtime !== "codex" || row.team !== env.PA_TEAM ||
-      (row.mode ?? "") !== env.PA_MODE || (row.ticket_id ?? "") !== env.PA_TICKET_ID) throw Error();
+      (row.mode ?? "") !== env.PA_MODE || (!forTaskChannel && (row.ticket_id ?? "") !== env.PA_TICKET_ID)) throw Error();
   const starts = getDeploymentEvents(id).filter(event => event.event === "started");
   const start = starts[0];
+  // The task owner independently checks the current ticket against recorded
+  // associations. Only the immutable launch ticket belongs in the child env.
+  if (forTaskChannel && (start?.ticket_id ?? "") !== env.PA_TICKET_ID) throw Error();
   const launch = JSON.parse(readFileSync(join(dir, "codex-launch.json"), "utf8"));
   if (starts.length !== 1 || start?.note !== "cxpa-run/v1 track-only" || start.runtime !== "codex" ||
       start.repo !== row.repo || launch.cwd !== row.repo || launch.nonce !== env.PA_CODEX_LAUNCH) throw Error();
@@ -41,6 +45,22 @@ function taskRequest([action, value, ...extra]: readonly string[]): TodoInput {
   throw Error();
 }
 
+export async function trackedTask(args: readonly string[], env = process.env) {
+  if (!env.PA_TASK_SOCKET && !hasTaskOwner(owner(env).dir)) return sessionTask(args, env);
+  const { id } = owner(env, true);
+  const [action, value, text] = args;
+  const command = action === "update" || action === "delete"
+    ? { action, id: Number(value), ...(action === "update" ? { text } : {}) }
+    : taskRequest(args);
+  if (action === "update" || action === "delete") {
+    if (!value || !/^[1-9]\d*$/.test(value) || args.length !== (action === "update" ? 3 : 2) ||
+        (action === "update" && (!text?.trim() || text.length > 1024 || /\p{Cc}/u.test(text)))) throw Error();
+  }
+  const { view } = await taskCall(env, command as Parameters<typeof taskCall>[1]);
+  if (view.state !== "current" || view.snapshot.deploymentId !== id) throw Error();
+  return { action, tasks: view.snapshot.tasks, nextId: view.snapshot.nextId };
+}
+
 export class TaskLockConflict extends Error {
   constructor(readonly deployment: string) { super("Task lock already exists"); }
 }
@@ -49,18 +69,22 @@ export class TaskLockConflict extends Error {
  * Never replace a prior publication, even if the footer cannot read it. */
 export function publishInitialTasks(env: NodeJS.ProcessEnv, displayThread?: string): void {
   const { id, dir, interactive } = owner(env);
-  if (!interactive || env.PA_RUN_CONTEXT === "0") return;
+  if (hasTaskOwner(dir) || !interactive || env.PA_RUN_CONTEXT === "0") return;
   const path = deploymentTaskSnapshotPath(dir);
   const lock = path + ".lock";
   writeFileSync(lock, id, { flag: "wx", mode: 0o600 });
   try {
     if (lstatSync(path, { throwIfNoEntry: false }) || lstatSync(join(dir, taskThreadFile), { throwIfNoEntry: false })) return;
     if (displayThread !== undefined) {
-      // The full bridge owns its own pointer and initial publication. Never
-      // turn a display subscription into authority over tools or transcripts.
-      if (lstatSync(join(dir, "session-id-codex.txt"), { throwIfNoEntry: false })) return;
-      writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, displayThread),
-        { flag: "wx", mode: 0o600 });
+      // Either delivery may arrive first. A display observation never
+      // creates or changes a transcript or tool binding.
+      const pointer = join(dir, "session-id-codex.txt");
+      if (lstatSync(pointer, { throwIfNoEntry: false })) {
+        if (readFileSync(pointer, "utf8").trim() !== displayThread) return;
+      } else {
+        writeFileSync(join(dir, taskThreadFile), taskThreadDigest(env.PA_CODEX_LAUNCH!, displayThread),
+          { flag: "wx", mode: 0o600 });
+      }
     }
     writeDeploymentTaskSnapshot(path, createDeploymentTaskSnapshot({ deploymentId: id, tasks: [], nextId: 1 }));
   } finally { unlinkSync(lock); }
@@ -71,6 +95,7 @@ export function sessionTask(args: readonly string[], env = process.env) {
   const { id, dir } = owner(env);
   const path = deploymentTaskSnapshotPath(dir);
   const lock = path + ".lock";
+  if (hasTaskOwner(dir)) throw Error();
   const write = request.action !== "list";
   if (write) {
     try { writeFileSync(lock, id, { flag: "wx", mode: 0o600 }); }
@@ -108,6 +133,13 @@ export function sessionTask(args: readonly string[], env = process.env) {
 
 // Tracked sessions have no managed report-add capability. Use the shared
 // reader so another producer's links cannot serve as this deployment's work.
+export async function trackedReport(args: readonly string[], env = process.env) {
+  const proof = hasTaskOwner(owner(env).dir) ? await observeTasks(env) : undefined;
+  const result = sessionReport(args, env);
+  if (proof) await observeTasks(env, proof);
+  return result;
+}
+
 export function sessionReport(args: readonly string[], env = process.env) {
   const [action, path] = args;
   if (!(action === "list" && args.length === 1 || action === "resolve" && args.length === 2)) throw Error();

@@ -1,0 +1,51 @@
+[
+  {
+    "id": "pi-check-every-path",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "pi", "mode": "interactive",
+      "cwd": "/example", "tool": "file", "paths": ["README.md", ".env"]
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "deny", "reason": "protected-path" }
+  },
+  {
+    "id": "claude-read-only-command",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "claudecode", "mode": "headless",
+      "cwd": "/example", "tool": "shell", "paths": [], "command": "git status --short"
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "pass" }
+  },
+  {
+    "id": "codex-invalid-patch-batch",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "codex", "mode": "interactive",
+      "cwd": "/example", "tool": "patch", "paths": [],
+      "patch": "*** Begin Patch\n*** Add File: note.txt\n+example\n*** End Patch\ntrailing data"
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "deny", "reason": "invalid-call" }
+  },
+  {
+    "id": "pi-check-shell-output",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "pi", "mode": "headless",
+      "cwd": "/example", "tool": "shell", "paths": [], "command": "echo sample > report.txt"
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "deny", "reason": "arbitrary-output" }
+  },
+  {
+    "id": "claude-read-path",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "claudecode", "mode": "interactive",
+      "cwd": "/example", "tool": "file", "paths": ["README.md"]
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "pass" }
+  },
+  {
+    "id": "codex-no-file-operands",
+    "request": {
+      "api": "pa-tool-check/v1", "runtime": "codex", "mode": "headless",
+      "cwd": "/example", "tool": "other", "paths": []
+    },
+    "expected": { "api": "pa-tool-check/v1", "decision": "pass" }
+  }
+]

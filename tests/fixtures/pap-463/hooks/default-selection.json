@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "pa-hook-selection/v2",
+  "scope": "ordinary-tracked",
+  "lifetime": "launch",
+  "unavailable": "warn-and-continue",
+  "handlers": {
+    "shared.tool-check": {
+      "enabled": true,
+      "api": "pa-tool-check/v1",
+      "entry": "hooks/shared/tool-check/index.mjs",
+      "onError": "deny-call"
+    }
+  },
+  "features": {
+    "codex.tool-check": {
+      "adapter": "codex.security-bridge@1",
+      "handler": "shared.tool-check"
+    },
+    "codex.context-view": {
+      "adapter": "codex.footer@1",
+      "optOut": "PA_RUN_CONTEXT"
+    },
+    "codex.startup-observation": {
+      "adapter": "codex.status-start@1",
+      "optOut": "PA_RUN_SESSION_START",
+      "dependsOn": "codex.context-view"
+    },
+    "claudecode.launch-tracking": {
+      "adapter": "claudecode.tracking-bridge@1"
+    },
+    "claudecode.tool-check": {
+      "adapter": "claudecode.tracking-bridge@1",
+      "handler": "shared.tool-check"
+    },
+    "claudecode.accepted-task-events": {
+      "adapter": "claudecode.tracking-bridge@1"
+    },
+    "claudecode.context-view": {
+      "adapter": "claudecode.status@1",
+      "optOut": "PA_RUN_CONTEXT"
+    },
+    "pi.launch-tracking": {
+      "adapter": "pi.track@1"
+    },
+    "pi.tool-check": {
+      "adapter": "pi.track@1",
+      "handler": "shared.tool-check"
+    },
+    "pi.utilities": {
+      "adapter": "pi.utilities@1",
+      "optOut": "PA_RUN_UTILITIES"
+    },
+    "pi.context-view": {
+      "adapter": "pi.utilities@1",
+      "optOut": "PA_RUN_CONTEXT",
+      "dependsOn": "pi.utilities"
+    }
+  },
+  "routes": {
+    "codex.interactive": ["codex.tool-check", "codex.context-view", "codex.startup-observation"],
+    "codex.headless": ["codex.tool-check"],
+    "claudecode.interactive": [
+      "claudecode.launch-tracking", "claudecode.tool-check",
+      "claudecode.accepted-task-events", "claudecode.context-view"
+    ],
+    "claudecode.headless": [
+      "claudecode.launch-tracking", "claudecode.tool-check", "claudecode.accepted-task-events"
+    ],
+    "pi.interactive": ["pi.launch-tracking", "pi.tool-check", "pi.utilities", "pi.context-view"],
+    "pi.headless": ["pi.launch-tracking", "pi.tool-check", "pi.utilities"]
+  }
+}

@@ -18,7 +18,6 @@ if (process.platform === "linux") {
     renameSync(temp, output);
   } catch (error) {
     rmSync(output, { force: true });
-    if (process.env.PA_NODE_INCLUDE) throw error;
-    console.warn("Pi peer verification unavailable. External task timers will show saved time.");
+    throw new Error("PA build stopped. Tracked sessions require the native connection module. Check the Node.js headers and C compiler before rebuilding.", { cause: error });
   } finally { rmSync(temp, { force: true }); }
 }

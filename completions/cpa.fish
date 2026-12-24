@@ -11,3 +11,8 @@ complete -c cpa -n '__fish_seen_subcommand_from trust; and __fish_seen_subcomman
 complete -c cpa -n __pa_deploy_completing -l provider -x -a anthropic -d 'Claude Code provider'
 complete -c cpa -n __pa_deploy_completing -l model -r -d 'Claude model'
 complete -c cpa -n __pa_deploy_completing -l ticket-worktree -d 'Select existing ticket worktree (non-Builder; --ticket required)'
+
+if test "$PA_TRACK_ONLY" = 1; and set -q PA_CPA_SESSION_ID PA_TASK_SOCKET
+    complete -c cpa -n __fish_use_subcommand -a task -d 'Manage PA task history'
+    complete -c cpa -n '__fish_seen_subcommand_from task; and not __fish_seen_subcommand_from cancel' -a cancel -d 'Cancel a PA task by ID without changing the native task'
+end

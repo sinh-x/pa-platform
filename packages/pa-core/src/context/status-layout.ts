@@ -110,7 +110,12 @@ export function cleanStatusText(value: unknown, max = MAX_FIELD): string | undef
   return cellWidth(text) <= max ? text : clipCells(text, max - 1) + "…";
 }
 
-const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+// Constructing a segmenter takes tens of milliseconds, a large share of the
+// Claude status budget. Build it only for text that needs it. Printable ASCII
+// and the layout's own separators never combine and take one cell each.
+const simple = /^[ -~·…↑↓]*$/;
+let segmenter: Intl.Segmenter | undefined;
+const graphemes = (text: string) => (segmenter ??= new Intl.Segmenter("en", { granularity: "grapheme" })).segment(text);
 
 /** A joined emoji, flag or keycap occupies a single wide terminal glyph. */
 function graphemeWidth(segment: string): number {
@@ -121,14 +126,15 @@ function graphemeWidth(segment: string): number {
 
 /** Measure and clip by the same boundaries, including accents and emoji. */
 export function cellWidth(text: string): number {
-  if (/^[ -~]*$/.test(text)) return text.length;
+  if (simple.test(text)) return text.length;
   let width = 0;
-  for (const { segment } of graphemes.segment(text)) width += graphemeWidth(segment);
+  for (const { segment } of graphemes(text)) width += graphemeWidth(segment);
   return width;
 }
 
 function clipCells(text: string, cells: number): string {
-  for (const { segment, index } of graphemes.segment(text)) {
+  if (simple.test(text)) return text.slice(0, Math.max(0, cells));
+  for (const { segment, index } of graphemes(text)) {
     cells -= graphemeWidth(segment);
     if (cells < 0) return text.slice(0, index);
   }

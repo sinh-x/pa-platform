@@ -1,0 +1,37 @@
+{
+  "description": "Independent list of the approved PAPC runtime, copied from the D02 decision. It grants no eligibility.",
+  "decision": "282b689b3d12dd293c62756857c85a632b103c6ca2db9924f609524fd6dba781",
+  "commit": "0833eaf6e67cdf7d465f0f09cb40b4b318d3c404",
+  "archive": "591eb6604963f4375894851b6b119e9bc1578bae5db9adb90b60c0373dd972ce",
+  "members": [
+    {
+      "path": "hooks/default-selection.json",
+      "sha256": "7bec40d20d52761e05e0426ae7a90c6d11d01892b4dcce57b5254f84e24822a9"
+    },
+    {
+      "path": "hooks/shared/tool-check/index.mjs",
+      "sha256": "02a5fc98ef290144c422fad1e8193fe03753dfa810ca74fa64bd69b14314d1c6",
+      "imports": ["./patch.mjs", "./paths.mjs", "./rules.mjs", "./shell.mjs"]
+    },
+    {
+      "path": "hooks/shared/tool-check/patch.mjs",
+      "sha256": "685f1efac6c6ae0afbb0d9f9d2301d09c85dc318b7fe5d5f638a559bfd20c9a9",
+      "imports": []
+    },
+    {
+      "path": "hooks/shared/tool-check/paths.mjs",
+      "sha256": "4f2a3e6092d66ff88ebe6b7e4db551f8d4f6fa69581e148fab27a4da73dc0bc3",
+      "imports": ["node:fs", "node:path/posix"]
+    },
+    {
+      "path": "hooks/shared/tool-check/rules.mjs",
+      "sha256": "e5a6ba89ee9069c1e404fbc09fa71f7120672435412dc60ce256e0fcaeeff061",
+      "imports": ["node:path/posix"]
+    },
+    {
+      "path": "hooks/shared/tool-check/shell.mjs",
+      "sha256": "65d347688be8f21477084697af46bd85078e55ac34d21e04dc97f884f2e1c976",
+      "imports": ["node:path/posix"]
+    }
+  ]
+}

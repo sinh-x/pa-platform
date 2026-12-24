@@ -12,6 +12,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type 
 import type { PiExtensionModule, PiSessionLifecycle } from "./index.js";
 import { readerContextOverlayOptions } from "./context-overlay-layout.js";
 import { contextText, CONTEXT_VIEW_LIMIT } from "./context-text.js";
+import { hasTaskOwner, observeTasks } from "@pa-platform/pa-core/task-client";
 import type { TodoDetails } from "./todo.js";
 import { ContextNativeReader, type ContextTicketSummary } from "./context-reader.js";
 import { ContextTicketReader, type ContextTicketBinding, type ContextTicketState } from "./context-ticket.js";
@@ -24,6 +25,7 @@ import {
   initialContextSnapshot,
   initialFooterContextSnapshot,
   requestDisplayCacheRefresh,
+  todoContext,
   todoDetailsFromBranch,
   type ContextCollectorDependencies,
   type ContextRefreshInput,
@@ -96,6 +98,7 @@ export function piGitWidgetLines(groups: StatusGroup[], width: number, style?: S
 
 export interface ContextUiModuleOptions {
   collector?: ContextCollectorDependencies;
+  observe?: typeof observeTasks;
   limiter?: ContextRefreshLimiter;
   lifecycle?: PiSessionLifecycle;
   associateTicket?: typeof associateDeploymentTicket;
@@ -133,7 +136,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const onResize = () => publish();
   let resizeListening = false;
   let refreshInput: ContextRefreshInput = { cwd: process.cwd() };
-  let snapshot = initialContextSnapshot(refreshInput, options.collector);
+  let snapshot: PaContextSnapshot;
   let sidebar: ContextSidebarComponent | undefined;
   let overlayHandle: OverlayHandle | undefined;
   let overlayHidden = true;
@@ -149,6 +152,14 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   const nativeReader = options.collector?.nativeReader ?? new ContextNativeReader({ nodeExecutable: options.readerNode });
   const detailNativeReader = new ContextNativeReader({ nodeExecutable: options.readerNode });
   const collector = { ...options.collector, nativeReader, persistDisplay: true };
+  const taskEnv = collector.env ?? process.env;
+  const owned = taskEnv.PA_TRACK_ONLY === "1" &&
+    (!!taskEnv.PA_TASK_SOCKET || !!taskEnv.PA_DEPLOYMENT_DIR && hasTaskOwner(taskEnv.PA_DEPLOYMENT_DIR));
+  const observe = options.observe ?? observeTasks;
+  const withheld = () => initialContextSnapshot({
+    cwd: refreshInput.cwd, todo: { ...emptyTodoDetails(), notice: "Task state unavailable" },
+  }, { env: {} });
+  snapshot = owned ? withheld() : initialContextSnapshot(refreshInput, options.collector);
   let observationGeneration = 0;
   let refreshFlight: Promise<void> | undefined;
   let refreshPending = false;
@@ -198,8 +209,19 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       while (refreshPending && !disposed) {
         refreshPending = false;
         const generation = observationGeneration;
+        // Never seed, collect or publish a launch projection from copied
+        // environment variables. Bind both sides of a slow registry read.
+        const proof = owned ? await observe(taskEnv).catch(() => undefined) : undefined;
+        if (disposed || generation !== observationGeneration) continue;
+        if (owned && !proof) {
+          snapshot = withheld();
+          gitSummary = undefined;
+          lastRegistryAttempt = undefined;
+          publish();
+          continue;
+        }
         const started = now();
-        const due = forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
+        const due = detailRefreshing || forceRegistry || lastRegistryAttempt === undefined || started - lastRegistryAttempt >= CONTEXT_REGISTRY_TTL_MS
           || snapshot.repository.cwd !== refreshInput.cwd;
         forceRegistry = false;
         if (due) lastRegistryAttempt = started;
@@ -210,7 +232,23 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
           collectContext(snapshot, input, { ...collector, skipRegistry: !due }).finally(() => { registryInFlight = false; }),
           readGitSummary?.(input.cwd, gitController.signal).catch(() => undefined),
         ]);
+        if (proof && !disposed && generation === observationGeneration) {
+          const result = await observe(taskEnv, proof).catch(() => undefined);
+          if (disposed || generation !== observationGeneration) continue;
+          if (!result) {
+            snapshot = withheld();
+            gitSummary = undefined;
+            lastRegistryAttempt = undefined;
+            publish();
+            continue;
+          }
+          next.todo = todoContext(result?.view.state === "current" ? { ...result.view.snapshot, action: "list" }
+            : { ...emptyTodoDetails(), notice: "Task state unavailable" });
+        }
         if (!disposed && generation === observationGeneration) {
+          // An invalidated detail read hands its refresh to the next observation.
+          // Only the current generation can publish the ticket and clear the wait.
+          if (due) detailRefreshing = false;
           snapshot = next;
           // A summary for another directory is never shown; an absent read is unknown.
           gitSummary = readGitSummary && refreshInput.cwd === input.cwd ? git ?? { state: "unavailable", comparison: { state: "unknown" } } : undefined;
@@ -240,7 +278,7 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
 
   const startPeriodicRefresh = () => {
     stopPeriodicRefresh();
-    if (disposed || !snapshot.deployment.id) return;
+    if (disposed || (!owned && !snapshot.deployment.id)) return;
     periodicRefreshTimer = (options.setInterval ?? setInterval)(requestRefresh, CONTEXT_REFRESH_INTERVAL_MS);
     periodicRefreshTimer.unref?.();
   };
@@ -304,19 +342,12 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
       return;
     }
     currentContext = context;
-    if ((!overlayHandle || overlayHidden) && snapshot.deployment.id) {
+    if ((!overlayHandle || overlayHidden) && (owned || snapshot.deployment.id)) {
       // Withhold current-ticket claims while opening against a live observation.
       // An already-running registry observation can serve the detail open too.
-      const generation = observationGeneration;
       detailRefreshing = true;
       ticketReader.observe(detailSnapshot());
-      const live = registryInFlight ? refreshFlight : refreshNow(true);
-      void live?.finally(() => {
-        if (disposed || generation !== observationGeneration) return;
-        detailRefreshing = false;
-        ticketReader.observe(detailSnapshot());
-        sidebar?.requestRender();
-      });
+      if (!registryInFlight) void refreshNow(true);
     }
     if (!overlayHandle) {
       ensureOverlay(context);
@@ -460,10 +491,10 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
     refreshInput = {
       cwd: context.cwd,
       model: context.model ? { provider: context.model.provider, id: context.model.id } : undefined,
-      todo: todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
+      todo: owned ? undefined : todoDetailsFromBranch(context.sessionManager.getBranch()) ?? emptyTodoDetails(),
     };
     refreshInput.thinking = pi.getThinkingLevel?.();
-    snapshot = initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
+    snapshot = owned ? withheld() : initialFooterContextSnapshot(refreshInput, collector.env ?? process.env);
     gitSummary = undefined;
     if (context.mode === "tui" && !resizeListening && process.stdout.isTTY) { process.stdout.on("resize", onResize); resizeListening = true; }
     forceRegistry = true;
@@ -487,11 +518,23 @@ export function registerContextUiModuleWithOptions(pi: Parameters<PiExtensionMod
   pi.on?.("tool_result", (rawEvent, rawContext) => {
     currentContext = rawContext as ExtensionContext;
     const event = rawEvent as { toolName?: string; details?: unknown };
+    if (owned && event.toolName === "todo") { observationGeneration++; requestRefresh(); return; }
     if (event.toolName === "todo" && isTodoDetails(event.details)) requestRefresh({ todo: event.details });
   });
 
+  if (owned) for (const event of ["session_before_tree", "session_before_switch", "session_before_fork"]) {
+    pi.on?.(event, () => {
+      observationGeneration++;
+      gitController?.abort();
+      snapshot = withheld();
+      gitSummary = undefined;
+      forceRegistry = true;
+      publish();
+    });
+  }
   pi.on?.("session_tree", (_event, rawContext) => {
     currentContext = rawContext as ExtensionContext;
+    if (owned) { observationGeneration++; requestRefresh(); return; }
     requestRefresh({ todo: todoDetailsFromBranch(currentContext.sessionManager.getBranch()) ?? emptyTodoDetails() });
   });
 

@@ -69,21 +69,20 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
         assert.equal(await runTrackedCodex([], { cwd: root, io, env, run: assert.fail }), 1);
         assert.equal(queryDeploymentStatus(id)?.status, "crashed");
         continue;
-      } else if (scenario === "receipt") {
-        // Simulate an unavailable denial marker, then remove the obstruction
-        // before staging. The independently invalidated receipt must suffice.
-        const marker = join(dir, "codex-denied");
-        mkdirSync(marker);
-        const reply = handle("{", env);
-        assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
-        rmSync(marker, { recursive: true });
-        writePiForegroundCompletion(dir, { type: "registry_complete", deploymentId: id,
-          timestamp: new Date().toISOString(), status: "success" });
       } else writePiForegroundCompletion(dir, { type: "registry_complete", deploymentId: id,
         timestamp: new Date().toISOString(), status: "success" });
       let runs = 0;
       await runTrackedCodex([], { cwd: root, io, env, run: async (path, argv, opts) => {
         runs++;
+        if (scenario === "receipt") {
+          // Simulate an unavailable denial marker, then remove the obstruction
+          // before settlement. The independently invalidated receipt must suffice.
+          const marker = join(dir, "codex-denied");
+          mkdirSync(marker);
+          const reply = await handle("{", env);
+          assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
+          rmSync(marker, { recursive: true });
+        }
         assert.equal(path, binary);
         assert.deepEqual(argv, data.args);
         assert.equal(argv.includes("-c"), false);

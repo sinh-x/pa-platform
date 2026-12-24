@@ -432,12 +432,15 @@ test("managed foreground and background Pi invocations disable skill discovery b
   const invocations: string[][] = [];
   const adapter = new PiAdapter({
     cwd: tmpdir(),
-    env: { ...process.env, PA_TRACK_ONLY: "1" },
+    env: { ...process.env, PA_TRACK_ONLY: "1", PA_TASK_SOCKET: "parent", PA_TASK_OWNER: "1",
+      PA_HOOK_DUTIES: "parent", PA_HOOK_OWNER: "1", PA_HOOK_SOCKET: "parent", PA_HOOK_GENERATION: "parent" },
     versionProbe: () => "0.84.4",
     runCommand: (args, options) => {
       invocations.push(args);
       assert.equal(options.cwd, dir);
-      assert.equal(options.env.PA_TRACK_ONLY, undefined);
+      for (const name of ["PA_TRACK_ONLY", "PA_TASK_SOCKET", "PA_TASK_OWNER", "PA_HOOK_DUTIES", "PA_HOOK_OWNER", "PA_HOOK_SOCKET", "PA_HOOK_GENERATION"]) {
+        assert.equal(options.env[name], undefined, name);
+      }
       return { status: 0, stdout: "", stderr: "" };
     },
   });

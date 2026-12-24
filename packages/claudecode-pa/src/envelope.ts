@@ -40,7 +40,7 @@ function writePrivate(path: string, body: string): void {
 
 export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<ExecutionPlan, "skills" | "ticketWorktreeSelection">; hookScriptPath?: string; nodePath?: string;
   /** `cpa run`: recording and per-call safety hooks, without managed restrictions or sandbox settings. */
-  trackOnly?: boolean; trackStatusLine?: boolean }): ClaudeEnvelope {
+  trackOnly?: boolean; trackedRoute?: boolean; tracking?: boolean; check?: boolean; tasks?: boolean; trackStatusLine?: boolean }): ClaudeEnvelope {
   const root = resolve(input.deployDir, "claudecode");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
@@ -49,7 +49,14 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   const files: string[] = [];
 
   const hooks: Record<string, unknown> = {};
-  for (const event of CLAUDE_HOOK_EVENTS) hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}${input.trackOnly ? " --track-only" : ""}` }] }];
+  for (const event of CLAUDE_HOOK_EVENTS) {
+    if (input.trackOnly && input.trackedRoute !== undefined) {
+      if (!input.trackedRoute) continue;
+      if (event === "PreToolUse" ? !input.check && !input.tasks && !input.tracking : event === "PostToolUse" ? !input.tasks && !input.tracking : !input.tracking) continue;
+    }
+    const observe = input.trackOnly && input.trackedRoute && event === "PreToolUse" && !input.check && (input.tasks || input.tracking);
+    hooks[event] = [{ hooks: [{ type: "command", command: `${shellQuote(node)} ${shellQuote(hookScript)} ${event}${input.trackOnly ? " --track-only" : ""}${observe ? " --observe-only" : ""}` }] }];
+  }
   const settingsPath = resolve(root, "settings.json");
   const statusScript = resolve(dirname(fileURLToPath(import.meta.url)), "bridge", "statusline.js");
   const statusLine = { type: "command", command: `${shellQuote(node)} ${shellQuote(statusScript)}`, refreshInterval: 5 };
@@ -74,17 +81,19 @@ export function writeClaudeEnvelope(input: { deployDir: string; plan?: Pick<Exec
   const manifest = resolve(pluginDir, ".claude-plugin", "plugin.json");
   writePrivate(manifest, `${JSON.stringify({ name: PA_PLUGIN_NAME, version: "1.0.0", description: "PA deployment resources for this session" }, null, 2)}\n`);
   files.push(manifest);
-  const contextCommand = resolve(pluginDir, "commands", "context.md");
-  // Arguments are prompt data, not shell text. Only fixed, literal views may be run.
-  writePrivate(contextCommand, [
-    "---", "description: Show read-only PA context for this deployment", "argument-hint: '[context|ticket|git]'", "---", "",
-    "Show the requested PA view: $ARGUMENTS", "",
-    "If no view or `context` was supplied, run `cpa context --view context`.",
-    "For `ticket`, run `cpa context --view ticket`. For `git`, run `cpa context --view git`.",
-    "For anything else, show `/pa:context [context|ticket|git]` and do not run a shell command.",
-    "Use only those literal commands; do not interpolate the arguments. Show their output as-is, including any unavailable message.", "",
-  ].join("\n"));
-  files.push(contextCommand);
+  if (!input.trackOnly || input.trackedRoute !== false) {
+    const contextCommand = resolve(pluginDir, "commands", "context.md");
+    // Arguments are prompt data, not shell text. Only fixed, literal views may be run.
+    writePrivate(contextCommand, [
+      "---", "description: Show read-only PA context for this deployment", "argument-hint: '[context|ticket|git]'", "---", "",
+      "Show the requested PA view: $ARGUMENTS", "",
+      "If no view or `context` was supplied, run `cpa context --view context`.",
+      "For `ticket`, run `cpa context --view ticket`. For `git`, run `cpa context --view git`.",
+      "For anything else, show `/pa:context [context|ticket|git]` and do not run a shell command.",
+      "Use only those literal commands; do not interpolate the arguments. Show their output as-is, including any unavailable message.", "",
+    ].join("\n"));
+    files.push(contextCommand);
+  }
 
   const skills: string[] = [];
   for (const skill of input.plan?.skills ?? []) {

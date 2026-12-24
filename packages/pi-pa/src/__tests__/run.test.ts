@@ -1,10 +1,17 @@
+import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
+import { checkTrackedToolCall } from "@pa-platform/pa-core/tracked-tool-safety";
+import { faultCorpus, holdLock, isolationMatrix, ownerFaults, savedTasks, throughNested,
+  type Change, type Row, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
+import { piHost } from "./tracked-pi-host.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, closeDb, creationDigest, getDeploymentEvents, queryDeploymentStatus, queryDeploymentStatuses, writePiForegroundCompletion, type TrackedRunner } from "@pa-platform/pa-core";
 import registerStandaloneContext from "../context-extension.js";
@@ -50,7 +57,7 @@ function harness(f: Fixture, script: (launch: Launch) => { exitCode: number; sig
     opts.onPid?.(process.pid);
     return script(launch);
   };
-  return { launches, stdout, stderr, deps: { run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
+  return { launches, stdout, stderr, deps: { releaseOwner: fixtureOwner(f.root), run, cwd: f.work, binary: "pi-fake", extensionPath: "/ext/track-extension.js", utilitiesExtensionPath: "/ext/session-utilities-extension.js", io: { stdout: (line: string) => { stdout.push(line); }, stderr: (line: string) => { stderr.push(line); } } } };
 }
 
 test("ambiguous alias stops before checkout or recording; qualified retry uses the same intent throughout", async () => {
@@ -355,6 +362,22 @@ test("the standalone Pi views register no tools or tool gates and cannot change 
   } finally { await Promise.all(events.get("session_shutdown")!.map(end => end({}, ctx))); }
 });
 
+test("Pi lifecycle inventory matches actual registrations with and without context", () => {
+  const inventory = JSON.parse(readFileSync(new URL("../../../../docs/pap-463/inventory.json", import.meta.url), "utf8"));
+  const ids = inventory.rows.map((row: { id: string }) => row.id) as string[];
+  for (const [context, mode] of [["0", "foreground"], ["1", "foreground"], ["1", "headless"]] as const) {
+    const events: string[] = [];
+    const host = { on: (event: string) => { events.push(event); }, registerTool() {}, registerCommand() {} } as PiRuntime;
+    registerSessionUtilities(host, { PA_TRACK_ONLY: "1", PA_TASK_SOCKET: "unavailable", PA_DEPLOYMENT_ID: "d-abc123",
+      PA_DEPLOYMENT_DIR: "/unused", PA_PI_EXECUTION_MODE: mode, PA_RUN_CONTEXT: context, PA_RUN_EDITORS: "0" });
+    const matching = ids.filter(id => id.startsWith(context === "0" ? "pi-lifecycle:todo:" : "pi-lifecycle:") &&
+      (mode === "foreground" || !id.startsWith("pi-lifecycle:agent-context-ui:")));
+    const names = (rows: string[]) => rows.map(id => id.split(":")[2]).sort();
+    assert.notDeepEqual(names(matching.filter(id => id !== "pi-lifecycle:todo:session_before_switch")), events.sort());
+    assert.deepEqual(names(matching), events);
+  }
+});
+
 test("session utilities add only todo, question and read-only panels; a tracked run publishes only its task list", async t => {
   const root = mkdtempSync(join(tmpdir(), "ppa-utilities-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -535,6 +558,33 @@ test("tracked data worker uses the ordinary local ticket owner without managed a
   });
 });
 
+test("Pi shutdown lets delayed activity finish without utilities before a real host exits", async () => {
+  await withFixture(async f => {
+    const path = join(f.root, "ending.jsonl");
+    const extension = new URL("../../dist/track-extension.js", import.meta.url);
+    execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.open;
+      fs.open = async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return open(...args);
+      };
+      syncBuiltinESMExports();
+      const handlers = {};
+      const register = (await import(${JSON.stringify(extension.href)})).default;
+      register({ on: (name, h) => handlers[name] = h }, {
+        PA_RUN_UTILITIES: "0", PA_HOOK_DUTIES: "pi.launch-tracking",
+        PA_DEPLOYMENT_ID: "d-fixture", PA_ACTIVITY_LOG: ${JSON.stringify(path)}
+      });
+      handlers.input({ text: "hello" });
+      await handlers.session_shutdown({ reason: "quit" });
+      process.exit(0);
+    `], { cwd: f.work, timeout: 5000 });
+    assert.deepEqual(readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line).partType), ["user_prompt", "session_end"]);
+  });
+});
+
 test("the Pi track extension blocks unsafe calls, not observation or ordinary tools", async () => {
   await withFixture(async f => {
     const h = harness(f);
@@ -545,16 +595,16 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
     const log = join(root, "extension-activity.jsonl");
     const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
     const pi = { on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { handlers.set(event, handler); } };
-    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log });
+    registerPaTrackExtension(pi as never, { ...env, PA_ACTIVITY_LOG: log }, async call => checkTrackedToolCall(call.name, call.input, call.cwd));
     const ctx = { cwd: f.work, sessionManager: { getSessionFile: () => "/sessions/one.jsonl", getSessionId: () => session } };
     const results = [
       handlers.get("session_start")!({ reason: "startup" }, ctx),
       handlers.get("input")!({ text: "use api_key=abc123 please" }, ctx),
-      handlers.get("tool_call")!({ toolName: "bash", input: { command: "pwd" } }, ctx),
+      await handlers.get("tool_call")!({ toolName: "bash", input: { command: "pwd" } }, ctx),
       handlers.get("tool_result")!({ toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false }, ctx),
       // A broken context must not throw into Pi.
       handlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => { throw new Error("gone"); } } }),
-      handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
+      await handlers.get("session_shutdown")!({ reason: "quit" }, ctx),
     ];
     assert.deepEqual(results, [undefined, undefined, undefined, undefined, undefined, undefined]);
     assert.equal(readFileSync(join(root, PI_SESSION_POINTER), "utf8"), "/sessions/one.jsonl\n");
@@ -563,11 +613,13 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
       { toolName: "read", input: { path: "@.env.private-marker" } },
       { toolName: "edit", input: { path: 5 } },
     ]) {
-      const decision = handlers.get("tool_call")!(call, ctx) as { block: boolean; reason: string };
+      const decision = await handlers.get("tool_call")!(call, ctx) as { block: boolean; reason: string };
       assert.equal(decision.block, true);
       assert.match(decision.reason, /Tool call blocked before execution/);
       assert.doesNotMatch(decision.reason, /private-marker/);
     }
+    await new Promise(resolve => setImmediate(resolve));
+    await activityDrained();
     const lines = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.partType), ["session_start", "user_prompt", "tool_call", "tool_result", "session_end", "tool_denied", "tool_denied", "tool_denied"]);
     assert.doesNotMatch(JSON.stringify(lines), /private-marker/);
@@ -579,8 +631,8 @@ test("the Pi track extension blocks unsafe calls, not observation or ordinary to
 
     // Logging is independent: both missing and unwritable logs retain the gate.
     for (const logPath of [undefined, root]) {
-      registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: logPath });
-      assert.equal((handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm fixture" } }, ctx) as { block: boolean }).block, true);
+      registerPaTrackExtension(pi as never, { PA_DEPLOYMENT_ID: "d-abc123", PA_ACTIVITY_LOG: logPath, PA_HOOK_DUTIES: "pi.tool-check" });
+      assert.equal((await handlers.get("tool_call")!({ toolName: "bash", input: { command: "rm fixture" } }, ctx) as { block: boolean }).block, true);
     }
 
     // Outside a PA deployment the extension registers nothing.
@@ -697,5 +749,309 @@ test("PAP-469 selected field failures stay bounded at the tracked CLI", async ()
     const h = harness(f);
     await checkFieldFailures(f.root, (argv, io) => runTrackedPi(argv, { ...h.deps, io }));
     assert.deepEqual(h.launches, []);
+  });
+});
+
+test("the Pi bridge registers only surviving duties and never invokes an omitted check", async () => {
+  for (const tracking of [false, true]) for (const check of [false, true]) {
+    const events = new Map<string, Function>();
+    let calls = 0;
+    registerPaTrackExtension({ on(event, handler) {
+      assert.ok(!events.has(event));
+      events.set(event, handler);
+    } }, { PA_DEPLOYMENT_ID: "d-abc123", PA_HOOK_DUTIES: [
+      ...(tracking ? ["pi.launch-tracking"] : []), ...(check ? ["pi.tool-check"] : []),
+    ].join(",") }, async () => { calls++; return "blocked"; });
+    assert.equal(events.has("session_start"), tracking);
+    assert.equal(events.has("tool_call"), tracking || check);
+    const result = await events.get("tool_call")?.({ toolName: "Read", input: { path: "ordinary" } }, { cwd: process.cwd() });
+    assert.equal(calls, Number(check));
+    assert.equal(!!result?.block, check);
+  }
+});
+
+test("Pi rejects late decisions and does not wait for activity writes", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pi-time-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const end of [999, 1000, 1001, -1]) {
+    let now = end < 0 ? 1000 : 0, calls = 0;
+    const events = new Map<string, Function>();
+    const log = join(root, String(end));
+    registerPaTrackExtension({ on(event, handler) { events.set(event, handler); } }, {
+      PA_HOOK_DUTIES: "pi.launch-tracking,pi.tool-check", PA_DEPLOYMENT_ID: "d-abc123",
+      PA_ACTIVITY_LOG: log, PA_HOOK_SOCKET: "/tmp/pa-hook-1000-fixture/peer",
+    }, async () => { calls++; now = end; return undefined; }, env => decisionTime(env, 0, () => now));
+    const result = await events.get("tool_call")!({ toolName: "Read", input: {} }, { cwd: root });
+    assert.equal(!!result?.block, end !== 999);
+    assert.equal(calls, Number(end >= 0));
+    assert.equal(existsSync(log), false);
+    await activityDrained();
+    assert.equal(JSON.parse(readFileSync(log, "utf8")).partType, end === 999 ? "tool_call" : "tool_denied");
+  }
+});
+
+test("F3 Pi Todo keeps launch order and timing through X/Y/X and detaches on shutdown", async t => {
+  await withFixture(async f => {
+    const h = harness(f);
+    const { spawn } = await import("node:child_process");
+    const { once } = await import("node:events");
+    const module = new URL("../../dist/pi-extension/todo.js", import.meta.url).href;
+    const run: TrackedRunner = async (_binary, _args, opts) => {
+      const host = spawn(process.execPath, ["--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import { createTodoModule } from ${JSON.stringify(module)};
+        const handlers = {};
+        let tool;
+        createTodoModule({ sessionLocalOnly: true, publishSnapshot: true })({
+          on(event, handler) { handlers[event] = handler; },
+          registerTool(value) { tool = value; },
+        });
+        let id = 0;
+        const call = async input => (await tool.execute(String(++id), input)).details;
+        const missInvalidation = async event => {
+          const socket = process.env.PA_TASK_SOCKET;
+          delete process.env.PA_TASK_SOCKET;
+          try { await handlers[event](); } finally { process.env.PA_TASK_SOCKET = socket; }
+        };
+        await missInvalidation("session_start");
+        assert.deepEqual((await call({ action: "list" })).tasks, []);
+        for (let i = 0; i < 8; i++) await call({ action: "add", text: "same" });
+        for (let i = 1; i <= 3; i++) {
+          await call({ action: "start", id: i });
+          await call({ action: "complete", id: i });
+        }
+        const original = await call({ action: "start", id: 7 });
+        await assert.rejects(call({ action: "start", id: 8 }), /did not change the saved list.*#7 is already in progress/s);
+        await assert.rejects(call({ action: "delete", id: 7 }), /unstarted/);
+        await assert.rejects(call({ action: "complete", id: 1 }), /#1 is already closed/);
+        await assert.rejects(call({ action: "cancel", id: 99 }), /#99 does not exist/);
+        const count = data => data.tasks.filter(t => t.status === "completed").length;
+        assert.equal(count(original), 3);
+        const late = assert.rejects(call({ action: "list" }));
+        await handlers.session_before_switch();
+        await late;
+        await handlers.session_start();
+        assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
+        const nested = (await import("node:child_process")).spawnSync(process.execPath, ["--input-type=module", "-e",
+          'import { taskCall } from ${JSON.stringify(new URL("../../../pa-core/dist/tracked-hooks/task-client.js", import.meta.url).href)}; await taskCall(process.env, {action:"list"}).then(() => process.exit(1), () => process.exit(0));'
+        ], { encoding: "utf8" });
+        assert.equal(nested.status, 0, nested.stderr);
+        await handlers.session_before_tree();
+        await missInvalidation("session_tree");
+        assert.deepEqual((await call({ action: "list" })).tasks, original.tasks);
+        await call({ action: "complete", id: 7 });
+        await handlers.session_before_fork();
+        await handlers.session_start();
+        const back = await call({ action: "list" });
+        assert.equal(count(back), 4);
+        assert.equal(back.tasks[6].startedAt, original.tasks[6].startedAt);
+        await assert.rejects(call({ action: "delete", id: 7 }));
+        await call({ action: "update", id: 8, text: "edited" });
+        await call({ action: "delete", id: 8 });
+        assert.equal((await call({ action: "add", text: "next" })).tasks.at(-1).id, 9);
+        await call({ action: "cancel", id: 9 });
+        await assert.rejects(call({ action: "delete", id: 9 }));
+        const pending = assert.rejects(call({ action: "list" }));
+        await handlers.session_shutdown();
+        await pending;
+        await handlers.session_start();
+        assert.equal(count(await call({ action: "list" })), 4);
+        await handlers.session_shutdown();
+        await assert.rejects(call({ action: "list" }));
+        console.log(JSON.stringify({ progress: count(back), total: back.tasks.length }));
+      `], { env: opts.env, cwd: f.work, stdio: ["ignore", "pipe", "pipe"] });
+      opts.onPid!(host.pid!);
+      let stderr = "", output = "";
+      host.stderr.on("data", chunk => { stderr += chunk; });
+      host.stdout.on("data", chunk => { output += chunk; });
+      const [exitCode] = await once(host, "close");
+      assert.equal(exitCode, 0, stderr);
+      assert.deepEqual(JSON.parse(output), { progress: 4, total: 8 });
+      t.diagnostic(output);
+      return { exitCode };
+    };
+    assert.equal(await runTrackedPi([], { ...h.deps, run }), 0, h.stderr.join("\n"));
+  });
+});
+
+test("F3 V3 Pi Todo recovers from each owner fault without losing or repeating history", async t => {
+  await withFixture(async f => {
+    const faults = ownerFaults(t);
+    const h = harness(f);
+    const result = await runTrackedPi([], { ...h.deps, run: async (_, __, opts) => {
+      const host = piHost(f.work, opts.env);
+      opts.onPid!(host.pid);
+      const dir = opts.env.PA_DEPLOYMENT_DIR!;
+      let serial = 0;
+      const apply = (operation: string, change: Change | { action: "list" }) => host.todo("L", operation, change).then(() => true, error => {
+        const uncertain = /^PA could not confirm this task operation\. Inspect the list before retrying\.$/;
+        if (operation === "fault-ack" || operation === "fault-writer" || operation === "fault-pointer" ||
+            operation === "fault-switched") assert.match(String(error.message), uncertain);
+        else if (operation === "fault-lock") assert.match(String(error.message), /holds the task list lock/);
+        else assert.match(String(error.message), /^(?:PA refused this task change|PA could not confirm this task operation)/);
+        return false;
+      });
+      const read = () => host.todo("L", "read-" + ++serial, { action: "list" }).then(
+        ({ details }) => details.tasks as unknown as Row[], () => undefined);
+      try {
+        await host.load("L");
+        await host.event("L", "session_start");
+        assert.deepEqual(await read(), []);
+        await faultCorpus(t, faults, { host: "pi", dir, replays: true, apply, read, async refuse(operation, change) {
+          const before = savedTasks(dir);
+          assert.equal(await apply(operation, change), false);
+          assert.deepEqual(savedTasks(dir), before);
+        } });
+        const release = await holdLock(dir, true);
+        const retry = host.todo("L", "overlap", { action: "update", id: 6, text: "updated" });
+        const released = new Promise<void>(resolve => setTimeout(resolve, 30)).then(release);
+        const [saved] = await Promise.all([retry, released]);
+        assert.equal(saved.details.tasks[5]!.text, "updated");
+        await assert.rejects(host.todo("L", "close-parent", { action: "cancel", id: 8 }),
+          /Task #8 remains open.*Unfinished children block closure \(#9\)/s);
+        // A reply computed for branch X arrives after X to Y to X. Matching
+        // text and a familiar branch do not make the old frame current.
+        const held = faults.delay();
+        const late = read();
+        await held.computed;
+        for (const event of ["session_before_tree", "session_tree", "session_before_tree", "session_tree"]) await host.event("L", event);
+        assert.equal(await apply("newest", { action: "update", id: 6, text: "newest" }), true);
+        held.release();
+        assert.equal(await late, undefined);
+        assert.equal((await read())![5]!.text, "newest");
+        for (const order of [["start", "delete"], ["delete", "start"]] as const) {
+          assert.equal(await apply("race-" + order[0], { action: "add", text: "Race" }), true);
+          const { id } = (await read())!.at(-1)!;
+          const [first, second] = await Promise.all(order.map(action => apply(action + id, { action, id })));
+          assert.notEqual(first, second);
+          const started = (order[0] === "start") === first;
+          assert.equal((await read())!.find(row => row.id === id)?.status, started ? "in_progress" : undefined);
+          if (started) {
+            assert.equal(await apply("protected-" + id, { action: "delete", id }), false);
+            assert.equal(await apply("cancel-" + id, { action: "cancel", id }), true);
+          } else {
+            // Replaying the accepted delete or a stale add restores nothing.
+            assert.equal(await apply("delete" + id, { action: "delete", id }), true);
+            assert.equal(await apply("race-" + order[0], { action: "add", text: "Race" }), true);
+            assert.equal((await read())!.some(row => row.id === id), false);
+          }
+        }
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, h.stderr.join("\n"));
+  });
+});
+
+test("F3 V4 Pi withholds every implicit surface from nested and copied launches", async t => {
+  await withFixture(async f => {
+    writeFileSync(join(f.root, "config", "config.yaml"), `repos:\n  registered:\n    path: ${f.work}\n`);
+    execFileSync("git", ["init", "-q", f.work]);
+    const h = harness(f);
+    const cli = fileURLToPath(new URL("../../../claudecode-pa/dist/cli.js", import.meta.url));
+    const client = new URL("../../../pa-core/dist/tracked-hooks/task-client.js", import.meta.url).href;
+    for (const headless of [false, true]) {
+      const args = headless ? ["--headless", "--objective", "Observe"] : [];
+      const start = async (ticket: string, inherited: NodeJS.ProcessEnv, run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof piHost>) => Promise<void>) => {
+        let env = inherited;
+        if (headless) assert.equal(await runTrackedPi([...args, "--ticket", ticket], { ...h.deps, env, run: assert.fail as never, detach: async opts => {
+          env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+          return true;
+        } }), 0, h.stderr.join("\n"));
+        assert.equal(await runTrackedPi(headless ? [] : ["--ticket", ticket], { ...h.deps, env, run: async (_, __, opts) => {
+          const host = piHost(f.work, opts.env);
+          opts.onPid!(host.pid);
+          try { await run(opts.env, host); } finally { host.kill(); }
+          return { exitCode: 0 };
+        } }), 0, h.stderr.join("\n"));
+      };
+      await start("TST-1", process.env, async (L, outer) => {
+        await start("TST-2", L, async (M, inner) => {
+          assert.notEqual(M.PA_DEPLOYMENT_ID, L.PA_DEPLOYMENT_ID);
+          assert.notEqual(M.PA_TASK_SOCKET, L.PA_TASK_SOCKET);
+          const dirs = [L.PA_DEPLOYMENT_DIR!, M.PA_DEPLOYMENT_DIR!] as const;
+          type From = "owner" | "nested" | "copied" | "own";
+          // Pi runs its tools in process. A nested Pi is a child of L's Pi, so
+          // the same client call goes through another process there.
+          const nested = async (command: object) => {
+            const reply = await outer.run(["--input-type=module", "-e",
+              `import { taskCall } from ${JSON.stringify(client)};
+               taskCall(process.env, ${JSON.stringify(command)}).then(r => console.log(JSON.stringify(r)), () => { process.exitCode = 1; });`]);
+            return { ok: reply.status === 0, text: reply.out + reply.err };
+          };
+          await inner.load("copied", L);
+          for (const command of [{ action: "initialize" }, { action: "invalidate" }]) assert.equal((await nested(command)).ok, false);
+          await inner.event("copied", "session_start");
+          for (const dir of dirs) assert.equal(savedTasks(dir).pointer, undefined);
+          await outer.load("owner");
+          await inner.load("own");
+          await outer.event("owner", "session_start");
+          await inner.event("own", "session_start");
+          for (const dir of dirs) assert.equal(savedTasks(dir).pointer?.revision, 1);
+          let serial = 0;
+          const todo = async (who: From, input: { action: string; text?: string; id?: number }) => {
+            if (who === "nested") return nested(input);
+            const host = who === "owner" ? outer : inner;
+            return host.todo(who, "matrix-" + ++serial, input).then(({ text }) => ({ ok: true, text }), error => ({ ok: false, text: String(error.message) }));
+          };
+          for (const [who, text] of [["owner", "L-private"], ["own", "M-own"]] as const) {
+            assert.ok((await todo(who, { action: "add", text })).ok);
+            assert.ok((await todo(who, { action: "start", id: 1 })).ok);
+          }
+          const command = async (who: From, argv: string[]) => {
+            const reply = who === "owner" ? await outer.run([cli, ...argv]) : who === "nested" ? await outer.run(throughNested([cli, ...argv]))
+              : await inner.run([cli, ...argv], "", who === "copied" ? L : M);
+            return { ok: reply.status === 0, text: reply.out + reply.err };
+          };
+          const seen = /L-private|M-own/;
+          const footer = async (who: From) => {
+            // The nested process has no Pi screen. Its display request is the
+            // same observation that the status refresh sends.
+            if (who === "nested") return nested({ action: "observe" });
+            const host = who === "owner" ? outer : inner;
+            const { draws } = await host.screen(who);
+            await host.event(who, "turn_end");
+            let view = await host.screen(who);
+            for (let i = 0; i < 100 && (view.draws === draws || (who !== "copied" && !seen.test(view.status ?? ""))); i++) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+              view = await host.screen(who);
+            }
+            assert.ok(view.draws > draws, "the status was not refreshed");
+            return { ok: seen.test(view.status ?? ""), text: view.status ?? "" };
+          };
+          const surfaces: Surface[] = [
+            { name: "todo list", shows: seen, run: who => todo(who, { action: "list" }) },
+            { name: "todo add", shows: seen, run: who => todo(who, { action: "add", text: "Extra" }) },
+            { name: "session start", silent: true, run: async who => {
+              if (who === "nested") return nested({ action: "initialize" });
+              const host = who === "owner" ? outer : inner;
+              const before = (await host.screen(who)).draws;
+              await host.event(who, "session_start");
+              assert.doesNotMatch((await host.screen(who)).frames.slice(before).join(" "), /No task added yet/);
+              return { ok: true, text: "" };
+            } },
+            { name: "context text", shows: seen, run: who => command(who, ["context"]) },
+            { name: "context JSON", shows: seen, run: who => command(who, ["context", "--json"]) },
+            ...(headless ? [] : [{ name: "status footer", shows: seen, run: footer }]),
+          ];
+          await isolationMatrix(t, headless ? "pi headless" : "pi interactive", dirs[0], dirs[1], surfaces, /L-private/, /M-own/);
+          if (!headless) {
+            const frames = (await inner.screen("copied")).frames.join(" ");
+            assert.doesNotMatch(frames, /TST-1|L-private/);
+            assert.ok(!frames.includes(L.PA_DEPLOYMENT_ID!));
+            assert.match((await inner.screen("own")).status!, /M-own/);
+          }
+          const saved = savedTasks(dirs[0]);
+          for (const argv of [["status", L.PA_DEPLOYMENT_ID!], ["context", "--deployment", L.PA_DEPLOYMENT_ID!, "--json"]]) {
+            const named = await command("own", argv);
+            assert.ok(named.ok, named.text);
+            assert.match(named.text, /L-private/);
+          }
+          assert.equal((await command("own", ["context", "--deployment", "d-000fff", "--json"])).ok, false);
+          assert.deepEqual(savedTasks(dirs[0]), saved);
+        });
+        assert.match((await outer.todo("owner", "after", { action: "list" })).text, /L-private/);
+      });
+    }
   });
 });

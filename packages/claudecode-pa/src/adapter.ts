@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { initializeClaudeTasks, assertRepositoryGitIdentity, formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
+import { clearTrackedChannels, initializeClaudeTasks, assertRepositoryGitIdentity, formatBoundedFiveFieldDiagnostic, type ActivityEvent, type HookConfig, type ResumeOpts, type RuntimeAdapter, type SpawnOpts, type SpawnResult, type ToolReference } from "@pa-platform/pa-core";
 import { CLAUDE_ORDINARY_TOOLS, writeClaudeEnvelope, type ClaudeEnvelope } from "./envelope.js";
 import { CPA_SELECTED_CHECKOUT_ENV } from "./bridge/worktree-policy.js";
 
@@ -133,6 +133,7 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, PA_CPA_SESSION_ID: sessionId, CLAUDE_CODE_TASK_LIST_ID: sessionId,
       [CPA_SELECTED_CHECKOUT_ENV]: opts.executionPlan?.ticketWorktreeSelection?.worktreeRoot ?? "" };
     delete env["PA_TRACK_ONLY"];
+    clearTrackedChannels(env);
     const plan = opts.executionPlan;
     if (plan?.rogue_one) {
       assertRepositoryGitIdentity(plan.repoRoot, plan.repositoryGitCommonDir, plan.repositoryGitCommonDir);

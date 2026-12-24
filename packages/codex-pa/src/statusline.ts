@@ -1,3 +1,4 @@
+import { taskCall } from "@pa-platform/pa-core/task-client";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -54,15 +55,20 @@ function resolveThread(thread: string) {
       if (launch.interactive !== true || !row.repo || launch.cwd !== row.repo ||
           typeof launch.nonce !== "string" || !launch.nonce) continue;
       nonce = launch.nonce;
-      const pointer = optionalPrivateFile(dir, "session-id-codex.txt", 129)?.trim();
-      const proof = optionalPrivateFile(dir, taskThreadFile, 64);
-      if (pointer === undefined && proof === undefined) {
-        if (!scope || lstatSync(deploymentTaskSnapshotPath(dir), { throwIfNoEntry: false })) continue;
-        waiting = true;
+      if (lstatSync(join(dir, "codex-generation"), { throwIfNoEntry: false })) {
+        if (!lstatSync(join(dir, "task-owner.json"), { throwIfNoEntry: false })) continue;
+        if (!scope || !launch.footer) continue;
+      } else {
+        const pointer = optionalPrivateFile(dir, "session-id-codex.txt", 129)?.trim();
+        const proof = optionalPrivateFile(dir, taskThreadFile, 64);
+        if (pointer === undefined && proof === undefined) {
+          if (!scope || lstatSync(deploymentTaskSnapshotPath(dir), { throwIfNoEntry: false })) continue;
+          waiting = true;
+        }
+        // Never let a task claim override a different SessionStart or vice versa.
+        if (pointer !== undefined && pointer !== thread) continue;
+        if (proof !== undefined && proof !== taskThreadDigest(nonce, thread)) continue;
       }
-      // Never let a task claim override a different SessionStart or vice versa.
-      if (pointer !== undefined && pointer !== thread) continue;
-      if (proof !== undefined && proof !== taskThreadDigest(nonce, thread)) continue;
     } catch { continue; }
     if (match) throw Error();
     const starts = queryReadonlyDeploymentEvents(id, true).filter(event => event.event === "started");
@@ -90,7 +96,10 @@ function tasksFor(dir: string, id: string, now: Date): StatusTasks {
   const path = deploymentTaskSnapshotPath(dir);
   if (!lstatSync(path, { throwIfNoEntry: false })) return { state: "unavailable" };
   if (realpathSync(path) !== path || !lstatSync(path).isFile()) throw Error();
-  const { tasks } = readDeploymentTaskSnapshot(path, id);
+  return fromTasks(readDeploymentTaskSnapshot(path, id).tasks, now);
+}
+
+function fromTasks(tasks: ReturnType<typeof readDeploymentTaskSnapshot>["tasks"], now: Date): StatusTasks {
   if (!tasks.length) return { state: "empty" };
   const active = tasks.find(t => t.status === "in_progress");
   const elapsedMs = active ? deploymentTaskDurationMs(active, now.toISOString()) : undefined;
@@ -114,11 +123,21 @@ export async function footerLayout(state: State, current: () => boolean, now = n
     if (!owner) throw Error();
     if (owner.waiting) return current() ? WAITING : UNAVAILABLE;
     const cwd = validCwd(state.thread?.workspace?.cwd) ? state.thread.workspace.cwd : owner.repo!;
-    const tasks = tasksFor(owner.dir, owner.id, now);
+    const descriptor = optionalPrivateFile(owner.dir, "task-owner.json", 1024);
+    const address = descriptor ? JSON.parse(descriptor) : undefined;
+    if (address && (address.deployment !== owner.id || address.runtime !== "codex")) throw Error();
+    const peer = address && { PA_DEPLOYMENT_ID: owner.id, PA_TASK_SOCKET: address.path, PA_TASK_OWNER: String(address.pid) };
+    if (peer && (address.generation !== owner.nonce || realpathSync(cwd) !== realpathSync(owner.repo!))) throw Error();
+    const selected = peer ? await taskCall(peer, { action: "observe" }) : undefined;
     let summary: GitDisplaySummary;
     try { summary = await collectGitDisplaySummary(cwd, { deadlineMs: GIT_DEADLINE_MS, ...git }); }
     catch { summary = { state: "unavailable", comparison: { state: "unknown" } }; }
     if (git.signal?.aborted || !current() || JSON.stringify(resolveThread(thread)) !== JSON.stringify(owner)) throw Error();
+    const latest = selected && await taskCall(peer, { action: "observe" }, { epoch: selected.epoch });
+    if (!current() || git.signal?.aborted) throw Error();
+    if (latest?.waiting) return WAITING;
+    if (latest && latest.view.state !== "current") throw Error();
+    const tasks = latest?.view.state === "current" ? fromTasks(latest.view.snapshot.tasks, now) : tasksFor(owner.dir, owner.id, now);
     const model = state.thread?.model;
     const percent = state.thread?.usage?.context?.used_percentage;
     const input: StatusDisplayInput = {

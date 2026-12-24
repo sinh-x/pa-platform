@@ -1,16 +1,47 @@
+import { taskJournal } from "../../../pa-core/src/deploy/task-journal.js";
+import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES } from "../../../pa-core/src/deploy/task-snapshot.js";
+import { mapRequest } from "../../../pa-core/src/tracked-hooks/request.js";
+import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import type { Check } from "@pa-platform/pa-core/tracked-hooks";
+
+// Reference policy for the historical operand corpus only. Live callback
+// dispatch is exercised separately through the private socket and worker.
+const reference: Check = async call => {
+  const req = mapRequest({ runtime: "codex", mode: "interactive" }, call);
+  if ("patch" in req && req.patch) {
+    const reason = checkTrackedToolCall("apply_patch", { command: req.patch }, req.cwd);
+    if (reason) return reason;
+  }
+  if ("command" in req && req.command) {
+    const reason = checkTrackedToolCall("bash", { command: req.command }, req.cwd);
+    if (reason) return reason;
+  }
+  return checkTrackedToolCall("other", { path: req.paths }, req.cwd);
+};
+import { commandHost, holdLock, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
+  type Change, type Row } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
+import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import test from "node:test";
-import { TicketStore, closeDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
+import { dirname, join } from "node:path";
+import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
+import test, { type TestContext } from "node:test";
+import { TicketStore, associateDeploymentTicket, closeDb, getDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
 import { codexRuntime, runTrackedCodex } from "../run.js";
-import { sessionTask, sessionReport, TaskLockConflict } from "../session-tools.js";
+import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
 
-test("reject conflicting controls, hidden switches, prompts and invalid background options", async () => {
+test("reject conflicting controls, hidden switches, prompts and invalid background options", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pa-codex-invalid-"));
+  const saved = process.env;
+  t.after(() => { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  process.env = { HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root, PA_AI_USAGE_HOME: root,
+    PA_REGISTRY_DB: join(root, "registry.db") };
   for (const args of [["--headless"], ["--headless", "--objective", "work", "--", "-m", "native"], ["--ticket-worktree"], ["--provider", "openai"],
     ["--model", "a", "--", "-mb"], ["--model=a", "--model=b"], ["--", "--auto"], ["--", "--sandbox=read-only"],
     ["--", "-c", "model=x"], ["--", "--approve-for-me"], ["--", "--dangerously-bypass-hook-trust"],
@@ -20,7 +51,7 @@ test("reject conflicting controls, hidden switches, prompts and invalid backgrou
   const errors: string[] = [];
   const io = { stdout: assert.fail, stderr: (s: string) => errors.push(s) };
   for (const bin of ["/missing/secret", process.execPath]) {
-    assert.equal(await runTrackedCodex([], { env: { PA_CXPA_CODEX_BIN: bin }, io, run: assert.fail }), 1);
+    assert.equal(await runTrackedCodex([], { cwd: root, env: { ...process.env, PA_CXPA_CODEX_BIN: bin }, io, run: assert.fail }), 1);
   }
   assert.equal(await runTrackedCodex(["--" + "x".repeat(3000) + "secret"], { io, run: assert.fail }), 1);
   assert.equal(await runTrackedCodex([], { env: { PA_RUN_HEADLESS_SUPERVISOR: "d-111111" }, io, run: assert.fail }), 1);
@@ -53,10 +84,10 @@ test("private preview, live kickoff, native hook identity, registry and interrup
     writeFileSync(join(root, "repos.yaml"), JSON.stringify({ repos: { demo: { path: root } } }));
     writeFileSync(join(root, "shared.md"), "Shared instructions");
     writeFileSync(join(root, "project.md"), "Selected project");
-    assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 1);
+    assert.equal(await runTrackedCodex([...args, "--dry-run"], { releaseOwner: fixtureOwner(root), cwd: root, io, run: assert.fail }), 1);
     assert.match(output.at(-1)!, /Required workflow guide #3/);
     writeFileSync(join(root, "review.md"), "Mode instructions for {{TICKET_ID}}");
-    assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { cwd: root, io, run: assert.fail }), 0);
+    assert.equal(await runTrackedCodex([...args, "--dry-run", "--", "--no-alt-screen"], { releaseOwner: fixtureOwner(root), cwd: root, io, run: assert.fail }), 0);
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
     assert.match(output.join(" "), /codex --approve-for-me --no-daemon --model mode-model --no-alt-screen/);
     assert.match(output.join(" "), /tui\.status_line_provider/);
@@ -67,25 +98,39 @@ test("private preview, live kickoff, native hook identity, registry and interrup
 if [ "$1" = "--help" ]; then
   printf '%s\\n' --approve-for-me --no-daemon
 elif [ "$5 $6" = "features list" ]; then
-  echo "tui_extensions_statusline stable true"
+  [ "$HOOKS_ENABLED" = failed ] && exit 1
+  [ "$HOOKS_ENABLED" = missing ] || echo "tui_extensions_statusline stable true"
   echo "hooks stable $HOOKS_ENABLED"
 else
   exit 1
 fi
 `, { mode: 0o700 });
-    assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
+    assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io, env: { ...process.env, PA_RUN_CONTEXT: "0", PA_RUN_SESSION_START: "1" },
       run: async (_, argv) => {
         assert.deepEqual(argv, ["--approve-for-me", "--no-daemon"]);
         return { exitCode: 0 };
       } }), 0);
-    for (const enabled of ["true", "false"]) {
-      assert.equal(await runTrackedCodex([], { cwd: root, io,
+    for (const enabled of ["true", "false", "missing", "failed"]) {
+      const messages: string[] = [];
+      const footer = enabled === "true" || enabled === "false";
+      assert.equal(await runTrackedCodex([], { releaseOwner: fixtureOwner(root), cwd: root, io: { ...io, stderr: line => messages.push(line) },
         env: { ...process.env, PA_RUN_SESSION_START: "1", HOOKS_ENABLED: enabled },
         run: async (_, argv, { env }) => {
           const hook = argv.filter(arg => arg.startsWith("hooks."));
           assert.equal(hook.length, enabled === "true" ? 1 : 0);
           const launch = JSON.parse(readFileSync(join(env.PA_DEPLOYMENT_DIR!, "codex-launch.json"), "utf8"));
           assert.equal(launch.statusStart, enabled === "true");
+          assert.equal(launch.footer, footer);
+          assert.equal(argv.some(arg => arg.startsWith("tui.status_line_provider=")), footer);
+          assert.equal(env.PA_HOOK_DUTIES, ["codex.tool-check", ...(footer ? ["codex.context-view"] : []),
+            ...(enabled === "true" ? ["codex.startup-observation"] : [])].join(","));
+          assert.equal(messages.length, 1);
+          assert.match(messages[0]!, /hook protection is unverified/);
+          assert.match(messages[0]!, /block tools if they cannot verify the original conversation, even without the tool check/);
+          assert.equal(messages[0]!.includes("context view"), !footer);
+          assert.equal(messages[0]!.includes("startup display"), enabled !== "true");
+          if (enabled !== "true") assert.match(messages[0]!, /PA adapter owner/);
+          assert.ok(messages[0]!.length <= 2000);
           assert.ok(!argv.join(" ").includes(launch.nonce));
           if (hook.length) {
             assert.match(hook[0]!, /^hooks\.SessionStart=.*matcher="startup".*\/dist\/bridge\/status-start\.js/);
@@ -97,13 +142,16 @@ fi
     }
     for (const explicit of [false, true]) {
       let id = "";
+      let hostPid: number | undefined;
+      process.env.HOOKS_ENABLED = "true";
+      process.env.PA_RUN_SESSION_START = explicit ? "1" : "0";
       const result = await runTrackedCodex(explicit ? [...args, "--", "--no-alt-screen", "-m=chosen"] : [], {
-        cwd: root, io, run: async (bin, argv, opts) => {
+        releaseOwner: fixtureOwner(root), cwd: root, io, run: async (bin, argv, opts) => {
           assert.equal(bin, binary);
           assert.equal(opts.cwd, root);
           assert.equal(argv.filter(s => s === "--approve-for-me").length, 1);
           const settings = argv.filter((_, index) => argv[index - 1] === "-c");
-          assert.equal(settings.length, 2);
+          assert.equal(settings.length, explicit ? 3 : 2);
           assert.match(settings[0]!, /^mcp_servers\.pa-task-status=/);
           assert.ok(settings[0]!.includes(JSON.stringify(process.execPath)));
           assert.match(settings[0]!, /codex-pa\/dist\/statusline\.js/);
@@ -115,58 +163,119 @@ fi
             assert.equal(argv[argv.indexOf("--model") + 1], "chosen");
           } else assert.deepEqual(argv, ["--approve-for-me", "--no-daemon", "-c", settings[0], "-c", settings[1]]);
           const env = opts.env;
-          const lock = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.lock");
-          writeFileSync(lock, "another writer");
-          assert.throws(() => sessionTask(["add", "blocked"], env),
-            (error: unknown) => error instanceof TaskLockConflict && error.deployment === env.PA_DEPLOYMENT_ID);
-          if (explicit) {
-            const conflict = spawnSync(process.execPath, ["--import=tsx", "src/cli.ts", "task", "add", "private-marker"],
-              { env: { ...env, NO_COLOR: "1" }, encoding: "utf8", timeout: 15000 });
-            assert.equal(conflict.status, 1);
-            assert.equal(conflict.stdout, "");
-            assert.ok(conflict.stderr.startsWith("Task update blocked.") && conflict.stderr.includes(env.PA_DEPLOYMENT_ID!));
-            assert.ok(conflict.stderr.length <= 2000);
-            assert.doesNotMatch(conflict.stderr, /private-marker|another writer|\x1b/);
-            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(conflict.stderr.split(label + ":").length, 2);
-          }
-          assert.equal(readFileSync(lock, "utf8"), "another writer");
-          assert.deepEqual(sessionTask(["list"], env).tasks, []);
-          rmSync(lock);
-          assert.equal(sessionTask(["add", "Review"], env).tasks[0]?.status, "pending");
-          assert.equal(sessionTask(["start", "1"], env).tasks[0]?.status, "in_progress");
-          sessionTask(["add", "Other"], env);
-          assert.throws(() => sessionTask(["start", "2"], env));
-          assert.throws(() => sessionTask(["cancel", "1"], { ...env, PA_CODEX_LAUNCH: "foreign" }));
-          assert.throws(() => sessionReport(["resolve", "../other.html"], env));
-          assert.throws(() => sessionReport(["add-if-missing", "reports/a.html"], env));
-          sessionTask(["complete", "1"], env);
-          sessionTask(["cancel", "2"], env);
-          assert.deepEqual(sessionTask(["list"], env).tasks.map(t => t.status), ["completed", "cancelled"]);
-          id = env.PA_DEPLOYMENT_ID!;
-          opts.onPid!(process.pid);
-          const dir = env.PA_DEPLOYMENT_DIR!;
-          const primer = join(dir, "primer.md");
-          assert.equal(statSync(primer).mode & 0o777, 0o600);
-          if (explicit) {
-            const text = readFileSync(primer, "utf8");
-            assert.match(text, /Skill demo: .*SKILL.md/);
-            assert.equal(text.split("Shared instructions").length, 2);
-            assert.ok(text.includes(join(root, "review.md")));
-            assert.match(text, /Mode instructions for PAP-1/);
-            assert.match(text, /Selected project/);
-          }
-          const pointer = join(dir, "session-id-codex.txt");
-          assert.ok(!existsSync(pointer));
-          const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({
-            hook_event_name: event, session_id: "thread-1", cwd: root, tool_name, tool_input: { command },
-          }), env);
-          assert.ok(hook("SessionStart"));
-          assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
-          assert.equal(hook("PreToolUse", "Bash", "pwd"), undefined);
-          assert.match(JSON.stringify(hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
-          assert.match(JSON.stringify(hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
-          assert.match(JSON.stringify(handle("{", env)), /"deny"/);
-          assert.equal(handle("{}", {}), undefined);
+          // The launcher itself is not the Codex child. Copied environment
+          // values alone cannot authorize any implicit task operation.
+          assert.throws(() => sessionTask(["add", "blocked"], env));
+          const host = spawn(process.execPath, ["-e", `
+            process.on("message", ({ args, cli, overrides, input, startup }) => {
+              const child = require("node:child_process");
+              if (startup) child.spawn(process.execPath, [startup], { stdio: ["pipe", "ignore", "ignore"] })
+                .stdin.end(JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "thread-1", cwd: process.cwd() }));
+              const r = child.spawnSync(process.execPath, [cli, ...args],
+                { input, encoding: "utf8", env: { ...process.env, ...overrides }, timeout: 8000 });
+              process.send({ status: r.status, out: r.stdout, err: r.stderr });
+            });
+          `], { cwd: root, env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+          const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+          const footer = async (id: string, nested = false) => {
+            const reply = once(host, "message");
+            const input = JSON.stringify({ id: 1, method: "resources/read", params: { uri: "ui://pa-task-status/footer",
+              _meta: { "com.openai/codex-statusline-state": { thread: { id, workspace: { cwd: root } } } } } });
+            const provider = fileURLToPath(new URL("../../dist/statusline.js", import.meta.url));
+            host.send(nested ? { cli: "-e", args: [
+              'require("node:child_process").execFileSync(process.execPath, [process.argv[1]], { stdio: "inherit" })', provider,
+            ], input } : { args: [], cli: provider, input });
+            const [result] = await reply;
+            assert.equal(result.status, 0, result.err);
+            return JSON.parse(result.out).result.contents[0].text;
+          };
+          const task = async (args: string[], ok = true, overrides = {}, race = false) => {
+            const reply = once(host, "message");
+            host.send({ args: ["task", ...args], cli, overrides,
+              startup: race ? fileURLToPath(new URL("../../dist/bridge/status-start.js", import.meta.url)) : undefined });
+            const [result] = await reply;
+            assert.equal(result.status, ok ? 0 : 1, result.err);
+            if (ok) {
+              assert.equal(result.err, "");
+              return JSON.parse(result.out);
+            }
+            assert.equal(result.out, "");
+            assert.doesNotMatch(result.err, /private-marker|\x1b/);
+            assert.ok(result.err.length <= 2000);
+            for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(result.err.split(label + ":").length, 2);
+          };
+          opts.onPid!(host.pid!);
+          hostPid = host.pid;
+          try {
+            await task(["add", "private-marker"], false, { PA_CODEX_LAUNCH: "foreign" });
+            assert.match(await footer("thread-1"), /Waiting for first task/);
+            assert.equal((await task(["add", "Review"], true, {}, explicit)).tasks[0].id, 1);
+            await task(["add", "Review"]);
+            await task(["update", "2", "Revised"]);
+            assert.equal((await task(["delete", "2"])).nextId, 3);
+            await task(["start", "1"]);
+            await task(["delete", "1"], false);
+            id = env.PA_DEPLOYMENT_ID!;
+            const dir = env.PA_DEPLOYMENT_DIR!;
+            const primer = join(dir, "primer.md");
+            assert.match(readFileSync(primer, "utf8"), /update <id> <text>, delete <id> for an unstarted plan/);
+            assert.match(execFileSync(process.execPath, [cli, "task", "--help"], { encoding: "utf8" }), /update <id> <text> .* delete <id>/);
+            assert.equal(statSync(primer).mode & 0o777, 0o600);
+            if (explicit) {
+              const text = readFileSync(primer, "utf8");
+              assert.match(text, /Skill demo: .*SKILL.md/);
+              assert.equal(text.split("Shared instructions").length, 2);
+              assert.ok(text.includes(join(root, "review.md")));
+              assert.match(text, /Mode instructions for PAP-1/);
+              assert.match(text, /Selected project/);
+            }
+            const pointer = join(dir, "session-id-codex.txt");
+            assert.ok(!existsSync(pointer));
+            const hook = (event: string, tool_name?: string, command?: string) => handle(JSON.stringify({
+              hook_event_name: event, session_id: "thread-1", cwd: root, tool_name, tool_input: { command },
+            }), env, reference);
+            assert.equal(await hook("SessionStart"), undefined);
+            assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
+            assert.equal(await hook("PreToolUse", "Bash", "pwd"), undefined);
+            assert.match(JSON.stringify(await hook("PreToolUse", "Bash", "cat .env")), /"deny"/);
+            assert.match(JSON.stringify(await hook("PreToolUse", "apply_patch", "invalid")), /"deny"/);
+            assert.match(JSON.stringify(await handle("{", env)), /"deny"/);
+            assert.equal(await handle("{}", {}), undefined);
+            assert.match(await footer("new-thread"), /Review/);
+            assert.match(await footer("thread-1", true), /PA unavailable/);
+            assert.equal(readFileSync(pointer, "utf8").trim(), "thread-1");
+            assert.equal((await task(["complete", "1"])).tasks[0].status, "completed");
+            assert.equal((await task(["list"])).nextId, 3);
+            // Same checkout and environment, but a second runtime sits
+            // between the original host and each copied-ID request.
+            for (const args of [["task", "list"], ["task", "add", "copied"], ["report", "list"]]) {
+              const reply = once(host, "message");
+              host.send({ cli: "-e", args: [
+                'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1)); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status',
+                cli, ...args] });
+              const [result] = await reply;
+              assert.equal(result.status, 1);
+              assert.equal(result.out, "");
+              assert.doesNotMatch(result.err, /Review|copied/);
+            }
+            if (explicit) {
+              for (let i = 3; i <= 9; i++) await task(["add", "Review"]);
+              for (const i of ["3", "4"]) {
+                await task(["start", i]);
+                await task(["complete", i]);
+              }
+              const progress = (data: { tasks: { status: string }[] }) => {
+                assert.equal(data.tasks.length, 8);
+                return data.tasks.filter(row => row.status === "completed").length;
+              };
+              assert.equal(progress(await task(["start", "7"])), 3);
+              for (const thread of ["thread-1", "fork", "thread-1"]) assert.match(await footer(thread), /Review/);
+              assert.equal(progress(await task(["complete", "7"])), 4);
+              await task(["complete", "7"], false);
+              assert.equal(progress(await task(["cancel", "9"])), 4);
+              await task(["delete", "9"], false);
+            }
+          } finally { host.kill(); }
           return explicit ? { exitCode: 130, signal: "SIGINT" } : { exitCode: 0 };
         },
       });
@@ -174,7 +283,7 @@ fi
       const events = getDeploymentEvents(id);
       assert.equal(events[0].runtime, "codex");
       assert.equal(events[0].ticket_id, explicit ? "PAP-1" : "PAP-2");
-      assert.equal(events.find(e => e.event === "pid")?.pid, process.pid);
+      assert.equal(events.find(e => e.event === "pid")?.pid, hostPid);
       assert.equal(events.filter(e => ["completed", "crashed"].includes(e.event)).length, 1);
       assert.equal(events.at(-1)?.event, explicit ? "crashed" : "completed");
     }
@@ -185,7 +294,7 @@ fi
   }
 });
 
-test("the native bridge checks the selected workdir, patch batches and malformed calls without activity logging", t => {
+test("the native bridge checks the selected workdir, patch batches and malformed calls without activity logging", async t => {
   const root = mkdtempSync(join(tmpdir(), "pa-codex-hook-"));
   const saved = process.env;
   t.after(() => { process.env = saved; rmSync(root, { recursive: true, force: true }); });
@@ -195,57 +304,75 @@ test("the native bridge checks the selected workdir, patch batches and malformed
     PA_DEPLOYMENT_ID: "d-111111", PA_CODEX_LAUNCH: "test", PA_TRACK_ONLY: "1", PA_ACTIVITY_LOG: dir };
   writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "test", cwd: root }));
   const base = { cwd: root, session_id: "session" };
-  assert.ok(handle(JSON.stringify({ ...base, hook_event_name: "SessionStart" })));
+  assert.equal(await handle(JSON.stringify({ ...base, hook_event_name: "SessionStart" })), undefined);
+  let check = reference;
   const call = (tool_name: string, tool_input: unknown, overrides = {}) =>
-    handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name, tool_input, ...overrides }));
-  const denied = (reply: ReturnType<typeof handle>) => {
+    handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name, tool_input, ...overrides }), process.env, check);
+  const denied = (reply: Awaited<ReturnType<typeof handle>>) => {
     assert.equal(reply?.hookSpecificOutput.permissionDecision, "deny");
     assert.doesNotMatch(JSON.stringify(reply), /private-marker|\.env/);
   };
+  const socket = { PA_HOOK_SOCKET: "/tmp/pa-hook-1000-fixture/peer" };
+  for (const end of [999, 1000, 1001, -1]) {
+    let now = end < 0 ? 1000 : 0, calls = 0;
+    const reply = await handle(JSON.stringify({ ...base, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: {} }),
+      process.env, async () => { calls++; now = end; return undefined; }, undefined, decisionTime(socket, 0, () => now));
+    assert.equal(!!reply, end !== 999);
+    assert.equal(calls, Number(end >= 0));
+  }
+  const receipt = join(dir, "codex-outcome");
+  writeFileSync(receipt, "test");
+  let delivered = false;
+  denied(await handle("{", process.env, undefined, async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(existsSync(receipt));
+    delivered = true;
+  }));
+  assert.ok(delivered && !existsSync(receipt));
   mkdirSync(join(root, "other"));
   writeFileSync(join(root, "other", ".env"), "private-marker");
   symlinkSync(".env", join(root, "other", "alias"));
   const patch = "*** Begin Patch\n*** Add File: a\n+hello\n*** Update File: b\n*** Move to: alias\n@@\n-old\n+new\n*** End Patch";
-  assert.equal(call("apply_patch", { command: patch }), undefined);
+  assert.equal(await call("apply_patch", { command: patch }), undefined);
   const context = "*** Begin Patch\n*** Update File: a\n@@\n one\n\n-three\n+four\n*** End Patch";
-  assert.equal(call("apply_patch", { command: context }), undefined);
-  assert.equal(call("Bash", { command: "apply_patch <<'END'\n" + context + "\nEND" }), undefined);
-  assert.equal(call("exec_command", { cmd: "applypatch '" + context + "'" }), undefined);
-  denied(call("exec_command", { cmd: "apply_patch <<'PATCH'\n" + patch + "\nPATCH", workdir: "other" }));
-  denied(call("shell_command", { command: "applypatch '" + patch + "'", cwd: "other" }));
+  assert.equal(await call("apply_patch", { command: context }), undefined);
+  assert.equal(await call("Bash", { command: "apply_patch <<'END'\n" + context + "\nEND" }), undefined);
+  assert.equal(await call("exec_command", { cmd: "applypatch '" + context + "'" }), undefined);
+  denied(await call("exec_command", { cmd: "apply_patch <<'PATCH'\n" + patch + "\nPATCH", workdir: "other" }));
+  denied(await call("shell_command", { command: "applypatch '" + patch + "'", cwd: "other" }));
   for (const command of ["apply_patch < patch.txt", "apply_patch <<EOF\n" + patch + "\nEOF",
     "cd other && apply_patch '" + patch + "'", "apply_patch <<'X'\n" + context + "\nX\npwd\nX"]) {
-    denied(call("Bash", { command }));
+    denied(await call("Bash", { command }));
   }
-  denied(call("functions.apply_patch", { command: patch, workdir: "other" }));
-  denied(call("Bash", { command: "cat alias", cwd: "other" }));
-  denied(call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));
-  denied(call("Bash", { command: "printf private-marker > .env" }));
-  denied(call("Bash", { command: "pwd", cmd: "pwd" }));
-  denied(call("Bash", { command: "pwd", workdir: 12 }));
-  denied(call("Bash", { command: "pwd", workdir: "missing" }));
+  denied(await call("functions.apply_patch", { command: patch, workdir: "other" }));
+  denied(await call("Bash", { command: "cat alias", cwd: "other" }));
+  denied(await call("functions.exec_command", { cmd: "cat alias", workdir: "other" }));
+  denied(await call("Bash", { command: "printf private-marker > .env" }));
+  denied(await call("Bash", { command: "pwd", cmd: "pwd" }));
+  denied(await call("Bash", { command: "pwd", workdir: 12 }));
+  denied(await call("Bash", { command: "pwd", workdir: "missing" }));
   mkdirSync(join(root, "other", "nested"));
   symlinkSync("other/nested", join(root, "linked"));
-  denied(call("Bash", { command: "cat alias", workdir: "linked/.." }));
-  denied(call("apply_patch", { command: patch, cmd: patch }));
-  denied(call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
-  const switched = call("Bash", { command: "pwd" }, { session_id: "wrong" });
+  denied(await call("Bash", { command: "cat alias", workdir: "linked/.." }));
+  denied(await call("apply_patch", { command: patch, cmd: patch }));
+  denied(await call("apply_patch", { command: patch, cwd: ".", workdir: "." }));
+  const switched = await call("Bash", { command: "pwd" }, { session_id: "wrong" });
   denied(switched);
   const reason = switched?.hookSpecificOutput.permissionDecisionReason ?? "";
   assert.match(reason, /bound to a different Codex conversation/);
   assert.ok(reason.length <= 2000);
   for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(reason.split(key + ":").length, 2);
   assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8").trim(), "session");
-  denied(call("Bash", { command: "pwd" }, { cwd: "relative" }));
-  denied(call("mcp__fixture__write", { path: ".env" }));
-  denied(call("mcp__fixture__write", { path: "alias", workdir: "other" }));
-  denied(call("Write", { file_path: "alias", cwd: "other" }));
-  denied(call("Read", { path: "alias", cwd: ".", workdir: "other" }));
-  assert.equal(call("Write", { file_path: "notes", cwd: "other" }), undefined);
-  assert.equal(call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
-  writeFileSync(join(root, "sensitive-patterns.yaml"), "filenames: ['[']");
-  denied(call("apply_patch", { command: patch }));
-  const unavailable = call("Bash", { command: "pwd" });
+  denied(await call("Bash", { command: "pwd" }, { cwd: "relative" }));
+  denied(await call("mcp__fixture__write", { path: ".env" }));
+  denied(await call("mcp__fixture__write", { path: "alias", workdir: "other" }));
+  denied(await call("Write", { file_path: "alias", cwd: "other" }));
+  denied(await call("Read", { path: "alias", cwd: ".", workdir: "other" }));
+  assert.equal(await call("Write", { file_path: "notes", cwd: "other" }), undefined);
+  assert.equal(await call("exec_command", { cmd: "pwd", workdir: "other" }), undefined);
+  check = async () => trackedToolDenial("sensitive-policy-unavailable");
+  denied(await call("apply_patch", { command: patch }));
+  const unavailable = await call("Bash", { command: "pwd" });
   denied(unavailable);
   assert.match(JSON.stringify(unavailable), /could not evaluate its security rules/);
 });
@@ -338,7 +465,7 @@ test("PAP-469 Codex preview saves selected team content without dispatch", async
         io: { stdout: assert.fail, stderr: line => errors.push(line) } }), 1);
       assert.match(errors[0]!, /docs\/team.md.*missing/);
     }
-    assert.equal(readFileSync(join(root, "probes"), "utf8"), "--help\nexec --help\n");
+    assert.ok(!existsSync(join(root, "probes")));
     writeMarkers(root);
     for (const mode of ["b", "a", undefined]) {
       const output: string[] = [];
@@ -353,4 +480,328 @@ test("PAP-469 Codex preview saves selected team content without dispatch", async
       checkSavedPrimer(text, mode ?? "a", "pa");
     }
   } finally { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("catalog loss preserves the original conversation without publishing or evaluating", async t => {
+  const root = mkdtempSync(join(tmpdir(), "codex-guard-"));
+  const old = process.env.PA_AI_USAGE_HOME;
+  process.env.PA_AI_USAGE_HOME = root;
+  t.after(() => {
+    if (old === undefined) delete process.env.PA_AI_USAGE_HOME;
+    else process.env.PA_AI_USAGE_HOME = old;
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const interactive of [true, false]) {
+    const id = interactive ? "d-111aaa" : "d-222bbb";
+    const dir = join(root, "deployments", id);
+    mkdirSync(dir, { recursive: true });
+    const env = { PA_DEPLOYMENT_DIR: dir, PA_DEPLOYMENT_ID: id, PA_CODEX_LAUNCH: "L", PA_TRACK_ONLY: "1" };
+    writeFileSync(join(dir, "codex-launch.json"), JSON.stringify({ nonce: "L", cwd: root, interactive, check: false, startup: false }));
+    let calls = 0;
+    const send = (hook_event_name: string, session_id: string) =>
+      handle(JSON.stringify({ hook_event_name, session_id, cwd: root }), env, async () => { calls++; return undefined; });
+    assert.equal((await send("PreToolUse", "first"))?.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(calls, 0);
+    for (const thread of ["first", "second"]) assert.equal(await send("SessionStart", thread), undefined);
+    assert.equal(readFileSync(join(dir, "session-id-codex.txt"), "utf8"), "first\n");
+    assert.equal(await send("PreToolUse", "first"), undefined);
+    assert.equal((await send("PreToolUse", "second"))?.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(calls, 0);
+    assert.ok(!existsSync(join(dir, "deployment-tasks.json")));
+  }
+});
+
+async function codexFixture(t: TestContext, run: (root: string, launch: typeof runTrackedCodex, log: string[]) => Promise<void>) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pa-codex-f3-")));
+  const saved = process.env;
+  const binary = join(root, "codex");
+  t.after(() => { closeDb(); process.env = saved; rmSync(root, { recursive: true, force: true }); });
+  process.env = { PATH: saved.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
+    PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary, PA_RUN_SESSION_START: "1" };
+  mkdirSync(join(root, "teams"));
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(join(root, "config.yaml"), `repos:\n  fixture:\n    path: ${root}\n    prefix: FIX\n`);
+  writeFileSync(binary, `#!/bin/sh
+if [ "$1" = "--help" ] || [ "$1 $2" = "exec --help" ]; then printf '%s\\n' --approve-for-me --no-daemon --json
+elif [ "$5 $6" = "features list" ]; then echo "tui_extensions_statusline stable true"; echo "hooks stable true"
+else exit 1; fi
+`, { mode: 0o700 });
+  const log: string[] = [];
+  const io = { stdout: (s: string) => { log.push(s); }, stderr: (s: string) => { log.push(s); } };
+  const releaseOwner = fixtureOwner(root);
+  await run(root, (args, options) => runTrackedCodex(args, { releaseOwner, cwd: root, io, ...options }), log);
+}
+
+const built = (name: string) => fileURLToPath(new URL("../../dist/" + name, import.meta.url));
+const taskArgs = (change: Change) => ["task", change.action, ...("id" in change ? [String(change.id)] : []),
+  ...("text" in change ? [change.text] : []), ...("parentId" in change && change.parentId ? ["--parent", String(change.parentId)] : [])];
+const footerRequest = (cwd: string) => JSON.stringify({ id: 1, method: "resources/read", params: { uri: "ui://pa-task-status/footer",
+  _meta: { "com.openai/codex-statusline-state": { thread: { id: "thread-1", workspace: { cwd } } } } } });
+const footerText = (out: string): string => {
+  const { text } = JSON.parse(out).result.contents[0];
+  return JSON.stringify(JSON.parse(text));
+};
+
+test("Codex reports an oversized change on stderr and preserves the list", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      try {
+        const dir = env.PA_DEPLOYMENT_DIR!;
+        const { generation } = JSON.parse(readFileSync(join(dir, "task-owner.json"), "utf8"));
+        const journal = taskJournal(dir, env.PA_DEPLOYMENT_ID!, generation, () => {});
+        const text = "x".repeat(MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES - 1024);
+        assert.equal(journal.submit("seed", { action: "add", text }).state, "committed");
+        const reply = await host.run([built("cli.js"), "task", "add", "y".repeat(1024)]);
+        assert.equal(reply.status, 1);
+        assert.equal(reply.out, "");
+        assert.match(reply.err, /saved list is unchanged.*5 MiB.*Resume Action:/s);
+        assert.ok(reply.err.length < 2000);
+        const view = journal.read();
+        assert.equal(view.state, "current");
+        assert.equal(view.snapshot.nextId, 2);
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("Codex reports open children only on a confirmed refusal and permits retry", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const call = (...args: string[]) => host.run([built("cli.js"), "task", ...args]);
+      try {
+        assert.equal((await call("add", "Parent")).status, 0);
+        const release = await holdLock(env.PA_DEPLOYMENT_DIR!, true);
+        try {
+          const busy = await call("start", "1");
+          assert.equal(busy.status, 1);
+          assert.match(busy.err, /did not change the saved list.*holds the task list lock/s);
+          assert.equal(JSON.parse((await call("list")).out).tasks[0].status, "pending");
+        } finally { await release(); }
+        assert.equal((await call("start", "1")).status, 0);
+        assert.equal((await call("add", "Child", "--parent", "1")).status, 0);
+        const before = (await call("list")).out;
+        for (const action of ["complete", "cancel"]) {
+          const reply = await call(action, "1");
+          assert.equal(reply.status, 1);
+          assert.equal(reply.out, "");
+          assert.match(reply.err, /Task #1 remains open.*Unfinished children block closure \(#2\).*Resume Action:/s);
+          assert.equal((await call("list")).out, before);
+        }
+        assert.equal((await call("cancel", "2")).status, 0);
+        assert.equal((await call("complete", "1")).status, 0);
+        assert.equal((await call("add", "Active")).status, 0);
+        assert.equal((await call("add", "Another")).status, 0);
+        assert.equal((await call("start", "3")).status, 0);
+        const active = (await call("list")).out;
+        for (const [action, id, reason] of [["start", "4", /#3 is already in progress/], ["delete", "3", /unstarted/],
+          ["complete", "1", /#1 is already closed/], ["cancel", "99", /#99 does not exist/]] as const) {
+          const reply = await call(action, id);
+          assert.equal(reply.status, 1);
+          assert.equal(reply.out, "");
+          assert.match(reply.err, /did not change the saved list.*Resume Action:/s);
+          assert.match(reply.err, reason);
+          assert.ok(reply.err.length < 2000);
+        }
+        assert.equal((await call("list")).out, active);
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("Codex task channel accepts subfolders and verified ticket changes only", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const sub = join(root, "packages", "sample");
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(join(root, "tickets"), { recursive: true });
+    for (const id of ["FIX-1", "FIX-2"]) {
+      writeFileSync(join(root, "tickets", id + ".json"), JSON.stringify({ id, project: "fixture", title: id }));
+    }
+    const result = await launch(["--ticket", "FIX-1"], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const deploymentId = env.PA_DEPLOYMENT_ID!;
+      const call = (cwd: string, ...args: string[]) => host.run([built("cli.js"), "task", ...args], "", env, cwd);
+      try {
+        assert.equal((await call(sub, "add", "First")).status, 0);
+        associateDeploymentTicket({ deploymentId, expectedTicketId: "FIX-1", ticketId: "FIX-2", actor: "operator", reason: "fixture" });
+        assert.match((await call(sub, "list")).out, /First/);
+        const next = await call(sub, "add", "Second");
+        assert.equal(next.status, 0, next.err);
+        assert.deepEqual(JSON.parse(next.out).tasks.map((task: Row) => task.id), [1, 2]);
+        execFileSync("git", ["init", "-q", sub]);
+        assert.notEqual((await call(sub, "list")).status, 0);
+        assert.notEqual((await call(dirname(root), "list")).status, 0);
+        getDb().prepare("UPDATE deployments SET ticket_id = ? WHERE deployment_id = ?").run("FIX-1", deploymentId);
+        assert.notEqual((await call(root, "list")).status, 0);
+        return { exitCode: 0 };
+      } finally { host.kill(); }
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("F3 V3 Codex task CLI recovers from each owner fault without losing or repeating history", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const faults = ownerFaults(t);
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const dir = env.PA_DEPLOYMENT_DIR!;
+      const call = async (args: string[]) => {
+        const reply = await host.run([built("cli.js"), ...args]);
+        if (reply.status !== 0) {
+          assert.equal(reply.out, "");
+          assert.ok(reply.err.length <= 2000);
+          assert.match(reply.err, /Resume Action:/);
+          assert.doesNotMatch(reply.err, /interrupted|after |tasks-v2/);
+        }
+        return reply;
+      };
+      const apply = async (operation: string, change: Change) => {
+        const reply = await call(taskArgs(change));
+        if (operation === "fault-ack") assert.match(reply.err, /could not be confirmed/);
+        return reply.status === 0;
+      };
+      const read = async (): Promise<Row[] | undefined> => {
+        const reply = await call(["task", "list"]);
+        return reply.status === 0 ? JSON.parse(reply.out).tasks : undefined;
+      };
+      const footer = async () => footerText((await host.run([built("statusline.js")], footerRequest(root))).out);
+      try {
+        // The CLI creates one identity per command, so it cannot replay or
+        // conflict. The owner still finishes an interrupted save exactly once.
+        await faultCorpus(t, faults, { host: "codex", dir, replays: false, apply, read, async refuse(_, change) {
+          const before = savedTasks(dir);
+          assert.equal(await apply("", change), false);
+          assert.deepEqual(savedTasks(dir), before);
+        } });
+        // A footer holding an older owner reply cannot draw that frame.
+        assert.match(await footer(), /4\/9/);
+        const held = faults.delay();
+        const late = footer();
+        await held.computed;
+        assert.equal(await apply("", { action: "complete", id: 6 }), true);
+        held.release();
+        assert.doesNotMatch(await late, /4\/9/);
+        assert.match(await footer(), /5\/9/);
+        // Two overlapping commands compete for one unstarted plan.
+        for (const order of [["start", "delete"], ["delete", "start"]] as const) {
+          assert.equal(await apply("", { action: "add", text: "Race" }), true);
+          const id = (await read())!.at(-1)!.id;
+          const [first, second] = await Promise.all(order.map(action => apply("", { action, id })));
+          assert.notEqual(first, second);
+          const row = (await read())!.find(task => task.id === id);
+          const started = (order[0] === "start") === first;
+          assert.equal(row?.status, started ? "in_progress" : undefined);
+          if (started) {
+            assert.equal(await apply("", { action: "delete", id }), false);
+            assert.equal(await apply("", { action: "cancel", id }), true);
+          } else assert.equal(await apply("", { action: "start", id }), false);
+        }
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("F3 V4 Codex withholds every implicit surface from nested and copied launches", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const store = new TicketStore();
+    const tickets = ["L", "M"].map(title => store.create({ title, project: "fixture", status: "implementing" } as Parameters<TicketStore["create"]>[0]).id);
+    const report = (env: NodeJS.ProcessEnv, ticket: string) => {
+      const dir = join(env.PA_DEPLOYMENT_DIR!, "artifacts/reports");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "session.html"), "<h1>Fixture</h1>");
+      store.attach(ticket, `deployments/${env.PA_DEPLOYMENT_ID}/artifacts/reports/session.html`, "operator");
+    };
+    for (const headless of [false, true]) {
+      // A second supervisor starts M while L is still live, from L's environment.
+      const start = async (ticket: string, inherited: NodeJS.ProcessEnv, run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof commandHost>) => Promise<void>) => {
+        let env = inherited;
+        const args = ["--ticket", ticket, ...(headless ? ["--headless", "--objective", "Observe"] : [])];
+        if (headless) assert.equal(await launch(args, { env, run: assert.fail, detach: async opts => {
+          env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+          return true;
+        } }), 0, log.join("\n"));
+        assert.equal(await launch(headless ? [] : args, { env, run: async (_, __, opts) => {
+          const host = commandHost(root, opts.env);
+          opts.onPid!(host.pid);
+          try { await run(opts.env, host); } finally { host.kill(); }
+          return { exitCode: 0 };
+        } }), 0, log.join("\n"));
+      };
+      await start(tickets[0]!, process.env, async (L, outer) => {
+        report(L, tickets[0]!);
+        await start(tickets[1]!, L, async (M, inner) => {
+          assert.notEqual(M.PA_DEPLOYMENT_ID, L.PA_DEPLOYMENT_ID);
+          assert.notEqual(M.PA_TASK_SOCKET, L.PA_TASK_SOCKET);
+          report(M, tickets[1]!);
+          const from = {
+            owner: (argv: string[], input: string) => outer.run(argv, input),
+            nested: (argv: string[], input: string) => outer.run(throughNested(argv), input),
+            copied: (argv: string[], input: string) => inner.run(argv, input, L),
+            own: (argv: string[], input: string) => inner.run(argv, input),
+          };
+          const call = async (who: keyof typeof from, argv: string[], input = "") => {
+            const { status, out, err } = await from[who](argv, input);
+            return { ok: status === 0, text: out + err };
+          };
+          const dirs = [L.PA_DEPLOYMENT_DIR!, M.PA_DEPLOYMENT_DIR!] as const;
+          // Before any list exists, a foreign startup event cannot create one.
+          const event = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "thread-1", cwd: root });
+          const observe = [built("bridge/status-start.js")];
+          for (const who of ["nested", "copied"] as const) {
+            assert.deepEqual(await call(who, observe, event), { ok: true, text: "" });
+            for (const dir of dirs) assert.equal(savedTasks(dir).pointer, undefined);
+          }
+          assert.deepEqual(await call("owner", observe, event), { ok: true, text: "" });
+          // A headless launch selects no startup observation.
+          assert.equal(savedTasks(dirs[0]).pointer?.revision, headless ? undefined : 1);
+          assert.equal(savedTasks(dirs[1]).pointer, undefined);
+          assert.equal((await call("owner", [built("cli.js"), "task", "add", "L-private"])).ok, true);
+          assert.equal((await call("own", [built("cli.js"), "task", "add", "M-own"])).ok, true);
+          const command = (name: string, argv: string[], shows?: RegExp) => ({ name, shows, run: (who: keyof typeof from) => call(who, argv) });
+          const context = [fileURLToPath(new URL("../../../claudecode-pa/dist/cli.js", import.meta.url)), "context"];
+          const seen = /L-private|M-own/;
+          await isolationMatrix(t, headless ? "codex headless" : "codex interactive", dirs[0], dirs[1], [
+            command("task list", [built("cli.js"), "task", "list"], seen),
+            command("task add", [built("cli.js"), "task", "add", "Extra"], seen),
+            command("report list", [built("cli.js"), "report", "list"], /reports\/session\.html/),
+            command("context text", context, seen),
+            command("context JSON", [...context, "--json"], seen),
+            { name: "startup observation", silent: true, run: who => call(who, observe, event) },
+            ...(headless ? [] : [{ name: "footer", shows: seen, run: async (who: keyof typeof from) => {
+              if (!savedTasks(dirs[0]).requests.some(row => row.change.action === "start")) {
+                for (const side of ["owner", "own"] as const) await call(side, [built("cli.js"), "task", "start", "1"]);
+              }
+              const { text } = await call(who, [built("statusline.js")], footerRequest(root));
+              const shown = footerText(text);
+              return { ok: !shown.includes("PA unavailable"), text: shown };
+            } }]),
+          ], new RegExp("L-private|" + L.PA_DEPLOYMENT_ID + "|" + tickets[0]), /M-own|session\.html/);
+          // Named inspection by the same user stays available and read-only.
+          const saved = savedTasks(dirs[0]);
+          const named = await call("own", [...context, "--deployment", L.PA_DEPLOYMENT_ID!, "--json"]);
+          assert.ok(named.ok, named.text);
+          assert.match(named.text, /L-private/);
+          const status = await call("own", [context[0]!, "status", L.PA_DEPLOYMENT_ID!]);
+          assert.ok(status.ok);
+          assert.match(status.text, /L-private/);
+          assert.equal((await call("own", [...context, "--deployment", "d-000fff", "--json"])).ok, false);
+          assert.deepEqual(savedTasks(dirs[0]), saved);
+        });
+        // M ended. L still answers.
+        assert.match((await outer.run([built("cli.js"), "task", "list"])).out, /L-private/);
+      });
+    }
+  });
 });

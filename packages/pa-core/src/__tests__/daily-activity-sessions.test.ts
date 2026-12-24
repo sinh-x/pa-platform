@@ -4,7 +4,8 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { collectActivity } from "../daily-activity/collect.js";
 import { ActivityBudget } from "../daily-activity/budget.js";
-import { readProgress } from "../daily-activity/progress-read.js";
+import { taskJournal } from "../deploy/task-journal.js";
+import { readProgress, wroteSince } from "../daily-activity/progress-read.js";
 import { buildDayView } from "../daily-activity/day-view.js";
 import type { LocalDay } from "../daily-activity/local-day.js";
 import type { ActivitySource } from "../daily-activity/model.js";
@@ -31,6 +32,31 @@ function setup(t: TestContext) {
     sweep: (id: string, at: string) => fixture.event(id, "completed", at, { status: "partial", fallback: true, summary: "Resolved by pa registry sweep (fallback)" }),
   };
 }
+test("daily progress reads a verified journal within budget and withholds stale or mismatched data", t => {
+  const id = "d-000001", folder = setup(t).folder(id);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const run = { id, folder, runtime: "pi", from: Date.now() - 10000, to: Date.now() + 10000 };
+  const journal = taskJournal(folder, id, "G", () => {});
+  const owner = { deployment: id, runtime: "pi", generation: "G" };
+  writeFileSync(join(folder, "task-owner.json"), JSON.stringify(owner), { mode: 0o600 });
+  assert.equal(journal.submit("a", { action: "add", text: "Work" }).state, "committed");
+  assert.equal(journal.submit("b", { action: "start", id: 1 }).state, "committed");
+  assert.equal(journal.submit("c", { action: "complete", id: 1 }).state, "committed");
+  const view = journal.read();
+  assert.equal(view.state, "current");
+  assert.equal(wroteSince(id, folder, run.from), true);
+  const result = readProgress(run, new ActivityBudget());
+  assert.deepEqual(result.tasks, []);
+  assert.deepEqual(result.activity, [{ evidence: "recorded", at: view.snapshot.tasks[0]!.endedAt }]);
+  const small = new ActivityBudget({ collectionMs: 10000, inputBytes: 160, records: 100 });
+  assert.deepEqual(readProgress(run, small).tasks, ["budget-bytes"]);
+  assert.deepEqual(readProgress({ ...run, runtime: "codex" }, new ActivityBudget()).tasks, ["records-malformed"]);
+  writeFileSync(join(folder, "tasks-v2-native"), "{}");
+  const stale = readProgress(run, new ActivityBudget());
+  assert.deepEqual(stale.tasks, ["source-unreadable"]);
+  assert.deepEqual(stale.activity, []);
+});
+
 const line = (deployId: string, timestamp: string | undefined, kind = "tool_use", partType = "tool_call") => ({ deployId, timestamp, kind, partType, source: "pi", body: "Invented body" });
 
 test("the worked day has three sessions, and only a nested file suggests that the earlier manager worked", t => {
