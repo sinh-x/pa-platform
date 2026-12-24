@@ -151,7 +151,7 @@ PA reads the pool first. An unreadable pool or duplicate matches stop selection 
 
 If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. The switch itself never forces changes or edits ticket metadata. PA can record a branch link separately when verifying a binding. If the worktree is dirty or Git refuses, PA warns and keeps the reported branch. Check it before editing. Without a linked branch, the current branch or detached HEAD is kept.
 
-A successful `--dry-run` shows the matching checkout or uses the primary directory as a placeholder when unassigned. It creates a preview directory and saves `primer.md`. Treehouse status can also persist housekeeping repairs. PA makes no lease request or lease change, switches no branch, records no binding, registers no deployment and starts no session. The preview cannot confirm capacity.
+A successful `--dry-run` shows the matching checkout or uses the primary directory as a placeholder when unassigned. PA saves `primer.md` in a private preview directory. The Claude Code adapter also prepares settings, MCP configuration and plugin files there, including copies of any selected skills. Treehouse status can persist housekeeping repairs. PA makes no lease request or lease change, switches no branch, records no binding, registers no deployment and starts no session. The preview cannot confirm capacity.
 
 #### After a failed or uncertain launch
 

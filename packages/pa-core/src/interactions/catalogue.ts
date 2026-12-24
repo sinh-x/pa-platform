@@ -80,7 +80,7 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
     reason: [
       "PA stops on unreadable status or duplicate matches, reuses one matching lease or asks Treehouse once without fetching when none matches. Treehouse can reuse an idle slot or create one below the limit. Capacity is uncertain.",
       "PA may switch a clean checkout to the linked branch. The lease stays on exit without granting PA write custody or managed admission.",
-      "Preview shows the match or primary placeholder and saves a directory and primer. Status may persist repairs. PA makes no lease request or change, branch switch, binding, registration or session start.",
+      "Preview shows the match or primary placeholder and saves a primer in a private directory. The runtime adapter may prepare additional launch files there. Status may persist repairs. PA makes no lease request or change, branch switch, binding, registration or session start.",
       "Refusal stops launch before registration. It requires a nonzero request exit other than 127 without runner error and unchanged slot and lease observations with no match. The cause and intermediate effects remain unknown. Other request or verification failures may leave a lease.",
       "Preserve the request, diagnostics, observations, leases and work. Never return an uncertain slot, force cleanup, terminate processes or retry automatically.",
       "Before recovery, repository and Treehouse owners must recheck physical paths, holder and ID or absence, ticket links and bindings, users, processes, pending activity, local and untracked changes, branch or detachment, HEAD, seeding and hooks for races.",
