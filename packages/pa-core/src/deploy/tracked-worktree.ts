@@ -106,7 +106,11 @@ function leasePicture(entries: readonly TreehouseStatusEntry[]): string {
 }
 
 /** Explicit checkout routing only. No PA custody, managed admission or ticket updates. */
-export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv; onLease?: (lease: WorktreeBinding) => void; beforeSwitch?: (cwd: string) => void }, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
+export function resolveTrackedWorktree(input: {
+  cwd: string; ticket: string; dryRun: boolean; env: NodeJS.ProcessEnv;
+  onLease?: (lease: WorktreeBinding) => void;
+  beforeSwitch?: (cwd: string, kind: "acquired" | "reused") => void;
+}, deps: TrackedWorktreeDependencies = {}): TrackedWorktree {
   const env = noGitOverrides(input.env);
   const git = deps.git ?? gitRunner(env);
   const { repoRoot, commonDir } = findPrimary(git, input.cwd);
@@ -161,7 +165,7 @@ export function resolveTrackedWorktree(input: { cwd: string; ticket: string; dry
 
   // A retained checkout may already belong to a running worker. Admit the
   // physical target before inspecting the ticket link or switching branches.
-  input.beforeSwitch?.(cwd);
+  input.beforeSwitch?.(cwd, kind);
   let linked: string | undefined;
   try {
     const ticket = (deps.ticket ?? (id => new TicketStore(undefined, {}, false).get(id)))(input.ticket);
@@ -199,6 +203,7 @@ export function trackedWorktreeNotStarted(error: unknown): string {
     reason: reasons[kind],
     correction: kind === "repository" ? "Locate the intended repository (impact: read-only; actor: operator; approval: none; prerequisite: a Git checkout)"
       : kind === "key" ? "Inspect the repository keys (impact: read-only; actor: operator; approval: none; prerequisite: access to the PA configuration)"
+      : kind === "treehouse" ? "Ask the Treehouse owner to check that Treehouse runs and pool status is readable. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: the original request"
       : "Ask the repository and Treehouse owners to verify the slot, lease, ticket, bindings, users, pending work, Git state, seeding and hooks. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: preserve the evidence",
     resumeAction: kind === "repository" ? "Retry from the intended Git checkout; repository and pool selection are checked again"
       : kind === "key" ? "Retry only after the reported issue is resolved; worktree selection is checked again"

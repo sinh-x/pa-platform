@@ -435,7 +435,16 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   // every return, including failed worktree selection and primer generation.
   let claim: ReturnType<typeof holdTrackedLock> | undefined;
   using startClaim = { [Symbol.dispose]() { claim?.[Symbol.dispose](); } };
-  const claimTarget = (cwd: string): boolean => {
+  const blockedAfterGrant = (reason: string): false => {
+    io.stderr("Session not started: no runtime process or deployment record was created.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "The background session did not start. Treehouse granted a new ticket lease. PA did not release it and a lease may remain",
+      source: "PA background start check", reason,
+      correction: "Ask the PA and repository owners to check the start claim and lease. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: Preserve the lease and original request",
+      resumeAction: "Retry only after the owners reconcile the start and confirm it is safe. PA checks admission and worktree selection again",
+    }, 1900));
+    return false;
+  };
+  const claimTarget = (cwd: string, acquired = false): boolean => {
     if (!parsed.headless || parsed.dryRun) return true;
     try {
       mkdirSync(getDeploymentsDir(), { recursive: true });
@@ -452,20 +461,24 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       }
       if (legacy) {
         const owner = startClaimant(path);
+        const reason = `An existing start claim${owner ? " for " + owner : ""} may still be active`;
+        if (acquired) return blockedAfterGrant(reason);
         io.stderr(label + " background start blocked.\n" + formatBoundedFiveFieldDiagnostic({
-          condition: "This request did not start a background session", source: "PA background start check",
-          reason: `An existing start claim${owner ? " for " + owner : ""} may still be active`,
+          condition: "This request did not start a background session", source: "PA background start check", reason,
           correction: `Inspect ${owner ? "pa status " + owner : "the deployment registry"} and the retained claim with the PA owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access`,
           resumeAction: "Wait for the owner to reconcile the original start before retrying. PA checks the claim again",
         }, 1900));
         return false;
       }
     } catch {
+      if (acquired) return blockedAfterGrant("PA could not reserve this folder");
       io.stderr(notStarted(runtime, "PA could not reserve this folder", "Inspect pa status --running with the PA owner"));
       return false;
     }
     const busy = findSameWorkSession(deps.runningSessions ?? (() => queryReadonlyDeploymentStatuses(true)), { cwd, team: teamName, mode: mode?.id, caller: env["PA_DEPLOYMENT_ID"], conservative: !!codex });
     if (busy) {
+      if (acquired) return blockedAfterGrant(busy === "unreadable" ? "PA could not read the registry"
+        : `Another session${/^d-[0-9a-f]{6}$/.test(busy) ? " (" + busy + ")" : ""} is recorded for this work`);
       if (codex) { io.stderr(codexBusyMessage(busy)); return false; }
       io.stderr(notStarted(runtime, busy === "unreadable" ? "the PA registry could not be read to check for another session in this folder"
         : `deployment ${busy} (${teamName}${mode ? `/${mode.id}` : ""}) is still running in ${cwd}`,
@@ -481,7 +494,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     try {
       worktree = resolveTrackedWorktree({ cwd: requestCwd, ticket: parsed.ticket!, dryRun: parsed.dryRun, env,
         onLease: value => { lease = value; },
-        beforeSwitch: cwd => { if (!claimTarget(cwd)) throw blocked; } }, deps.worktree);
+        beforeSwitch: (cwd, kind) => { if (!claimTarget(cwd, kind === "acquired")) throw blocked; } }, deps.worktree);
     } catch (error) {
       if (error !== blocked) io.stderr(trackedWorktreeNotStarted(error));
       return 1;

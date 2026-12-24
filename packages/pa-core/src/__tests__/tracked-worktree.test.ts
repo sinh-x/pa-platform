@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,6 +115,8 @@ for (const failure of ["duplicate leases", "Treehouse missing", "non Git", "wron
   test(`tracked worktree diagnostics: ${failure}`, t => {
     const f = fixture(t);
     let cwd = f.repo;
+    const duplicates = failure === "duplicate leases" ? [f.worktree, f.other] : [];
+    const heads = duplicates.map(path => git(path, "rev-parse", "HEAD"));
     if (failure === "duplicate leases") f.state.entries = [{ ...f.allocation, status: "leased" }, { ...f.allocation, path: f.other, lease_id: "lease-2", status: "leased" }];
     if (failure === "Treehouse missing") f.state.fail = "status";
     if (failure === "non Git") cwd = f.root;
@@ -125,6 +128,12 @@ for (const failure of ["duplicate leases", "Treehouse missing", "non Git", "wron
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2);
       assert.ok(message.length <= 2000);
       assert.doesNotMatch(message, /PRIVATE/);
+      if (failure === "duplicate leases") {
+        assert.match(message, /More than one worktree/);
+        assert.deepEqual(f.calls, [statusCall]);
+        assert.deepEqual(duplicates.map(path => git(path, "rev-parse", "HEAD")), heads);
+        for (const path of duplicates) assert.equal(git(path, "branch", "--show-current"), "");
+      }
       if (failure === "unconfirmed allocation") assert.match(message, /a lease may remain/);
       else assert.ok(!f.calls.some(args => args[0] === "get"));
       return true;
@@ -200,6 +209,7 @@ test("a busy retained checkout is checked before switching the ticket branch acr
           runtime: runtime === "codex" ? "pi" : "codex", pid: 99999999, started_at: new Date().toISOString() }] });
     assert.equal(code, 1);
     assert.match(output.join(" "), /d-aaaaaa/);
+    assert.doesNotMatch(output.join(" "), /granted a new/);
     assert.equal(git(f.worktree, "rev-parse", "HEAD"), before);
     assert.equal(git(f.worktree, "branch", "--show-current"), "");
     assert.equal(git(f.worktree, "status", "--porcelain"), "");
@@ -221,8 +231,9 @@ function busy(t: TestContext, mode = "leased") {
   for (const path of paths) writeFileSync(join(path, "keep"), path);
   const snapshot = () => paths.map(path => [git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD"), readFileSync(join(path, "keep"), "utf8")]);
   const before = snapshot(), rows = structuredClone(f.state.entries);
+  const preservedWork = () => assert.deepEqual(snapshot(), before);
   const preserved = () => {
-    assert.deepEqual(snapshot(), before);
+    preservedWork();
     for (const row of rows) assert.ok(f.state.entries.some(entry => JSON.stringify(entry) === JSON.stringify(row)));
   };
   const append = (name = "new") => {
@@ -233,7 +244,7 @@ function busy(t: TestContext, mode = "leased") {
     return { status: 0, stdout: Buffer.from(JSON.stringify(grant)), stderr: Buffer.alloc(0) };
   };
   f.state.get = () => append();
-  return { ...f, foreign, append, preserved };
+  return { ...f, foreign, append, preserved, preservedWork };
 }
 
 for (const mode of ["leased", "in-use", "dirty"]) test(`AC1 append with existing ${mode} slot`, t => {
@@ -435,6 +446,7 @@ for (const failure of failures) test(`AC8 ${failure}`, async t => {
   };
   const result = await f.launch();
   uncertain(result, !/^(b |c |h |j |n )/.test(failure));
+  f.preservedWork();
   if (failure === "outside checkout") assert.match(result.message, /linked checkout/);
 });
 
@@ -458,6 +470,7 @@ for (const fault of ["missing", "empty", "lock_error", "status"]) test(`AC13 unr
   const unreadable = (message: string) => {
     assert.match(message, /Treehouse was unavailable or its pool status could not be read/);
     assert.match(message, /PA requested no new lease/);
+    assert.match(message, /Correction: Ask the Treehouse owner to check that Treehouse runs and pool status is readable/);
     assert.doesNotMatch(message, /may remain|Treehouse refused/);
     assert.deepEqual(f.calls, [statusCall]);
   };
@@ -505,4 +518,50 @@ test("AC14 independent prepared branchless binding stays single on reuse", async
   checkLaunch(await f.launch(), f.repo, first, path, "acquired");
   checkLaunch(await f.launch(), f.repo, first, path, "reused");
   f.preserved();
+});
+
+for (const [runtime, fault, reason] of [
+  ["pi", "unreadable", /could not read the registry/],
+  ["claudecode", "busy", /d-aaaaaa/],
+  ["codex", "busy", /d-aaaaaa/],
+  ["pi", "legacy", /start claim for d-bbbbbb/],
+  ["codex", "reservation", /could not reserve/],
+] as const) test(`new lease survives blocked ${runtime} background start (${fault})`, async t => {
+  const f = launchFixture(t);
+  f.state.holder = identity(first);
+  const cwd = join(f.root, "new"), deployments = join(f.root, "deployments");
+  if (fault === "reservation") writeFileSync(deployments, "occupied");
+  else mkdirSync(deployments, { recursive: true });
+  if (fault === "legacy") {
+    const key = createHash("sha256").update(JSON.stringify([cwd, "general", undefined])).digest("hex");
+    writeFileSync(join(deployments, ".start-" + key), "d-bbbbbb");
+  }
+  const output: string[] = [];
+  const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "fixture",
+    sessionFileName: "fixture", command: assert.fail };
+  const code = await runTrackedSession(["--headless", "--objective", "work", "--ticket", first, "--ticket-worktree"], adapter, {
+    cwd: f.repo, worktree: { treehouse: f.deps.treehouse },
+    io: { stdout: assert.fail, stderr: line => output.push(line) }, detach: assert.fail,
+    runningSessions: () => {
+      if (fault === "unreadable") throw new Error("PRIVATE");
+      return [{ deploy_id: "d-aaaaaa", status: "running", team: "general", repo: cwd,
+        runtime: "codex", started_at: new Date().toISOString() }];
+    },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(f.calls, [...request(identity(first)), statusCall]);
+  assert.deepEqual(f.state.entries, [f.foreign, { ...target(cwd), lease_id: "new" }]);
+  f.preserved();
+  assert.equal(git(cwd, "branch", "--show-current"), "");
+  assert.equal(existsSync(join(worktreeReturnStateDir(), "bindings.jsonl")), false);
+  assert.deepEqual(getDb().prepare("SELECT * FROM deployments").all(), []);
+  assert.deepEqual(getDb().prepare("SELECT * FROM registry_events").all(), []);
+  if (fault !== "reservation") assert.ok(readdirSync(deployments).every(name => name.startsWith(".start-")));
+  assert.equal(output.length, 1);
+  const message = output[0]!;
+  assert.match(message, /Treehouse granted a new ticket lease.*a lease may remain/);
+  diagnostic(message);
+  assert.match(message, reason);
+  assert.match(message, /Preserve the lease.*Retry only after.*admission/);
+  assert.doesNotMatch(message, /nothing was recorded|requested no new lease|Treehouse refused/);
 });
