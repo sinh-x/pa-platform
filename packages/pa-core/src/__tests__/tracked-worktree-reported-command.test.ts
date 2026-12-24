@@ -34,10 +34,10 @@ function observe(path: string) {
 }
 
 type Slot = ReturnType<typeof observe> & { lease_id: string; lease_holder: string };
-function preserved(before: Slot[], after: Slot[]) {
-  assert.equal(before.length, 5);
+function preserved(before: Slot[], after: Slot[], expected: 1 | 5 = 5) {
+  assert.equal(before.length, expected);
   for (const key of ["path", "lease_id", "lease_holder"] as const) {
-    assert.equal(new Set(before.map(slot => slot[key])).size, 5);
+    assert.equal(new Set(before.map(slot => slot[key])).size, expected);
   }
   for (const slot of before) assert.deepEqual(after.filter(other => other.lease_id === slot.lease_id), [slot]);
 }
@@ -109,7 +109,7 @@ function treehouseBinary() {
   return fs.realpathSync(join(dir, "treehouse"));
 }
 
-function fixture(t: TestContext, limit: number, match = false, native = false) {
+function fixture(t: TestContext, limit: number, match = false, native = false, stubSlots: 1 | 5 = 5) {
   const saved = process.env;
   const binary = native ? treehouseBinary() : "";
   const real = native ? createTreehousePoolFixture({ binary, maxTrees: limit, traceHooks: true }) : undefined;
@@ -152,7 +152,7 @@ function fixture(t: TestContext, limit: number, match = false, native = false) {
   assert.equal(subject.id, ticket);
   assert.deepEqual(subject.linkedBranches, []);
 
-  const pool = real ? seed(real, limit) : Array.from({ length: 5 }, (_, i) => {
+  const pool = real ? seed(real, limit) : Array.from({ length: stubSlots }, (_, i) => {
     const path = join(root, String(i + 1));
     git(repo, "worktree", "add", ...(i % 2 ? ["-b", "slot-" + i] : ["--detach"]), path);
     fs.writeFileSync(join(path, "keep"), path);
@@ -213,7 +213,7 @@ function fixture(t: TestContext, limit: number, match = false, native = false) {
         args, exit: result.status, signal: result.signal, runnerError: Boolean(result.error), stdoutBytes: result.stdout.length,
       })), hooks: rows.length }));
     }
-    preserved(originals, slots(rows.filter(row => row.lease_holder !== holder || match)));
+    preserved(originals, slots(rows.filter(row => row.lease_holder !== holder || match)), real ? 5 : stubSlots);
     return rows;
   };
   return { repo, deployments, bindings, pool, originals, calls, starts, commands, out, err,
@@ -271,9 +271,15 @@ async function observeEffects(t: TestContext, action: () => Promise<void>) {
   return { writes, directories };
 }
 
-for (const [limit, match, native] of [[22, false, false], [5, false, false], [5, true, false], [22, false, true], [5, false, true]] as const) {
-  for (const full of [false, true]) test(`AC5 ${native ? "real" : "stub"} ${full ? "Codex Manager" : "selector"} preview at ${limit}, match=${match}`, async t => {
-    const f = fixture(t, limit, match, native);
+for (const [limit, match, native, count] of [
+  [22, false, false, 5], [5, false, false, 5], [5, true, false, 5],
+  [22, false, true, 5], [5, false, true, 5], [22, false, false, 1],
+] as const) {
+  for (const full of [false, true]) test(`AC5 ${native ? "real" : "stub"} ${full ? "Codex Manager" : "selector"} preview at ${limit}, match=${match}, leases=${count}`, async t => {
+    const f = fixture(t, limit, match, native, count);
+    assert.equal(f.pool.length, count);
+    assert.ok(f.pool.every(row => row.status === "leased"));
+    assert.equal(f.pool.filter(row => row.lease_holder === holder).length, match ? 1 : 0);
     const cwd = match ? f.pool[1]!.path : f.repo;
     const before = f.snapshot();
     const { writes, directories } = await observeEffects(t, async () => {
@@ -305,7 +311,7 @@ for (const [limit, match, native] of [[22, false, false], [5, false, false], [5,
       before.files[launch.primerPath] = createHash("sha256").update(primer).digest("hex");
     }
     assert.deepEqual(after, before);
-    assert.equal(f.verify().length, 5);
+    assert.equal(f.verify().length, count);
     if (!full) return;
     const output = f.out.join("\n");
     assert.ok(output.includes(`Would run in ${cwd}:\n  codex "fixture argument"\nPrimer: ${f.commands[0]!.primerPath}`));
