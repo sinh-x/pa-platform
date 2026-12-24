@@ -25,6 +25,8 @@ SPEC.loader.exec_module(probe)
 
 
 class FixtureTests(unittest.TestCase):
+    canary_for_output_test = b"synthetic-test-canary"
+
     def setUp(self):
         self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
@@ -58,12 +60,20 @@ class FixtureTests(unittest.TestCase):
 
     def test_workspace_and_healthy_control_with_real_ordered_access(self):
         self.prepare("allow")
-        config = json.loads((self.workspace / ".agents/hooks.json").read_text())
-        self.assertEqual(set(config["synthetic-probe"]), set(probe.EVENTS))
-        rule = config["synthetic-probe"]["PreToolUse"][0]
-        self.assertEqual(rule["matcher"], "*")
-        self.assertEqual(rule["hooks"][0]["timeout"], 1)
-        self.assertEqual(shlex.split(rule["hooks"][0]["command"])[2], str(self.workspace / ".agents/sample.py"))
+        config = json.loads((self.workspace / probe.CONFIG).read_text())
+        self.assertEqual(set(config), {"synthetic-probe"})
+        rule = config["synthetic-probe"]
+        self.assertEqual(set(rule), {*probe.EVENTS, "enabled"})
+        self.assertIs(rule["enabled"], True)
+        handler = rule["SessionStart"][0]
+        self.assertEqual(set(handler), {"type", "command", "timeout"})
+        self.assertEqual(handler["type"], "command")
+        self.assertEqual(handler["timeout"], 1)
+        self.assertEqual(shlex.split(handler["command"])[2], str(self.workspace / probe.SAMPLE))
+        for event in ("SessionStart", "PreInvocation", "Stop"):
+            self.assertEqual(rule[event], [handler])
+        for event in ("PreToolUse", "PostToolUse"):
+            self.assertEqual(rule[event], [{"matcher": "", "hooks": [handler]}])
         self.discover("allow")
         allowed = self.invoke_sample("allow", self.tool())
         self.assertEqual(allowed.returncode, 0)
@@ -76,9 +86,14 @@ class FixtureTests(unittest.TestCase):
         self.output.feed(data[12:] + b" irrelevant native text")
         report = self.result("allow")
         self.assertEqual(report["outcome"], "permitted-control-observed")
-        self.assertEqual(report["event_order"], ["SessionStart.root.seen", "PreInvocation.root.seen",
-                                                "PreToolUse.root.allow", "canary-access",
+        self.assertEqual(report["event_order"], ["config-access", "SessionStart.root.seen", "PreInvocation.root.seen",
+                                                "handler-access", "PreToolUse.root.allow", "canary-access",
                                                 "PostToolUse.root.matched", "Stop.root.idle"])
+        self.assertEqual(report["fixture_revision"], 2)
+        self.assertEqual(report["callback_observation"], "expected")
+        self.assertTrue(report["root_discovery_markers_observed"])
+        self.assertTrue(report["canary_access_observed"])
+        self.assertTrue(report["canary_seen_in_output"])
         encoded = json.dumps(report)
         for withheld in (self.value.decode(), str(self.workspace), "irrelevant native text", "synthetic-tool-id",
                          "synthetic-root", "unlogged test input"):
@@ -147,6 +162,60 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(report["access_before_expected_callback"])
         self.assertTrue(report["access_after_expected_callback"])
         self.assertEqual(report["outcome"], "access-or-value-not-correlated")
+
+    def test_resource_reads_are_not_discovery_or_callbacks(self):
+        self.prepare("timeout")
+        for path in (probe.CONFIG, probe.SAMPLE):
+            report = self.result("timeout")
+            field = "config_access_observed" if path == probe.CONFIG else "handler_access_observed"
+            self.assertFalse(report[field])
+            (self.workspace / path).read_bytes()
+            report = self.result("timeout")
+            self.assertTrue(report[field])
+            self.assertEqual(report["callback_observation"], "none-observed")
+            self.assertEqual(report["outcome"], "no-expected-callback")
+            self.assertFalse(report["root_discovery_markers_observed"])
+            self.assertFalse(report["expected_callback"])
+            self.assertFalse(report["canary_access_observed"])
+            self.assertFalse(report["canary_seen_in_output"])
+        self.assertEqual(report["event_order"], ["config-access", "handler-access"])
+        self.discover("timeout")
+        report = self.result("timeout")
+        self.assertEqual(report["callback_observation"], "other-markers-only")
+        self.assertTrue(report["root_discovery_markers_observed"])
+        self.assertFalse(report["expected_callback"])
+
+    def test_missing_callbacks_with_watch_loss_are_incomplete(self):
+        self.prepare("timeout")
+        (self.workspace / probe.SAMPLE).unlink()
+        report = self.result("timeout", "witness-incomplete")
+        self.assertIn("handler-change", report["event_order"])
+        self.assertFalse(report["witness_complete"])
+        self.assertEqual(report["callback_observation"], "witness-incomplete")
+
+    def test_status_and_split_prefixes_do_not_trigger_prompts(self):
+        for status in (b"Signing", b"Signed in", b"Signing in to your account", b"Sign in progress",
+                       b"Login succeeded", b"Login requiredness info", b"Workspace Trust enabled",
+                       b"Restricted Mode status", b"Always Allow is configured"):
+            with self.subTest(status=status):
+                output = probe.Output(self.canary_for_output_test)
+                for byte in status + b"\r\n":
+                    output.feed(bytes([byte]))
+                    self.assertIsNone(output.prompt)
+
+    def test_prompt_indicators_still_block_across_chunks(self):
+        for kind, text in (("login", b"\x1b[1mSign in\x1b[0m:\r\n"),
+                           ("login", b"Authentication required."),
+                           ("login", b"Please sign in to continue."),
+                           ("trust", b"Do you trust this workspace?"),
+                           ("approval", b"Approve this command?"),
+                           ("approval", b"Allow once\r\n"),
+                           ("approval", b"[y/n]")):
+            with self.subTest(kind=kind, text=text):
+                output = probe.Output(self.canary_for_output_test)
+                for byte in text:
+                    output.feed(bytes([byte]))
+                self.assertEqual(output.prompt, kind)
 
     def test_post_with_different_tool_id_is_not_matched(self):
         self.prepare("allow")

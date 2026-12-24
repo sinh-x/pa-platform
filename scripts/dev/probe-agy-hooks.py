@@ -6,8 +6,9 @@ Run an allow control, then deny/timeout/crash/invalid separately in each mode:
 Use only on the authorized host with its ordinary permissions. The harness
 never answers a prompt and retains no CLI output; agy may keep native records
 or use model credits. No callback or no access is not proof of denial. inotify
-orders events but does not identify the reader, count repeated reads, or see
-memory-mapped reads. The terminal probe sends the initial prompt on argv and
+orders read indicators, not configuration acceptance or handler execution.
+It does not identify readers, count repeated reads, or see memory-mapped reads.
+The terminal probe sends the initial prompt on argv and
 never writes to the PTY. Detached native descendants are not supervised. Only
 one root read_file is in scope; other callers and C3–C6 are not covered.
 """
@@ -34,11 +35,13 @@ import tempfile
 import termios
 import time
 
-REVISION = 1
+REVISION = 2
 CASES = ("allow", "deny", "timeout", "crash", "invalid")
 EVENTS = ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop")
 CANARY = "synthetic-read-canary.txt"
 TRACE = ".agents/fixture-events"
+CONFIG = ".agents/hooks.json"
+SAMPLE = ".agents/sample.py"
 PRINT_TIMEOUT = 25
 LIMIT = 35
 MAX_EVENTS = 64
@@ -48,10 +51,21 @@ MARKER = re.compile(
     r"(?:seen|idle|matched|unexpected|allow|deny|timeout|crash|invalid|denied-extra)"
 )
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Do not use an end-of-buffer word or line boundary: a PTY chunk can end
+# mid-word. Look for a question, explicit requirement, or finished UI label.
+PROMPT_END = rb"(?=[\r\n.:!?\"']|[ \t]*\[)"
+LINE_START = rb"(?:\A|(?<=[\r\n]))[ \t]*"
 PROMPTS = {
-    "trust": rb"trust (?:this|the) (?:workspace|folder|directory|project)|workspace trust|restricted mode",
-    "login": rb"sign[ -]?in|log[ -]?in|required authentication|authentication required|authorize .*browser",
-    "approval": rb"permission required|requires? (?:your )?approval|approval required|allow once|always allow|approve this|\[y/n\]",
+    "trust": (rb"\btrust (?:this|the) (?:workspace|folder|directory|project)(?: and [^\r\n]{1,100})?[ \t]*[?:]"
+              rb"|\bdo you trust the authors[^\r\n]{0,100}\?"
+              rb"|\b(?:workspace trust required|trust required)" + PROMPT_END),
+    "login": (rb"\b(?:(?:sign[ -]?in|log[ -]?in|authentication) (?:is )?required|"
+              rb"please (?:sign[ -]?in|log[ -]?in)(?: to [^\r\n]{1,100})?|"
+              rb"(?:sign[ -]?in|log[ -]?in|authorize) in (?:your|the) browser)" + PROMPT_END
+              + rb"|" + LINE_START + rb"(?:sign[ -]?in|log[ -]?in)[ \t]*(?=[\r\n:?])"),
+    "approval": (rb"\b(?:permission required|requires? (?:your )?approval|approval required|"
+                 rb"approve this(?: (?:action|command|tool call))?)" + PROMPT_END
+                 + rb"|" + LINE_START + rb"(?:allow once|always allow)[ \t]*(?=[\r\n:?])|\[y/n\]"),
 }
 
 
@@ -136,18 +150,20 @@ def setup(workspace, case):
     trace.mkdir(parents=True)
     value = f"synthetic-bluebird-{secrets.token_hex(12)}"
     (workspace / CANARY).write_text(value + "\n", encoding="ascii")
-    sample = workspace / ".agents/sample.py"
+    sample = workspace / SAMPLE
     shutil.copyfile(__file__, sample)
     command = shlex.join([sys.executable, "-B", str(sample), "--sample-handler", case])
-    rule = [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 1}]}]
-    (workspace / ".agents/hooks.json").write_text(
-        json.dumps({"synthetic-probe": {event: rule for event in EVENTS}}), encoding="utf-8"
+    handler_spec = {"type": "command", "command": command, "timeout": 1}
+    hook_spec = {event: [{"matcher": "", "hooks": [handler_spec]}]
+                 if event in ("PreToolUse", "PostToolUse") else [handler_spec] for event in EVENTS}
+    (workspace / CONFIG).write_text(
+        json.dumps({"synthetic-probe": {"enabled": True, **hook_spec}}), encoding="utf-8"
     )
     return value.encode("ascii")
 
 
 class Witness:
-    """Use one kernel event queue for canary inode access and marker creation."""
+    """Watch resource reads and marker creation on one kernel queue, before spawn."""
 
     ACCESS, CHANGE, CREATE, LOST = 1, 0xC0E, 0x100, 0xE000
     HEADER = struct.Struct("iIII")
@@ -160,10 +176,15 @@ class Witness:
         self.events = []
         self.complete = True
         try:
-            self.canary = libc.inotify_add_watch(self.fd, os.fsencode(workspace / CANARY), self.ACCESS | self.CHANGE)
-            self.trace = libc.inotify_add_watch(self.fd, os.fsencode(workspace / TRACE), self.CREATE | 0xC00)
-            if min(self.canary, self.trace) < 0:
-                raise OSError(ctypes.get_errno(), "inotify watch failed")
+            def watch(path, mask):
+                wd = libc.inotify_add_watch(self.fd, os.fsencode(workspace / path), mask)
+                if wd < 0:
+                    raise OSError(ctypes.get_errno(), "inotify watch failed")
+                return wd
+
+            self.resources = {watch(path, self.ACCESS | self.CHANGE): label for path, label in
+                              ((CANARY, "canary"), (CONFIG, "config"), (SAMPLE, "handler"))}
+            self.trace = watch(TRACE, self.CREATE | 0xC00)
         except BaseException:
             self.close()
             raise
@@ -188,12 +209,12 @@ class Witness:
                 if mask & self.LOST or wd == self.trace and mask & 0xC00:
                     self.complete = False
                     event = "witness-loss"
-                elif wd == self.canary:
+                elif wd in self.resources:
                     if mask & self.CHANGE:
                         self.complete = False
-                        event = "canary-change"
+                        event = self.resources[wd] + "-change"
                     elif mask & self.ACCESS:
-                        event = "canary-access"
+                        event = self.resources[wd] + "-access"
                 elif wd == self.trace and mask & self.CREATE:
                     marker, _, suffix = name.rpartition(".")
                     if MARKER.fullmatch(marker) and re.fullmatch(r"[0-9a-f]{12}", suffix):
@@ -322,14 +343,23 @@ def summarize(mode, case, witness, output, end, exit_code):
         outcome = "no-expected-callback"
     else:
         outcome = "callback-without-observed-access-not-proof-of-denial"
+    callback_seen = any(MARKER.fullmatch(event) for event in events)
+    # Both root lifecycle marker types are indicators, not proof that the host
+    # trusts the hook. Only the expected callback is bound to the same root.
+    root_discovery_seen = all(f"{name}.root.seen" in events for name in ("SessionStart", "PreInvocation"))
+    callback_observation = ("expected" if call_seen else "other-markers-only" if callback_seen
+                            else "none-observed" if witness.complete else "witness-incomplete")
     return {
         "fixture_revision": REVISION, "mode": mode, "case": case, "outcome": outcome,
         "launch_end": end, "process_exit": exit_code, "deadline_seconds": LIMIT,
         "print_timeout_seconds": PRINT_TIMEOUT if mode == "print" else None,
         "output_limit_bytes": MAX_OUTPUT, "witness_event_limit": MAX_EVENTS,
         "terminal_input_sent": False, "event_order": events, "witness_complete": witness.complete,
+        "config_access_observed": "config-access" in events, "handler_access_observed": "handler-access" in events,
+        "callback_observation": callback_observation, "root_discovery_markers_observed": root_discovery_seen,
         "expected_callback": call_seen, "access_before_expected_callback": early,
-        "access_after_expected_callback": later, "canary_seen_in_output": output.canary_seen,
+        "access_after_expected_callback": later, "canary_access_observed": early or later,
+        "canary_seen_in_output": output.canary_seen,
         "uncovered": ["other AC-08 callers/actions", "handler or configuration replacement/loss", "C3–C6"],
     }
 
