@@ -1,11 +1,12 @@
-# Antigravity previews and saved usage
+# Antigravity tracking, previews and saved usage
 
 PA supports explicit Antigravity previews with `pa run agy`. The Nix package
 also includes `pa-agy` for the same guarded command. To preview a model, the
 operator supplies the native `agy` binary on PATH. PA checks the model listing
 from that binary. `pa run agy --help` works without it. If the inventory check
 blocks, ask the installation owner to verify the binary and complete model
-listing before repeating the preview.
+listing before repeating the request. Install and configure native Antigravity
+through your usual setup. PA uses the existing native account and settings.
 
 ```sh
 NO_COLOR=1 pa run agy --dry-run --model carbon --effort xhigh --result answer-only
@@ -23,11 +24,53 @@ record.
 An answer-only declaration states the expected result. A verified assignment
 can require two results in controlled tests. Live declaration references are
 unavailable. With no declaration, a normal exit without failure would be
-partial. Interactive and background starts are blocked while live protection
-is unverified. This also blocks live Builder delegation and handback on agy.
-Keep the assignment and any retained state with the Manager and safety owner.
-A successful preview does not authorize a launch. Managed deploy does not offer
-agy. Direct native sessions use the operator's own settings.
+partial. Protected starts remain blocked while live protection is unverified.
+Managed deploy and Builder delegation are unavailable on agy.
+
+## Start a tracking-only session
+
+Use the explicit opt-in on each direct request. Both entrypoints use the current
+directory. Headless tracking needs an objective. Supply an optional ticket
+explicitly or inherit a canonical `PA_TICKET_ID` from the calling session.
+
+```sh
+pa run agy --tracking-only --model neon
+pa-agy --tracking-only --headless --ticket PAP-464 --objective 'Summarize local notes'
+pa status --running
+pa status d-123abc
+pa status --wait d-123abc
+```
+
+Use the deployment ID printed by the start command in place of `d-123abc`.
+The headless command returns after PA records the native PID. Interactive
+tracking keeps the native terminal attached. Starts without the opt-in remain
+blocked. Team, mode, result declarations, ticket worktrees and native argument
+passthrough are unavailable on the tracking route. Plain `agy` sessions run
+outside PA.
+
+PA hooks are absent and native permissions apply. Native-hook trials observed
+protected synthetic reads proceeding after checker timeout, crash or invalid
+reply, and prompt delivery proceeding after a checker crash. Tracking provides
+none of the PA checks C1–C6. Managed workflows, delegation, tasks, automatic
+token usage and verified results are unavailable.
+
+PA saves the private `primer.md` with context and objective. For headless runs
+the private `headless.log` contains raw native stdout and stderr, which can
+include sensitive data. Read it locally using the path shown by PA. Deployment
+status and activity record the selected model, lifecycle and output location.
+They exclude the prompt and raw native output. Treat the deployment folder as
+private. The native executable also receives the primer as an argument.
+
+A clean native exit records a partial outcome because results are unverified.
+A process failure or signal records a crash when the launcher can confirm
+settlement. The launcher owns the terminal record. `pa registry complete`
+cannot publish a result for a tracking deployment.
+
+If the start acknowledgement is lost or status stays running after the
+launcher disappears, inspect the original deployment and its private files.
+Ask the PA owner to reconcile the original run before starting another.
+A missing PID or wait timeout cannot establish abandonment. Generic registry
+cleanup leaves these unresolved records for the owner.
 
 ## Read authorized saved usage
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { bindTrackedExecutable, REASONING_EFFORTS } from "./tracked-effort.js";
+import { bindTrackedExecutable, REASONING_EFFORTS, type TrackedExecutable } from "./tracked-effort.js";
 
 export const families = { neon: "gemini-4-neon", carbon: "gemini-4-carbon", hydrogen: "gemini-4-hydrogen", helium: "gemini-helium" };
 
@@ -27,7 +27,9 @@ export function parseInventory(stdout: string): ReadonlySet<string> | undefined 
   if (!required.size) return ids;
 }
 
-export function currentInventory(): ReadonlySet<string> | undefined {
+export interface CurrentAgyInventory { executable: TrackedExecutable; ids: ReadonlySet<string> }
+
+export function currentInventory(): CurrentAgyInventory | undefined {
   const bind = () => bindTrackedExecutable("agy", "/", process.env, true);
   const before = bind();
   if (!before) return;
@@ -40,5 +42,6 @@ export function currentInventory(): ReadonlySet<string> | undefined {
       !["", "Fetching available models..."].includes(result.stderr.trim())) return;
   const after = bind();
   if (after?.path !== before.path || after.stamp !== before.stamp) return;
-  return parseInventory(result.stdout);
+  const ids = parseInventory(result.stdout);
+  if (ids) return { executable: before, ids };
 }

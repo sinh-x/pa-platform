@@ -202,7 +202,7 @@ for variant in "${variant_names[@]}"; do
     export PATH="$smoke_root/empty-bin"
     agy_help=$("$store_output/bin/pa-agy" --help)
     [[ "$agy_help" == "$("$store_output/bin/pa" run agy --help)" ]]
-    [[ "$agy_help" == *"Interactive and headless starts are disabled."* ]]
+    [[ "$agy_help" == *"Protected starts are disabled."* && "$agy_help" == *"--tracking-only"* ]]
     for agy_mode in foreground headless; do
       agy_args=()
       [[ "$agy_mode" != headless ]] || agy_args+=(--headless)
@@ -213,12 +213,14 @@ for variant in "${variant_names[@]}"; do
       fi
       [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Both starts are disabled"* ]]
     done
-    if NO_COLOR=1 "$store_output/bin/pa-agy" --dry-run > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
-      exit 1
-    else
-      [[ $? == 1 ]]
-    fi
-    [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
+    for agy_selector in --dry-run --tracking-only; do
+      if NO_COLOR=1 "$store_output/bin/pa-agy" "$agy_selector" > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
+        exit 1
+      else
+        [[ $? == 1 ]]
+      fi
+      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
+    done
     "$store_output/bin/pa" run codex --help >/dev/null
     preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
     # This package selects no hook release, so it must add no footer. The hook

@@ -607,6 +607,7 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
     ["run.agy-help", "read", "run agy --help"],
     ["run.agy-preview", "read", "run agy --dry-run"],
     ["run.agy-blocked", "launch", "run agy --headless"],
+    ["run.agy-tracking", "launch", "run agy --tracking-only"],
     ["run.help", "read", "run --help"],
     ["run.preview", "write", "run --dry-run"],
     ["run.launch", "launch", "run"],

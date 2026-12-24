@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runCoreCommand } from "../cli/core-command.js";
+import { closeDb } from "../registry/db.js";
+import { getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus } from "../registry/index.js";
 import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
 import { agyIntent, selectAgyModel } from "../deploy/agy-model.js";
@@ -193,4 +196,163 @@ ${body}`, { mode: 0o700 });
   for (const line of log) assert.deepEqual(JSON.parse(line), [["models"], "/", ["HOME"]]);
   assert.deepEqual(readdirSync(home), []);
   assert.equal(readFileSync(join(dir, "builder.yaml"), "utf8"), builder);
+});
+
+test("explicit agy tracking registers one private native run in each mode and settles only on exit", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-tracking-"));
+  const original = process.env;
+  const home = join(dir, "home");
+  const usage = join(home, "usage");
+  const release = join(dir, "release");
+  const calls = join(dir, "calls");
+  const binary = join(dir, "agy");
+  const objective = "PRIVATE objective\nReason: secret; $(touch absent)";
+  let runningPid: number | undefined;
+  t.after(() => {
+    if (runningPid) { try { process.kill(runningPid, "SIGKILL"); } catch { /* Already stopped. */ } }
+    closeDb();
+    process.env = original;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(home);
+  process.env = { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home,
+    PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: usage, PA_DEPLOYMENT_ID: "d-000000",
+    PA_TICKET_ID: "PAP-464", PA_TASK_SOCKET: "PRIVATE", PA_TRACK_ONLY: "1",
+    PA_PI_EXECUTION_MODE: "foreground", PA_CODEX_LAUNCH: "PRIVATE", PA_AGY_TRACKING_ONLY: "1",
+    PA_STATUS_WAIT_TIMEOUT: "60" };
+  const built = fileURLToPath(new URL("../../dist/cli/launcher.js", import.meta.url));
+  const launcher = existsSync(built) ? [built] :
+    ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../cli/launcher.ts", import.meta.url))];
+  const run = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [...launcher, "run", "agy", ...args], { cwd: dir, encoding: "utf8", timeout: 15_000 });
+    assert.ifError(result.error);
+    return result;
+  };
+  const core = async (args: string[], wait = false) => {
+    const lines: string[] = [];
+    let elapsed = 0;
+    const code = await runCoreCommand(args, {
+      io: { stdout: line => lines.push(line), stderr: line => lines.push(line) },
+      // A missing native PID cannot authorize the status observer to settle.
+      ...(wait ? { processAlive: () => false, clock: () => elapsed, sleep: async () => {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        elapsed += 1000;
+      } } : {}),
+    });
+    return { code, text: lines.join("\n") };
+  };
+  const fake = (exit = "") => writeFileSync(binary, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "models") { process.stdout.write(${JSON.stringify(listing)}); }
+else {
+  fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, pid: process.pid, cwd: process.cwd(), pa:
+    Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("PA_"))) }) + "\\n");
+  process.stdout.write("PRIVATE native stdout\\n");
+  process.stderr.write("PRIVATE native stderr\\n");
+  if (args[2] === "-p") {
+    const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) clearInterval(poll); }, 20);
+    setTimeout(() => process.exit(9), 8000).unref();
+  }
+  ${exit}
+}
+`, { mode: 0o700 });
+  fake();
+  for (const args of [
+    ["--objective", objective], ["--objective", "--tracking-only"], ["--objective=--tracking-only"],
+    ["--tracking-only=1"], ["--tracking-only", "--tracking-only"], ["--tracking-only", "--headless"],
+    ["--tracking-only", "--team", "builder"], ["--tracking-only", "--mode", "implement"],
+    ["--tracking-only", "--dry-run"], ["--tracking-only", "--ticket-worktree", "--ticket", "PAP-464"],
+    ["--tracking-only", "--result", "answer-only"], ["--tracking-only", "--result-ref", "PRIVATE"],
+    ["--tracking-only", "--ticket", "bad"], ["--tracking-only", "--", "--auto"],
+  ]) {
+    const result = run(...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    diagnostic(result.stderr);
+  }
+  assert.equal(run("--dry-run", "--objective", objective).status, 0);
+  assert.ok(!existsSync(calls));
+  assert.ok(!existsSync(usage));
+
+  const foreground = run("--tracking-only", "--objective", objective, "--model", "carbon", "--effort", "xhigh");
+  assert.equal(foreground.status, 0, foreground.stderr);
+  assert.equal(foreground.stdout, "PRIVATE native stdout\n");
+  assert.match(foreground.stderr, /PA hooks and protection are absent[\s\S]*No result declared[\s\S]*gemini-4-carbon-high[\s\S]*highest lower[\s\S]*PRIVATE native stderr[\s\S]*partial outcome/);
+  const foregroundId = /Started agy tracking for (d-[a-f0-9]{6})/.exec(foreground.stderr)?.[1];
+  assert.ok(foregroundId);
+  assert.equal(queryDeploymentStatus(foregroundId)?.status, "partial");
+  assert.equal(queryDeploymentStatus(foregroundId)?.log_file, undefined);
+
+  const background = run("--tracking-only", "--headless", "--objective", objective, "--ticket", "PAP-123");
+  assert.equal(background.status, 0, background.stderr);
+  const id = /background for (d-[a-f0-9]{6})/.exec(background.stdout)?.[1];
+  assert.ok(id);
+  assert.notEqual(id, foregroundId);
+  const active = queryDeploymentStatus(id);
+  assert.equal(active?.runtime, "agy");
+  assert.equal(active?.repo, dir);
+  assert.equal(active?.status, "running");
+  assert.equal(active?.models?.agy, "gemini-4-neon-medium");
+  assert.ok(active.pid);
+  runningPid = active.pid;
+  const log = join(usage, "deployments", id, "headless.log");
+  assert.equal(active.log_file, log);
+  assert.match(background.stdout, /Private output: /);
+  assert.doesNotMatch(background.stdout + background.stderr, /PRIVATE|\x1b/);
+  assert.equal(getDeploymentsByTicketId("PAP-123")[0]?.deploy_id, id);
+  const status = await core(["status", id]);
+  assert.ok(status.text.includes(log));
+  assert.ok((await core(["status", "--running"])).text.includes(id));
+  assert.ok(!(await core(["status", "--running"])).text.includes(foregroundId));
+  const staged = await core(["registry", "complete", id, "--status", "success", "--summary", "PRIVATE"]);
+  assert.equal(staged.code, 1);
+  assert.doesNotMatch(staged.text, /PRIVATE/);
+  assert.deepEqual(getDeploymentEvents(id).map(event => event.event), ["started", "pid"]);
+
+  const wait = core(["status", "--wait", id], true);
+  writeFileSync(release, "");
+  const terminal = await wait;
+  runningPid = undefined;
+  assert.equal(terminal.code, 0);
+  assert.match(terminal.text, /partial/);
+  assert.doesNotMatch(terminal.text, /PRIVATE/);
+  assert.equal(queryDeploymentStatus(id)?.log_file, log);
+  assert.equal(readFileSync(log, "utf8"), "PRIVATE native stdout\nPRIVATE native stderr\n");
+  assert.equal(statSync(log).mode & 0o777, 0o600);
+  assert.equal(statSync(join(usage, "deployments", id)).mode & 0o777, 0o700);
+  const primer = join(usage, "deployments", id, "primer.md");
+  assert.equal(statSync(primer).mode & 0o777, 0o600);
+  assert.ok(readFileSync(primer, "utf8").includes(objective));
+  assert.deepEqual(getDeploymentEvents(id).map(event => event.event), ["started", "pid", "completed"]);
+  assert.doesNotMatch(JSON.stringify(getDeploymentEvents(id)), /PRIVATE/);
+  assert.equal((await core(["registry", "complete", id, "--status", "success"])).code, 1);
+  assert.equal(queryDeploymentStatus(id)?.status, "partial");
+  assert.ok(!existsSync(join(dir, "absent")));
+  assert.ok(!existsSync(join(usage, "deployments", "d-000000")));
+  const native = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(native.length, 2);
+  assert.equal(native[1].pid, active.pid);
+  for (const [entry, launchId, ticket, flag, model] of [[native[0], foregroundId, "PAP-464", "-i", "gemini-4-carbon-high"],
+    [native[1], id, "PAP-123", "-p", "gemini-4-neon-medium"]] as const) {
+    assert.equal(entry.cwd, dir);
+    assert.deepEqual(entry.args.slice(0, 3), ["--model", model, flag]);
+    assert.equal(entry.args.length, 4);
+    assert.ok(entry.args[3].includes(objective));
+    assert.ok(entry.args[3].includes(`deployment_id: ${launchId}`));
+    assert.deepEqual(Object.keys(entry.pa).sort(), ["PA_AI_USAGE_HOME", "PA_DEPLOYMENT_ID", "PA_PLATFORM_CONFIG", "PA_PLATFORM_HOME", "PA_REGISTRY_DB", "PA_TICKET_ID"]);
+    assert.equal(entry.pa.PA_DEPLOYMENT_ID, launchId);
+    assert.equal(entry.pa.PA_TICKET_ID, ticket);
+  }
+
+  for (const [body, exit] of [["process.exit(23)", 23], ['process.kill(process.pid, "SIGTERM")', 143]] as const) {
+    fake(body);
+    const failure = run("--tracking-only");
+    assert.equal(failure.status, exit);
+    const failedId = /Started agy tracking for (d-[a-f0-9]{6})/.exec(failure.stderr)?.[1];
+    assert.ok(failedId);
+    assert.equal(queryDeploymentStatus(failedId)?.status, "crashed");
+    assert.equal(getDeploymentEvents(failedId).filter(event => event.event === "crashed").length, 1);
+    assert.doesNotMatch(JSON.stringify(getDeploymentEvents(failedId)), /PRIVATE/);
+  }
 });

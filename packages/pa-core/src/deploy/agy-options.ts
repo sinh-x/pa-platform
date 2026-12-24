@@ -1,7 +1,7 @@
 import { isCanonicalTicketId } from "../tickets/validate.js";
 
 const values = ["team", "mode", "ticket", "objective", "model", "effort", "result", "result-ref"] as const;
-const switches = ["dry-run", "headless", "ticket-worktree"] as const;
+const switches = ["dry-run", "headless", "ticket-worktree", "tracking-only"] as const;
 export type AgyOptions = Partial<Record<typeof values[number], string> & Record<typeof switches[number], true>>;
 
 export function parseAgyOptions(args: readonly string[]): AgyOptions | undefined {

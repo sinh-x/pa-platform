@@ -38,7 +38,7 @@ Unsupported runtime selections reject before allocation or spawn; they are never
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
 
-Use [Antigravity previews and saved usage](docs/agy-controlled-usage.md) with `pa run agy` or the packaged `pa-agy` adapter. Live Antigravity starts remain blocked.
+Use [Antigravity tracking, previews and saved usage](docs/agy-controlled-usage.md) with `pa run agy` or the packaged `pa-agy` adapter. Direct starts require `--tracking-only` and use native permissions without PA hooks.
 
 For all three tracked runtimes, set [reasoning effort](docs/tracked-reasoning-effort.md) in ordinary team or mode YAML, or override it once with `--effort`.
 
