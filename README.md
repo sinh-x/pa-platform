@@ -38,6 +38,8 @@ Unsupported runtime selections reject before allocation or spawn; they are never
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
 
+Use [Antigravity previews and saved usage](docs/agy-controlled-usage.md) with `pa run agy` or the packaged `pa-agy` adapter. Live Antigravity starts remain blocked.
+
 For all three tracked runtimes, set [reasoning effort](docs/tracked-reasoning-effort.md) in ordinary team or mode YAML, or override it once with `--effort`.
 
 `pa run pi` and `pa run claude` keep the runtime's own permissions. When the installation selects an approved [hook release](docs/pap-463/hook-releases.md), they add one check before each tool call. It can block destructive commands, unsafe shell output and protected paths. **The default package selects no release.** Sessions then start with native permissions and a warning that names the missing features. With a release, Pi adds Todo, Question, and read-only context views; `pa status <id>` shows the task list of a tracked session on any of the three runtimes; Claude Code shows the [read-only PA status line](docs/cpa-claude-code-runtime.md#pa-status-line-for-claude-code) for a tracked launch. Run `pa context --view git` for local Git context or `pa sync` to preview [shared skill links](docs/pa-skills-sync.md). [Passive recording](docs/passive-session-recording.md) for sessions started without PA is a separate opt-in.

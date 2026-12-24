@@ -14,7 +14,7 @@ export function aiUsage(date: string) {
   const { scans, prices } = collectDailyUsage({ since: date, until: date, timezone });
   const issues = scans.flatMap((s) =>
     s.rootState !== "ok"
-      ? [`${s.runtime} sessions ${s.rootState}`]
+      ? [`${s.runtime} ${s.runtime === "agy" ? "usage metadata" : "sessions"} ${s.rootState}`]
       : isIncomplete(s) || s.unpriced.size || s.events.some((e) => e.totalIncomplete)
         ? [`${s.runtime} usage incomplete`]
         : [],
