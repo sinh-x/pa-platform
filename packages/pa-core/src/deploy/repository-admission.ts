@@ -1,3 +1,4 @@
+import { readProcessFingerprint, type ProcessFingerprint } from "./process-fingerprint.js";
 import { createHash, randomUUID } from "node:crypto";
 import { RepositoryRefError } from "./repository-ref-error.js";
 import { LOCAL_GIT_CONTROL_FLAGS, assertSupportedGitMetadataRead } from "./local-git-effects.js";
@@ -94,11 +95,7 @@ export type RepositoryAccess = "read-only" | "exclusive-builder" | "non-locking"
 export type RepositoryEvidenceState = "absent" | "live" | "stale" | "malformed" | "oversized" | "root-conflicting";
 export type RepositoryBorrowerEvidenceState = RepositoryEvidenceState;
 
-export interface ProcessFingerprint {
-  readonly pid: number;
-  readonly startTimeTicks: string;
-  readonly bootId: string;
-}
+export { readProcessFingerprint, type ProcessFingerprint };
 
 export type RepositoryGitStatusKind = "ordinary" | "rename-or-copy" | "unmerged" | "untracked" | "ignored";
 
@@ -1269,22 +1266,6 @@ export function removeRepositoryDirtyBorrowApproval(options: {
     unlinkSync(options.approvalPath);
     return "removed";
   });
-}
-
-export function readProcessFingerprint(pid: number): ProcessFingerprint | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const closingParenthesis = stat.lastIndexOf(")");
-    if (closingParenthesis < 0) return undefined;
-    const fieldsFromState = stat.slice(closingParenthesis + 2).trim().split(/\s+/);
-    const startTimeTicks = fieldsFromState[19];
-    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    if (!startTimeTicks || !bootId) return undefined;
-    return Object.freeze({ pid, startTimeTicks, bootId });
-  } catch {
-    return undefined;
-  }
 }
 
 /** Lock-free protected observation for helpers: no mutex, recovery, acquisition, or write. */

@@ -3,14 +3,15 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { runWorktreeReturnCommand } from "../cli/commands/worktree-return.js";
-import { PA_HEADLESS_SUPERVISOR_ENV, runTrackedSession, type TrackedRuntime } from "../deploy/tracked-run.js";
+import { PA_HEADLESS_SUPERVISOR_ENV, runTrackedSession, type TrackedRunner, type TrackedRuntime } from "../deploy/tracked-run.js";
 import { assertUnmanagedOperator } from "../operator-origin.js";
-import { closeDb } from "../registry/index.js";
+import { closeDb, queryDeploymentStatus } from "../registry/index.js";
 import { classifyShellCommand } from "../safety-policy.js";
 import { TicketStore } from "../tickets/store.js";
 import { runAdoptCommand } from "../worktree-return/adopt.js";
 import { recordBinding } from "../worktree-return/binding.js";
 import { readWorktreeBindings, worktreeReturnStateDir } from "../worktree-return/state.js";
+import { fixtureOwner } from "./tracked-hooks-owner.js";
 import { createTreehousePoolFixture, fixtureObserver, overlapDirectoryWriter } from "./treehouse-pool-fixture.js";
 
 const repoKey = "fixture", ticket = "TST-001", branch = "feature/TST-001-work";
@@ -162,6 +163,67 @@ test("V6 agent and noninteractive calls cannot adopt or bypass confirmation", as
     }
   }
 });
+
+for (const mode of ["interactive", "headless", "changed release"] as const) {
+  test("one launch holds a selected hook release and a worktree lease: " + mode, async t => {
+    const { adapter, pool, store, io, err, worktree, file } = fixture(t);
+    assert.equal(pool.returnConditionally(pool.lease("TST-900")), "released");
+    const base = fixtureOwner(pool.dir);
+    let held = 0;
+    const count = <T extends { dispose(): void }>(release: T) => { held++; return { ...release, dispose() { held--; } }; };
+    const releaseOwner = Object.assign(() => count(base()), base, {
+      claim(launch: string, digest: string) {
+        const claimed = base.claim(launch, digest);
+        return { ...claimed, lease: count(claimed.lease) };
+      },
+    });
+    let child: { cwd: string; duties?: string; bindings: ReturnType<typeof readWorktreeBindings> } | undefined;
+    const run: TrackedRunner = async (_, _args, { cwd, env }) => {
+      child = { cwd, duties: env.PA_HOOK_DUTIES, bindings: readWorktreeBindings() };
+      assert.equal(held, 1);
+      assert.equal(queryDeploymentStatus(env.PA_DEPLOYMENT_ID!)?.status, "running");
+      pool.git(["checkout", "-qb", branch], cwd);
+      return { exitCode: 0 };
+    };
+    const deps = { cwd: pool.repo, worktree, io, releaseOwner, run };
+    const args = ["--objective", "fixture", "--ticket", ticket, "--ticket-worktree"];
+    let result: number;
+    if (mode === "interactive") result = await runTrackedSession(args, adapter, deps);
+    else {
+      let env: NodeJS.ProcessEnv = {};
+      const launch = await runTrackedSession(["--headless", ...args], adapter, { ...deps, runningSessions: () => [], detach: async opts => {
+        env = { ...opts.env, [PA_HEADLESS_SUPERVISOR_ENV]: opts.deploymentId };
+        return true;
+      } });
+      assert.equal(launch, 0, err.join("\n"));
+      const path = join(env.PA_DEPLOYMENT_DIR!, "headless-launch.json");
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      assert.match(record.release, /^[0-9a-f]{64}$/);
+      assert.equal(record.lease.leaseId, readWorktreeBindings()[0]?.leaseId);
+      if (mode === "changed release") writeFileSync(path, JSON.stringify({ ...record, release: "0".repeat(64) }));
+      result = await runTrackedSession([], adapter, { ...deps, env });
+    }
+    assert.equal(held, 0);
+    const [binding, ...others] = readWorktreeBindings();
+    const lease = pool.status().find(row => row.path === binding?.path);
+    assert.ok(binding && lease?.leaseId);
+    assert.deepEqual(others, []);
+    assert.deepEqual([binding.ticket, binding.leaseId, binding.leaseHolder], [ticket, lease.leaseId, lease.leaseHolder]);
+    const saved = readFileSync(file, "utf8").trim().split("\n").length;
+    if (mode === "changed release") {
+      assert.deepEqual([result, child, binding.branch, saved], [1, undefined, undefined, 1]);
+      return;
+    }
+    assert.equal(result, 0, err.join("\n"));
+    assert.equal(child?.cwd, binding.path);
+    assert.ok(child.duties?.split(",").includes("claudecode.tool-check"));
+    // The lease was saved before the child started. The exit adds its branch.
+    assert.deepEqual(child.bindings.map(item => [item.leaseId, item.branch]), [[lease.leaseId, undefined]]);
+    assert.deepEqual([binding.branch, saved], [branch, 2]);
+    assert.equal(store.get(ticket)?.linkedBranches[0]?.branch, branch);
+    assert.doesNotMatch(err.join(" "), /could not verify|unavailable/);
+  });
+}
 
 for (const tampered of [false, true]) {
   test("V6 headless lease handoff " + (tampered ? "rejects a changed path" : "records the exit branch"), async t => {

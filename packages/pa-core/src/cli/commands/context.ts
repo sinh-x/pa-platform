@@ -1,3 +1,4 @@
+import { hasTaskOwner, observeTasks } from "../../tracked-hooks/task-client.js";
 import type { Readable } from "node:stream";
 import { ContextNativeReader, type ContextTicketSummary } from "../../context/context-reader.js";
 import { collectContext, initialContextSnapshot, todoContext, type PaContextSnapshot } from "../../context/context-state.js";
@@ -27,11 +28,15 @@ interface ContextResult extends PaContextSnapshot {
 // Task timing and publication notices belong to the human display. Preserve
 // the existing JSON task shape for all context views, including the active row.
 function contextJson(result: ContextResult): string {
-  const { tasks, completed, total, active } = result.todo;
+  const { tasks, completed, total, active, notice, frozenAt, unverifiedSave } = result.todo;
   const project = ({ id, text, status, order, dependencies }: typeof tasks[number]) =>
     ({ id, text, status, order, dependencies });
   return JSON.stringify({ ...result, todo: {
     tasks: tasks.map(project), total, completed, active: active && project(active),
+    // A launch owner can prove that its save is stale or unavailable. Say so,
+    // or a machine reader would take these rows as current. An older Pi save
+    // keeps its existing JSON shape.
+    ...(notice && !unverifiedSave ? { notice, frozenAt } : {}),
   } }, null, 2);
 }
 
@@ -117,6 +122,8 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       else io.stdout(contextText(formatGitContextLines(gitComparison, cwd).join("\n"), CONTEXT_VIEW_LIMIT));
       return 0;
     }
+    const proof = !statusline && !explicitId && id && (process.env.PA_TASK_SOCKET || hasTaskOwner(getDeployPaths(id).deployDir))
+      ? await observeTasks(process.env) : undefined;
     if (statusline) {
       io.stdout(await renderClaudeStatusLine(stdin, { explicitId }));
       return 0;
@@ -129,12 +136,14 @@ export async function runContextCommand(argv: string[], io: Required<CliIo>, bin
       const snapshot = await collectContext(current.snapshot, current.input, { env: current.env, skipRegistry: true });
       await confirmPiClock(snapshot, id!, record?.projection.location.runtime, deadline);
       const lines = [...formatContextLines(snapshot), ...(!current.taskSnapshotAvailable && !snapshot.todo.notice ? ["Task snapshot unavailable; task counts are unverified."] : [])];
+      if (proof) await observeTasks(process.env, proof);
       io.stdout(contextText(lines.join("\n"), CONTEXT_VIEW_LIMIT));
       return 0;
     }
     const loaded = await loadContext(id!, view, parsed.booleans.has("--json") ? undefined : deadline);
     if (!loaded) return unavailable("the deployment could not be verified in the registry. Check its ID and repository registration.");
     const { result, ticketState } = loaded;
+    if (proof) await observeTasks(process.env, proof);
     if (parsed.booleans.has("--json")) io.stdout(contextJson(result));
     else {
       const lines = view === "ticket" ? formatTicketLines(result, ticketState)

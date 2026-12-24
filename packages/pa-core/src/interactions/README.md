@@ -1,5 +1,31 @@
 # PA interaction foundation (PAP-282)
 
+## PAP-463 launch task history
+
+The launch-tasks export requires the supervisor receipt and an attached
+task or display peer. Only the task peer can write. A display selection
+rechecks the committed token on delivery and disposes its attachment on
+switch. The private v2 journal keeps ordered, replayable intent and result
+records under a Linux directory lock. A native producer reserves an observed
+change before dispatch when possible and supplies stable source observations
+for reconciliation. A mismatch freezes the last verified save. This core
+interface adds no host registration, CLI form or legacy snapshot migration.
+
+## PAP-463 tracked launch selection
+
+The existing operator forms and effect classes remain unchanged. Help reads
+only. Preview can prepare private files and resolve a catalog without running
+a host. Foreground and headless launches reserve a private directory and bind
+the start event, projection and launch receipt together. The final arguments
+after Codex probes belong to that same generation. A failed required probe
+retains the deployment and checkout. The supervisor checks the receipt before
+dispatch. No new managed, native or delegation entry point is granted.
+
+The Pi extensions, Claude envelope and Codex display settings depend on the
+selected route. The inventory includes the selection, release, membership
+and evaluator sources. Pi uses a persistent worker. Each trusted Claude Code or Codex check owns a fresh child. The launch supervisor verifies the connected peer before releasing a snapshot and before delivery. The Codex security bridge retains the original conversation independently. Only the display observer publishes startup state. An inventory entry does not establish connection to
+a trusted peer, an eligible installation or effective host enforcement.
+
 ## PAP-433 worktree inspections
 
 PPA lists preliminary readiness and free capacity with `worktree list`.
@@ -18,11 +44,20 @@ support. Its trusted interactive SessionStart can publish an initial empty list
 under the existing task lock. The read-only provider cannot bind a new thread.
 
 The shared tracked-session-start entry checks native IDs and private launch
-evidence for the Pi and Claude transcript pointers and the opt-in Codex
-display hook. With PA_RUN_SESSION_START=1, interactive Codex can register
-the packaged startup observer through session flags. It writes only the
+evidence for the Pi and Claude transcript pointers and the Codex display hook. With a selected catalog and supported hooks, interactive Codex can register
+the packaged startup observer through session flags unless PA_RUN_SESSION_START=0. It writes only the
 display digest and initial task snapshot. Existing tool gates, managed
 admission, transcript authority and the first-task fallback stay separate.
+
+The packaged tracked CLIs take their hook release from
+`tracked-hooks/installation.ts`. A file written by the build names the
+installation's authority. No argument, environment value or profile can name
+one, and a missing file selects no hooks. The supervisor claims the launcher's
+exact release once. Each active check reads withdrawals before and after it
+runs. This changes no managed route, native tool binding or operation. The
+flake adds one optional build value for that file. Digests renewed for the
+flake, the core index, the release and check owners and the three tracked CLIs
+record source review only.
 
 For tracked Pi on Linux, the launcher records a display-only child fingerprint
 and pins it to the PID event. The existing todo publisher can bind one private

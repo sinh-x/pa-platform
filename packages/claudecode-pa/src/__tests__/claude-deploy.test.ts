@@ -254,7 +254,10 @@ test("model selection: CLI, configured claudecode_model, anthropic pair, platfor
 
 test("cpa deploy: staged completion publishes started, pid and one completed success for runtime claudecode", async () => {
   await withFixture(async (fixture) => {
+    const inherited = ["PA_TRACK_ONLY", "PA_TASK_SOCKET", "PA_TASK_OWNER", "PA_HOOK_DUTIES", "PA_HOOK_OWNER", "PA_HOOK_SOCKET", "PA_HOOK_GENERATION"];
+    for (const key of inherited) process.env[key] = "1";
     const { adapter, launches } = fakeClaude((launch) => {
+      for (const key of inherited) assert.equal(launch.env[key], undefined, key);
       const deployDir = launch.env["PA_DEPLOYMENT_DIR"]!, session = launch.env["PA_CPA_SESSION_ID"]!;
       const transcript = defaultClaudeTranscriptPath(launch.cwd, session, fixture.home);
       mkdirSync(dirname(transcript), { recursive: true }); writeFileSync(transcript, '{"type":"user"}\n');

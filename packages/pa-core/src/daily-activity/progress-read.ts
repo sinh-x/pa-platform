@@ -1,9 +1,11 @@
 import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { taskJournal } from "../deploy/task-journal.js";
 import { getActivityLogPath } from "../activity/index.js";
 import { deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, readTaskPublication } from "../deploy/task-snapshot.js";
 import type { ActivityBudget } from "./budget.js";
 import type { ActivitySessionRecord } from "./day-view.js";
-import { gapReason, inspectFile, isRecord, readLines, SourceGap, sourceTime } from "./line-reader.js";
+import { gapReason, inspectFile, isRecord, readLines, readRecord, SourceGap, sourceTime } from "./line-reader.js";
 import type { CoverageReason } from "./model.js";
 
 const LARGEST_LOG = 16 * 1024 * 1024;
@@ -64,9 +66,16 @@ const writtenBefore = (path: string, from: number) => Number(inspectFile(path).m
 export function wroteSince(id: string, folder: string, from: number): boolean {
   try { if (!lstatSync(folder).isDirectory()) return true; }
   catch (error) { return gapReason(error) !== "source-missing"; }
-  return [getActivityLogPath(id, folder), deploymentTaskSnapshotPath(folder)].some(path => {
+  function recent(path: string) {
     try { return !writtenBefore(path, from); } catch (error) { return gapReason(error) !== "source-missing"; }
-  });
+  }
+  if (recent(getActivityLogPath(id, folder))) return true;
+  try {
+    if (lstatSync(join(folder, "task-owner.json"), { throwIfNoEntry: false })) {
+      return ["current", "pending", "native"].some(key => recent(join(folder, "tasks-v2-" + key)));
+    }
+    return recent(deploymentTaskSnapshotPath(folder)) || recent(join(folder, "tasks-v2-current"));
+  } catch { return true; }
 }
 
 function readLog(run: RunWindow, budget: ActivityBudget, note: Note): CoverageReason[] {
@@ -110,6 +119,24 @@ function classify(row: Record<string, unknown>): Evidence | undefined {
 function readTasks(run: RunWindow, budget: ActivityBudget, note: Note): CoverageReason[] {
   const path = deploymentTaskSnapshotPath(run.folder);
   try {
+    const owner = join(run.folder, "task-owner.json");
+    if (lstatSync(owner, { throwIfNoEntry: false })) {
+      const pointer = join(run.folder, "tasks-v2-current");
+      const dirty = ["pending", "native"].some(key => lstatSync(join(run.folder, "tasks-v2-" + key), { throwIfNoEntry: false }));
+      if (dirty) return ["source-unreadable"];
+      if (!lstatSync(pointer, { throwIfNoEntry: false }) || writtenBefore(pointer, run.from)) return [];
+      const before = inspectFile(owner);
+      const record = readRecord(owner, 4096, budget);
+      if (record.deployment !== run.id || (run.runtime && record.runtime !== run.runtime) ||
+          typeof record.generation !== "string" || !record.generation) return ["records-malformed"];
+      const view = taskJournal(run.folder, run.id, record.generation, () => budget.remainingMs()).read(budget);
+      const after = inspectFile(owner);
+      if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) return ["source-changed"];
+      if (view.state !== "current") return ["source-unreadable"];
+      noteTimes(view.snapshot.tasks);
+      return [];
+    }
+    if (lstatSync(join(run.folder, "tasks-v2-current"), { throwIfNoEntry: false })) return ["source-unreadable"];
     if (writtenBefore(path, run.from)) return [];
     // The list, and the files that prove who published it.
     for (const file of [path, `${path}.launch`, `${path}.publication`]) {
@@ -120,15 +147,18 @@ function readTasks(run: RunWindow, budget: ActivityBudget, note: Note): Coverage
       } catch (error) { if (gapReason(error) !== "source-missing") throw error; }
     }
     budget.chargeRecords();
-    const { snapshot } = readTaskPublication(path, run.id, run.runtime ?? undefined);
+    const { snapshot } = readTaskPublication(path, run.id, run.runtime ?? undefined, undefined, undefined, true);
     if (!snapshot) return ["source-unreadable"];
-    for (const task of snapshot.tasks) for (const text of [task.startedAt, task.endedAt]) {
-      const at = sourceTime(text);
-      if (at !== undefined) note("recorded", at);
-    }
+    noteTimes(snapshot.tasks);
     return [];
   } catch (error) {
     const reason = gapReason(error);
     return reason === "source-missing" ? [] : [reason]; // Many runs keep no task list.
+  }
+  function noteTimes(tasks: readonly { startedAt?: string; endedAt?: string }[]) {
+    for (const task of tasks) for (const text of [task.startedAt, task.endedAt]) {
+      const at = sourceTime(text);
+      if (at !== undefined) note("recorded", at);
+    }
   }
 }

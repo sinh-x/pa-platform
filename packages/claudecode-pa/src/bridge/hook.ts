@@ -10,10 +10,11 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path";
 // Built-ins only as well; decides nothing unless PA_REPOSITORY_WRITE_GUARD is set (Builder Manager).
 import { evaluateRepositoryWriteGuardFromEnvironment, selectionChangesGitWorkspace } from "@pa-platform/pa-core/repository-write-guard";
-import { checkTrackedToolCall, trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
+import { decisionTime, freshCheck, recordActivity, type Check } from "@pa-platform/pa-core/tracked-hooks";
+import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
-import { handleTaskEvent } from "./tasks.js";
+import { handleTaskEvent, trackedTaskEvent } from "./tasks.js";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "claudecode";
@@ -80,12 +81,14 @@ export function gate(payload: HookPayload, expectedSessionId: string | undefined
   return { allow: true };
 }
 
-function activity(env: NodeJS.ProcessEnv, kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>): void {
+function activity(env: NodeJS.ProcessEnv, kind: "text" | "tool_use" | "tool_result" | "error", body: string, partType: string, metadata?: Record<string, unknown>, deferred = false): void {
   const deployId = env["PA_DEPLOYMENT_ID"];
   const logPath = env["PA_ACTIVITY_LOG"];
   if (!deployId || !logPath) return;
+  const line = `${JSON.stringify({ deployId, timestamp: new Date().toISOString(), kind, source: SOURCE, body, partType, ...(metadata ? { metadata } : {}) })}\n`;
+  if (deferred) return recordActivity(logPath, line);
   mkdirSync(dirname(logPath), { recursive: true });
-  appendFileSync(logPath, `${JSON.stringify({ deployId, timestamp: new Date().toISOString(), kind, source: SOURCE, body, partType, ...(metadata ? { metadata } : {}) })}\n`);
+  appendFileSync(logPath, line);
 }
 
 function describeToolInput(payload: HookPayload): string {
@@ -94,24 +97,29 @@ function describeToolInput(payload: HookPayload): string {
   return bounded(`${payload.tool_name ?? "tool"}${main !== undefined ? `: ${typeof main === "string" ? main : JSON.stringify(main)}` : ""}`);
 }
 
-export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false): string | undefined {
+export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessEnv, trackOnly = false, checked?: { reason?: string; deliver?: (output: string) => void }): string | undefined {
+  const duties = env.PA_HOOK_DUTIES?.split(",");
+  const tracking = !trackOnly || !duties || duties.includes("claudecode.launch-tracking");
+  if (!tracking && event !== "PreToolUse" && event !== "PostToolUse") return;
   const observe = (kind: "text" | "error", body: string, partType: string) => activity(env, kind, body, partType);
   if (event === "PreToolUse") {
     let reason: string | undefined;
     if (trackOnly) {
-      reason = checkTrackedToolCall(payload.tool_name, payload.tool_input, payload.cwd);
+      reason = checked ? checked.reason : trackedToolDenial("sensitive-policy-unavailable");
     } else {
       const safety = gate(payload, env["PA_CPA_SESSION_ID"], env);
       reason = safety.allow ? handleTaskEvent(event, payload, env, observe) : safety.reason ?? "PA denied this tool call.";
     }
     if (reason) {
+      const output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      checked?.deliver?.(output);
       try {
-        if (trackOnly) activity(env, "error", reason, "tool_denied");
+        if (trackOnly) { if (tracking) activity(env, "error", reason, "tool_denied", undefined, true); }
         else activity(env, "error", bounded(`Denied ${payload.tool_name ?? "tool"}: ${reason}`), "tool_denied", { tool: payload.tool_name });
       } catch { /* the denial stands */ }
-      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      return output;
     }
-    try { activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }); } catch { /* observation only */ }
+    try { if (tracking) activity(env, "tool_use", describeToolInput(payload), "tool_call", { tool: payload.tool_name }, trackOnly); } catch { /* observation only */ }
     return undefined;
   }
   if (event === "SessionStart") {
@@ -127,32 +135,81 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
     // Also in a track-only session (PAP-423): task results are recorded for `status`, and nothing is denied.
-    handleTaskEvent(event, payload, env, observe);
-    activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
+    if (!trackOnly || (!env.PA_TASK_SOCKET && (!duties || duties.includes("claudecode.accepted-task-events")))) handleTaskEvent(event, payload, env, observe);
+    if (tracking) activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
   else if (event === "SessionEnd") activity(env, "text", "Claude Code session ended", "session_end", { reason: payload.reason });
   return undefined;
 }
 
-function main(): void {
+export async function trackedPreTool(payload: HookPayload, env: NodeJS.ProcessEnv, check?: Check, deliver?: (output: string) => void, time = decisionTime(env)) {
+  let reason: string | undefined;
+  try {
+    if (!time.expired()) reason = await (check ?? freshCheck(env, time))({
+      name: payload.tool_name!, input: payload.tool_input!, cwd: payload.cwd!,
+    });
+  } catch { reason = trackedToolDenial("invalid-call"); }
+  if (time.expired()) reason = trackedToolDenial("sensitive-policy-unavailable");
+  const output = handle("PreToolUse", payload, env, true, { reason, deliver });
+  if (!output && time.expired()) return handle("PreToolUse", payload, env, true,
+    { reason: trackedToolDenial("sensitive-policy-unavailable"), deliver });
+  return output;
+}
+
+async function main(): Promise<void> {
+  const time = decisionTime(process.env);
   const event = process.argv[2] ?? "";
   // Only the launcher-generated hook command selects tracking. An environment
   // marker inherited by a nested managed deployment cannot change its hook mode.
   const trackOnly = process.argv[3] === "--track-only";
+  // Tracking can observe calls without a task reader. Only a selected reader
+  // can reserve a native change. Never bypass an active evaluator.
+  const duties = process.env.PA_HOOK_DUTIES?.split(",");
+  const tasks = trackOnly && process.env.PA_TASK_SOCKET && duties?.includes("claudecode.accepted-task-events");
+  const observe = trackOnly && (tasks || duties?.includes("claudecode.launch-tracking")) &&
+    event === "PreToolUse" && process.argv[4] === "--observe-only" &&
+    !duties?.includes("claudecode.tool-check") && !process.env.PA_HOOK_SOCKET;
+  // Once stdout is flushed, a stalled observation must not hold this
+  // one-shot process open through the reserved delivery margin.
+  function finish(output = "") {
+    process.stdout.end(output, () => setTimeout(() => process.exit(0), 100).unref());
+  }
   try {
     const raw = readFileSync(0, "utf8");
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
+    if (observe) {
+      handle(event, payload, process.env, true, {});
+      if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
+      finish();
+      return;
+    }
+    if (trackOnly && event === "PreToolUse") {
+      if (!await trackedPreTool(payload, process.env, undefined, finish, time)) {
+        if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
+        if (time.expired()) handle(event, payload, process.env, true,
+          { reason: trackedToolDenial("sensitive-policy-unavailable"), deliver: finish });
+        else finish();
+      }
+      return;
+    }
+    if (tasks) await trackedTaskEvent(event, payload, process.env).catch(() => {
+      activity(process.env, "error", "PA could not verify native task history. Ask the session owner to reconcile the last change.", "task_snapshot_persistence");
+    });
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
   } catch (error) {
+    if (observe) return;
     if (event === "PreToolUse") {
       // Never log the raw payload or exception. A logging fault cannot undo a denial.
       const reason = trackOnly ? trackedToolDenial("invalid-call") : "PA safety gate could not evaluate this tool call.";
-      if (trackOnly) try { activity(process.env, "error", reason, "tool_denied"); } catch { /* the denial stands */ }
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }));
+      const output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      if (trackOnly) finish(output);
+      else process.stdout.write(output);
+      if (trackOnly) try { activity(process.env, "error", reason, "tool_denied", undefined, true); } catch { /* the denial stands */ }
       return;
     }
+    if (trackOnly) return;
     process.stderr.write(`cpa hook ${event}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 }

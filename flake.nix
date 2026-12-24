@@ -32,6 +32,10 @@
         enableChromeDevtoolsAxi ? false,
         enableQuotaAxi ? false,
         enableLavishAxi ? false,
+        # Names the installation-owned hook authority, for example
+        # { authority = "/var/lib/pa-hooks"; purpose = "installation"; }.
+        # The default selects no PAPC hooks.
+        hookInstallation ? null,
       }:
         let
           pkgs = pkgsFor system;
@@ -94,9 +98,12 @@
             git
             sqlcipher
           ]);
+          bindHooks = package:
+            if hookInstallation == null then package
+            else import ./nix/pap-463/installation.nix ({ inherit pkgs package; } // hookInstallation);
         in
         # Force all selectors even when a caller requests only drvPath.
-        builtins.deepSeq [ axiSelection pluginSelection ] (pkgs.stdenv.mkDerivation (finalAttrs: {
+        builtins.deepSeq [ axiSelection pluginSelection ] (bindHooks (pkgs.stdenv.mkDerivation (finalAttrs: {
           pname = "pa-platform";
           version = packageJson.version;
 
@@ -361,7 +368,7 @@
             license = licenses.mit;
             platforms = platforms.linux;
           };
-        }));
+        })));
 
     in
     {
@@ -370,6 +377,8 @@
       nixosModules.default = self.nixosModules.pa-server;
 
       lib.mkPaPlatform = paPlatformFor;
+      # The approved PAPC runtime, checked against its independent list.
+      lib.mkPapcHooks = system: archive: import ./nix/pap-463/closure.nix { pkgs = pkgsFor system; inherit archive; };
       packages = forAllSystems (system:
         let
           defaultPaPlatform = paPlatformFor system {};
