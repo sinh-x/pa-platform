@@ -1,12 +1,13 @@
 # Antigravity tracking, previews and saved usage
 
-PA supports explicit Antigravity previews with `pa run agy`. The Nix package
-also includes `pa-agy` for the same guarded command. To preview a model, the
-operator supplies the native `agy` binary on PATH. PA checks the model listing
-from that binary. `pa run agy --help` works without it. If the inventory check
+`pa run agy` starts a tracked Antigravity session. The Nix package includes
+`pa-agy` for the same command. Both use the native `agy` binary on PATH and its
+existing account and settings. PA checks the model listing before a preview or
+launch. `pa run agy --help` works without the binary. If the inventory check
 blocks, ask the installation owner to verify the binary and complete model
-listing before repeating the request. Install and configure native Antigravity
-through your usual setup. PA uses the existing native account and settings.
+listing before repeating the request.
+
+## Preview a session
 
 ```sh
 NO_COLOR=1 pa run agy --dry-run --model carbon --effort xhigh --result answer-only
@@ -21,21 +22,21 @@ unverified. A ticket worktree needs an explicit ticket. A preview can check
 model metadata and does not create a job, primer, checkout change, or deployment
 record.
 
-An answer-only declaration states the expected result. A verified assignment
-can require two results in controlled tests. Live declaration references are
-unavailable. With no declaration, a normal exit without failure would be
-partial. Protected starts remain blocked while live protection is unverified.
-Managed deploy and Builder delegation are unavailable on agy.
+Result options and ticket worktrees are preview-only. An answer-only declaration
+states the expected result, and a verified assignment can require two results
+in controlled tests. With no declaration, a normal exit without failure would
+be partial.
 
-## Start a tracking-only session
+## Start a tracked session
 
-Use the explicit opt-in on each direct request. Both entrypoints use the current
-directory. Headless tracking needs an objective. Supply an optional ticket
-explicitly or inherit a canonical `PA_TICKET_ID` from the calling session.
+Both entrypoints track live sessions by default in the current directory.
+`--tracking-only` is an optional compatibility flag. Headless sessions need a
+team or an objective.
 
 ```sh
-pa run agy --tracking-only --model neon
-pa-agy --tracking-only --headless --ticket PAP-464 --objective 'Summarize local notes'
+pa run agy --team rogue-one --objective "testing"
+pa-agy --team rogue-one --objective "testing"
+pa-agy --headless --ticket PAP-464 --objective 'Summarize local notes'
 pa status --running
 pa status d-123abc
 pa status --wait d-123abc
@@ -43,23 +44,26 @@ pa status --wait d-123abc
 
 Use the deployment ID printed by the start command in place of `d-123abc`.
 The headless command returns after PA records the native PID. Interactive
-tracking keeps the native terminal attached. Starts without the opt-in remain
-blocked. Team, mode, result declarations, ticket worktrees and native argument
-passthrough are unavailable on the tracking route. Plain `agy` sessions run
-outside PA.
+tracking keeps the native terminal attached. Plain `agy` sessions run outside PA.
 
-PA hooks are absent and native permissions apply. Native-hook trials observed
-protected synthetic reads proceeding after checker timeout, crash or invalid
-reply, and prompt delivery proceeding after a checker crash. Tracking provides
-none of the PA checks C1–C6. Managed workflows, delegation, tasks, automatic
-token usage and verified results are unavailable.
+With `--team`, PA loads the selected team's eligible instructions and
+configured default mode. Use `--mode` with `--team` to select another eligible
+mode. Some modes require a ticket. Pass `--ticket` or inherit a canonical
+`PA_TICKET_ID` from the calling session. Use `--model` and `--effort` to override
+the configured settings for this run.
 
-PA saves the private `primer.md` with context and objective. For headless runs
+PA hooks are unavailable, and native Antigravity permissions apply. Managed,
+profile and capability workflows, delegation, PA tasks, native argument
+passthrough, automatic token usage and verified results are unavailable.
+
+PA saves context and the objective in a private `primer.md`. For a team run,
+PA sends a kickoff prompt pointing Antigravity to that file. Without a team,
+PA passes the prompt inline to Antigravity. For headless runs
 the private `headless.log` contains raw native stdout and stderr, which can
 include sensitive data. Read it locally using the path shown by PA. Deployment
 status and activity record the selected model, lifecycle and output location.
 They exclude the prompt and raw native output. Treat the deployment folder as
-private. The native executable also receives the primer as an argument.
+private.
 
 A clean native exit records a partial outcome because results are unverified.
 A process failure or signal records a crash when the launcher can confirm

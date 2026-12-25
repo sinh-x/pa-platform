@@ -222,11 +222,13 @@ printf '%s\n' 'model_aliases: {pi: invalid}' > "$custom_platform_dir/config.yaml
 __completion_expect_not_contains invalid-catalog 'ppa run --model ' new; or set failed 1
 
 __completion_expect_contains agy-runtime 'pa run ag' agy; or set failed 1
+__completion_expect_contains agy-team 'pa run agy --team ' builder; or set failed 1
+__completion_expect_contains agy-mode 'pa run agy --team builder --mode ' implement; or set failed 1
 __completion_expect_contains agy-model 'pa run agy --model ' carbon; or set failed 1
 __completion_expect_contains agy-result 'pa run agy --result ' answer-only; or set failed 1
 __completion_expect_contains agy-usage 'pa usage daily --runtime ' agy; or set failed 1
 __completion_expect_contains agy-file 'pa usage daily --agy-' --agy-usage-file; or set failed 1
-for option in --dry-run --tracking-only --headless --ticket-worktree --model --effort --result
+for option in --dry-run --tracking-only --headless --team --mode --ticket-worktree --model --effort --result
     __completion_expect_contains agy-option 'pa run agy --' "$option"; or set failed 1
 end
 for option in --provider --auto --result-ref --runtime --objective-file
