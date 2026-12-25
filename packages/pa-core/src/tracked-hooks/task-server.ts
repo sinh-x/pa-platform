@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { readProcessFingerprint } from "../deploy/repository-admission.js";
 import { nativeSocket, receive } from "./channel.js";
 import { launchMembership } from "./membership.js";
-import { launchTasks, type NativeSource, type TaskRequest, type TaskChange } from "./tasks.js";
+import { launchTasks, type TaskRequest, type TaskChange } from "./tasks.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
 import { inLaunchDirectory, type NativeEvent, type TaskCommand } from "./task-client.js";
 
@@ -62,15 +62,7 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
     if (event.phase === "reserve") return;
     const source = nativeObservation(reader, event, operation);
     if (!source || event.phase !== "result") throw Error();
-    const checked: NativeSource = {
-      stamp: () => source.stamp(),
-      matches: snapshot => {
-        const expected = event.change.action === "add" ? snapshot.nextId - 1 :
-          "id" in event.change ? event.change.id : undefined;
-        return expected === event.resultId && source.matches(snapshot);
-      },
-    };
-    const result = source.restored ? tasks.reconcile?.(request, checked) : tasks.apply(request, checked);
+    const result = source.restored ? tasks.reconcile?.(request, source) : tasks.apply(request, source);
     if (result?.state !== "committed" && result?.state !== "replay") throw Error();
   }
   const open = nativeSocket();
@@ -126,10 +118,10 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
         }
         if (outcome?.state !== "committed" && outcome?.state !== "replay") throw Error();
       }
-      const view = tasks.publication()();
-      const waiting = launch.runtimeName === "codex" && view.state === "unavailable" &&
-        !lstatSync(launch.deployDir + "/tasks-v2-current", { throwIfNoEntry: false }) &&
-        !lstatSync(launch.deployDir + "/tasks-v2-pending", { throwIfNoEntry: false });
+      const publication = tasks.publication()();
+      const waiting = launch.runtimeName === "codex" && publication.state === "absent";
+      const view = publication.state === "absent" || publication.state === "unconfirmed"
+        ? { state: "unavailable" } : publication;
       if (!tasks.valid() || (!read && command.action !== "invalidate" && command.action !== "native" && view.state !== "current")) throw Error();
       socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view, waiting } }));
     }

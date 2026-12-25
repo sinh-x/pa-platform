@@ -614,11 +614,16 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       if (legacyOnly) return { notice: TASK_TIMING_UNAVAILABLE };
       const record = JSON.parse(readFileSync(owner, "utf8"));
       if (record.deployment !== id || (runtime && record.runtime !== runtime) || !record.generation) throw Error();
-      const view = taskJournal(dir, id, record.generation, () => {}).read();
-      if (view.state === "unavailable") return { notice: TASK_TIMING_UNAVAILABLE };
+      const view = taskJournal(dir, id, record.generation, () => {}).readState();
+      if (view.state === "unconfirmed") return { notice: record.runtime === "claudecode"
+        ? "Task progress unconfirmed. Check the original operation with the session owner before retrying."
+        : TASK_TIMING_UNAVAILABLE };
+      if (view.state === "unavailable" || view.state === "absent") return { notice: TASK_TIMING_UNAVAILABLE };
       if (view.state === "stale") return { snapshot: view.snapshot, frozenAt: view.frozenAt,
         notice: view.reason === "divergence" ? "Native tasks differ from the PA save. Timer stopped. Ask the session owner to reconcile the change."
-          : "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
+          : view.reason === "native-unconfirmed"
+            ? "Task progress unconfirmed. Timer stopped. Check the original operation with the session owner before retrying."
+            : "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
       if (record.runtime === "pi" && !confirmsPi?.(view.snapshot, view.token)) {
         return { snapshot: view.snapshot, journalToken: view.token, frozenAt: view.snapshot.updatedAt,
           unverifiedSave: true, notice: unverifiedSaveNotice(view.snapshot.updatedAt, now) };

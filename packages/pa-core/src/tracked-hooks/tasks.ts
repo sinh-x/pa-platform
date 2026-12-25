@@ -1,4 +1,4 @@
-import { taskJournal, type NativeSource, type Projection, type Outcome } from "../deploy/task-journal.js";
+import { taskJournal, type NativeSource, type JournalView, type Projection, type Outcome } from "../deploy/task-journal.js";
 import { requireProof, type TaskRequest } from "../deploy/task-history.js";
 import type { launchMembership } from "./membership.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
@@ -28,22 +28,25 @@ export function launchTasks(receipt: LaunchReceipt, membership: ReturnType<typeo
       if (role !== "tasks") return { state: "unavailable" };
       return journal.apply(request, native);
     },
-    publication: taskPublication(journal.read),
+    publication: taskPublication(journal.readState),
   };
 }
 
 // Each display selection owns its own closure. The consumer must dispose
 // the attachment on a switch, including before returning to the same peer.
-export function taskPublication(read: () => Projection) {
+export function taskPublication(read: () => JournalView) {
   let sequence = 0;
   return () => {
     const selected = ++sequence;
     const observed = read();
-    return (): Projection => {
+    return (): JournalView => {
       if (selected !== sequence || observed.state === "unavailable") return { state: "unavailable" };
       const current = read();
-      if (selected !== sequence || current.state === "unavailable" || current.token !== observed.token ||
-          current.state !== observed.state) return { state: "unavailable" };
+      if (selected !== sequence || current.state !== observed.state ||
+          ("token" in current && (!("token" in observed) || current.token !== observed.token)) ||
+          (current.state === "stale" && observed.state === "stale" && current.reason !== observed.reason)) {
+        return { state: "unavailable" };
+      }
       return current;
     };
   };

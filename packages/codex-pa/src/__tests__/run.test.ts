@@ -542,6 +542,50 @@ const footerText = (out: string): string => {
   return JSON.stringify(JSON.parse(text));
 };
 
+test("Codex waits only for clean history under the task owner lock", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const dir = env.PA_DEPLOYMENT_DIR!;
+      const footer = async () => footerText((await host.run([built("statusline.js")], footerRequest(root))).out);
+      const pointer = join(dir, "tasks-v2-current");
+      try {
+        assert.match(await footer(), /Waiting for first task/);
+        assert.equal(existsSync(pointer), false);
+        const release = await holdLock(dir);
+        try {
+          assert.doesNotMatch(await footer(), /Waiting for first task|No task added yet|0\/0/);
+        } finally { await release(); }
+        assert.equal((await host.run([built("cli.js"), "task", "add", "Check"])).status, 0);
+        assert.match(await footer(), /0\/1/);
+        const saved = readFileSync(pointer);
+        rmSync(pointer);
+        assert.doesNotMatch(await footer(), /Waiting for first task|No task added yet|0\/0/);
+        assert.equal(existsSync(pointer), false);
+        writeFileSync(pointer, saved, { mode: 0o600 });
+        assert.match(await footer(), /0\/1/);
+        for (const length of [2000, 2001]) {
+          const invalid = "private-marker\x1b\nReason: ".padEnd(length, "🧪");
+          const args = [built("cli.js"), "task", "add", invalid];
+          const result = await host.run(args);
+          assert.deepEqual(await host.run(args, "", { ...env, NO_COLOR: "1" }), result);
+          assert.equal(result.status, 1);
+          assert.equal(result.out, "");
+          assert.doesNotMatch(result.err, /private-marker|\x1b/);
+          assert.ok(result.err.length <= 2000);
+          for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) {
+            assert.equal(result.err.split(label + ":").length, 2);
+          }
+        }
+        assert.deepEqual(readFileSync(pointer), saved);
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
 test("Codex reports an oversized change on stderr and preserves the list", async t => {
   await codexFixture(t, async (root, launch, log) => {
     const result = await launch([], { run: async (_, __, { env, onPid }) => {

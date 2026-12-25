@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -107,6 +107,64 @@ test("V3 empty startup, identical additions, 3/8 to 4/8, delayed and foreign fra
   assert.deepEqual(x.current().snapshot, latest);
 });
 
+test("V2 only a verified absence can survive publication as waiting", t => {
+  const x = fixture(t);
+  assert.deepEqual(x.readState(), { state: "absent" });
+  assert.deepEqual(readdirSync(x.root), []);
+  const waiting = taskPublication(x.readState)();
+  const interrupted = taskJournal(x.root, "d-test", "X", noop, step => {
+    if (step === "intent:rename") throw Error();
+  });
+  assert.equal(interrupted.apply(first).state, "unavailable");
+  assert.deepEqual(x.readState(), { state: "unconfirmed" });
+  assert.deepEqual(waiting(), { state: "unavailable" });
+  assert.deepEqual(readdirSync(x.root), ["tasks-v2-intent"]);
+  assert.equal(x.apply(first).state, "committed");
+  assert.equal(x.submit("late-startup", { action: "initialize" }).state, "replay");
+  const start = x.commit({ action: "start", id: 1 });
+  const current = x.current();
+  assert.equal(x.submit("later-startup", { action: "initialize" }).state, "replay");
+  assert.equal(x.apply(start).state, "replay");
+  assert.deepEqual(x.current(), current);
+  assert.equal(current.snapshot.tasks.length, 1);
+  assert.ok(current.snapshot.tasks[0].startedAt);
+  rmSync(join(x.root, "tasks-v2-current"));
+  assert.deepEqual(x.readState(), { state: "unavailable" });
+});
+
+test("V2 the first reserved native edit is unconfirmed without a saved snapshot", t => {
+  const x = fixture(t);
+  assert.equal(x.reserveNative(first), "reserved");
+  assert.deepEqual(x.readState(), { state: "unconfirmed" });
+  assert.deepEqual(readdirSync(x.root), ["tasks-v2-native"]);
+  const source: NativeSource = {
+    stamp: () => ({ generation: "X", sequence: 1, source: "fixture", operation: first.operation }),
+    matches: s => s.tasks[0]?.text === add.text,
+  };
+  const result = x.apply(first, source);
+  assert.equal(result.state, "committed");
+  assert.deepEqual(x.apply(first, source), { ...result, state: "replay" });
+  assert.equal(x.current().snapshot.tasks.length, 1);
+});
+
+test("a contradictory native result cannot replace a proven difference", t => {
+  const x = fixture(t);
+  x.commit(add);
+  const edit = x.request({ action: "start", id: 1 });
+  const source: NativeSource = {
+    stamp: () => ({ generation: "X", sequence: 1, source: "fixture", operation: edit.operation }),
+    matches: () => false,
+  };
+  assert.equal(x.apply(edit, source).state, "divergence");
+  const saved = x.read();
+  source.matches = s => s.tasks[0]?.status === "in_progress";
+  assert.equal(x.apply(edit, source).state, "unavailable");
+  assert.deepEqual(x.read(), saved);
+  source.matches = s => s.tasks[0]?.status === "pending";
+  assert.equal(x.reconcile(edit, source).state, "replay");
+  assert.equal(x.current().snapshot.tasks[0]?.startedAt, undefined);
+});
+
 test("V3 edit, unlink, retire, terminal and uncertain history", t => {
   const x = fixture(t);
   const original = x.commit(add);
@@ -147,22 +205,27 @@ test("V3 mixed, foreign, missing and protected native evidence freezes until sta
   const request = x.request({ action: "start", id: 1 });
   let stamp = { generation: "Y", sequence: 1, operation: request.operation, source: "a" };
   const source: NativeSource = { stamp: () => stamp, matches: () => true };
-  assert.equal(x.apply(request, source).state, "divergence");
+  assert.equal(x.apply(request, source).state, "unavailable");
   stamp.generation = "X";
   source.matches = () => { stamp.sequence++; return true; };
-  assert.equal(x.apply(request, source).state, "divergence");
+  assert.equal(x.apply(request, source).state, "unavailable");
   const stale = x.read();
   assert.equal(stale.state, "stale");
+  assert.equal(stale.reason, "native-unconfirmed");
   assert.equal(stale.frozenAt, stale.snapshot.updatedAt);
   stamp.sequence = 1;
   source.matches = s => s.tasks[0].status === "in_progress";
   assert.equal(x.apply(request, source).state, "committed");
   const deletion = x.request({ action: "delete", id: 1 });
   stamp = { ...stamp, sequence: 2, operation: deletion.operation };
+  assert.equal(x.apply(deletion, source).state, "unavailable");
+  source.matches = s => s.tasks.length === 0;
   assert.equal(x.apply(deletion, source).state, "divergence");
-  source.matches = () => false;
-  assert.equal(x.reconcile(deletion, source).state, "unavailable");
-  assert.equal(x.read().state, "stale");
+  assert.equal(x.reconcile(deletion, source).state, "divergence");
+  const mismatch = x.read();
+  assert.equal(mismatch.state, "stale");
+  assert.equal(mismatch.reason, "divergence");
+  assert.equal(mismatch.frozenAt, mismatch.snapshot.updatedAt);
   source.matches = s => s.tasks.length === 1;
   assert.equal(x.reconcile(deletion, source).state, "replay");
   assert.equal(x.current().snapshot.tasks[0].status, "in_progress");
@@ -333,10 +396,10 @@ test("V3 preflight survives a lost native notification, mixed scan and lost ackn
   const remove = x.request({ action: "delete", id: 1 });
   assert.equal(x.reserveNative(remove), "reserved");
   assert.equal(x.read().state, "stale");
-  assert.equal(x.apply(original).state, "divergence");
+  assert.equal(x.apply(original).state, "unavailable");
   const stamp = { generation: "X", source: "a", sequence: 1, operation: remove.operation };
   const source: NativeSource = { stamp: () => stamp, matches: () => { stamp.source = "b"; return true; } };
-  assert.equal(x.apply(remove, source).state, "divergence");
+  assert.equal(x.apply(remove, source).state, "unavailable");
   source.matches = s => s.tasks.length === 0;
   const interrupted = taskJournal(x.root, "d-test", "X", noop, step => {
     if (step === "current:verified") throw Error();

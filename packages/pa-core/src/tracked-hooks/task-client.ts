@@ -140,7 +140,8 @@ export function hasTaskOwner(dir: string) {
 
 export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelivery, timeout?: number) {
   const result = await taskCall(env, { action: "observe" }, { epoch: previous?.epoch, timeout });
-  if (previous && (previous.view.state !== result.view.state ||
+  if (previous && (previous.waiting !== result.waiting || previous.view.state !== result.view.state ||
+      (previous.view.state === "stale" && result.view.state === "stale" && previous.view.reason !== result.view.reason) ||
       (previous.view.state !== "unavailable" && result.view.state !== "unavailable" &&
         previous.view.token !== result.view.token))) throw Error();
   return result;

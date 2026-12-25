@@ -184,7 +184,8 @@ test("cpa run supplies verified context and the configured Claude status callbac
           const post = (payload: object) => call([hook, "PostToolUse", "--track-only"], payload);
           const cli = join(dist, "cli.js");
           assert.match((await call([cli, "task", "--help"], {})).stdout, /native task remains unchanged/);
-          const stale = async () => assert.match((await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /Native tasks differ/);
+          const stale = async (notice: string) => assert.ok(
+            (await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout.includes(notice));
           rows.push({ id: 1, text: "Fresh", status: "pending", dependencies: [] });
           publish(1, "create-1", 1);
           const good = frame!;
@@ -192,12 +193,12 @@ test("cpa run supplies verified context and the configured Claude status callbac
             { list: "other" }, { sequence: 2 }, { result: undefined }, { result: { ...good.result!, id: 2 } }]) {
             frame = { ...good, ...bad };
             await post(add);
-            await stale();
+            await stale(unconfirmed);
           }
           frame = good;
           mixed = true;
           await post(add);
-          await stale();
+          await stale(unconfirmed);
           mixed = false;
           for (let i = 0; i < 2; i++) assert.equal((await post(add)).stdout, "");
           const cancelled = await call([join(dist, "cli.js"), "task", "cancel", "1"], {});
@@ -227,7 +228,7 @@ test("cpa run supplies verified context and the configured Claude status callbac
           publish(2, "delete-1", 1);
           frame!.rows = [];
           await change("delete-1", "1", { status: "deleted" });
-          await stale();
+          await stale(difference);
           publish(2, "delete-1", 1, true);
           await change("delete-1", "1", { status: "deleted" });
           rows.push({ ...rows[0]!, id: 2 });
@@ -893,10 +894,10 @@ test("headless Claude denies before reservation and withholds unconfirmed native
           assert.equal(view().notice, undefined);
           assert.equal(view().snapshot?.tasks.length, 0);
           assert.equal(await invoke("PreToolUse", add), "");
-          assert.match(view().notice!, /Native tasks differ/);
+          assert.equal(view().notice, unconfirmed);
           const response = { ...add, tool_response: { task: { id: "1", subject: "Plan" } } };
           await invoke("PostToolUse", response);
-          assert.match(view().notice!, /Native tasks differ/);
+          assert.equal(view().notice, unconfirmed);
           ready = true;
           await invoke("PostToolUse", response);
           assert.equal(view().notice, undefined);
@@ -911,6 +912,9 @@ test("headless Claude denies before reservation and withholds unconfirmed native
 type NativeReader = NonNullable<NonNullable<Parameters<typeof runTrackedClaude>[1]>["nativeReader"]>;
 type NativeFrame = NonNullable<ReturnType<NativeReader["read"]>>;
 const built = (name: string) => fileURLToPath(new URL("../../dist/" + name, import.meta.url));
+const unconfirmed = "Task progress unconfirmed. Timer stopped. Check the original operation with the session owner before retrying.";
+const noSavedProgress = "Task progress unconfirmed. Check the original operation with the session owner before retrying.";
+const difference = "Native tasks differ from the PA save. Timer stopped. Ask the session owner to reconcile the change.";
 
 /** Claude's own task store and the installation owner's trusted view of it. */
 function nativeStore() {
@@ -937,6 +941,7 @@ function nativeStore() {
       }
     },
     restore() { rows = structuredClone(prior); },
+    disconnect() { frame = undefined; },
     prove(list: string, operation: string, overrides: Partial<NativeFrame> = {}, restored = false) {
       frame = { version: 1, source: reader.source, generation: list, list, session: list, sequence, clean: true,
         result: { operation, id: ids.get(operation)!, success: true, restored }, rows: structuredClone(rows), ...overrides };
@@ -988,7 +993,16 @@ test("Claude reserves task changes without an evaluator and withholds history un
             assert.deepEqual(await host.run([built("bridge/hook.js"), "PreToolUse", "--track-only", "--observe-only"], payload),
               { status: 0, out: "", err: "" });
             store.accept(operation, change);
-            if (operation === "second") assert.match(view().notice!, /Native tasks differ/);
+            assert.equal(view().notice, operation === "first" ? noSavedProgress : unconfirmed);
+            if (operation === "first") {
+              assert.equal(view().snapshot, undefined);
+              assert.equal(view().frozenAt, undefined);
+              const status = await host.run([built("cli.js"), "status", env.PA_DEPLOYMENT_ID!]);
+              assert.equal(status.status, 0);
+              assert.equal(status.err, "");
+              assert.ok(status.out.includes(noSavedProgress));
+              assert.doesNotMatch(status.out, /Session tasks: 0\/0|Native tasks differ|Timer stopped/);
+            }
             store.prove(list, operation);
             assert.deepEqual(await host.run([built("bridge/hook.js"), "PostToolUse", "--track-only"], payload),
               { status: 0, out: "", err: "" });
@@ -1031,12 +1045,91 @@ test("two accepted Claude updates without an intermediate observation withhold t
             for (const id of order) {
               store.prove(list, "edit" + id);
               await send("PostToolUse", "edit" + id, edit(id));
-              assert.match(view().notice!, /Native tasks differ/);
+              assert.equal(view().notice, unconfirmed);
             }
             return { exitCode: 0 };
           } finally { host.kill(); }
         } }), 0, h.stderr.join("\n"));
     }
+  });
+});
+
+test("Claude status and context distinguish a reserved operation from a proven difference", async () => {
+  await withFixture(async f => {
+    const h = harness(f);
+    allowCalls(f, h);
+    const store = nativeStore();
+    const result = await runTrackedClaude([], { ...h.deps, nativeReader: store.reader, hookScriptPath: built("bridge/hook.js"),
+      run: async (_, __, { env, onPid }) => {
+        const host = commandHost(f.work, env);
+        onPid!(host.pid);
+        const id = env.PA_DEPLOYMENT_ID!, list = env.CLAUDE_CODE_TASK_LIST_ID!, dir = env.PA_DEPLOYMENT_DIR!;
+        const send = async (phase: string, operation: string, change: Change) => {
+          const payload = store.event(f.work, list, operation, change);
+          assert.deepEqual(await host.run([built("bridge/hook.js"), phase, "--track-only"], payload), { status: 0, out: "", err: "" });
+        };
+        const apply = async (operation: string, change: Change) => {
+          store.accept(operation, change);
+          store.prove(list, operation);
+          await send("PostToolUse", operation, change);
+        };
+        const cli = async (args: string[], noColor = false) => {
+          const reply = await host.run([built("cli.js"), ...args], "", noColor ? { ...env, NO_COLOR: "1" } : env);
+          assert.equal(reply.status, 0, reply.err);
+          assert.equal(reply.err, "");
+          return reply.out;
+        };
+        const context = async (named: boolean) => JSON.parse(await cli(["context", "--json", ...(named ? ["--deployment", id] : [])]));
+        try {
+          await apply("plan", { action: "add", text: "Plan" });
+          await apply("verify", { action: "add", text: "Verify" });
+          await apply("start", { action: "start", id: 1 });
+          const current = (await context(false)).todo;
+          const { active, ...savedTodo } = current;
+          assert.equal(savedTodo.completed, 0);
+          assert.equal(savedTodo.total, 2);
+          assert.equal(active.id, 1);
+          const pointer = JSON.parse(readFileSync(join(dir, "tasks-v2-current"), "utf8"));
+          const saved = readFileSync(join(dir, "tasks-v2-revision-" + pointer.revision), "utf8");
+          const frozenAt = JSON.parse(saved).result.snapshot.updatedAt;
+          const inspect = async (notice: string) => {
+            const outputs = await Promise.all([
+              context(false), context(true), cli(["status", id]), cli(["status", id], true),
+              cli(["context"], true), cli(["context", "--deployment", id], true),
+            ]);
+            for (const json of outputs.slice(0, 2)) assert.deepEqual(json.todo, { ...savedTodo, notice, frozenAt });
+            for (const plain of outputs.slice(2)) {
+              assert.ok(plain.includes(notice), plain);
+              assert.match(plain, /0\/2 completed/);
+              assert.doesNotMatch(plain, /\x1b|fixture-owner|tasks-v2|\(running\)/);
+              if (notice === unconfirmed) assert.doesNotMatch(plain, /Native tasks differ|reconcile the change/);
+            }
+            assert.equal(readFileSync(join(dir, "tasks-v2-revision-" + pointer.revision), "utf8"), saved);
+            assert.deepEqual(JSON.parse(readFileSync(join(dir, "tasks-v2-current"), "utf8")), pointer);
+          };
+          const change = { action: "delete", id: 1 } as const;
+          await send("PreToolUse", "delete", change);
+          await inspect(unconfirmed);
+          store.accept("delete", change);
+          store.disconnect();
+          await send("PostToolUse", "delete", change);
+          await inspect(unconfirmed);
+          store.prove(list, "delete", { rows: [{ ...savedTodo.tasks[1], dependencies: [0] }] });
+          await send("PostToolUse", "delete", change);
+          await inspect(unconfirmed);
+          store.prove(list, "delete");
+          await send("PostToolUse", "delete", change);
+          await inspect(difference);
+          store.restore();
+          store.prove(list, "delete", {}, true);
+          await send("PostToolUse", "delete", change);
+          assert.deepEqual((await context(false)).todo, current);
+          assert.deepEqual((await context(true)).todo, current);
+          assert.doesNotMatch(await cli(["status", id], true), /Task progress unconfirmed|Native tasks differ/);
+        } finally { host.kill(); }
+        return { exitCode: 0 };
+      } });
+    assert.equal(result, 0, h.stderr.join("\n"));
   });
 });
 
