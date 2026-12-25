@@ -491,6 +491,10 @@ export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode |
 
 /** Check Markdown in the actual session wrapper, including its user objective. */
 export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction): string {
+  return appendTrackedTeam("codex", prefix, teamConfig, mode, templateVars, cwd, teamInstruction);
+}
+
+export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction): string {
   const emitted = new Set<string>();
   const adapt = (text: string) => text.replaceAll("<runtime-adapter>", "pa");
   function include(file: string, label: string) {
@@ -516,7 +520,9 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
     guides(guides, sharedGuidePath) {
       if (!guides.length && !sharedGuidePath) return "";
       const lines = ["## Workflow guides",
-        "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
+        runtime === "agy"
+          ? "Resolve relative links from each source file. Use only available native agy tools. PA task tracking and managed workflows are unavailable."
+          : "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
       if (sharedGuidePath) lines.push(`Workflow guide (${sharedGuidePath}) is included above as the Team instruction.`);
       for (const { file, position } of guides) {
         try { lines.push(include(file, "Workflow guide")); }

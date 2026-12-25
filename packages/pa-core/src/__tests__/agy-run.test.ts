@@ -93,7 +93,7 @@ function diagnostic(text: string) {
   assert.doesNotMatch(text, /PRIVATE|Proposed command|\x1b/);
 }
 
-test("built launcher, isolated metadata and declaration owner preserve privacy and refuse unqualified starts", t => {
+test("built launcher, isolated metadata and declaration owner preserve privacy and refuse live result and checkout options", t => {
   const dir = mkdtempSync(join(tmpdir(), "agy-test-"));
   const original = process.env;
   t.after(() => { process.env = original; rmSync(dir, { recursive: true, force: true }); });
@@ -131,7 +131,7 @@ ${body}`, { mode: 0o700 });
   const success = `console.error("Fetching available models..."); process.stdout.write(${JSON.stringify(listing)});`;
   assert.match(run(["--dry-run"]), /inventory/);
   fake(success);
-  assert.match(run(["--help"], true), /--result answer-only[\s\S]+--result-ref[\s\S]+No result declared/);
+  assert.match(run(["--help"], true), /--team NAME[\s\S]+Optional compatibility flag[\s\S]+No result declared[\s\S]+--result answer-only[\s\S]+--result-ref/);
   for (const args of [["--team", "builder"], ["--team", "builder", "--mode", "protected"], ["--mode", "unknown"],
     ["--team", "builder", "--mode", "missing"], ["--ticket", "bad"], ["--headless"], ["--", "--model", "PRIVATE"],
     ["--result-ref", "PRIVATE"], ["--result", "answer-only", "--result-ref", "PRIVATE"],
@@ -151,9 +151,9 @@ ${body}`, { mode: 0o700 });
   }
   for (const mode of [[], ["--headless"]]) {
     for (const result of [[], ["--result=answer-only"]]) {
-      const message = run([...mode, "--objective", "PRIVATE", ...result]);
+      const message = run([...mode, "--objective", "PRIVATE", "--ticket-worktree", ...result]);
       assert.match(message, result.length ? /Result: answer only/ : /No result declared/);
-      assert.match(message, /starts are disabled/);
+      assert.match(message, /current checkout/);
     }
   }
   assert.deepEqual(readdirSync(home), []);
@@ -198,7 +198,7 @@ ${body}`, { mode: 0o700 });
   assert.equal(readFileSync(join(dir, "builder.yaml"), "utf8"), builder);
 });
 
-test("explicit agy tracking registers one private native run in each mode and settles only on exit", async t => {
+test("agy tracking registers one private native run in each mode and settles only on exit", async t => {
   const dir = mkdtempSync(join(tmpdir(), "agy-tracking-"));
   const original = process.env;
   const home = join(dir, "home");
@@ -257,9 +257,28 @@ else {
   ${exit}
 }
 `, { mode: 0o700 });
+  const teams = join(home, "teams");
+  mkdirSync(teams);
+  writeFileSync(join(teams, "rogue-one.yaml"), teamYaml.replace("analyst", "rogue-one")
+    .replace("Demo\nagents", "Handle the request for {{DEPLOY_ID}}\nagents") + `default_mode: rogue-one
+deploy_modes:
+  - id: rogue-one
+    label: General
+    mode_type: interactive
+    agents: []
+`);
+  writeFileSync(join(teams, "desk.yaml"), builder.replace("builder", "desk")
+    .replace("id: implement", "id: triage").replace("default_mode: implement", "default_mode: triage")
+    .replace("label: Manager", "label: Manager\n    objective: Review {{TICKET_ID}}"));
+  writeFileSync(join(teams, "analyst.yaml"), teamYaml);
+  writeFileSync(join(teams, "missing.yaml"), teamYaml.replace("analyst", "missing") + "instruction: docs/missing.md\n");
   fake();
+  delete process.env.PA_TICKET_ID;
   for (const args of [
-    ["--objective", objective], ["--objective", "--tracking-only"], ["--objective=--tracking-only"],
+    ["--team", "desk"], ["--team", "desk", "--mode", "protected"], ["--mode", "manager"],
+    ["--team", "missing"], ["--team", "unknown"], ["--team", "rogue-one", "--mode", "unknown"],
+    ["--result", "answer-only"], ["--ticket-worktree", "--ticket", "PAP-464"],
+    ["--headless"], ["--objective", "--tracking-only"], ["--objective=--tracking-only"],
     ["--tracking-only=1"], ["--tracking-only", "--tracking-only"], ["--tracking-only", "--headless"],
     ["--tracking-only", "--team", "builder"], ["--tracking-only", "--mode", "implement"],
     ["--tracking-only", "--dry-run"], ["--tracking-only", "--ticket-worktree", "--ticket", "PAP-464"],
@@ -275,7 +294,8 @@ else {
   assert.ok(!existsSync(calls));
   assert.ok(!existsSync(usage));
 
-  const foreground = run("--tracking-only", "--objective", objective, "--model", "carbon", "--effort", "xhigh");
+  process.env.PA_TICKET_ID = "PAP-464";
+  const foreground = run("--objective", objective, "--model", "carbon", "--effort", "xhigh");
   assert.equal(foreground.status, 0, foreground.stderr);
   assert.equal(foreground.stdout, "PRIVATE native stdout\n");
   assert.match(foreground.stderr, /PA hooks and protection are absent[\s\S]*No result declared[\s\S]*gemini-4-carbon-high[\s\S]*highest lower[\s\S]*PRIVATE native stderr[\s\S]*partial outcome/);
@@ -343,6 +363,43 @@ else {
     assert.deepEqual(Object.keys(entry.pa).sort(), ["PA_AI_USAGE_HOME", "PA_DEPLOYMENT_ID", "PA_PLATFORM_CONFIG", "PA_PLATFORM_HOME", "PA_REGISTRY_DB", "PA_TICKET_ID"]);
     assert.equal(entry.pa.PA_DEPLOYMENT_ID, launchId);
     assert.equal(entry.pa.PA_TICKET_ID, ticket);
+  }
+
+  // Real user syntax and the compatibility flag both use the same tracked team path.
+  for (const [args, team, mode, level, text] of [
+    [["--team", "rogue-one", "--objective", "testing"], "rogue-one", "rogue-one", "xhigh", "testing"],
+    [["--tracking-only", "--team", "desk", "--mode", "manager", "--headless"], "desk", "manager", "high", "Review PAP-464"],
+    [["--team", "analyst"], "analyst", undefined, "xhigh", "Demo"],
+    [["--team", "desk", "--headless"], "desk", "triage", "medium", "Demo"],
+  ] as const) {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.split("PA hooks").length, 2);
+    const teamId = /for (d-[a-f0-9]{6})/.exec(result.stdout + result.stderr)?.[1];
+    assert.ok(teamId);
+    assert.equal((await core(["status", "--wait", teamId], true)).code, 0);
+    const record = queryDeploymentStatus(teamId);
+    assert.equal(record?.team, team);
+    assert.equal(record?.mode, mode);
+    assert.equal(record?.ticket_id, "PAP-464");
+    assert.equal(record?.status, "partial");
+    assert.equal(record?.models?.agy, "gemini-4-neon-" + level);
+    const events = getDeploymentEvents(teamId);
+    assert.deepEqual(events.map(event => event.team), [team, team, team]);
+    const entry = JSON.parse(readFileSync(calls, "utf8").trim().split("\n").at(-1)!);
+    const path = join(usage, "deployments", teamId, "primer.md");
+    const instructions = readFileSync(path, "utf8");
+    assert.ok(instructions.includes(text));
+    assert.ok(instructions.includes("team_name: " + team));
+    assert.ok(instructions.includes("mode: " + (mode ?? "none")));
+    if (team === "rogue-one") assert.ok(instructions.includes("Handle the request for " + teamId));
+    assert.ok(entry.args[3].includes(path));
+    assert.ok(!entry.args[3].includes(text));
+    assert.equal(entry.pa.PA_DEPLOYMENT_ID, teamId);
+    assert.equal(entry.pa.PA_TEAM, team);
+    assert.equal(entry.pa.PA_MODE, mode ?? "");
+    assert.equal(entry.pa.PA_TASK_SOCKET, undefined);
+    assert.equal(entry.pa.PA_CODEX_LAUNCH, undefined);
   }
 
   for (const [body, exit] of [["process.exit(23)", 23], ['process.kill(process.pid, "SIGTERM")', 143]] as const) {

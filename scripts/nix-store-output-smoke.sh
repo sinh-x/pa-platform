@@ -202,16 +202,16 @@ for variant in "${variant_names[@]}"; do
     export PATH="$smoke_root/empty-bin"
     agy_help=$("$store_output/bin/pa-agy" --help)
     [[ "$agy_help" == "$("$store_output/bin/pa" run agy --help)" ]]
-    [[ "$agy_help" == *"Protected starts are disabled."* && "$agy_help" == *"--tracking-only"* ]]
+    [[ "$agy_help" == *"PA hooks are absent."* && "$agy_help" == *"--tracking-only"* ]]
     for agy_mode in foreground headless; do
       agy_args=()
-      [[ "$agy_mode" != headless ]] || agy_args+=(--headless)
+      [[ "$agy_mode" != headless ]] || agy_args+=(--headless --objective test)
       if NO_COLOR=1 "$store_output/bin/pa-agy" "${agy_args[@]}" > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
         exit 1
       else
         [[ $? == 1 ]]
       fi
-      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Both starts are disabled"* ]]
+      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
     done
     for agy_selector in --dry-run --tracking-only; do
       if NO_COLOR=1 "$store_output/bin/pa-agy" "$agy_selector" > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
