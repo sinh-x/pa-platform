@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parseTrackedRunArgs, runTrackedSession, type TrackedLaunch, type TrackedRuntime } from "../deploy/tracked-run.js";
 import { resolveTrackedWorktree, trackedWorktreeNotStarted } from "../deploy/tracked-worktree.js";
-import { TreehouseClient } from "../deploy/treehouse.js";
-import { closeDb, getDeploymentEvents } from "../registry/index.js";
+import { MAX_TREEHOUSE_JSON_BYTES, TreehouseClient, type TreehouseCommandResult } from "../deploy/treehouse.js";
+import { closeDb, getDb, getDeploymentEvents } from "../registry/index.js";
 import type { Ticket } from "../tickets/types.js";
+import { TicketStore } from "../tickets/store.js";
+import { parseWorktreeBindings, worktreeReturnStateDir } from "../worktree-return/state.js";
+import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 
 const ticket = "TST-42", branch = "feature/TST-42-smoke", holder = "pa:registered:TST-42";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
@@ -25,7 +29,7 @@ function fixture(t: TestContext) {
   git(repo, "branch", branch);
   git(repo, "worktree", "add", "--detach", worktree);
   git(repo, "worktree", "add", "--detach", other);
-  const state = { entries: [{ path: worktree, status: "available" } as object], fail: "", wrongAfterGet: false };
+  const state = { entries: [{ path: worktree, status: "available" } as object], fail: "", wrongAfterGet: false, holder, get: undefined as (() => TreehouseCommandResult) | undefined, verificationFails: false };
   const calls: string[][] = [];
   const allocation = { path: worktree, lease_id: "lease-1", lease_holder: holder };
   const treehouse = new TreehouseClient({ protocol: "validated-json", run: (args, cwd) => {
@@ -33,8 +37,10 @@ function fixture(t: TestContext) {
     calls.push([...args]);
     assert.notEqual(args[0], "--version", "only the managed client pins a binary version");
     if (state.fail === args[0]) throw new Error("PRIVATE raw subprocess error");
+    if (args[0] === "status" && state.verificationFails) return refused();
     if (args[0] === "status") return { status: 0, stdout: Buffer.from(JSON.stringify(state.entries)), stderr: Buffer.alloc(0) };
-    assert.deepEqual(args, ["get", "--lease", "--lease-holder", holder, "--json", "--no-fetch"]);
+    assert.deepEqual(args, ["get", "--lease", "--lease-holder", state.holder, "--json", "--no-fetch"]);
+    if (state.get) return state.get();
     state.entries = [{ ...allocation, status: "leased", ...(state.wrongAfterGet ? { lease_id: "other-lease" } : {}) }];
     return { status: 0, stdout: Buffer.from(JSON.stringify(allocation)), stderr: Buffer.alloc(0) };
   } });
@@ -105,11 +111,12 @@ test("an unregistered repository falls back to its primary directory name and le
     { kind: "reused", repoRoot: f.repo, cwd: f.worktree, branch: "detached HEAD" });
 });
 
-for (const failure of ["pool full", "duplicate leases", "Treehouse missing", "non Git", "wrong checkout", "unconfirmed allocation"] as const) {
+for (const failure of ["duplicate leases", "Treehouse missing", "non Git", "wrong checkout", "unconfirmed allocation"] as const) {
   test(`tracked worktree diagnostics: ${failure}`, t => {
     const f = fixture(t);
     let cwd = f.repo;
-    if (failure === "pool full") f.state.entries = [{ path: f.worktree, status: "busy" }];
+    const duplicates = failure === "duplicate leases" ? [f.worktree, f.other] : [];
+    const heads = duplicates.map(path => git(path, "rev-parse", "HEAD"));
     if (failure === "duplicate leases") f.state.entries = [{ ...f.allocation, status: "leased" }, { ...f.allocation, path: f.other, lease_id: "lease-2", status: "leased" }];
     if (failure === "Treehouse missing") f.state.fail = "status";
     if (failure === "non Git") cwd = f.root;
@@ -121,6 +128,12 @@ for (const failure of ["pool full", "duplicate leases", "Treehouse missing", "no
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2);
       assert.ok(message.length <= 2000);
       assert.doesNotMatch(message, /PRIVATE/);
+      if (failure === "duplicate leases") {
+        assert.match(message, /More than one worktree/);
+        assert.deepEqual(f.calls, [statusCall]);
+        assert.deepEqual(duplicates.map(path => git(path, "rev-parse", "HEAD")), heads);
+        for (const path of duplicates) assert.equal(git(path, "branch", "--show-current"), "");
+      }
       if (failure === "unconfirmed allocation") assert.match(message, /a lease may remain/);
       else assert.ok(!f.calls.some(args => args[0] === "get"));
       return true;
@@ -154,11 +167,13 @@ test("both runtime launches use the selected checkout and record canonical and e
     assert.match(stderr[0]!, /Add --ticket/);
     assert.equal(invoked, false);
     assert.deepEqual(existsSync(deployments) ? readdirSync(deployments) : [], before);
-    f.state.entries = [{ path: f.worktree, status: "busy" }];
+    f.state.entries = [{ path: f.other, status: "busy" }];
+    f.state.get = refused;
     assert.equal(await runTrackedSession(["--ticket", ticket, "--ticket-worktree"], adapter, deps), 1);
-    assert.match(stderr[1]!, /no available worktree/);
+    assert.match(stderr[1]!, /Treehouse refused/);
     assert.equal(invoked, false);
     assert.deepEqual(existsSync(deployments) ? readdirSync(deployments) : [], before);
+    f.state.get = undefined;
     f.state.entries = [{ ...f.allocation, status: "leased" }];
     assert.equal(await runTrackedSession(["--ticket", ticket, "--ticket-worktree"], adapter, deps), 0);
     assert.equal(invoked, true);
@@ -196,9 +211,359 @@ test("a busy retained checkout is checked before switching the ticket branch acr
           runtime: runtime === "codex" ? "pi" : "codex", pid: 99999999, started_at: new Date().toISOString() }] });
     assert.equal(code, 1);
     assert.match(output.join(" "), /d-aaaaaa/);
+    assert.doesNotMatch(output.join(" "), /granted a new/);
     assert.equal(git(f.worktree, "rev-parse", "HEAD"), before);
     assert.equal(git(f.worktree, "branch", "--show-current"), "");
     assert.equal(git(f.worktree, "status", "--porcelain"), "");
     assert.deepEqual(f.state.entries, [{ ...f.allocation, status: "leased" }]);
   }
+});
+
+const refused = (): TreehouseCommandResult => ({
+  status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("PRIVATE in use or dirty max_trees treehouse.toml\nReason: \x1b[31m"),
+});
+const statusCall = ["status", "--json"];
+const request = (who: string) => [statusCall, ["get", "--lease", "--lease-holder", who, "--json", "--no-fetch"]];
+function busy(t: TestContext, mode = "leased") {
+  const f = fixture(t);
+  const foreign = { path: f.other, status: "leased", lease_id: "other-id", lease_holder: "pa:registered:TST-99" };
+  f.state.entries = mode === "in-use" ? [{ path: f.other, status: mode }] : [foreign];
+  if (mode === "dirty") f.state.entries.push({ path: f.worktree, status: mode });
+  const paths = mode === "dirty" ? [f.other, f.worktree] : [f.other];
+  for (const path of paths) writeFileSync(join(path, "keep"), path);
+  const snapshot = () => paths.map(path => [git(path, "rev-parse", "HEAD"), git(path, "rev-parse", "--abbrev-ref", "HEAD"), readFileSync(join(path, "keep"), "utf8")]);
+  const before = snapshot(), rows = structuredClone(f.state.entries);
+  const preservedWork = () => assert.deepEqual(snapshot(), before);
+  const preserved = () => {
+    preservedWork();
+    for (const row of rows) assert.ok(f.state.entries.some(entry => JSON.stringify(entry) === JSON.stringify(row)));
+  };
+  const append = (name = "new") => {
+    const path = join(f.root, name);
+    git(f.repo, "worktree", "add", "--detach", path);
+    const grant = { path, lease_id: name, lease_holder: f.state.holder };
+    f.state.entries.push({ ...grant, status: "leased" });
+    return { status: 0, stdout: Buffer.from(JSON.stringify(grant)), stderr: Buffer.alloc(0) };
+  };
+  f.state.get = () => append();
+  return { ...f, foreign, append, preserved, preservedWork };
+}
+
+for (const mode of ["leased", "in-use", "dirty"]) test(`AC1 append with existing ${mode} slot`, t => {
+  const f = busy(t, mode);
+  assert.deepEqual(f.resolve(false), { kind: "acquired", repoRoot: f.repo, cwd: join(f.root, "new"), branch });
+  assert.deepEqual(f.calls, [...request(holder), statusCall]);
+  f.preserved();
+});
+
+function diagnostic(message: string) {
+  assert.ok(message.startsWith("Session not started: no runtime process or deployment record was created.\n"));
+  assert.ok(message.length <= 2000);
+  for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(label + ":").length, 2);
+  assert.doesNotMatch(message, /PRIVATE|in use or dirty|max_trees|treehouse\.toml|\x1b|\.\.\./);
+}
+
+function refusal(message: string) {
+  diagnostic(message);
+  assert.match(message, /Treehouse refused .*returned no lease.*same slots and leases and no lease for this ticket.*cause is unknown/);
+  assert.match(message, /Impact: none.*Actor: operator.*Approval: none to ask.*Prerequisite:.*Retry only after.*admission/);
+  assert.doesNotMatch(message, /may remain|requested no|unchanged/);
+}
+
+test("AC3 and AC5 preview and reuse around a foreign lease", t => {
+  const f = busy(t);
+  assert.deepEqual(f.resolve(true), { kind: "would-acquire", repoRoot: f.repo });
+  f.state.entries.push({ ...f.allocation, status: "leased" });
+  assert.deepEqual(f.resolve(true), { kind: "reused", repoRoot: f.repo, cwd: f.worktree, branch: "detached HEAD" });
+  assert.equal(git(f.worktree, "branch", "--show-current"), "");
+  assert.deepEqual(f.resolve(false), { kind: "reused", repoRoot: f.repo, cwd: f.worktree, branch });
+  assert.deepEqual(f.calls, [statusCall, statusCall, statusCall]);
+  f.preserved();
+});
+
+for (const reorder of [false, true]) test(`AC6 explicit refusal, reordered=${reorder}`, t => {
+  const f = busy(t, reorder ? "dirty" : "leased");
+  f.state.get = () => {
+    if (reorder) f.state.entries.reverse();
+    return refused();
+  };
+  assert.throws(() => f.resolve(false), error => {
+    assert.equal((error as Error).message, "refused");
+    const calls = structuredClone(f.calls);
+    refusal(trackedWorktreeNotStarted(error));
+    assert.deepEqual(f.calls, calls);
+    return true;
+  });
+  assert.deepEqual(f.calls, [...request(holder), statusCall]);
+  f.preserved();
+});
+
+test("AC12 hostile or missing context cannot supply formatter facts or trigger probes", () => {
+  let probes = 0;
+  const trap = () => { probes++; throw Error("PRIVATE"); };
+  for (const error of [undefined, new Proxy({}, { get: trap, getPrototypeOf: trap }), Error("PRIVATE".padEnd(2000)), Error("PRIVATE".padEnd(2001))]) {
+    const message = trackedWorktreeNotStarted(error);
+    diagnostic(message);
+    assert.match(message, /PA requested no new lease/);
+  }
+  assert.equal(probes, 0);
+  const headline = "Session not started: no runtime process or deployment record was created.\n";
+  for (const length of [2000, 2001]) {
+    const value = "x".repeat(length);
+    const output = headline + formatBoundedFiveFieldDiagnostic({
+      condition: value, source: value, reason: value, correction: value, resumeAction: value,
+    }, 2000 - headline.length);
+    assert.equal(output.length, 2000);
+  }
+});
+
+const first = "MVM-351", second = "MVM-352";
+const identity = (id: string) => "pa:registered:" + id;
+function launchFixture(t: TestContext, mode = "leased") {
+  const f = busy(t, mode);
+  const saved = process.env;
+  closeDb();
+  process.env = { ...env, NO_COLOR: "1", PA_PLATFORM_CONFIG: f.root, PA_AI_USAGE_HOME: f.root,
+    PA_PLATFORM_DATA: join(f.root, "data"), PA_REGISTRY_DB: join(f.root, "registry.db") };
+  t.after(() => { closeDb(); process.env = saved; });
+  writeFileSync(join(f.root, "repos.yaml"), `repos:
+  registered:
+    path: ${f.repo}
+    prefix: MVM
+    develop_branch: develop
+    feature_branch_pattern: "feature/<ticket>-<topic>"
+`);
+  const store = new TicketStore();
+  writeFileSync(join(f.root, "tickets", "counter.json"), '{"MVM":350}');
+  for (const id of [first, second]) {
+    const subject = store.create({ project: "registered", title: "Fixture", summary: "Fixture", description: "",
+      status: "implementing", priority: "high", type: "feature", assignee: "builder", estimate: "M",
+      from: "", to: "", tags: [], blockedBy: [], doc_refs: [], comments: [] }, "test");
+    assert.equal(subject.id, id);
+    assert.deepEqual(subject.linkedBranches, []);
+  }
+  const file = join(worktreeReturnStateDir(), "bindings.jsonl");
+  const rows = () => existsSync(file) ? parseWorktreeBindings(readFileSync(file, "utf8")) : [];
+  const deployments = join(f.root, "deployments");
+  const evidence = () => [rows(), existsSync(deployments) ? readdirSync(deployments, { recursive: true }) : [],
+    getDb().prepare("SELECT * FROM deployments").all(), getDb().prepare("SELECT * FROM registry_events").all()];
+  const launch = async (id = first, runtime: "pi" | "claudecode" = "pi") => {
+    f.calls.length = 0;
+    f.state.holder = identity(id);
+    const before = evidence();
+    const starts: string[] = [], stdout: string[] = [], stderr: string[] = [];
+    const commands: TrackedLaunch[] = [];
+    const adapter: TrackedRuntime = { runtime, cli: runtime === "pi" ? "ppa" : "cpa", label: runtime, defaultModel: "fixture",
+      sessionFileName: "session.txt", command(input) { commands.push(input); return { binary: "fixture", args: [] }; } };
+    const code = await runTrackedSession(["--ticket", id, "--ticket-worktree"], adapter, {
+      cwd: f.repo, worktree: { treehouse: f.deps.treehouse },
+      io: { stdout: s => stdout.push(s), stderr: s => stderr.push(s) },
+      run: async (_, _args, opts) => { starts.push(opts.cwd); return { exitCode: 0 }; },
+    });
+    const message = stderr.join("\n");
+    if (code === 1) {
+      assert.deepEqual(evidence(), before);
+      assert.deepEqual([commands, starts, stdout], [[], [], []]);
+      assert.equal(stderr.length, 1);
+      diagnostic(message);
+    }
+    return { code, message, starts, commands, stdout: stdout.join("\n"), rows: rows(), calls: structuredClone(f.calls) };
+  };
+  return { ...f, launch };
+}
+
+type LaunchResult = Awaited<ReturnType<ReturnType<typeof launchFixture>["launch"]>>;
+function checkLaunch(result: LaunchResult, repo: string,
+  id: string, path: string, kind: "acquired" | "reused", bound = true) {
+  assert.equal(result.code, 0, result.message);
+  assert.deepEqual(result.starts, [path]);
+  assert.equal(result.commands.length, 1);
+  const launch = result.commands[0]!;
+  const [start] = getDeploymentEvents(launch.deploymentId);
+  assert.deepEqual([start?.repo, start?.repo_root, start?.worktree_root], [path, repo, path]);
+  assert.ok(result.stdout.includes(`Worktree: ${path}`) && result.stdout.includes(kind));
+  assert.ok(readFileSync(launch.primerPath, "utf8").includes("Ticket worktree: " + kind));
+  if (bound) assert.doesNotMatch(result.message, /binding/);
+  else assert.match(result.message, /could not verify the saved lease binding/);
+  const prefix = kind === "acquired" ? [...request(identity(id)), statusCall] : [statusCall];
+  assert.deepEqual(result.calls.slice(0, prefix.length), prefix);
+  for (const call of result.calls.slice(prefix.length)) assert.deepEqual(call, statusCall);
+  assert.deepEqual(result.rows, bound ? [{ repoKey: "registered", ticket: id, path, leaseId: "new", leaseHolder: identity(id) }] : []);
+}
+
+for (const runtime of ["pi", "claudecode"] as const) test(`AC2 AC7 ${runtime} refusal and independent grant`, async t => {
+  const f = launchFixture(t);
+  f.state.get = refused;
+  const failed = await f.launch(first, runtime);
+  assert.equal(failed.code, 1);
+  refusal(failed.message);
+  assert.deepEqual(failed.calls, [...request(identity(first)), statusCall]);
+  f.preserved();
+  f.state.get = () => f.append();
+  checkLaunch(await f.launch(first, runtime), f.repo, first, join(f.root, "new"), "acquired");
+  f.preserved();
+});
+
+function uncertain(result: LaunchResult, reread: boolean) {
+  assert.equal(result.code, 1);
+  assert.match(result.message, /a lease may remain/);
+  assert.doesNotMatch(result.message, /Treehouse refused|requested no/);
+  assert.deepEqual(result.calls, [...request(identity(first)), ...(reread ? [statusCall] : [])]);
+}
+
+const target = (path: string) => ({ path, status: "leased", lease_id: "target", lease_holder: identity(first) });
+const json = (value: object) => ({ status: 0, stdout: Buffer.from(JSON.stringify(value)), stderr: Buffer.alloc(0) });
+const failures = [
+  "a ID mismatch", "b timeout", "c null", "d target appears", "e extra slot", "f newly leased",
+  "g failed follow-up", "h empty", "h malformed", "h oversized", "i failed verification", "j wrong holder",
+  "k missing ID", "l other ID", "m other holder", "n unavailable", "path mismatch", "two matches", "outside checkout",
+] as const;
+for (const failure of failures) test(`AC8 ${failure}`, async t => {
+  const f = launchFixture(t, failure === "f newly leased" ? "in-use" : "leased");
+  const grant = target(f.worktree);
+  f.state.get = () => {
+    const rows = f.state.entries;
+    switch (failure) {
+      case "a ID mismatch": rows.push({ ...grant, lease_id: "different" }); return json(grant);
+      case "b timeout": return { ...refused(), error: Error("PRIVATE timeout") };
+      case "c null": return { ...refused(), status: null };
+      case "d target appears": rows.push(grant); break;
+      case "e extra slot": rows.push({ path: f.worktree, status: "available" }); break;
+      case "f newly leased": rows[0] = f.foreign; break;
+      case "g failed follow-up": f.state.verificationFails = true; break;
+      case "h empty": return { ...refused(), status: 0 };
+      case "h malformed": return { ...refused(), status: 0, stdout: Buffer.from("{") };
+      case "h oversized": return { ...refused(), status: 0, stdout: Buffer.alloc(MAX_TREEHOUSE_JSON_BYTES + 1) };
+      case "i failed verification": rows.push(grant); f.state.verificationFails = true; return json(grant);
+      case "j wrong holder": return json({ ...grant, lease_holder: "wrong" });
+      case "k missing ID": rows.push({ ...grant, lease_id: "" }); break;
+      case "l other ID": rows[0] = { ...f.foreign, lease_id: "changed" }; break;
+      case "m other holder": rows[0] = { ...f.foreign, lease_holder: "changed" }; break;
+      case "n unavailable": return { ...refused(), status: 127 };
+      case "path mismatch": rows.push(grant); return json({ ...grant, path: f.root });
+      case "two matches": rows.push(grant, { ...grant, path: f.root, lease_id: "another" }); return json(grant);
+      case "outside checkout": rows.push(target(f.root)); return json(target(f.root));
+    }
+    return refused();
+  };
+  const result = await f.launch();
+  uncertain(result, !/^(b |c |h |j |n )/.test(failure));
+  f.preservedWork();
+  if (failure === "outside checkout") assert.match(result.message, /linked checkout/);
+});
+
+test("AC4 duplicate identities stop launch before get or switch", async t => {
+  const f = launchFixture(t);
+  f.state.entries = [target(f.other), { ...target(f.worktree), lease_id: "another" }];
+  const before = structuredClone(f.state.entries);
+  const result = await f.launch();
+  assert.equal(result.code, 1);
+  assert.match(result.message, /More than one worktree/);
+  assert.deepEqual(result.calls, [statusCall]);
+  assert.deepEqual(f.state.entries, before);
+  for (const path of [f.other, f.worktree]) assert.equal(git(path, "branch", "--show-current"), "");
+});
+
+for (const fault of ["missing", "empty", "lock_error", "status"]) test(`AC13 unreadable ${fault} stops both tickets and preview`, async t => {
+  const f = launchFixture(t);
+  if (fault === "status") f.state.fail = "status";
+  else if (fault === "lock_error") f.state.entries.push({ path: f.worktree, status: "busy", lock_error: "PRIVATE" });
+  else f.state.entries.push({ path: f.worktree, status: "leased", lease_holder: identity(first), ...(fault === "empty" ? { lease_id: "" } : {}) });
+  const unreadable = (message: string) => {
+    assert.match(message, /Treehouse was unavailable or its pool status could not be read/);
+    assert.match(message, /PA requested no new lease/);
+    assert.match(message, /Correction: Ask the Treehouse owner to check that Treehouse runs and pool status is readable/);
+    assert.doesNotMatch(message, /may remain|Treehouse refused/);
+    assert.deepEqual(f.calls, [statusCall]);
+  };
+  assert.throws(() => f.resolve(true), error => { unreadable(trackedWorktreeNotStarted(error)); return true; });
+  for (const id of [first, second]) {
+    const result = await f.launch(id);
+    assert.equal(result.code, 1);
+    unreadable(result.message);
+  }
+});
+
+for (const fault of ["reservation", "hook interruption", "verification"] as const) {
+  for (const id of [first, second]) test(`AC14 ${fault} then separate ${id} observation`, async t => {
+    const f = launchFixture(t);
+    const lease = target(f.worktree);
+    f.state.get = () => {
+      f.state.entries.push(fault === "reservation" ? { ...lease, lease_id: "" } : lease);
+      if (fault === "verification") {
+        f.state.verificationFails = true;
+        return json(lease);
+      }
+      return { ...refused(), status: null, error: Error("simulated timeout") };
+    };
+    const initial = await f.launch();
+    uncertain(initial, fault === "verification");
+    assert.deepEqual(initial.rows, []);
+    const retained = structuredClone(f.state.entries);
+    f.state.verificationFails = false;
+    f.state.get = () => f.append();
+    const observed = await f.launch(id);
+    if (fault === "reservation") {
+      assert.equal(observed.code, 1);
+      assert.deepEqual(observed.calls, [statusCall]);
+      assert.match(observed.message, /PA requested no new lease.*pool status could not be read/);
+    } else if (id === first) checkLaunch(observed, f.repo, id, f.worktree, "reused", false);
+    else checkLaunch(observed, f.repo, id, join(f.root, "new"), "acquired");
+    assert.deepEqual(f.state.entries.slice(0, retained.length), retained);
+    f.preserved();
+  });
+}
+
+test("AC14 independent prepared branchless binding stays single on reuse", async t => {
+  const f = launchFixture(t);
+  const path = join(f.root, "new");
+  checkLaunch(await f.launch(), f.repo, first, path, "acquired");
+  checkLaunch(await f.launch(), f.repo, first, path, "reused");
+  f.preserved();
+});
+
+for (const [runtime, fault, reason] of [
+  ["pi", "unreadable", /could not read the registry/],
+  ["claudecode", "busy", /d-aaaaaa/],
+  ["codex", "busy", /d-aaaaaa/],
+  ["pi", "legacy", /start claim for d-bbbbbb/],
+  ["codex", "reservation", /could not reserve/],
+] as const) test(`new lease survives blocked ${runtime} background start (${fault})`, async t => {
+  const f = launchFixture(t);
+  f.state.holder = identity(first);
+  const cwd = join(f.root, "new"), deployments = join(f.root, "deployments");
+  if (fault === "reservation") writeFileSync(deployments, "occupied");
+  else mkdirSync(deployments, { recursive: true });
+  if (fault === "legacy") {
+    const key = createHash("sha256").update(JSON.stringify([cwd, "general", undefined])).digest("hex");
+    writeFileSync(join(deployments, ".start-" + key), "d-bbbbbb");
+  }
+  const output: string[] = [];
+  const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "fixture",
+    sessionFileName: "fixture", command: assert.fail };
+  const code = await runTrackedSession(["--headless", "--objective", "work", "--ticket", first, "--ticket-worktree"], adapter, {
+    cwd: f.repo, worktree: { treehouse: f.deps.treehouse },
+    io: { stdout: assert.fail, stderr: line => output.push(line) }, detach: assert.fail,
+    runningSessions: () => {
+      if (fault === "unreadable") throw new Error("PRIVATE");
+      return [{ deploy_id: "d-aaaaaa", status: "running", team: "general", repo: cwd,
+        runtime: "codex", started_at: new Date().toISOString() }];
+    },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(f.calls, [...request(identity(first)), statusCall]);
+  assert.deepEqual(f.state.entries, [f.foreign, { ...target(cwd), lease_id: "new" }]);
+  f.preserved();
+  assert.equal(git(cwd, "branch", "--show-current"), "");
+  assert.equal(existsSync(join(worktreeReturnStateDir(), "bindings.jsonl")), false);
+  assert.deepEqual(getDb().prepare("SELECT * FROM deployments").all(), []);
+  assert.deepEqual(getDb().prepare("SELECT * FROM registry_events").all(), []);
+  if (fault !== "reservation") assert.ok(readdirSync(deployments).every(name => name.startsWith(".start-")));
+  assert.equal(output.length, 1);
+  const message = output[0]!;
+  assert.match(message, /Treehouse granted a new ticket lease.*a lease may remain/);
+  diagnostic(message);
+  assert.match(message, reason);
+  assert.match(message, /Preserve the lease.*Retry only after.*admission/);
+  assert.doesNotMatch(message, /nothing was recorded|requested no new lease|Treehouse refused/);
 });

@@ -145,9 +145,26 @@ pa run pi --ticket PAP-419 --ticket-worktree
 pa run claude --ticket PAP-419 --ticket-worktree
 ```
 
-Pass the ticket ID explicitly and run from the primary checkout or one of its linked worktrees. PA uses the repository's Treehouse pool and the same `pa:<repo-key>:<ticket>` holder name as Builder. An unregistered repository uses a sanitized primary directory name. If there is no lease for the ticket, PA asks Treehouse to lease an available slot, without fetching; if no slot is available, no session starts. This is checkout selection, not an exclusive PA write claim.
+Pass the ticket ID explicitly and run from the primary checkout or one of its linked worktrees. PA uses the repository's Treehouse pool and the same `pa:<repo-key>:<ticket>` holder name as Builder. An unregistered repository uses a sanitized primary directory name. Checkout selection grants no exclusive PA write claim.
 
-If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. It never forces a switch or changes ticket metadata. If the worktree is dirty or Git refuses, the session starts on the reported branch; check it before editing. Without a linked branch, the current branch or detached HEAD is kept. `--dry-run` only inspects the pool and never acquires a lease or switches branches; if there is no assigned checkout yet, the preview uses the primary directory as a placeholder.
+PA reads the pool first. An unreadable pool or duplicate matches stop selection before any request. PA reuses one matching lease. With no match, a real launch asks Treehouse once, without fetching. Treehouse can reuse an idle slot or create one below the configured limit. No idle slot is required, and capacity is never guaranteed. Before continuing with a new lease, PA checks the holder, path and lease ID against a fresh pool read and verifies the physical checkout.
+
+If the ticket links a local branch and the checkout is clean, PA attempts a normal `git switch`. The switch itself never forces changes or edits ticket metadata. PA can record a branch link separately when verifying a binding. If the worktree is dirty or Git refuses, PA warns and keeps the reported branch. Check it before editing. Without a linked branch, the current branch or detached HEAD is kept.
+
+A successful `--dry-run` shows the matching checkout or uses the primary directory as a placeholder when unassigned. PA saves `primer.md` in a private preview directory. The Claude Code adapter also prepares settings, MCP configuration and plugin files there, including copies of any selected skills. Treehouse status can persist housekeeping repairs. PA makes no lease request or lease change, switches no branch, records no binding, registers no deployment and starts no session. The preview cannot confirm capacity.
+
+#### After a failed or uncertain launch
+
+Preserve the original request, diagnostics, pool observations, operator evidence and all work. A lease can survive a timeout, a failed verification or a later launch failure. Never retry automatically or use return by name or path, cleanup, force, process termination or discarded work as a repair.
+
+Before recovery or retry, the repository and Treehouse owners must verify the physical repository and slot path, holder and lease ID or confirmed absence, PA ticket, branch links and binding history. Check live users, processes, pending activity, uncommitted and untracked files, branch or detached state, HEAD, seeding and hook completion. Recheck for concurrent changes. Stop and reconcile any uncertainty.
+
+- **Request refused.** PA exits with status 1 before deployment registration or session start. The Treehouse request itself exited with a nonzero status other than 127, without a runner error. A second read showed the same slots and leases with no match. This establishes neither the cause nor what happened between reads. The operator must verify the cause and obtain separate authority to correct it. An unchanged full pool can refuse again. Once absence and safety are confirmed, a separately authorized retry repeats admission and selection.
+- **Unreadable pool.** A reservation missing its lease ID can block every launch that reads this pool, including other tickets. Unrelated operations that bypass the pool are unaffected. A transient `lock_error` or unavailable status command can look the same. Preserve the slot. The owners must establish the cause, resolve it under separate authority and verify a readable, consistent pool.
+- **Valid lease without a PA binding.** Treehouse can persist a lease before a hook finishes or verification fails. Preserve it. The same ticket could reuse it without a request and continue with a binding warning. Neither reuse nor exit creates the missing first row. Another ticket can request its own slot if the pool is readable. Never retry to repair a binding. Ask the repository owner to reconcile preparation and the PA owner to reconcile the binding.
+- **Valid bound lease.** Preserve the lease and work. Check preparation and activity even with a binding. After fresh admission, the same ticket can reuse the verified checkout without a request. An identical branchless row stays single. A branch change at exit can add a second row. Owners must resolve conflicts, duplicate matches or unexpected paths before proceeding.
+
+#### Treehouse installation and routine release
 
 PA's Nix package now provides `treehouse` **3.1.8** on PATH. Both `cpa` and `ppa` use that same bundled binary. When upgrading, remove a separate Treehouse package from the same Nix profile or system package list to avoid a `bin/treehouse` collision. Check `command -v treehouse` and `treehouse --version` afterward. Upgrade through Nix, not `treehouse update`.
 

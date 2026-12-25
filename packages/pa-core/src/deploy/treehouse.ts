@@ -26,6 +26,13 @@ export interface TreehouseStatusEntry {
   readonly leasedAt?: string;
 }
 
+/** A completed command failure. Only a get exit can support a refusal decision. */
+export class TreehouseCommandExitError extends Error {
+  constructor(readonly operation: "get" | "status", readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export interface TreehouseCommandResult {
   readonly status: number | null;
   readonly stdout: Buffer;
@@ -211,14 +218,18 @@ export class TreehouseClient {
     return Object.freeze(lease);
   }
 
-  private invoke(args: readonly string[], cwd: string): Buffer {
+  private invoke(args: readonly ["get" | "status", ...string[]], cwd: string): Buffer {
     const root = absolutePath(canonicalRepoRoot(cwd), "canonical repository root");
     if (this.protocol === "pinned") this.preflight(root);
     const result = this.run(args, root);
     if (result.error || result.status !== 0) {
       const detail = result.error?.message ?? (result.stderr.toString("utf8").trim() || `exit ${result.status ?? "unknown"}`);
-      throw treehouseError(`treehouse ${args.join(" ")} failed: ${bounded(detail, 600)}`, `verify Treehouse v${SUPPORTED_TREEHOUSE_VERSION} and preserve any lease created before retrying`,
+      const failure = treehouseError(`treehouse ${args.join(" ")} failed: ${bounded(detail, 600)}`, `verify Treehouse v${SUPPORTED_TREEHOUSE_VERSION} and preserve any lease created before retrying`,
         result.error ?? (result.status === 127 ? Object.assign(new Error("evidence command unavailable (exit 127)"), { code: "COMMAND_UNAVAILABLE" }) : undefined));
+      if (!result.error && result.status !== null && result.status !== 127 && Number.isInteger(result.status)) {
+        throw new TreehouseCommandExitError(args[0], result.status, failure.message);
+      }
+      throw failure;
     }
     if (result.stdout.length === 0) throw treehouseError(`treehouse ${args.join(" ")} returned empty stdout`, "require bounded machine-readable JSON output");
     if (result.stdout.length > MAX_TREEHOUSE_JSON_BYTES) throw treehouseError(`treehouse JSON exceeded ${MAX_TREEHOUSE_JSON_BYTES} bytes`, "reduce/reconcile pool evidence before retrying");
