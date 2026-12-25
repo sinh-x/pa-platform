@@ -38,7 +38,7 @@ const problems = {
   context: ["Ticket and session check", "A mode needs a team, headless work needs a team or objective, and a ticket must be valid when supplied or required", "Compare the request with pa run agy --help and the selected mode’s ticket requirement"],
   worktree: ["Checkout check", "A ticket worktree needs an explicit --ticket even when a ticket is inherited", "Check the intended ticket ID"],
   model: ["Model settings", "PA could not read a valid model and effort pair. An explicit effort must agree with an exact variant", "Check selected settings and explicit effort against the listed variant"],
-  inventory: ["Model inventory", "PA could not confirm a complete current agy models listing for the same executable", "Ask the installation owner to verify agy on PATH and its model inventory"],
+  inventory: ["Model inventory", "PA could not verify a complete listing from the same agy executable within 60 seconds", "Run agy models to check availability and response time"],
   selection: ["Model availability", "The exact variant is absent or the family has no supported level at or below the request", "Check the requested variant or family and level against the current inventory"],
 } as const;
 
