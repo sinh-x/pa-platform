@@ -81,9 +81,13 @@ highest listed effort at or below the requested level. Exact model variants
 require an exact inventory match. The preview shows both the request and the
 selection. Applied effort is unverified.
 
-Direct tracking with `--tracking-only` uses the same model selection. Protected
-starts remain blocked. See [Antigravity tracking, previews and saved usage](agy-controlled-usage.md)
-for setup, limits and recovery.
+Tracked Antigravity launches use the same model selection. The unscoped default
+is Neon with medium effort. Model and effort resolve independently, with
+explicit options taking precedence over mode, team, local and external
+defaults in that order. An exact listed variant keeps its native effort unless
+an explicit effort conflicts, which stops the request. See
+[Antigravity tracking, previews and saved usage](agy-controlled-usage.md) for
+team launches, native permissions and recovery.
 
 ## Native controls and limits
 

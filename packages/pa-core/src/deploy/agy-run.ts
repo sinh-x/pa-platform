@@ -5,35 +5,35 @@ import { currentInventory } from "./agy-inventory.js";
 import { agyIntent, selectAgyModel } from "./agy-model.js";
 import { parseAgyOptions, resultNotice, undeclared, validContext, type DeclarationOwner, type AgyOptions } from "./agy-options.js";
 
-const help = `Preview or explicitly track a direct agy session. Protected starts are disabled.
-  pa run agy --tracking-only [--objective TEXT] [--ticket ID]
-  pa run agy --tracking-only --headless --objective TEXT [--ticket ID]
-  pa-agy --tracking-only [options]  (same packaged adapter)
-  pa run agy --dry-run [--team NAME [--mode ID]] [--objective TEXT]
-  pa run agy --dry-run --headless (--team NAME or --objective TEXT)
-  pa-agy --dry-run [options]  (packaged PA adapter)
+const help = `Run a tracked Antigravity session in the current directory.
+  pa run agy [--team NAME [--mode ID]] [--objective TEXT] [--ticket ID]
+  pa run agy --headless (--team NAME or --objective TEXT) [options]
+  pa-agy [options]     Same packaged PA adapter.
 
-  --ticket ID          Supply a ticket when the mode requires one.
-  --ticket-worktree    Propose a checkout for an explicit --ticket.
+  --team NAME          Load team instructions and the configured default mode.
+  --mode ID            Select a mode within the team. Managed workflows are unavailable.
+  --ticket ID          Associate a ticket. Some modes require one.
   --model NAME         neon (default), carbon, hydrogen, helium or an exact listed variant.
   --effort LEVEL       low, medium (default), high, xhigh or max. A family may use a lower level.
-  --result answer-only Expect only an answer.
-  --result-ref REF     Require a verified declaration. Live references are unavailable.
-Choose at most one result option. If omitted for direct work:
+  --tracking-only      Optional compatibility flag for a live session.
+
+PA hooks are absent. Ordinary native permissions apply. Use pa status with the deployment ID.
+Headless output goes to a private headless.log.
 ${undeclared}
 
-Tracking uses the current directory and ordinary native permissions. PA hooks are absent.
-Headless output goes to a private headless.log. Clean exit records a partial outcome.
-Team, mode, ticket-worktree, dry-run and result options cannot be combined with --tracking-only.
-Preview checks agy models metadata only. Native options are refused.
-Review the proposed selection. Safety checks and applied effort remain unverified.`;
+  --dry-run            Preview model selection without starting a job.
+Only available in preview:
+  --ticket-worktree    Propose a checkout for an explicit --ticket.
+  --result answer-only Expect only an answer.
+  --result-ref REF     Require a verified declaration. Live references are unavailable.
+Choose at most one result option. Native argument passthrough is unavailable.`;
 
 const problems = {
   options: ["Option check", "An option is unknown, repeated or missing a valid value. Native arguments are unsupported", "Compare the options with pa run agy --help"],
   result: ["Result declaration", "The result selection conflicts with the request or cannot be verified", "Ask the assignment owner to confirm required results. Keep any mandatory declaration"],
-  launch: ["Launch safety check", "PA has no verified protection for interactive or headless agy work. Both starts are disabled by default", "Ask the PA safety owner about launch qualification"],
-  tracking: ["Tracking option check", "Tracking requires a direct current-directory request without preview, team, mode, worktree or result options", "Review the tracking syntax with pa run agy --help"],
-  objective: ["Objective check", "Headless tracking needs an objective. Objective text must fit a native argument", "Supply a nonempty headless objective that fits a native command argument"],
+  tracking: ["Tracking option check", "A live session uses the current checkout and cannot verify result declarations", "Use --dry-run to preview checkout or result options without --tracking-only"],
+  preview: ["Preview option check", "The compatibility flag --tracking-only selects a live session", "Use --dry-run by itself to preview the request"],
+  objective: ["Objective check", "The objective contains a null character or exceeds 64 KiB", "Supply a shorter plain text objective without null characters"],
   team: ["Team and mode check", "The team or mode is unavailable or requires capabilities agy cannot verify", "Check the selected team and mode with the team owner"],
   context: ["Ticket and session check", "A mode needs a team, headless work needs a team or objective, and a ticket must be valid when supplied or required", "Compare the request with pa run agy --help and the selected mode’s ticket requirement"],
   worktree: ["Checkout check", "A ticket worktree needs an explicit --ticket even when a ticket is inherited", "Check the intended ticket ID"],
@@ -42,36 +42,36 @@ const problems = {
   selection: ["Model availability", "The exact variant is absent or the family has no supported level at or below the request", "Check the requested variant or family and level against the current inventory"],
 } as const;
 
-function blocked(problem: keyof typeof problems, notice?: string, tracking = false) {
+function blocked(problem: keyof typeof problems, notice?: string) {
   const [source, reason, correction] = problems[problem];
   const diagnostic = formatBoundedFiveFieldDiagnostic({
     condition: "PA did not start an agy job" + (notice ? ". " + notice.replace(/\.$/, "") : ""),
     source, reason,
-    correction: correction + ". Impact: " + (problem === "result" || problem === "inventory" || problem === "launch" ? "none" : "read-only") +
+    correction: correction + ". Impact: " + (problem === "result" || problem === "inventory" ? "none" : "read-only") +
       ". Actor: operator. Approval: none. Prerequisite: the original request",
-    resumeAction: problem === "launch" ? "Wait for verified safety support before requesting a start. PA rechecks admission then"
-      : tracking ? "After correcting the cause, retry the explicit tracking request. PA checks the launch again"
-      : "Repeat the preview after the owner confirms the request and prerequisites. Protected starts remain disabled",
+    resumeAction: "After correcting the request or its prerequisites, retry the command. PA checks the request again",
   });
   return { error: "agy session did not start.\n" + diagnostic };
 }
 
-export function planAgy(args: readonly string[], owner?: DeclarationOwner): { output: string } | { error: string } {
-  if (args.length === 1 && ["help", "-h", "--help"].includes(args[0])) return { output: help };
-  const options = parseAgyOptions(args);
-  if (!options) return blocked("options");
+function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: DeclarationOwner) {
   let notice;
   try { notice = resultNotice(options, owner); } catch { return blocked("result"); }
   if (!notice) return blocked("result");
-  // Preview is side-effect free apart from the metadata query.
-  if (options["tracking-only"]) return blocked("tracking");
-  if (!options["dry-run"]) return blocked("launch", notice);
+  if (options["dry-run"] && options["tracking-only"]) return blocked("preview");
+  if (action === "preview" ? !options["dry-run"] : options["ticket-worktree"] || options.result || options["result-ref"]) {
+    return blocked("tracking", notice);
+  }
+  if (options.objective && (options.objective.includes("\0") || Buffer.byteLength(options.objective) > 64 * 1024)) {
+    return blocked("objective");
+  }
   if (options["ticket-worktree"] && !options.ticket) return blocked("worktree");
   let team, mode;
   try {
     team = options.team ? loadTeamConfig(options.team, undefined, "tracked") : undefined;
     mode = team ? resolveDeployMode(team, options.mode) : undefined;
-    if (mode?.document_profile || mode?.capability_policy ||
+    if ((team && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(team.name)) ||
+        mode?.document_profile !== undefined || mode?.capability_policy !== undefined ||
         mode?.session_kind === "managed" || mode?.requires?.length ||
         (mode?.require_ticket !== undefined && typeof mode.require_ticket !== "boolean")) return blocked("team");
   } catch { return blocked("team"); }
@@ -84,6 +84,16 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
   if (!ids) return blocked("inventory");
   const selected = selectAgyModel(intent, ids.ids);
   if (!selected) return blocked("selection");
+  return { team, mode, intent, selected, executable: ids.executable, notice };
+}
+
+export function planAgy(args: readonly string[], owner?: DeclarationOwner): { output: string } | { error: string } {
+  if (args.length === 1 && ["help", "-h", "--help"].includes(args[0])) return { output: help };
+  const options = parseAgyOptions(args);
+  if (!options) return blocked("options");
+  const plan = prepareAgy(options, "preview", owner);
+  if ("error" in plan) return plan;
+  const { team, intent, selected, notice } = plan;
   const argv = ["agy", "--model", selected.model, options.headless ? "-p" : "-i", "<private prompt>"];
   return { output: [
     `Proposed ${options.headless ? "headless" : "interactive"} agy session. No job started.`,
@@ -94,41 +104,28 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
     `Selected: ${selected.model}, effort ${selected.level}.`,
     ...(selected.level === intent.level ? [] : ["The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it."]),
     "Proposed command: " + argv.join(" "),
-    "Review the selection. Applied effort and safety protections are unverified. Protected starts remain disabled.",
+    "Review the selection. Applied effort is unverified. A live run uses native permissions without PA hooks.",
   ].join("\n") };
 }
 
 export async function runAgy(args: readonly string[]): Promise<number> {
   const options = parseAgyOptions(args);
-  const plan = options?.["tracking-only"] ? await trackAgy(options) : planAgy(args);
-  if (typeof plan === "number") return plan;
-  if ("error" in plan) { process.stderr.write(plan.error + "\n"); return 1; }
-  process.stdout.write(plan.output + "\n");
-  return 0;
-}
-
-async function trackAgy(options: AgyOptions): Promise<number | { error: string }> {
-  if (options["dry-run"] || options.team || options.mode || options["ticket-worktree"] ||
-      options.result || options["result-ref"]) return blocked("tracking", undefined, true);
-  if ((options.headless && !options.objective) ||
-      (options.objective && (options.objective.includes("\0") || Buffer.byteLength(options.objective) > 64 * 1024))) {
-    return blocked("objective", undefined, true);
+  if (!options || options["dry-run"]) {
+    const plan = planAgy(args);
+    if ("error" in plan) { process.stderr.write(plan.error + "\n"); return 1; }
+    process.stdout.write(plan.output + "\n");
+    return 0;
   }
-  if (!validContext(options, process.env.PA_TICKET_ID, false)) return blocked("context", undefined, true);
-  let intent, inventory;
-  try { intent = agyIntent(options); } catch { return blocked("model", undefined, true); }
-  if (!intent) return blocked("model", undefined, true);
-  try { inventory = currentInventory(); } catch { return blocked("inventory", undefined, true); }
-  if (!inventory) return blocked("inventory", undefined, true);
-  const selected = selectAgyModel(intent, inventory.ids);
-  if (!selected) return blocked("selection", undefined, true);
+  const plan = prepareAgy(options, "launch");
+  if ("error" in plan) { process.stderr.write(plan.error + "\n"); return 1; }
+  const { team, mode, intent, selected, executable, notice } = plan;
   const { runAgyTracking } = await import("./agy-tracking.js");
-  return runAgyTracking(options, inventory.executable, selected.model, [
+  return runAgyTracking(options, executable, selected.model, [
     "PA tracking only. PA hooks and protection are absent. Ordinary native permissions apply.",
     "PA records deployment activity and headless output. Managed workflows are unavailable.",
-    undeclared,
+    notice,
     `Requested: ${intent.requested}, effort ${intent.level}. Selected: ${selected.model}, effort ${selected.level}.`,
     ...(intent.level === selected.level ? [] : ["The requested level is unavailable. PA selected the highest lower level in the same family."]),
     "Applied effort is unverified.",
-  ]);
+  ], team, mode);
 }
