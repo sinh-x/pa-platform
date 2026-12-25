@@ -129,7 +129,7 @@ const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify([process.argv.slice(2),process.cwd(),Object.keys(process.env)])+"\\n");
 ${body}`, { mode: 0o700 });
   const success = `console.error("Fetching available models..."); process.stdout.write(${JSON.stringify(listing)});`;
-  assert.match(run(["--dry-run"]), /inventory/);
+  assert.match(run(["--dry-run"]), /Model inventory[\s\S]+within 60 seconds[\s\S]+Run agy models/);
   fake(success);
   assert.match(run(["--help"], true), /--team NAME[\s\S]+Optional compatibility flag[\s\S]+No result declared[\s\S]+--result answer-only[\s\S]+--result-ref/);
   for (const args of [["--team", "builder"], ["--team", "builder", "--mode", "protected"], ["--mode", "unknown"],

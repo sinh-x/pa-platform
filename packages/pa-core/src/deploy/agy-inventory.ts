@@ -34,9 +34,10 @@ export function currentInventory(): CurrentAgyInventory | undefined {
   const before = bind();
   if (!before) return;
   // Keep the native account home, with no inherited PA, prompt or shell settings.
+  // A complete account inventory can take over 30 seconds on a slow connection.
   const result = spawnSync(before.path, ["models"], {
     cwd: "/", env: { HOME: process.env.HOME }, shell: false, stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,
+    encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,
   });
   if (result.error || result.status !== 0 || result.signal ||
       !["", "Fetching available models..."].includes(result.stderr.trim())) return;
