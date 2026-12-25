@@ -158,7 +158,7 @@ for variant in "${variant_names[@]}"; do
     import { join } from "node:path";
     const root = process.env.STORE_OUTPUT;
     for (const [path, expected] of [
-      ["bin", ["cpa", "cxpa", "pa-codex-hook", "pa-codex-statusline", "pa-run-model-candidates", "pa", "ppa", "treehouse"]],
+      ["bin", ["cpa", "cxpa", "pa-codex-hook", "pa-codex-statusline", "pa-run-model-candidates", "pa-agy", "pa", "ppa", "treehouse"]],
       ["libexec", ["pa-passive-claude", "pa-platform-node"]],
       ["share/pa-platform/packages", ["claudecode-pa", "codex-pa", "pa-core", "pi-pa"]],
       ["share/fish/vendor_completions.d", ["pa-common.fish", "ppa.fish", "cpa.fish", "pa.fish"]],
@@ -200,6 +200,27 @@ for variant in "${variant_names[@]}"; do
     export PA_PLATFORM_CONFIG="$smoke_root/config"
     export PA_PLATFORM_HOME="$smoke_root"
     export PATH="$smoke_root/empty-bin"
+    agy_help=$("$store_output/bin/pa-agy" --help)
+    [[ "$agy_help" == "$("$store_output/bin/pa" run agy --help)" ]]
+    [[ "$agy_help" == *"Protected starts are disabled."* && "$agy_help" == *"--tracking-only"* ]]
+    for agy_mode in foreground headless; do
+      agy_args=()
+      [[ "$agy_mode" != headless ]] || agy_args+=(--headless)
+      if NO_COLOR=1 "$store_output/bin/pa-agy" "${agy_args[@]}" > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
+        exit 1
+      else
+        [[ $? == 1 ]]
+      fi
+      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Both starts are disabled"* ]]
+    done
+    for agy_selector in --dry-run --tracking-only; do
+      if NO_COLOR=1 "$store_output/bin/pa-agy" "$agy_selector" > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then
+        exit 1
+      else
+        [[ $? == 1 ]]
+      fi
+      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
+    done
     "$store_output/bin/pa" run codex --help >/dev/null
     preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
     # This package selects no hook release, so it must add no footer. The hook

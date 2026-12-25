@@ -167,7 +167,7 @@ function rejectRemovedRuntimeConfig(raw: Record<string, unknown>, path: string):
 }
 
 /** Flat per-runtime preference keys: `runtime` and `claudecode_model`. Absent keys stay absent. */
-function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "codex_model" | "claudecode_model" | "reasoning_effort"> {
+function runtimePreference(raw: Record<string, unknown>, path: string, modelPolicy?: "tracked"): Pick<TeamConfig, "runtime" | "pi_model" | "codex_model" | "agy_model" | "agy_reasoning_effort" | "claudecode_model" | "reasoning_effort"> {
   const result: ReturnType<typeof runtimePreference> = {};
   if (Object.hasOwn(raw, "runtime")) {
     if (raw["runtime"] !== "pi" && raw["runtime"] !== "claudecode") throw new Error(`${path}.runtime must be pi or claudecode`);
@@ -176,6 +176,8 @@ function runtimePreference(raw: Record<string, unknown>, path: string, modelPoli
   if (modelPolicy) {
     // Selection happens after team/mode lookup. Keep invalid present values
     // distinct from absent; only the winning runtime and scope are validated.
+    if (Object.hasOwn(raw, "agy_model")) result.agy_model = trackedString(raw.agy_model);
+    if (Object.hasOwn(raw, "agy_reasoning_effort")) result.agy_reasoning_effort = trackedString(raw.agy_reasoning_effort);
     result.codex_model = trackedString(raw.codex_model);
     result.pi_model = trackedString(raw.pi_model);
     result.claudecode_model = trackedString(raw.claudecode_model);

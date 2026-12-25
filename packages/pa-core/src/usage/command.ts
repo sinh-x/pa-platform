@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { readAgyUsage } from "./agy.js";
 import { BUNDLED_CLAUDE_PRICES, priceTableAgeDays, type PriceTable } from "./prices.js";
 import { readClaudeCodeSessions, readCodexSessions, readPiSessions, type ReaderContext } from "./readers.js";
 import { renderUsageReport } from "./report.js";
@@ -28,14 +29,15 @@ function helpLines(binary: string): string[] {
   return [
     `Usage: ${binary} usage daily [options]`,
     "",
-    "Show model usage per day from sessions saved on this machine by Pi, Claude Code and Codex,",
-    `whether they were started plainly or through ${binary === "pa-core" ? "pa" : binary} run. Read-only: it changes no file and uses no network.`,
+    "Show daily model usage from saved Pi, Claude Code and Codex sessions and authorized Antigravity metadata.",
+    "Includes tracked and direct sessions when the selected source identifies them. Reads local files only.",
     "",
     "Options:",
     "  --since <YYYY-MM-DD>          First day to include (default: 7 days ending at --until)",
     "  --until <YYYY-MM-DD>          Last day to include (default: today)",
     "  --timezone <IANA name>        Timezone that defines each day (default: this machine's)",
-    "  --runtime <pi|claudecode|codex|all> Which sessions to read (default: all)",
+    "  --runtime <pi|claudecode|codex|agy|all> Which saved usage to read (default: all)",
+    "  --agy-usage-file <file>       Authorized Antigravity usage metadata (default: $PA_AGY_USAGE_FILE)",
     "  --pi-session-dir <dir>        Pi sessions folder (default: $PI_CODING_AGENT_SESSION_DIR, else ~/.pi/agent/sessions)",
     "  --claude-projects-dir <dir>   Claude Code projects folder (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects)",
     "  --codex-session-dir <dir>     Codex sessions folder (default: $CODEX_HOME/sessions, else ~/.codex/sessions)",
@@ -43,7 +45,8 @@ function helpLines(binary: string): string[] {
     "",
     "Columns: date, runtime, model, input, output, cache create, cache read, total tokens, USD (est.).",
     "USD is an estimate, not a charge or subscription cost. Pi uses stored costs.",
-    "Claude Code uses bundled list prices. Codex costs are unavailable.",
+    "Claude Code uses bundled list prices. Codex and Antigravity costs are unavailable.",
+    "Antigravity requires an explicit metadata file. No native history is searched.",
     "Unpriced calls make estimates partial. Missing days do not imply zero usage.",
   ];
 }
@@ -128,8 +131,8 @@ function parseOptions(argv: string[], binary: string, now: Date, hostTimezone: s
   const since = flags["--since"] ?? shiftDate(until, -(DEFAULT_DAYS - 1));
   if (since > until) return { error: optionProblem(binary, "--since is after --until.", "The first day of the range must not be later than the last day.", example) };
   const runtime = flags["--runtime"] ?? "all";
-  if (runtime !== "pi" && runtime !== "claudecode" && runtime !== "codex" && runtime !== "all") return { error: optionProblem(binary, "--runtime is not one of pi, claudecode, codex, all.", "--runtime selects which saved sessions to read and accepts only pi, claudecode, codex or all.", `${binary} usage daily --runtime pi`) };
-  return { window: { since, until, timezone }, runtimes: runtime === "all" ? ["claudecode", "pi", "codex"] : [runtime], flags };
+  if (runtime !== "pi" && runtime !== "claudecode" && runtime !== "codex" && runtime !== "agy" && runtime !== "all") return { error: optionProblem(binary, "--runtime is not one of pi, claudecode, codex, agy, all.", "--runtime selects which saved sessions to read and accepts only pi, claudecode, codex, agy or all.", `${binary} usage daily --runtime pi`) };
+  return { window: { since, until, timezone }, runtimes: runtime === "all" ? ["claudecode", "pi", "codex", "agy"] : [runtime], flags };
 }
 
 function expandHome(path: string, home: string): string {
@@ -139,6 +142,10 @@ function expandHome(path: string, home: string): string {
 /** Sessions folder for a runtime: the flag, then the runtime's own environment override, then its default. */
 export function resolveSessionRoot(runtime: UsageRuntime, flag: string | undefined, env: Record<string, string | undefined>, home: string): { root: string; source: RootSource } {
   if (flag) return { root: resolve(expandHome(flag, home)), source: "flag" };
+  if (runtime === "agy") {
+    const file = env["PA_AGY_USAGE_FILE"];
+    return file ? { root: resolve(expandHome(file, home)), source: "env" } : { root: "", source: "default" };
+  }
   if (runtime === "pi") {
     if (env["PI_CODING_AGENT_SESSION_DIR"]) return { root: resolve(expandHome(env["PI_CODING_AGENT_SESSION_DIR"], home)), source: "env" };
     if (env["PI_CODING_AGENT_DIR"]) return { root: resolve(expandHome(env["PI_CODING_AGENT_DIR"], home), "sessions"), source: "env" };
@@ -172,7 +179,7 @@ export async function runUsageCommand(argv: string[], io: UsageIo, deps: UsageCo
   return printDailyUsage(scans, prices, parsed.window, now, io);
 }
 
-export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps = {}, runtimes: UsageRuntime[] = ["claudecode", "pi"], flags: ParsedOptions["flags"] = {}) {
+export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps = {}, runtimes: UsageRuntime[] = ["claudecode", "pi", "agy"], flags: ParsedOptions["flags"] = {}) {
   const env = deps.env ?? process.env;
   const home = deps.homeDir ?? homedir();
   const prices = deps.priceTable ?? BUNDLED_CLAUDE_PRICES;
@@ -187,6 +194,7 @@ export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps =
   const scans: RuntimeScan[] = runtimes.map((runtime) => {
     const { root, source } = resolveSessionRoot(runtime, flags[SESSION_FLAG[runtime]], env, home);
     const ctx: ReaderContext = { ...base, root, rootSource: source };
+    if (runtime === "agy") return readAgyUsage(ctx);
     if (runtime === "codex") return readCodexSessions(ctx);
     return runtime === "pi" ? readPiSessions(ctx) : readClaudeCodeSessions(ctx, prices);
   });
@@ -196,6 +204,21 @@ export function collectDailyUsage(window: ReportWindow, deps: UsageCommandDeps =
 
 function printDailyUsage(scans: RuntimeScan[], prices: PriceTable, window: ReportWindow, now: Date, io: UsageIo): number {
   if (scans.every((scan) => scan.rootState !== "ok")) {
+    const agy = scans.find(scan => scan.runtime === "agy");
+    if (agy) {
+      const legacy = scans.filter(scan => scan.runtime !== "agy");
+      const reason = agy.rootState === "unconfigured" ? "An Antigravity metadata file was not configured." : "The selected Antigravity metadata file could not be read.";
+      io.stderr(diagnostic("Usage report unavailable: no selected usage source could be read.", {
+        condition: "The report has no usage figures.",
+        source: "Saved usage source check.",
+        reason: reason + (legacy.length ? " The other selected sessions folders were also unavailable." : ""),
+        action: "Select a readable, authorized Antigravity metadata file with --agy-usage-file." +
+          (legacy.length ? ` For the other runtimes, check the folders or use ${legacy.map(scan => SESSION_FLAG[scan.runtime]).join(", ")}.` : ""),
+        prerequisite: "the selected usage source exists and this user can read it.",
+        resume: "Run the report again after a selected usage source becomes readable.",
+      }));
+      return 1;
+    }
     const options = scans.map(scan => SESSION_FLAG[scan.runtime]).join(", ");
     io.stderr(diagnostic("Usage report unavailable: no selected sessions folder could be read.", {
       condition: "The usage report ran but found no readable sessions folder, so it has no figures. This is not zero usage.",

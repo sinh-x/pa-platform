@@ -323,6 +323,16 @@ function __pa_run_active
     return 0
 end
 
+function __pa_run_agy
+    __pa_run_active; or return 1
+    set -l tokens (commandline -opc)
+    test (path basename -- "$tokens[1]") = pa; and test "$tokens[3]" = agy
+end
+
+function __pa_run_legacy
+    __pa_run_active; and not __pa_run_agy
+end
+
 function __pa_run_codex
     set -l tokens (commandline -opc)
     test (path basename -- "$tokens[1]") = pa; and test "$tokens[3]" = codex
@@ -390,16 +400,16 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -f
 
     complete -c "$binary" -n __fish_use_subcommand -a run -d 'Start a tracked session (records it; no admission or tool gates)'
-    complete -c "$binary" -n __pa_run_active -l team -x -a '(__pa_teams)' -d 'Share this team\'s instructions and skills'
-    complete -c "$binary" -n __pa_run_active -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
-    complete -c "$binary" -n __pa_run_active -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
-    complete -c "$binary" -n '__pa_run_active' -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
-    complete -c "$binary" -n '__pa_run_active' -l headless -d 'Start without a terminal and return at once'
-    complete -c "$binary" -n __pa_run_active -l objective -x -d 'What this session is for'
-    complete -c "$binary" -n __pa_run_active -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
-    complete -c "$binary" -n __pa_run_active -l effort -x -a 'low medium high xhigh max' -d 'Override reasoning effort for this tracked run'
-    complete -c "$binary" -n __pa_run_active -l dry-run -d 'Show the command; start and record nothing'
-    complete -c "$binary" -n __pa_run_active -l help -d 'Show help'
+    complete -c "$binary" -n __pa_run_legacy -l team -x -a '(__pa_teams)' -d 'Share this team\'s instructions and skills'
+    complete -c "$binary" -n __pa_run_legacy -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
+    complete -c "$binary" -n __pa_run_legacy -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'
+    complete -c "$binary" -n __pa_run_legacy -l ticket-worktree -d 'Start in the ticket Treehouse worktree (requires --ticket)'
+    complete -c "$binary" -n __pa_run_legacy -l headless -d 'Start without a terminal and return at once'
+    complete -c "$binary" -n __pa_run_legacy -l objective -x -d 'What this session is for'
+    complete -c "$binary" -n __pa_run_legacy -l model -x -a '(__pa_run_model_query models)' -d 'Native model ID or configured alias'
+    complete -c "$binary" -n __pa_run_legacy -l effort -x -a 'low medium high xhigh max' -d 'Override reasoning effort for this tracked run'
+    complete -c "$binary" -n __pa_run_legacy -l dry-run -d 'Show the command; start and record nothing'
+    complete -c "$binary" -n __pa_run_legacy -l help -d 'Show help'
 
     complete -c "$binary" -n __fish_use_subcommand -a artifact -d 'Render companions; owned review requires selected managed runtime'
     complete -c "$binary" -n '__fish_seen_subcommand_from artifact; and test (count (commandline -opc)) -eq 2' -a 'render' -d 'Artifact operation'
@@ -430,15 +440,16 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from facts' -a 'scan dashboard'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l date -x -d 'ICT calendar date (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l json -d 'Print saved facts as JSON'
-    complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved Pi, Claude Code and Codex sessions'
+    complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved sessions and authorized metadata'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage; and not __fish_seen_subcommand_from daily' -a daily -d 'Usage per day, runtime and model'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l since -x -d 'First day (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l until -x -d 'Last day (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l timezone -x -d 'IANA timezone that defines each day'
-    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l runtime -x -a 'pi claudecode codex all' -d 'Which sessions to read'
+    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l runtime -x -a 'pi claudecode codex agy all' -d 'Which sessions to read'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l pi-session-dir -r -a '(__fish_complete_directories)' -d 'Pi sessions folder'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l claude-projects-dir -r -a '(__fish_complete_directories)' -d 'Claude Code projects folder'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l codex-session-dir -r -a '(__fish_complete_directories)' -d 'Codex sessions folder'
+    complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l agy-usage-file -r -F -d 'Authorized Antigravity usage metadata'
     complete -c "$binary" -n __fish_use_subcommand -a delegate -d 'Builder Manager: print the command that starts the child Implement session'
     complete -c "$binary" -n __fish_use_subcommand -a builder-writer -d 'Builder Manager: claim, release or inspect the ticket checkout writer lease'
     complete -c "$binary" -n '__fish_seen_subcommand_from delegate' -l objective -x -d 'Objective for the tracked child session'

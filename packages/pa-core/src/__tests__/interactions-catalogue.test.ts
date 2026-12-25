@@ -604,6 +604,10 @@ test("PAP-394 keeps report-bound drafting unsigned and workflow effects native-o
 test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-overwriting skill sync", () => {
   for (const [id, effect, form] of [
     ["context.local-git", "read", "context --view git --local"],
+    ["run.agy-help", "read", "run agy --help"],
+    ["run.agy-preview", "read", "run agy --dry-run"],
+    ["run.agy-blocked", "launch", "run agy --headless"],
+    ["run.agy-tracking", "launch", "run agy --tracking-only"],
     ["run.help", "read", "run --help"],
     ["run.preview", "write", "run --dry-run"],
     ["run.launch", "launch", "run"],
@@ -645,7 +649,7 @@ test("PAP-449 effort forms retain operator-only preview and launch effects", () 
     assert.equal(row.delegationBinding, null);
   }
   assert.deepEqual(interactionCatalogue.filter(row => row.cliForms.some(form => /--effort\b/.test(form))).map(row => row.operationId),
-    ["run.preview", "run.launch", "run.headless"]);
+    ["run.agy-preview", "run.preview", "run.launch", "run.headless"]);
 });
 
 test("conservative source inventory rejects tracked changes and added CLI command files pending semantic reconciliation", () => {

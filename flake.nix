@@ -320,6 +320,9 @@
               --set PA_CPA_BIN "$out/bin/cpa" \
               --set PA_CXPA_BIN "$out/bin/cxpa"
 
+            # The PA adapter uses the same preview and launch guard as pa run agy.
+            makeWrapper "$out/bin/pa" "$out/bin/pa-agy" --add-flags "run agy"
+
             makeWrapper ${pkgs.nodejs_22}/bin/node $out/libexec/pa-platform-node \
               --set PA_SQLITE_NATIVE_BINDING "$share/native-addons/node-22/better_sqlite3.node" \
               --prefix PATH : "${runtimePath}"
