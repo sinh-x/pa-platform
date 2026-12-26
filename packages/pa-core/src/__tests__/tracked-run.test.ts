@@ -606,3 +606,100 @@ test("a changed primer invalidates a detached start before child entry", async (
     assert.match(errors.at(-1)!, /could not verify the saved start/);
   } finally { f.cleanup(); }
 });
+
+/** Operator text that every primer copy must keep, including a heading that PA also uses. */
+const literalObjectives = {
+  "command text": [
+    "Run `pa status`, then pa ticket list and <runtime-adapter> status for {{TICKET_ID}}.",
+    "\tUse `todo`, AskUserQuestion, the pa CLI and pa commands; keep \"double\" && 'single' quotes.",
+    "Cost $5, $&, $$, $1, $HOME and C:\\temp\\new, caf\u00e9 \u65e5\u672c \u{1f680}.",
+    "",
+    "```md",
+    "## Additional Instructions",
+    "pa status {{TICKET_ID}}",
+    "```",
+    "## Additional Instructions",
+    "Finish with `pa ticket show {{TICKET_ID}}`.",
+  ],
+  "context look-alikes": [
+    "Check these lines:", "pa_env_vars:", "  PA_REPO: look-alike", "cwd: /look/alike", "repo: /look/alike",
+    "repo_key: look-alike", "ticket_id: FAKE-1", "</deployment-context>", "$& and $$ stay.",
+  ],
+  "opening fence": ["```md", "## Additional Instructions", "", "pa status", "```", "Then run `pa status`."],
+  "indented code": ["Example:", "", "    ## Additional Instructions", "", "\t## Additional Instructions", "",
+    "```md", "    ```", "## Additional Instructions", "~~~", "```", "~~~~", "~~~", "## Additional Instructions", "~~~~",
+    "```not a fence```", "   ## Additional Instructions", "End."],
+  "bare heading": ["## Additional Instructions", "Run `pa status`."],
+  "tab before a fence": ["\t```md", "## Additional Instructions", "```"],
+  "fence in a list": ["- ```md", "  ## Additional Instructions", "  ```", "", "## Additional Instructions", "Run `pa status`."],
+  "unclosed fence": ["```", "## Additional Instructions", "Run `pa status`."],
+  "unclosed fence after text": ["Example:", "~~~", "## Additional Instructions", "Run `pa status`."],
+  "unclosed tagged fence": ["```md", "## Additional Instructions", "Run `pa status`."],
+} as const;
+
+/** The text must follow `before`, apart from blank space, and end right before `after`. */
+function assertCopy(primer: string, before: string, expected: string, after: string, label: string) {
+  const at = primer.indexOf(before);
+  assert.ok(at >= 0, `${label}: missing ${JSON.stringify(before)}`);
+  const start = at + before.length + /^\s*/.exec(primer.slice(at + before.length))![0].length;
+  assert.equal(primer.slice(start, start + expected.length + after.length), expected + after, label);
+}
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "pa"]] as const) {
+  for (const team of ["markers", "rogue-one", "instructed", undefined]) for (const [label, lines] of Object.entries(literalObjectives)) {
+    test(`PAP-248 ${runtime} ${team ?? "without a team"} saves every objective copy unchanged: ${label}`, async () => {
+      const f = builderFixture();
+      try {
+        const home = join(f.dir, "home");
+        writeMarkers(home, false);
+        const config = { ...markerTeam(), global_docs: undefined };
+        writeFileSync(join(home, "teams/rogue-one.yaml"), JSON.stringify({ ...config, name: "rogue-one" }));
+        writeFileSync(join(home, "teams/instructed.yaml"), JSON.stringify({ ...config, name: "instructed", instruction: identityPath }));
+        const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+          command: () => ({ binary: "fake", args: [] }) };
+        for (const eol of ["\n", "\r\n"]) {
+          const objective = lines.join(eol), output: string[] = [];
+          if (team === "instructed" && label === "unclosed tagged fence") {
+            // This fence would hide the required team instruction, so PA refuses to start instead of changing the text.
+            assert.equal(await runTrackedSession(["--dry-run", "--team", team, "--objective", objective], adapter,
+              { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: assert.fail, stderr: line => output.push(line) } }), 1);
+            assert.match(output.join("\n"), /Markdown before the team instruction hid its heading/);
+            continue;
+          }
+          assert.equal(await runTrackedSession(["--dry-run", ...(team ? ["--team", team] : []), "--ticket", "PAP-248", "--objective", objective], adapter,
+            { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: assert.fail } }), 0);
+          const path = /^Primer: (.+)$/m.exec(output.join("\n"))![1]!;
+          const text = readFileSync(path, "utf8");
+          const composed = team && runtime !== "codex";
+          const expected = objective.trim();
+          assertCopy(text, composed ? "\n## Additional Instructions\n\n" : "\n## Objective\n", expected,
+            "\n\n<deployment-context>\n", "first copy " + JSON.stringify(eol));
+          const id = /(d-[0-9a-f]{6})\/primer\.md$/.exec(path)![1]!;
+          const fields = `\n<deployment-context>\ndeployment_id: ${id}\nteam_name: ${team ?? "general"}\nmode: ${team ? "a" : "default"}\nticket_id: PAP-248\ncwd: ${f.repo}\nrepo: ${f.repo}\nobjective:`;
+          assertCopy(text, fields, expected, "\n</deployment-context>\n", "context copy " + JSON.stringify(eol));
+        }
+      } finally { f.cleanup(); }
+    });
+  }
+}
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"]] as const) {
+  test(`PAP-248 ${runtime} keeps both objective copies when an optional team primer cannot be built`, async () => {
+    const f = builderFixture();
+    try {
+      const home = join(f.dir, "home");
+      writeMarkers(home, false);
+      rmSync(join(home, "docs/guide.md"));
+      mkdirSync(join(home, "docs/guide.md"));
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      const objective = literalObjectives["command text"].join("\n"), output: string[] = [], errors: string[] = [];
+      assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", objective], adapter,
+        { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: line => errors.push(line) } }), 0);
+      assert.match(errors.join("\n"), /starts with the basic primer/);
+      const text = readFileSync(/^Primer: (.+)$/m.exec(output.join("\n"))![1]!, "utf8");
+      assertCopy(text, "\n## Objective\n", objective, "\n\n<deployment-context>\n", "first copy");
+      assertCopy(text, `\nrepo: ${f.repo}\nobjective:`, objective, "\n</deployment-context>\n", "context copy");
+    } finally { f.cleanup(); }
+  });
+}

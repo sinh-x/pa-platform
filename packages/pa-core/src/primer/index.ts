@@ -1,4 +1,5 @@
 import { TeamCompositionError } from "./team-errors.js";
+import { lexer } from "marked";
 import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
@@ -43,6 +44,8 @@ export interface GeneratePrimerOptions {
   templateVars?: Record<string, string>;
   skillsDir?: string;
   extraInstructions?: string;
+  /** Final launcher text that can quote the operator. Never adapted or read as repository context. */
+  literalContext?: string;
   repository?: PrimerRepositoryContext;
   repositoryAdmission?: RepositoryAdmissionEvidence;
   treehouse?: TreehouseLaunchEvidence;
@@ -115,7 +118,6 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   const budget = options.modeResources ? selectedPrimerBudget(options.modeResources) : undefined;
   const emitted = budget === undefined && !options.rogueOneConfig ? undefined : new Set<string>([mode?.objective ?? options.teamConfig.objective]);
   const skillsDir = options.modeResources ? resolve(options.modeResources.binding.configRoot, "skills/global") : options.skillsDir ?? getSkillsDir();
-  const userObjective = options.objective ? adaptContentForRuntime(applyTemplateVars(options.objective, options.templateVars ?? {}), options.runtime) : undefined;
   const setup = options.runtime === "pi" && options.teamConfig.name === "repo-setup" && mode?.id === "setup";
   const document = options.runtime === "pi" && options.requirementsDocument === true && !options.workflow && (options.modeResources ? modeCapabilityRouteMatches(options.modeResources.binding, options.teamConfig.name, mode?.id) : options.teamConfig.name === "requirements" && mode?.id === "analyze");
   const toolReference = setup ? REPO_SETUP_TOOL_REFERENCE : demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(options.toolReference?.markdown ?? defaultToolReference(options.runtime), options.runtime));
@@ -132,7 +134,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), "## Skills"],
     skills: skills => renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
   });
-  const additionalInstructions = renderAdditionalInstructions(userObjective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection);
+  const additionalInstructions = renderAdditionalInstructions(options.objective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection, options.literalContext);
 
   const prefix = [
     `# PA Deployment Primer`,
@@ -190,11 +192,13 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   ].filter((part) => part !== "").join("\n");
   const blocks = checkTeamBoundary(body, content.section, prefix.length + content.sectionOffset);
   if (content.section) options.onTeamSection?.(content.section);
+  // Count PA's own headings only. The first section can quote the operator, whose text never changes.
   // On the shared Markdown path, only outer headings carry authority. Literal
   // examples in comments and indented code must survive without being counted.
+  const counted = body.replace(additionalInstructions, () => "## Additional Instructions");
   const authoritative = blocks
-    ? blocks.filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
-    : countAuthoritativeAdditionalInstructionsHeadings(body);
+    ? lexer(counted).filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
+    : countAuthoritativeAdditionalInstructionsHeadings(counted);
   if (authoritative !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
   }
@@ -257,8 +261,10 @@ function renderAdditionalInstructions(
   repositoryAdmission: RepositoryAdmissionEvidence | undefined,
   treehouse: TreehouseLaunchEvidence | undefined,
   ticketWorktreeSelection: TicketWorktreeSelectionEvidence | undefined,
+  literalContext: string | undefined,
 ): string {
-  const objective = demoteAuthoritativeAdditionalInstructionsHeading(userObjective?.trim() || "No user objective override was provided.");
+  // The operator's own words. Trim blank space around them, change nothing else.
+  const objective = userObjective?.trim() || "No user objective override was provided.";
   const extra = extraInstructions ? demoteAuthoritativeAdditionalInstructionsHeading(extraInstructions.trim()) : undefined;
   const contextualInstructions = repository ? applyCanonicalRepositoryEvidence(extra, repository) : extra;
   const repositoryIdentity = renderRepositoryIdentityDomains(repository);
@@ -266,7 +272,7 @@ function renderAdditionalInstructions(
   const dirtyBuilderContract = renderDirtyBuilderIntentContract(repositoryAdmission);
   const approvedBorrowerScope = renderApprovedBorrowerScope(repositoryAdmission);
   const treehouseEvidence = renderTreehouseLaunchEvidence(treehouse);
-  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions].filter((part): part is string => Boolean(part)).join("\n\n");
+  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions, literalContext].filter((part): part is string => Boolean(part)).join("\n\n");
 }
 
 function renderRepositoryIdentityDomains(repository: PrimerRepositoryContext | undefined): string | undefined {

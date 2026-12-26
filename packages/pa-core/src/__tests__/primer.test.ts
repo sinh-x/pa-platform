@@ -938,7 +938,9 @@ test("generatePrimer canonicalizes repository evidence inside the authoritative 
     ].join("\n"),
   });
 
-  assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 1);
+  // PA's own heading, then the operator's text as typed.
+  assert.ok(primer.includes("\n## Additional Instructions\n\n## Additional Instructions\nDo the registered project work.\n"));
+  assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 2);
   assert.equal(primer.match(/^repo_key: registered$/gm)?.length, 1);
   assert.equal(primer.match(/^repo_root: \/registered\/project$/gm)?.length, 1);
   assert.equal(primer.match(/^worktree_root: \/worktrees\/PAP-195$/gm)?.length, 1);
@@ -954,7 +956,7 @@ test("generatePrimer canonicalizes repository evidence inside the authoritative 
   assert.match(primer, /Git: branch=feature\/PAP-195-worktree, head=a{40}, staged=1, unstaged=2, untracked=3/);
   assert.match(primer, /Recovery: preserve the recorded branch and files/);
   assert.doesNotMatch(primer, /repo_key: wrong|repo_root: \/wrong|worktree_root: \/wrong|PA_REPO: \/wrong/);
-  assert.equal(primer.match(/^### Additional Instructions$/gm)?.length, 2);
+  assert.equal(primer.match(/^### Additional Instructions$/gm)?.length, 1);
 });
 
 test("generatePrimer renders Treehouse PA_REPO as the execution worktree while retaining canonical repo_root", () => {
@@ -2241,3 +2243,31 @@ test("PAP-469 documented sample renders both objectives and the default across a
     assert.ok(control.includes("Run `cpa status` to inspect progress."));
   });
 });
+
+const literalLines = [
+  "Run `pa status`, then pa ticket list and <runtime-adapter> status for {{TICKET_ID}}.",
+  "\tUse `todo` and AskUserQuestion; keep \"double\" && 'single' quotes, $5, $&, $$, C:\\temp and caf\u00e9 \u65e5\u672c.",
+  "pa_env_vars:", "  PA_REPO: look-alike", "cwd: /look/alike",
+  "```md", "## Additional Instructions", "pa status {{TICKET_ID}}", "```",
+  "## Additional Instructions", "Finish with `pa ticket show {{TICKET_ID}}`.",
+];
+
+for (const runtime of ["pi", "claudecode"] as const) for (const name of ["markers", "rogue-one"]) {
+  test(`PAP-248 ${runtime} ${name} keeps the operator objective while configured guidance adapts`, () => {
+    withPrimerPathEnv((_, root) => {
+      writeMarkers(root, false);
+      const cli = runtime === "pi" ? "ppa" : "cpa";
+      const teamConfig = parseTeamYamlContent(JSON.stringify({ ...markerTeam(), name, deploy_modes: undefined, default_mode: undefined,
+        objective: "Configured {{TICKET_ID}}: <runtime-adapter> status, then `pa ticket list`." }));
+      teamConfig.agents = [];
+      for (const eol of ["\n", "\r\n"]) {
+        const expected = literalLines.join(eol);
+        const primer = generatePrimer({ runtime, teamConfig, rogueOne: name === "rogue-one", templateVars: { TICKET_ID: "PAP-248" },
+          objective: `\n${literalLines.join(eol)}${eol}`, resolveFile: path => join(root, path) });
+        const start = primer.indexOf("\n## Additional Instructions\n\n") + "\n## Additional Instructions\n\n".length;
+        assert.equal(primer.slice(start, start + expected.length + 1), expected + "\n", JSON.stringify(eol));
+        assert.ok(primer.includes(`\n## Objective\nConfigured PAP-248: ${cli} status, then \`${cli} ticket list\`.\n`));
+      }
+    });
+  });
+}
