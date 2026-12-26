@@ -5137,7 +5137,7 @@ test("managed Pi deployment keeps provider, model, and ticket identity aligned",
     assert.match(primer, /PA_MODEL: gpt-5.6-luna/);
     assert.match(primer, /> \*\*Ticket:\*\* PAP-151/);
     assert.match(primer, /ticket_id: PAP-151/);
-    assert.match(primer, /Verify PAP-151/);
+    assert.match(primer, /^## Additional Instructions\n\nVerify \{\{TICKET_ID\}\}$/m);
     assert.match(primer, /objective: Verify \{\{TICKET_ID\}\}/);
     const resolution = readActivityEvents(getDeployPaths(result.deploymentId!).activityLogPath)[0];
     assert.deepEqual(resolution?.metadata, { provider: "openai-codex", model: "gpt-5.6-luna", resolution: "cli" });
