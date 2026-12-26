@@ -626,15 +626,17 @@ const literalObjectives = {
     "repo_key: look-alike", "ticket_id: FAKE-1", "</deployment-context>", "$& and $$ stay.",
   ],
   "opening fence": ["```md", "## Additional Instructions", "", "pa status", "```", "Then run `pa status`."],
+  // Four spaces make code, not a closing fence or a heading. Three still make a heading.
+  "indented code": ["Example:", "", "    ## Additional Instructions", "", "\t## Additional Instructions", "",
+    "```md", "    ```", "## Additional Instructions", "~~~", "```", "~~~~", "~~~", "## Additional Instructions", "~~~~",
+    "```not a fence```", "   ## Additional Instructions", "End."],
 } as const;
 
-/** Written out rather than computed by the primer code under test. */
-function demotedLiteral(lines: readonly string[], eol: string): string {
-  let fenced = false;
-  return lines.map(line => {
-    if (line.startsWith("```")) fenced = !fenced;
-    return !fenced && line === "## Additional Instructions" ? "### Additional Instructions" : line;
-  }).join(eol);
+/** The one line in each text that is a heading outside code. Listed by hand, not computed by the primer code under test. */
+const headingLine: Partial<Record<string, number>> = { "command text": 8, "indented code": 16 };
+
+function demotedLiteral(label: string, lines: readonly string[], eol: string): string {
+  return lines.map((line, index) => index === headingLine[label] ? line.replace("##", "###") : line).join(eol);
 }
 
 /** The text must follow `before`, apart from blank space, and end right before `after`. */
@@ -664,7 +666,7 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
           const path = /^Primer: (.+)$/m.exec(output.join("\n"))![1]!;
           const text = readFileSync(path, "utf8");
           const composed = team && runtime !== "codex";
-          const expected = composed ? demotedLiteral(lines, eol) : objective;
+          const expected = composed ? demotedLiteral(label, lines, eol) : objective;
           assertCopy(text, composed ? "\n## Additional Instructions\n\n" : "\n## Objective\n", expected,
             "\n\n<deployment-context>\n", "first copy " + JSON.stringify(eol));
           const id = /(d-[0-9a-f]{6})\/primer\.md$/.exec(path)![1]!;
@@ -674,4 +676,25 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
       } finally { f.cleanup(); }
     });
   }
+}
+
+for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"]] as const) {
+  test(`PAP-248 ${runtime} keeps both objective copies when an optional team primer cannot be built`, async () => {
+    const f = builderFixture();
+    try {
+      const home = join(f.dir, "home");
+      writeMarkers(home, false);
+      rmSync(join(home, "docs/guide.md"));
+      mkdirSync(join(home, "docs/guide.md"));
+      const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
+        command: () => ({ binary: "fake", args: [] }) };
+      const objective = literalObjectives["command text"].join("\n"), output: string[] = [], errors: string[] = [];
+      assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", objective], adapter,
+        { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: line => errors.push(line) } }), 0);
+      assert.match(errors.join("\n"), /starts with the basic primer/);
+      const text = readFileSync(/^Primer: (.+)$/m.exec(output.join("\n"))![1]!, "utf8");
+      assertCopy(text, "\n## Objective\n", objective, "\n\n<deployment-context>\n", "first copy");
+      assertCopy(text, `\nrepo: ${f.repo}\nobjective:`, objective, "\n</deployment-context>\n", "context copy");
+    } finally { f.cleanup(); }
+  });
 }

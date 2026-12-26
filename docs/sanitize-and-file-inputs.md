@@ -37,7 +37,7 @@ A tracked run (`pa run`, `ppa run`, `cpa run`) passes the operator's `--objectiv
 
 - PA does not replace command names, `<runtime-adapter>`, `{{TICKET_ID}}` or tool names in the objective. Text that looks like a deployment context field stays text and does not change the real field.
 - PA can trim blank space around the objective.
-- There is one exception. In a Pi or Claude Code team primer, a line outside a code fence that is an `## Additional Instructions` heading becomes `### Additional Instructions`. The primer needs exactly one such heading of its own.
+- There is one exception. In a Pi or Claude Code team primer, a line outside code that is an `## Additional Instructions` heading becomes `### Additional Instructions`. Fenced code and lines indented by four or more spaces are left alone. The primer needs exactly one such heading of its own.
 - Configured guidance still adapts to the runtime and the ticket. This covers team and mode objectives, roles, guides, skills and tool reference text.
 - `pa run` adds no PA length or content check to the objective. `pa run agy` has its own check: it refuses an objective over 64 KiB or with a null character.
 

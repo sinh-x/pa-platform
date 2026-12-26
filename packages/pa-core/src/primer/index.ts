@@ -377,43 +377,34 @@ function applyCanonicalRepositoryEvidence(extraInstructions: string | undefined,
   return extraInstructions.replace(contextMatch[0], canonicalContext);
 }
 
+/** Rows of the headings outside code. Markdown allows a heading or a fence at most three spaces of indentation. */
+function additionalInstructionsHeadingRows(lines: readonly string[]): number[] {
+  const rows: number[] = [];
+  let fence: string | undefined;
+  lines.forEach((line, row) => {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (close?.startsWith(fence)) fence = undefined;
+      return;
+    }
+    // Text after opening backticks cannot contain a backtick. Otherwise it is inline code.
+    fence = /^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))/.exec(line)?.slice(1).find(Boolean);
+    if (!fence && /^ {0,3}##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line)) rows.push(row);
+  });
+  return rows;
+}
+
 function demoteAuthoritativeAdditionalInstructionsHeading(content: string): string {
   const lines = content.split("\n");
-  let fence: { char: "`" | "~"; count: number } | undefined;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMatch && !fence) {
-      fence = { char: fenceMatch[1]![0] as "`" | "~", count: fenceMatch[1]!.length };
-      continue;
-    }
-    if (fence) {
-      const closeMatch = line.match(fence.char === "`" ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE);
-      if (closeMatch && closeMatch[1]!.length >= fence.count) fence = undefined;
-      continue;
-    }
-    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) lines[index] = `### Additional Instructions${line.endsWith("\r") ? "\r" : ""}`;
+  for (const row of additionalInstructionsHeadingRows(lines)) {
+    const line = lines[row]!;
+    lines[row] = `${/^ */.exec(line)![0]}### Additional Instructions${line.endsWith("\r") ? "\r" : ""}`;
   }
   return lines.join("\n");
 }
 
 function countAuthoritativeAdditionalInstructionsHeadings(content: string): number {
-  let count = 0;
-  let fence: { char: "`" | "~"; count: number } | undefined;
-  for (const line of content.split("\n")) {
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMatch && !fence) {
-      fence = { char: fenceMatch[1]![0] as "`" | "~", count: fenceMatch[1]!.length };
-      continue;
-    }
-    if (fence) {
-      const closeMatch = line.match(fence.char === "`" ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE);
-      if (closeMatch && closeMatch[1]!.length >= fence.count) fence = undefined;
-      continue;
-    }
-    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) count += 1;
-  }
-  return count;
+  return additionalInstructionsHeadingRows(content.split("\n")).length;
 }
 
 /** Tracked Codex uses the same team selection and resources, without managed
