@@ -291,7 +291,10 @@ function closingInstructions(cli: string, deploymentId: string): string {
 }
 
 function contextBlock(input: Identity): string {
-  return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective: ${input.objective ?? "none"}\n</deployment-context>`;
+  const objective = input.objective ?? "none";
+  // A fence on the label line, or inside the HTML block the tag opens, is not a fence in Markdown.
+  const gap = /^\s*(?:`{3}|~{3})/m.test(objective) ? "\n\n" : " ";
+  return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective:${gap}${objective}\n</deployment-context>`;
 }
 
 /** Primer for a session without a team, or when the team primer could not be built. */
@@ -589,7 +592,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         runtime: runtime.runtime, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
         templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
-        extraInstructions: contextBlock(identity),
+        literalContext: contextBlock(identity),
       });
     } catch (error) {
       if (teamInstruction) return blockedPrimer("composition", error);

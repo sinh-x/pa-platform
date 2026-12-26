@@ -2241,3 +2241,32 @@ test("PAP-469 documented sample renders both objectives and the default across a
     assert.ok(control.includes("Run `cpa status` to inspect progress."));
   });
 });
+
+const literalLines = [
+  "Run `pa status`, then pa ticket list and <runtime-adapter> status for {{TICKET_ID}}.",
+  "\tUse `todo` and AskUserQuestion; keep \"double\" && 'single' quotes, $5, $&, $$, C:\\temp and caf\u00e9 \u65e5\u672c.",
+  "pa_env_vars:", "  PA_REPO: look-alike", "cwd: /look/alike",
+  "```md", "## Additional Instructions", "pa status {{TICKET_ID}}", "```",
+  "## Additional Instructions", "Finish with `pa ticket show {{TICKET_ID}}`.",
+];
+
+for (const runtime of ["pi", "claudecode"] as const) for (const name of ["markers", "rogue-one"]) {
+  test(`PAP-248 ${runtime} ${name} keeps the operator objective while configured guidance adapts`, () => {
+    withPrimerPathEnv((_, root) => {
+      writeMarkers(root, false);
+      const cli = runtime === "pi" ? "ppa" : "cpa";
+      const teamConfig = parseTeamYamlContent(JSON.stringify({ ...markerTeam(), name, deploy_modes: undefined, default_mode: undefined,
+        objective: "Configured {{TICKET_ID}}: <runtime-adapter> status, then `pa ticket list`." }));
+      teamConfig.agents = [];
+      for (const eol of ["\n", "\r\n"]) {
+        // Only the heading outside the fence is demoted, and it keeps its line ending.
+        const expected = [...literalLines.slice(0, 9), "### Additional Instructions", literalLines[10]].join(eol);
+        const primer = generatePrimer({ runtime, teamConfig, rogueOne: name === "rogue-one", templateVars: { TICKET_ID: "PAP-248" },
+          objective: `\n${literalLines.join(eol)}${eol}`, resolveFile: path => join(root, path) });
+        const start = primer.indexOf("\n## Additional Instructions\n\n") + "\n## Additional Instructions\n\n".length;
+        assert.equal(primer.slice(start, start + expected.length + 1), expected + "\n", JSON.stringify(eol));
+        assert.ok(primer.includes(`\n## Objective\nConfigured PAP-248: ${cli} status, then \`${cli} ticket list\`.\n`));
+      }
+    });
+  });
+}

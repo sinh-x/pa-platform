@@ -43,6 +43,8 @@ export interface GeneratePrimerOptions {
   templateVars?: Record<string, string>;
   skillsDir?: string;
   extraInstructions?: string;
+  /** Final launcher text that can quote the operator. Never adapted or read as repository context. */
+  literalContext?: string;
   repository?: PrimerRepositoryContext;
   repositoryAdmission?: RepositoryAdmissionEvidence;
   treehouse?: TreehouseLaunchEvidence;
@@ -115,7 +117,6 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   const budget = options.modeResources ? selectedPrimerBudget(options.modeResources) : undefined;
   const emitted = budget === undefined && !options.rogueOneConfig ? undefined : new Set<string>([mode?.objective ?? options.teamConfig.objective]);
   const skillsDir = options.modeResources ? resolve(options.modeResources.binding.configRoot, "skills/global") : options.skillsDir ?? getSkillsDir();
-  const userObjective = options.objective ? adaptContentForRuntime(applyTemplateVars(options.objective, options.templateVars ?? {}), options.runtime) : undefined;
   const setup = options.runtime === "pi" && options.teamConfig.name === "repo-setup" && mode?.id === "setup";
   const document = options.runtime === "pi" && options.requirementsDocument === true && !options.workflow && (options.modeResources ? modeCapabilityRouteMatches(options.modeResources.binding, options.teamConfig.name, mode?.id) : options.teamConfig.name === "requirements" && mode?.id === "analyze");
   const toolReference = setup ? REPO_SETUP_TOOL_REFERENCE : demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(options.toolReference?.markdown ?? defaultToolReference(options.runtime), options.runtime));
@@ -132,7 +133,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), "## Skills"],
     skills: skills => renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
   });
-  const additionalInstructions = renderAdditionalInstructions(userObjective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection);
+  const additionalInstructions = renderAdditionalInstructions(options.objective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection, options.literalContext);
 
   const prefix = [
     `# PA Deployment Primer`,
@@ -257,7 +258,9 @@ function renderAdditionalInstructions(
   repositoryAdmission: RepositoryAdmissionEvidence | undefined,
   treehouse: TreehouseLaunchEvidence | undefined,
   ticketWorktreeSelection: TicketWorktreeSelectionEvidence | undefined,
+  literalContext: string | undefined,
 ): string {
+  // The operator's own words: demote a colliding heading, change nothing else.
   const objective = demoteAuthoritativeAdditionalInstructionsHeading(userObjective?.trim() || "No user objective override was provided.");
   const extra = extraInstructions ? demoteAuthoritativeAdditionalInstructionsHeading(extraInstructions.trim()) : undefined;
   const contextualInstructions = repository ? applyCanonicalRepositoryEvidence(extra, repository) : extra;
@@ -266,7 +269,7 @@ function renderAdditionalInstructions(
   const dirtyBuilderContract = renderDirtyBuilderIntentContract(repositoryAdmission);
   const approvedBorrowerScope = renderApprovedBorrowerScope(repositoryAdmission);
   const treehouseEvidence = renderTreehouseLaunchEvidence(treehouse);
-  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions].filter((part): part is string => Boolean(part)).join("\n\n");
+  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions, literalContext && demoteAuthoritativeAdditionalInstructionsHeading(literalContext)].filter((part): part is string => Boolean(part)).join("\n\n");
 }
 
 function renderRepositoryIdentityDomains(repository: PrimerRepositoryContext | undefined): string | undefined {
@@ -389,7 +392,7 @@ function demoteAuthoritativeAdditionalInstructionsHeading(content: string): stri
       if (closeMatch && closeMatch[1]!.length >= fence.count) fence = undefined;
       continue;
     }
-    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) lines[index] = "### Additional Instructions";
+    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) lines[index] = `### Additional Instructions${line.endsWith("\r") ? "\r" : ""}`;
   }
   return lines.join("\n");
 }

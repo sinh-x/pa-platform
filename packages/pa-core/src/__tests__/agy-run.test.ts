@@ -402,6 +402,24 @@ deploy_modes:
     assert.equal(entry.pa.PA_CODEX_LAUNCH, undefined);
   }
 
+  // PAP-248: the operator's text is saved exactly, next to configured text that still adapts.
+  const literal = ["Run `pa status` and <runtime-adapter> status for {{TICKET_ID}}.", "\tUse `todo` && AskUserQuestion; keep $5, $&, $$ and \"quotes\".",
+    "cwd: /look/alike", "C:\\temp\\new caf\u00e9 \u65e5\u672c", "```md", "## Additional Instructions", "pa status", "```", "## Additional Instructions", "End."];
+  for (const eol of ["\n", "\r\n"]) for (const [args, configured] of [
+    [["--team", "desk", "--mode", "manager"], "Review PAP-464"], [["--team", "rogue-one"], "Handle the request for d-"], [[], ""],
+  ] as const) {
+    const text = literal.join(eol);
+    const result = run(...args, "--objective", text);
+    assert.equal(result.status, 0, result.stderr);
+    const literalId = /for (d-[a-f0-9]{6})/.exec(result.stdout + result.stderr)?.[1];
+    assert.ok(literalId);
+    const saved = readFileSync(join(usage, "deployments", literalId, "primer.md"), "utf8");
+    const start = saved.indexOf("\n## Objective\n") + "\n## Objective\n".length;
+    assert.equal(saved.slice(start, start + text.length + 1 + (configured ? 1 + configured.length : 0)), text + "\n" + (configured ? "\n" + configured : ""));
+    assert.ok(saved.includes(`\ncwd: ${JSON.stringify(dir)}\n`));
+    if (!configured) assert.equal(JSON.parse(readFileSync(calls, "utf8").trim().split("\n").at(-1)!).args[3], saved);
+  }
+
   for (const [body, exit] of [["process.exit(23)", 23], ['process.kill(process.pid, "SIGTERM")', 143]] as const) {
     fake(body);
     const failure = run("--tracking-only");
