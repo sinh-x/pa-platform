@@ -195,7 +195,9 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   // examples in comments and indented code must survive without being counted.
   const authoritative = blocks
     ? blocks.filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
-    : countAuthoritativeAdditionalInstructionsHeadings(body);
+    // Each part of the first section is already demoted. A fence the operator leaves open there
+    // must not decide how the rest of the primer is read.
+    : countAuthoritativeAdditionalInstructionsHeadings(body.replace(additionalInstructions, () => "## Additional Instructions"));
   if (authoritative !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
   }

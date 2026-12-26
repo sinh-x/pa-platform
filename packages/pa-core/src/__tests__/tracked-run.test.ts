@@ -630,6 +630,8 @@ const literalObjectives = {
   "indented code": ["Example:", "", "    ## Additional Instructions", "", "\t## Additional Instructions", "",
     "```md", "    ```", "## Additional Instructions", "~~~", "```", "~~~~", "~~~", "## Additional Instructions", "~~~~",
     "```not a fence```", "   ## Additional Instructions", "End."],
+  "unclosed fence": ["```", "## Additional Instructions", "Run `pa status`."],
+  "unclosed fence after text": ["Example:", "~~~", "## Additional Instructions", "Run `pa status`."],
 } as const;
 
 /** The one line in each text that is a heading outside code. Listed by hand, not computed by the primer code under test. */
@@ -661,6 +663,13 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
           command: () => ({ binary: "fake", args: [] }) };
         for (const eol of ["\n", "\r\n"]) {
           const objective = lines.join(eol), output: string[] = [];
+          if (team === "instructed" && runtime !== "codex" && label.startsWith("unclosed")) {
+            // A required team instruction must stay readable, so PA refuses an open fence instead of changing the text.
+            assert.equal(await runTrackedSession(["--dry-run", "--team", team, "--objective", objective], adapter,
+              { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: assert.fail, stderr: line => output.push(line) } }), 1);
+            assert.match(output.join("\n"), /Required team instruction and primer composition/);
+            continue;
+          }
           assert.equal(await runTrackedSession(["--dry-run", ...(team ? ["--team", team] : []), "--ticket", "PAP-248", "--objective", objective], adapter,
             { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: assert.fail } }), 0);
           const path = /^Primer: (.+)$/m.exec(output.join("\n"))![1]!;
