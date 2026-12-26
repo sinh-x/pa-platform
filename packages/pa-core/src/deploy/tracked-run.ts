@@ -291,9 +291,10 @@ function closingInstructions(cli: string, deploymentId: string): string {
 }
 
 function contextBlock(input: Identity): string {
-  const objective = input.objective ?? "none";
+  const objective = input.objective?.trim() || "none";
   // A fence on the label line, or inside the HTML block the tag opens, is not a fence in Markdown.
-  const gap = /^\s*(?:`{3}|~{3})/m.test(objective) ? "\n\n" : " ";
+  // List items and quotes can hold a fence too, so look for one anywhere.
+  const gap = /`{3}|~{3}/.test(objective) ? "\n\n" : " ";
   return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective:${gap}${objective}\n</deployment-context>`;
 }
 

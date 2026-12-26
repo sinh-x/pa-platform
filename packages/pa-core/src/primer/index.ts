@@ -1,4 +1,5 @@
 import { TeamCompositionError } from "./team-errors.js";
+import { lexer } from "marked";
 import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
@@ -191,13 +192,13 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   ].filter((part) => part !== "").join("\n");
   const blocks = checkTeamBoundary(body, content.section, prefix.length + content.sectionOffset);
   if (content.section) options.onTeamSection?.(content.section);
+  // Count PA's own headings only. The first section can quote the operator, whose text never changes.
   // On the shared Markdown path, only outer headings carry authority. Literal
   // examples in comments and indented code must survive without being counted.
+  const counted = body.replace(additionalInstructions, () => "## Additional Instructions");
   const authoritative = blocks
-    ? blocks.filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
-    // Each part of the first section is already demoted. A fence the operator leaves open there
-    // must not decide how the rest of the primer is read.
-    : countAuthoritativeAdditionalInstructionsHeadings(body.replace(additionalInstructions, () => "## Additional Instructions"));
+    ? lexer(counted).filter(block => block.type === "heading" && block.depth === 2 && /^Additional Instructions$/i.test(block.text)).length
+    : countAuthoritativeAdditionalInstructionsHeadings(counted);
   if (authoritative !== 1) {
     throw new Error("Primer generation requires exactly one authoritative Additional Instructions heading.");
   }
@@ -262,8 +263,8 @@ function renderAdditionalInstructions(
   ticketWorktreeSelection: TicketWorktreeSelectionEvidence | undefined,
   literalContext: string | undefined,
 ): string {
-  // The operator's own words: demote a colliding heading, change nothing else.
-  const objective = demoteAuthoritativeAdditionalInstructionsHeading(userObjective?.trim() || "No user objective override was provided.");
+  // The operator's own words. Trim blank space around them, change nothing else.
+  const objective = userObjective?.trim() || "No user objective override was provided.";
   const extra = extraInstructions ? demoteAuthoritativeAdditionalInstructionsHeading(extraInstructions.trim()) : undefined;
   const contextualInstructions = repository ? applyCanonicalRepositoryEvidence(extra, repository) : extra;
   const repositoryIdentity = renderRepositoryIdentityDomains(repository);
@@ -271,7 +272,7 @@ function renderAdditionalInstructions(
   const dirtyBuilderContract = renderDirtyBuilderIntentContract(repositoryAdmission);
   const approvedBorrowerScope = renderApprovedBorrowerScope(repositoryAdmission);
   const treehouseEvidence = renderTreehouseLaunchEvidence(treehouse);
-  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions, literalContext && demoteAuthoritativeAdditionalInstructionsHeading(literalContext)].filter((part): part is string => Boolean(part)).join("\n\n");
+  return ["## Additional Instructions", objective, repositoryIdentity, repositoryEvidence, treehouseEvidence, renderTicketWorktreeSelection(ticketWorktreeSelection), dirtyBuilderContract, approvedBorrowerScope, contextualInstructions, literalContext].filter((part): part is string => Boolean(part)).join("\n\n");
 }
 
 function renderRepositoryIdentityDomains(repository: PrimerRepositoryContext | undefined): string | undefined {
@@ -379,34 +380,43 @@ function applyCanonicalRepositoryEvidence(extraInstructions: string | undefined,
   return extraInstructions.replace(contextMatch[0], canonicalContext);
 }
 
-/** Rows of the headings outside code. Markdown allows a heading or a fence at most three spaces of indentation. */
-function additionalInstructionsHeadingRows(lines: readonly string[]): number[] {
-  const rows: number[] = [];
-  let fence: string | undefined;
-  lines.forEach((line, row) => {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-      if (close?.startsWith(fence)) fence = undefined;
-      return;
-    }
-    // Text after opening backticks cannot contain a backtick. Otherwise it is inline code.
-    fence = /^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))/.exec(line)?.slice(1).find(Boolean);
-    if (!fence && /^ {0,3}##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line)) rows.push(row);
-  });
-  return rows;
-}
-
 function demoteAuthoritativeAdditionalInstructionsHeading(content: string): string {
   const lines = content.split("\n");
-  for (const row of additionalInstructionsHeadingRows(lines)) {
-    const line = lines[row]!;
-    lines[row] = `${/^ */.exec(line)![0]}### Additional Instructions${line.endsWith("\r") ? "\r" : ""}`;
+  let fence: { char: "`" | "~"; count: number } | undefined;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch && !fence) {
+      fence = { char: fenceMatch[1]![0] as "`" | "~", count: fenceMatch[1]!.length };
+      continue;
+    }
+    if (fence) {
+      const closeMatch = line.match(fence.char === "`" ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE);
+      if (closeMatch && closeMatch[1]!.length >= fence.count) fence = undefined;
+      continue;
+    }
+    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) lines[index] = "### Additional Instructions";
   }
   return lines.join("\n");
 }
 
 function countAuthoritativeAdditionalInstructionsHeadings(content: string): number {
-  return additionalInstructionsHeadingRows(content.split("\n")).length;
+  let count = 0;
+  let fence: { char: "`" | "~"; count: number } | undefined;
+  for (const line of content.split("\n")) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch && !fence) {
+      fence = { char: fenceMatch[1]![0] as "`" | "~", count: fenceMatch[1]!.length };
+      continue;
+    }
+    if (fence) {
+      const closeMatch = line.match(fence.char === "`" ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE);
+      if (closeMatch && closeMatch[1]!.length >= fence.count) fence = undefined;
+      continue;
+    }
+    if (/^##\s+Additional Instructions(?:\s+#+)?\s*$/i.test(line.trim())) count += 1;
+  }
+  return count;
 }
 
 /** Tracked Codex uses the same team selection and resources, without managed

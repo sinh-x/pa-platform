@@ -938,7 +938,9 @@ test("generatePrimer canonicalizes repository evidence inside the authoritative 
     ].join("\n"),
   });
 
-  assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 1);
+  // PA's own heading, then the operator's text as typed.
+  assert.ok(primer.includes("\n## Additional Instructions\n\n## Additional Instructions\nDo the registered project work.\n"));
+  assert.equal(primer.match(/^## Additional Instructions$/gm)?.length, 2);
   assert.equal(primer.match(/^repo_key: registered$/gm)?.length, 1);
   assert.equal(primer.match(/^repo_root: \/registered\/project$/gm)?.length, 1);
   assert.equal(primer.match(/^worktree_root: \/worktrees\/PAP-195$/gm)?.length, 1);
@@ -954,7 +956,7 @@ test("generatePrimer canonicalizes repository evidence inside the authoritative 
   assert.match(primer, /Git: branch=feature\/PAP-195-worktree, head=a{40}, staged=1, unstaged=2, untracked=3/);
   assert.match(primer, /Recovery: preserve the recorded branch and files/);
   assert.doesNotMatch(primer, /repo_key: wrong|repo_root: \/wrong|worktree_root: \/wrong|PA_REPO: \/wrong/);
-  assert.equal(primer.match(/^### Additional Instructions$/gm)?.length, 2);
+  assert.equal(primer.match(/^### Additional Instructions$/gm)?.length, 1);
 });
 
 test("generatePrimer renders Treehouse PA_REPO as the execution worktree while retaining canonical repo_root", () => {
@@ -2259,8 +2261,7 @@ for (const runtime of ["pi", "claudecode"] as const) for (const name of ["marker
         objective: "Configured {{TICKET_ID}}: <runtime-adapter> status, then `pa ticket list`." }));
       teamConfig.agents = [];
       for (const eol of ["\n", "\r\n"]) {
-        // Only the heading outside the fence is demoted, and it keeps its line ending.
-        const expected = [...literalLines.slice(0, 9), "### Additional Instructions", literalLines[10]].join(eol);
+        const expected = literalLines.join(eol);
         const primer = generatePrimer({ runtime, teamConfig, rogueOne: name === "rogue-one", templateVars: { TICKET_ID: "PAP-248" },
           objective: `\n${literalLines.join(eol)}${eol}`, resolveFile: path => join(root, path) });
         const start = primer.indexOf("\n## Additional Instructions\n\n") + "\n## Additional Instructions\n\n".length;

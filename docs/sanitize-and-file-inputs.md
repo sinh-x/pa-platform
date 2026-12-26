@@ -36,9 +36,9 @@ For API deploys, `packages/pa-core/src/agent-api/routes/deploy-control.ts` accep
 A tracked run (`pa run`, `ppa run`, `cpa run`) passes the operator's `--objective` text on literally. Every copy in the primer keeps the text as typed, on Pi, Claude Code, Codex and agy, with or without a team.
 
 - PA does not replace command names, `<runtime-adapter>`, `{{TICKET_ID}}` or tool names in the objective. Text that looks like a deployment context field stays text and does not change the real field.
-- PA can trim blank space around the objective.
-- There is one exception. In a Pi or Claude Code team primer, a line outside code that is an `## Additional Instructions` heading becomes `### Additional Instructions`. Fenced code and lines indented by four or more spaces are left alone. The primer needs exactly one such heading of its own.
-- A Pi or Claude Code team with a required `instruction` file can refuse to start when the objective leaves a code fence or HTML comment open. PA reports the problem and does not change the text.
+- PA can trim blank space around the objective. It changes nothing else.
+- Markdown in the objective stays as typed. If it has an `## Additional Instructions` heading, the primer shows that heading as well as its own. PA checks for duplicates of this heading only in its own text and configured guidance.
+- A team with a required `instruction` file can refuse to start when the objective leaves a code fence or HTML comment open. PA reports the problem and does not change the text.
 - Configured guidance still adapts to the runtime and the ticket. This covers team and mode objectives, roles, guides, skills and tool reference text.
 - `pa run` adds no PA length or content check to the objective. `pa run agy` has its own check: it refuses an objective over 64 KiB or with a null character.
 

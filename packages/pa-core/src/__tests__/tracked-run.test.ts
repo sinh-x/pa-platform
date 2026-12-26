@@ -607,7 +607,7 @@ test("a changed primer invalidates a detached start before child entry", async (
   } finally { f.cleanup(); }
 });
 
-/** Operator text that every primer copy must keep. The heading outside the fence is the only allowed change. */
+/** Operator text that every primer copy must keep, including a heading that PA also uses. */
 const literalObjectives = {
   "command text": [
     "Run `pa status`, then pa ticket list and <runtime-adapter> status for {{TICKET_ID}}.",
@@ -626,20 +626,16 @@ const literalObjectives = {
     "repo_key: look-alike", "ticket_id: FAKE-1", "</deployment-context>", "$& and $$ stay.",
   ],
   "opening fence": ["```md", "## Additional Instructions", "", "pa status", "```", "Then run `pa status`."],
-  // Four spaces make code, not a closing fence or a heading. Three still make a heading.
   "indented code": ["Example:", "", "    ## Additional Instructions", "", "\t## Additional Instructions", "",
     "```md", "    ```", "## Additional Instructions", "~~~", "```", "~~~~", "~~~", "## Additional Instructions", "~~~~",
     "```not a fence```", "   ## Additional Instructions", "End."],
+  "bare heading": ["## Additional Instructions", "Run `pa status`."],
+  "tab before a fence": ["\t```md", "## Additional Instructions", "```"],
+  "fence in a list": ["- ```md", "  ## Additional Instructions", "  ```", "", "## Additional Instructions", "Run `pa status`."],
   "unclosed fence": ["```", "## Additional Instructions", "Run `pa status`."],
   "unclosed fence after text": ["Example:", "~~~", "## Additional Instructions", "Run `pa status`."],
+  "unclosed tagged fence": ["```md", "## Additional Instructions", "Run `pa status`."],
 } as const;
-
-/** The one line in each text that is a heading outside code. Listed by hand, not computed by the primer code under test. */
-const headingLine: Partial<Record<string, number>> = { "command text": 8, "indented code": 16 };
-
-function demotedLiteral(label: string, lines: readonly string[], eol: string): string {
-  return lines.map((line, index) => index === headingLine[label] ? line.replace("##", "###") : line).join(eol);
-}
 
 /** The text must follow `before`, apart from blank space, and end right before `after`. */
 function assertCopy(primer: string, before: string, expected: string, after: string, label: string) {
@@ -663,11 +659,11 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
           command: () => ({ binary: "fake", args: [] }) };
         for (const eol of ["\n", "\r\n"]) {
           const objective = lines.join(eol), output: string[] = [];
-          if (team === "instructed" && runtime !== "codex" && label.startsWith("unclosed")) {
-            // A required team instruction must stay readable, so PA refuses an open fence instead of changing the text.
+          if (team === "instructed" && label === "unclosed tagged fence") {
+            // This fence would hide the required team instruction, so PA refuses to start instead of changing the text.
             assert.equal(await runTrackedSession(["--dry-run", "--team", team, "--objective", objective], adapter,
               { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: assert.fail, stderr: line => output.push(line) } }), 1);
-            assert.match(output.join("\n"), /Required team instruction and primer composition/);
+            assert.match(output.join("\n"), /Markdown before the team instruction hid its heading/);
             continue;
           }
           assert.equal(await runTrackedSession(["--dry-run", ...(team ? ["--team", team] : []), "--ticket", "PAP-248", "--objective", objective], adapter,
@@ -675,7 +671,7 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
           const path = /^Primer: (.+)$/m.exec(output.join("\n"))![1]!;
           const text = readFileSync(path, "utf8");
           const composed = team && runtime !== "codex";
-          const expected = composed ? demotedLiteral(label, lines, eol) : objective;
+          const expected = objective.trim();
           assertCopy(text, composed ? "\n## Additional Instructions\n\n" : "\n## Objective\n", expected,
             "\n\n<deployment-context>\n", "first copy " + JSON.stringify(eol));
           const id = /(d-[0-9a-f]{6})\/primer\.md$/.exec(path)![1]!;
