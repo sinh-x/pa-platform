@@ -1,6 +1,6 @@
 {
   "name": "pa-platform",
-  "version": "0.1.266",
+  "version": "0.1.267",
   "private": true,
   "type": "module",
   "scripts": {
