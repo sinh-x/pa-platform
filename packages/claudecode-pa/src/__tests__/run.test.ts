@@ -551,13 +551,15 @@ test("cpa run shares team instructions and skills, and starts when a skill is mi
 
 test("cpa run refuses only unusable input, and a dry run records nothing", async () => {
   await withFixture(async f => {
-    for (const [argv, reason] of [[["--team", "nobody"], /PA could not load the selected team/], [["--team", "builder", "--mode", "none"], /the selected mode is unavailable/],
+    for (const [argv, reason] of [[["--team", "nobody"], /team nobody .*cpa teams/s], [["--team", "builder", "--mode", "none"], /team builder has no mode none.*cpa deploy builder --list-modes/s],
       [["--force"], /--force is not a cpa run option/], [["--mode", "implement"], /--mode needs --team/]] as const) {
       const h = harness(f);
       assert.equal(await runTrackedClaude(argv, h.deps), 1);
       const message = h.stderr.join("\n");
       assert.match(message, /^Session not started: /);
       assert.match(message, reason);
+      assert.deepEqual(h.stdout, []);
+      assert.doesNotMatch(message, /\x1b/);
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2, label);
       assert.ok(message.length <= 2000);
       assert.equal(h.launches.length, 0);

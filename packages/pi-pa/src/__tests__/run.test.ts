@@ -85,6 +85,33 @@ test("ambiguous alias stops before checkout or recording; qualified retry uses t
   });
 });
 
+test("ppa run identifies missing team and mode options without disclosing unsafe labels or misdiagnosing load errors", async () => {
+  await withFixture(async f => {
+    for (const [argv, reason] of [
+      [["--team", "nobody"], /team nobody .*ppa teams/s],
+      [["--team", "builder", "--mode", "none"], /team builder has no mode none.*ppa deploy builder --list-modes/s],
+      [["--team", "private-token"], /ppa teams/],
+      [["--team", "builder", "--mode", "private-token"], /ppa deploy builder --list-modes/],
+      [["--team", "z".repeat(65)], /ppa teams/],
+      [["--team", "bad\nReason: private-token"], /value of --team/],
+      [["--team", "broken"], /could not load the selected team/],
+    ] as const) {
+      if (argv[1] === "broken") writeFileSync(join(f.root, "teams/broken.yaml"), "not: [valid");
+      const h = harness(f);
+      assert.equal(await runTrackedPi(argv, h.deps), 1);
+      assert.deepEqual(h.stdout, []);
+      assert.equal(h.stderr.length, 1);
+      const message = h.stderr[0]!;
+      assert.match(message, reason);
+      assert.doesNotMatch(message, /private-token|z{65}|\x1b|broken.yaml/);
+      assert.ok(message.length <= 2000);
+      for (const key of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(key + ":").length, 2);
+      assert.equal(h.launches.length, 0);
+    }
+    assert.equal(queryDeploymentStatuses().length, 0);
+  });
+});
+
 test("ppa run keeps the operator's Pi profile, records the session and shares the selected skills", async () => {
   await withFixture(async f => {
     const h = harness(f);

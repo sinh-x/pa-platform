@@ -20,6 +20,10 @@ const reasons = {
   blank: "The instruction contains no text",
 };
 
+export function safeTeamLabel(value: string): string | undefined {
+  return safeLabel(value);
+}
+
 function safeLabel(value: string, path = false): string | undefined {
   if (!value || value.length > (path ? 160 : 64) || !(path ? /^[\w./-]+$/ : /^[\w-]+$/).test(value)
     || /secret|credential|password|token|api[-_]?key|private/i.test(value)) return;

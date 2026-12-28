@@ -20,8 +20,8 @@ import { sha, sourceReader, text } from "./tracked-selection/source.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
-import { captureTeamInstruction, TeamInstructionError } from "../teams/team-instruction.js";
-import { loadTeamConfig } from "../teams/index.js";
+import { captureTeamInstruction, safeTeamLabel, TeamInstructionError } from "../teams/team-instruction.js";
+import { loadTeamConfig, TeamNotFoundError } from "../teams/index.js";
 import type { DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
@@ -266,6 +266,14 @@ function notStarted(runtime: TrackedRuntime, reason: string, correction: string,
   });
 }
 
+function missingSelection(runtime: TrackedRuntime, reason: string, inspection: string): string {
+  return `Session not started: no ${runtime.label} process was started and nothing was recorded.\n` + formatBoundedFiveFieldDiagnostic({
+    condition: "Session not started", source: `${runtime.cli} run team and mode selection`, reason,
+    correction: `${inspection}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to the PA configuration`,
+    resumeAction: `After correcting the selection, retry ${runtime.cli} run. PA checks the launch again`,
+  }, 1900);
+}
+
 // The contents identify a recorded claimant only. Never use this hint to
 // take over a claim, infer liveness, or follow a symlink during diagnosis.
 function startClaimant(path: string): string | undefined {
@@ -424,6 +432,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } catch (error) {
     if (selectionOwner) return denySelection(error);
     if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
+    if (!codex && parsed.team && error instanceof TeamNotFoundError) {
+      const name = safeTeamLabel(parsed.team);
+      io.stderr(missingSelection(runtime, `The team ${name ?? "you selected"} is not in the PA configuration`, `Run ${cli} teams to list the teams`));
+      return 1;
+    }
     io.stderr(notStarted(runtime, parsed.team ? "PA could not load the selected team" : "PA could not load the default team rogue-one",
       "Check the team name and configuration"));
     return 1;
@@ -432,6 +445,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const modeId = parsed.mode ?? team.default_mode;
   const mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
   if (!mode && (modeId || teamName === "rogue-one")) {
+    if (!codex && !selectionOwner && parsed.mode) {
+      const name = safeTeamLabel(teamName);
+      const requested = safeTeamLabel(parsed.mode);
+      io.stderr(missingSelection(runtime, `The team ${name ?? "you selected"} has no mode${requested ? " " + requested : " matching that selection"}`,
+        name ? `Run ${cli} deploy ${name} --list-modes to list its modes` : "Ask the configuration owner to check the team's available modes"));
+      return 1;
+    }
     io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration and default mode"));
     return 1;
   }
