@@ -31,12 +31,25 @@ This document records the current sanitization and file-input behavior in `pa-pl
 
 For API deploys, `packages/pa-core/src/agent-api/routes/deploy-control.ts` accepts JSON request bodies and runs the same deploy request validation. The API does not accept an `objectiveFile` field, so remote API callers cannot ask the server to read an arbitrary objective file through deploy control.
 
+## Objectives In Tracked Runs
+
+A tracked run (`pa run`, `ppa run`, `cpa run`) passes the operator's `--objective` text on literally. Every copy in the primer keeps the text as typed, on Pi, Claude Code, Codex and agy, with or without a team.
+
+- PA does not replace command names, `<runtime-adapter>`, `{{TICKET_ID}}` or tool names in the objective. Text that looks like a deployment context field stays text and does not change the real field.
+- PA can trim blank space around the objective. It changes nothing else.
+- Markdown in the objective stays as typed. If it has an `## Additional Instructions` heading, the primer shows that heading as well as its own. PA checks for duplicates of this heading only in its own text and configured guidance.
+- A team with a required `instruction` file can refuse to start when the objective leaves a code fence or HTML comment open. PA reports the problem and does not change the text.
+- Configured guidance still adapts to the runtime and the ticket. This covers team and mode objectives, roles, guides, skills and tool reference text.
+- `pa run` adds no PA length or content check to the objective. `pa run agy` has its own check: it refuses an objective over 64 KiB or with a null character.
+
+This rule does not cover managed `deploy`. The checks below still apply there, and `packages/pa-core/src/deploy/control.ts` still strips some characters from the objective. PAP-426 tracks the removal of managed `deploy`.
+
 ## Existing Checks
 
 | Area | Location | Current behavior |
 |---|---|---|
 | Deploy field validation | `packages/pa-core/src/deploy/control.ts` | Validates `team`, `mode`, `repo`, `ticket`, provider/model names, `resume`, `timeout`, and objective content. |
-| Objective content validation | `packages/pa-core/src/deploy/control.ts` | Rejects objectives over 10000 characters and rejects control characters plus `$`, `;`, `&`, and backslash. Markdown structure characters `|`, backticks, `<`, and `>` are allowed. |
+| Objective content validation | `packages/pa-core/src/deploy/control.ts` | Rejects objectives over 10000 characters and strips control characters plus `$`, `;`, `&`, and backslash. Markdown structure characters `|`, backticks, `<`, and `>` are allowed. |
 | Objective file path handling | `packages/pa-core/src/cli/core-command.ts` | Resolves local paths without API-style sandboxing; sensitive filename, path, and content guardrails block before deploy execution. |
 | Ticket comment file input | `packages/pa-core/src/cli/commands/ticket.ts` | Resolves local paths without API-style sandboxing; sensitive filename, path, and content guardrails block before comment creation. |
 | Agent API path sandbox | `packages/pa-core/src/agent-api/utils/sandbox.ts` | Ensures API document/folder/image paths resolve inside `~/Documents/ai-usage`. |

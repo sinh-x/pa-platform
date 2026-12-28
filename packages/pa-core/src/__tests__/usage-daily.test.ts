@@ -241,7 +241,8 @@ test("usage daily places calls on local dates and reports the worked example exa
     assert.deepEqual(row(result.out, "2026-12-11", "Pi", "unattributed").slice(3), ["40", "0", "0", "0", "40", "<$0.01"]);
     assert.match(result.out, /Totals marked \(incomplete\) include records that did not state every token count\./);
     assert.deepEqual(row(result.out, "2026-12-10", "Day total").slice(2), ["500", "500", "0", "0", "1,000", "$0.50"]);
-    assert.match(result.out, /^Range total\s+725\s+1,730\s/m);
+    assert.match(result.out, /^Range total \(incomplete\)\s+725\s+1,730\s/m);
+    assert.match(result.out, /Antigravity usage unavailable: no metadata file configured/);
 
     const utc = await run(["daily", "--pi-session-dir", roots.pi, "--runtime", "pi", "--timezone", "UTC", "--since", "2026-12-10", "--until", "2026-12-10"]);
     assert.deepEqual(row(utc.out, "2026-12-10", "Pi", "openai-codex/gpt-test").slice(3), ["560", "540", "0", "0", "1,100", "$0.52"]);
@@ -414,7 +415,7 @@ test("usage daily is read-only, private and honest about failures (AC6)", async 
     const none = await run(["daily", "--pi-session-dir", join(roots.root, "nope"), "--claude-projects-dir", join(roots.root, "nope2"), "--timezone", TZ]);
     assert.equal(none.code, 1);
     assert.equal(none.out, "");
-    assert.match(none.err, /^Usage report unavailable: no selected sessions folder could be read\./);
+    assert.match(none.err, /^Usage report unavailable: no selected usage source could be read\./);
     for (const label of ["Condition:", "Source:", "Reason:", "Correction:", "Resume Action:"]) assert.equal(none.err.split(label).length, 2);
     assert.ok(none.err.length <= 2000);
     assertPrivate(none.err, roots);

@@ -16,6 +16,7 @@ export interface StartDeploymentOpts extends DeploymentCorrelationOpts {
   deploymentId: string;
   team: string;
   primer?: string;
+  logFile?: string;
   agents?: string[];
   models?: Record<string, string>;
   ticketId?: string;
@@ -48,12 +49,12 @@ export function emitStartedEvent(opts: StartDeploymentOpts): void {
 }
 
 /** Track-only entry. Managed emission still validates the managed runtime set. */
-export function emitTrackedStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime: RuntimeName | "codex" }): void {
-  if (opts.runtime !== "codex") assertSupportedRuntime(opts.runtime);
+export function emitTrackedStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime: RuntimeName | "codex" | "agy" }): void {
+  if (opts.runtime !== "codex" && opts.runtime !== "agy") assertSupportedRuntime(opts.runtime);
   recordStart(opts);
 }
 
-function recordStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime?: RuntimeName | "codex" }): void {
+function recordStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime?: RuntimeName | "codex" | "agy" }): void {
   appendRegistryEvent({
     deployment_id: opts.deploymentId,
     team: opts.team,
@@ -62,6 +63,7 @@ function recordStart(opts: Omit<StartDeploymentOpts, "runtime"> & { runtime?: Ru
     mode_capability_binding: opts.modeCapabilityBinding,
     timestamp: opts.startedAt ?? nowUtc(),
     primer: opts.primer,
+    log_file: opts.logFile,
     agents: opts.agents,
     models: opts.models,
     ticket_id: opts.ticketId,

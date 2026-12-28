@@ -1,10 +1,10 @@
 // Daily AI usage report (PAP-404). This folder is self-contained: it imports only
-// node:fs, node:os, node:path and its own files, and is loaded only by the usage command.
+// node:fs, node:os, node:path and its own files. The CLI and daily facts share these readers.
 
-export type UsageRuntime = "pi" | "claudecode" | "codex";
+export type UsageRuntime = "pi" | "claudecode" | "codex" | "agy";
 
-export const RUNTIME_LABEL: Record<UsageRuntime, string> = { claudecode: "Claude Code", pi: "Pi", codex: "Codex" };
-export const SESSION_FLAG = { pi: "--pi-session-dir", claudecode: "--claude-projects-dir", codex: "--codex-session-dir" } as const;
+export const RUNTIME_LABEL: Record<UsageRuntime, string> = { claudecode: "Claude Code", pi: "Pi", codex: "Codex", agy: "Antigravity" };
+export const SESSION_FLAG = { pi: "--pi-session-dir", claudecode: "--claude-projects-dir", codex: "--codex-session-dir", agy: "--agy-usage-file" } as const;
 
 /** One model call, reduced to numbers, a local date and a bounded model name. */
 export interface UsageEvent {
@@ -41,8 +41,8 @@ export type RootSource = "flag" | "env" | "default";
 export interface RuntimeScan {
   runtime: UsageRuntime;
   rootSource: RootSource;
-  /** `missing`: folder not found. `unreadable`: folder exists but could not be listed. */
-  rootState: "ok" | "missing" | "unreadable";
+  /** Availability of the selected session directory or authorized metadata file. */
+  rootState: "ok" | "missing" | "unreadable" | "unconfigured";
   events: UsageEvent[];
   filesRead: number;
   /** Lines that are not valid records, including oversize lines. */

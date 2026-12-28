@@ -45,7 +45,7 @@ export function trackedModelConfig() {
   return { local, external: root ? read(resolve(expandHome(root), "config.yaml")) : {} };
 }
 type Config = ReturnType<typeof trackedModelConfig>;
-export function trackedPairDefaults(config: Config, runtime: TrackedRuntimeName) {
+export function trackedPairDefaults(config: Config, runtime: TrackedRuntimeName | "agy") {
   const setting = (key: string) => {
     const local = field(config.local.defaults, key);
     return local !== undefined ? local : field(config.external.defaults, key);
@@ -55,6 +55,10 @@ export function trackedPairDefaults(config: Config, runtime: TrackedRuntimeName)
     throw new ModelChoiceError("the tracked pair policy is invalid", "Set defaults.require_tracked_pair to true or false in config.yaml");
   }
   return { required: required === true, effort: setting(`${runtime}_reasoning_effort`) };
+}
+export function agyModelDefault(config: Config): unknown {
+  const local = field(config.local.defaults, "agy_model");
+  return local !== undefined ? local : field(config.external.defaults, "agy_model");
 }
 function group(config: Config, section: string, runtime: TrackedRuntimeName) {
   const local = field(config.local[section], runtime);

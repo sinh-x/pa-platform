@@ -315,7 +315,11 @@ function closingInstructions(cli: string, deploymentId: string): string {
 }
 
 function contextBlock(input: Identity): string {
-  return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective: ${input.objective ?? "none"}\n</deployment-context>`;
+  const objective = input.objective?.trim() || "none";
+  // A fence on the label line, or inside the HTML block the tag opens, is not a fence in Markdown.
+  // List items and quotes can hold a fence too, so look for one anywhere.
+  const gap = /`{3}|~{3}/.test(objective) ? "\n\n" : " ";
+  return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective:${gap}${objective}\n</deployment-context>`;
 }
 
 /** Codex wrapper before required team composition. */
@@ -711,7 +715,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, trackedProjection, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
         templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
-        extraInstructions: contextBlock(identity),
+        literalContext: contextBlock(identity),
       });
     } catch (error) {
       if (compactPlan) return denySelection(error);

@@ -73,6 +73,22 @@ source. It starts no runtime, registers no session and makes no worktree lease
 or branch change. Remove `--dry-run` to use the same selection on a real launch;
 normal launch checks still apply.
 
+## Antigravity tracking and preview
+
+For Antigravity, `pa run agy --dry-run --model carbon --effort xhigh` checks
+the selected executable's model inventory. Requests for families use the
+highest listed effort at or below the requested level. Exact model variants
+require an exact inventory match. The preview shows both the request and the
+selection. Applied effort is unverified.
+
+Tracked Antigravity launches use the same model selection. The unscoped default
+is Neon with medium effort. Model and effort resolve independently, with
+explicit options taking precedence over mode, team, local and external
+defaults in that order. An exact listed variant keeps its native effort unless
+an explicit effort conflicts, which stops the request. See
+[Antigravity tracking, previews and saved usage](agy-controlled-usage.md) for
+team launches, native permissions and recovery.
+
 ## Native controls and limits
 
 The PA choices are `low`, `medium`, `high`, `xhigh` and `max`. Pick a level your

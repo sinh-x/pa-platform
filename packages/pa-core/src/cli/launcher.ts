@@ -70,17 +70,18 @@ export function selectLauncher(argv: readonly string[], env: NodeJS.ProcessEnv =
 }
 
 /**
- * `pa run [claude|pi|codex] ...`: the thin tracked launch (PAP-419). Without a runtime
+ * `pa run [claude|pi|codex|agy] ...`: the thin tracked launch (PAP-419). Without a runtime
  * word it uses the configured default runtime, or Claude Code when none is set.
  */
-export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { error: string } {
+export function selectRun(argv: readonly string[], env: NodeJS.ProcessEnv = process.env, configDefault?: string): { binary: string; args: string[] } | { adapter: "agy"; args: string[] } | { error: string } {
   const named = argv[1] !== undefined && argv[1] !== "help" && !argv[1].startsWith("-") ? argv[1] : undefined;
+  if (named === "agy") return { adapter: "agy", args: argv.slice(2) };
   const runtime = runRuntime(named, configDefault);
   if (!runtime) {
     return { error: "Session did not start.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "PA could not select a runtime", source: "Tracked launcher",
       reason: "The requested runtime is unknown",
-      correction: "Check the selector against pa run pi, pa run claude or pa run codex. Impact: read-only. Actor: operator. Approval: none. Prerequisite: the original command",
+      correction: "Check the selector against pa run pi, pa run claude or pa run codex. For agy use pa run agy --help. Impact: read-only. Actor: operator. Approval: none. Prerequisite: the original command",
       resumeAction: "Retry with a supported selector. PA checks the launch again",
     }) };
   }
@@ -99,9 +100,10 @@ export async function runLauncher(argv: readonly string[]): Promise<number> {
   if (argv[0] === "run") {
     let configDefault: string | undefined;
     // An unreadable configuration does not stop a tracked launch; Claude Code is used.
-    try { configDefault = loadConfig().defaults?.runtime; } catch { configDefault = undefined; }
+    try { if (argv[1] !== "agy") configDefault = loadConfig().defaults?.runtime; } catch { configDefault = undefined; }
     const run = selectRun(argv, process.env, configDefault);
     if ("error" in run) { process.stderr.write(`${run.error}\n`); return 1; }
+    if ("adapter" in run) return (await import("../deploy/agy-run.js")).runAgy(run.args);
     const result = spawnSync(run.binary, run.args, { stdio: "inherit" });
     if (result.error && argv[1] === "codex") {
       process.stderr.write("Codex session did not start.\n" + formatBoundedFiveFieldDiagnostic({

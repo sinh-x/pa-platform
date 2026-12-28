@@ -191,10 +191,10 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
       io.stdout(`${refreshed.status} - ${refreshed.summary ?? refreshed.status}`);
       return refreshed.status === "success" || refreshed.status === "partial" ? 0 : 1;
     }
-    // Codex records the native child, not the launcher that owns settlement.
+    // Codex and agy record the native child. Their launchers own settlement.
     // Its absence cannot prove abandonment. Keep observing the registry and
     // respect the wait-only timeout even while the launcher drains output.
-    if (deployment.runtime !== "codex" && deployment.status === "running" &&
+    if (deployment.runtime !== "codex" && deployment.runtime !== "agy" && deployment.status === "running" &&
         deployment.pid !== undefined && !runtime.processAlive(deployment.pid)) {
       const supervisor = piSupervisor;
       const supervisorOwnsFinalization = supervisor?.ready === true && (supervisor.state === "active" || supervisor.state === "finalizing");
@@ -629,12 +629,13 @@ export async function runStatusCommand(argv: string[], io: Required<CliIo>, now:
     const launchTicketId = events.find((event) => event.event === "started")?.ticket_id ?? null;
     const detail = formatRegistryShow(deployment, events.length, launchTicketId);
     const transcript = codexTranscript(deployment);
-    io.stdout(`${detail}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${await formatDeploymentTaskEvidence(deployment.deploy_id, deployment.status === "running" ? now.toISOString() : undefined, deployment.runtime ?? undefined, now)}`);
+    const privateLog = deployment.runtime === "agy" && deployment.log_file ? `\nPrivate output: ${deployment.log_file}` : "";
+    io.stdout(`${detail}${privateLog}${transcript ? `\nTranscript: ${transcript}` : ""}\n\n${await formatDeploymentTaskEvidence(deployment.deploy_id, deployment.status === "running" ? now.toISOString() : undefined, deployment.runtime ?? undefined, now)}`);
     return 0;
   }
 
   let deployments = queryDeploymentStatuses();
-  if (opts.running) deployments = deployments.filter((deployment) => deployment.status === "running" && (deployment.runtime === "codex" || !deployment.pid || isProcessAlive(deployment.pid)));
+  if (opts.running) deployments = deployments.filter((deployment) => deployment.status === "running" && (deployment.runtime === "codex" || deployment.runtime === "agy" || !deployment.pid || isProcessAlive(deployment.pid)));
   if (opts.team) deployments = deployments.filter((deployment) => deployment.team === opts.team);
   if (opts.today) deployments = deployments.filter((deployment) => localDate(deployment.started_at) === localDate(nowUtc(now)));
   if (opts.recent !== undefined) deployments = deployments.slice(0, opts.recent);
