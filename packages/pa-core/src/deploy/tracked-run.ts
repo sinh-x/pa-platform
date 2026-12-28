@@ -448,7 +448,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   const teamName = team.name;
   const modeId = parsed.mode ?? team.default_mode;
-  const mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
+  const matches = modeId ? team.deploy_modes?.filter(entry => entry.id === modeId) ?? [] : [];
+  if (matches.length > 1) {
+    io.stderr(notStarted(runtime, "the selected mode is defined more than once",
+      "Ask the team configuration owner to check the duplicate definitions and confirm the intended mode before retrying"));
+    return 1;
+  }
+  const mode = matches[0];
   if (!mode && (modeId || teamName === "rogue-one")) {
     if (!codex && !selectionOwner && parsed.mode) {
       const name = safeTeamLabel(teamName);

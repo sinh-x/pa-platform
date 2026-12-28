@@ -1,6 +1,6 @@
 import { TeamCompositionError } from "./team-errors.js";
 import { lexer } from "marked";
-import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
+import { teamSection, checkTeamBoundary, isPlaceholderTemplate, nestTeamHeadings } from "./team-markdown.js";
 import { renderTrackedStartup, type TrackedPrimerProjection } from "./tracked-startup.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
@@ -761,39 +761,6 @@ function renderProjectAgentGuides(globalDocs: { file: string; position: number }
     lines.push(body);
   }
   return lines.join("\n");
-}
-
-const PLACEHOLDER_TOKEN_RE = /<[A-Za-z][A-Za-z0-9 _./-]*>/g;
-// MIN-B: also match headings with an EMBEDDED placeholder token (e.g.
-// `### C1: <Convention Title>`), not just headings that start with one. This
-// narrows the future risk window where a template heading slips past detection
-// because the placeholder is not the first token. Headings only — generic
-// `<T>` inside prose/code is handled separately by PLACEHOLDER_TOKEN_RE.
-// MIN-C3-3 (accepted limitation): PLACEHOLDER_TOKEN_RE also matches legit
-// generic/HTML angle tokens (`Array<string>`, `<div>`), so a heading-less prose
-// doc with >=3 such tokens is skipped as a placeholder. Narrowing to exclude
-// code-fence content would break the existing test where all placeholder tokens
-// are inside a ``` fence. The `pa: keep-content` opt-out is the documented escape
-// hatch for docs that are falsely classified as placeholder templates.
-const PLACEHOLDER_HEADING_RE = /^#{1,6}\s+.*<[A-Za-z][A-Za-z0-9 _./-]*>/m;
-// Self-ID requires an explicit `# Template:` front-matter marker (colon required).
-// A bare `# Template Engine Conventions` prose title (space, no colon) must NOT
-// self-identify as a placeholder, so a legit doc with such a title and ≥3 generics
-// is still injected (MAJ-1 fix). The `> **Template:**` blockquote form is retained.
-const TEMPLATE_SELF_ID_RE = /(?:^#\s*Template:|^>\s+\*\*Template:\*\*)/m;
-const PLACEHOLDER_OPT_OUT_RE = /<!--\s*pa:\s*skip-placeholder-template\s*-->/;
-const PLACEHOLDER_FORCE_INCLUDE_RE = /<!--\s*pa:\s*keep-content\s*-->/;
-
-function isPlaceholderTemplate(body: string): boolean {
-  if (PLACEHOLDER_FORCE_INCLUDE_RE.test(body)) return false;
-  if (PLACEHOLDER_OPT_OUT_RE.test(body)) return true;
-  const tokens = body.match(PLACEHOLDER_TOKEN_RE);
-  if (!tokens || tokens.length < 3) return false;
-  if (TEMPLATE_SELF_ID_RE.test(body)) return true;
-  const headingLines = body.split("\n").filter((line) => /^#{1,6}\s+/.test(line));
-  if (headingLines.length === 0) return true;
-  const filledHeadings = headingLines.filter((line) => !PLACEHOLDER_HEADING_RE.test(line));
-  return filledHeadings.length === 0;
 }
 
 const REPO_SETUP_TOOL_REFERENCE = [

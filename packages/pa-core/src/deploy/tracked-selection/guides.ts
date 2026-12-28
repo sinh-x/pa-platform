@@ -1,4 +1,5 @@
 import type { DeployMode, TeamConfig, TrackedRuntimeName } from "../../types.js";
+import { isPlaceholderTemplate } from "../../primer/team-markdown.js";
 import { choice, fields, hex, id, immutable, list, locator, object, oneOf, optional, own, parse, requireSelection, sha, text, type SourceReader } from "./source.js";
 
 export const hosts = ["pi", "claudecode", "codex"] as const;
@@ -12,7 +13,8 @@ const cycleOpening = ["docs/workflow/reviewer/verification.md", "docs/workflow/h
 
 function projection(path: string, sha256: string, firstUse: GuideTrigger, bytes: Buffer) {
   const source = text(bytes);
-  requireSelection(source.trim() && !/^\s*(?:\{\{[^}]+\}\}|<!--[\s\S]*?-->)\s*$/.test(source));
+  requireSelection(source.replace(/<!--[\s\S]*?-->|\{\{[^}]+\}\}/g, "").trim());
+  if (path.endsWith(".md")) requireSelection(!isPlaceholderTemplate(source), "missing");
   const boundaries: { offset: number; heading: string | null }[] = [{ offset: 0, heading: null }];
   let offset = 0, fence: string | undefined;
   if (path.endsWith(".md")) for (const line of source.match(/[^\n]*\n|[^\n]+$/g) ?? []) {

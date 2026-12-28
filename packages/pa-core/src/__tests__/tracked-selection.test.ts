@@ -578,6 +578,76 @@ test("both real bare Codex mappings honor one transport, withhold early input an
   } finally { f.cleanup(); }
 });
 
+test("duplicate selected modes cannot change ticket requirements by row order", async () => {
+  const f = fixture();
+  try {
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    const mode = team.deploy_modes[0], required = { ...mode, require_ticket: true };
+    const release = inertRelease(join(f.root, "release"));
+    let admissions = 0;
+    const selection = { ...f.owner, admit() { admissions++; return true; } };
+    const hadDir = existsSync(getDeploymentsDir());
+    for (const modes of [[mode, required], [required, mode]]) {
+      f.file(path, { ...team, deploy_modes: modes });
+      for (const runtime of hosts) for (const args of [[], ["--team", "rogue-one"], ["--team", "rogue-one", "--mode", "rogue-one"]]) {
+        const r = realBuilder(f, runtime, { selection, run: assert.fail }, release);
+        assert.equal(await r.start(args), 1);
+        const message = r.errors.at(-1)!;
+        assert.match(message, /selected mode is defined more than once/);
+        assert.ok(message.length <= 2000 && !message.includes("\x1b"));
+        for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2);
+        assert.deepEqual(r.output, []);
+      }
+    }
+    assert.equal(admissions, 0);
+    assert.equal(existsSync(getDeploymentsDir()), hadDir);
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    f.file(path, { ...team, deploy_modes: [required] });
+    const r = realBuilder(f, "pi", { run: assert.fail }, release);
+    assert.equal(await r.start([]), 1);
+    assert.match(r.errors.at(-1)!, /needs a ticket/);
+  } finally { f.cleanup(); }
+});
+
+test("correctly pinned placeholder Markdown cannot supply required guidance on any adapter", async () => {
+  const f = fixture();
+  try {
+    const release = inertRelease(join(f.root, "release"));
+    const path = "docs/start.md";
+    const repin = (source: string) => {
+      f.guidePairs.sources[path].sha256 = f.file(path, source);
+      f.file("launch-guide-pairs.yaml", f.guidePairs);
+    };
+    let dispatches = 0;
+    const owner = { async run(host: TrackedDelivery) {
+      dispatches++;
+      observeFirstTask(host, []);
+      return { exitCode: 0 };
+    } };
+    const placeholder = "# Template: <Role>\n\n<Duty> <Rule>";
+    for (const source of [placeholder, "<!-- pa: skip-placeholder-template -->\n## Guide\nText", "<!-- comment -->\n{{DUTY}}"]) {
+      repin(source);
+      for (const runtime of hosts) {
+        const r = realBuilder(f, runtime, owner, release);
+        assert.equal(await r.start([]), 1);
+        assert.equal(dispatches, 0);
+        assert.deepEqual(r.output, []);
+        assert.doesNotMatch(r.errors.join("\n"), /<Duty>|DUTY/);
+      }
+    }
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    for (const source of ["<!-- pa: keep-content -->\n" + placeholder, "## Start\n\nSTART-MARKER"]) {
+      repin(source);
+      for (const runtime of hosts) {
+        const r = realBuilder(f, runtime, owner, release);
+        assert.equal(await r.start([]), 0, r.errors.join("\n"));
+      }
+    }
+    assert.equal(dispatches, 6);
+  } finally { f.cleanup(); }
+});
+
 test("real compact transport refuses withdrawn admission and changed mandatory files before owner dispatch", async () => {
   for (const failure of ["withdrawn-admission", "team-drift", "missing-guide", "symlink-guide", "release-drift"] as const) {
     const f = fixture();
