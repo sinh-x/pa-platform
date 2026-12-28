@@ -657,6 +657,41 @@ test("real compact startup rejects unsupported Codex capability and raw inputs; 
   } finally { f.cleanup(); }
 });
 
+test("direct detach failure permanently withholds role confirmation, resume and operations", async () => {
+  const f = fixture();
+  try {
+    const backend = fixtureProvider(f.dir);
+    const store = initializeTrackedOperationStore(join(f.dir, "detach.sqlite"), backend.provider.identity);
+    const operations = trackedOperationOwner(store, backend.provider, { now: backend.now });
+    for (const outcome of ["unconfirmed", "false", "throw", "confirmed-then-false"] as const) {
+      let retained: TrackedDelivery | undefined;
+      const r = realBuilder(f, "pi", {
+        operations, run: assert.fail,
+        async detach(host) {
+          host.readPrimer();
+          if (outcome === "confirmed-then-false") host.confirmRole();
+          retained = host;
+          if (outcome === "throw") throw Error("private owner error");
+          return outcome === "unconfirmed";
+        },
+      }, inertRelease(join(f.root, "release")));
+      assert.equal(await r.start(["--headless", "--objective", "inert"]), 1);
+      assert.ok(retained);
+      assert.match(r.errors.join("\n"), /dependent work remains withheld/);
+      assert.doesNotMatch(r.errors.join("\n"), /private owner error/);
+      assert.throws(() => retained!.confirmRole(), /delivery/);
+      assert.equal(retained.roleReady(), false);
+      assert.throws(() => retained!.resume(), /delivery/);
+      assert.throws(() => retained!.readGuide("docs/later.md", "before-stage"), /delivery/);
+      const adapter = retained.registrations.find(a => a.duties.some(d => d.id === "pi.tool-check"))!.adapter;
+      assert.equal(await retained.operations!.register(adapter), false);
+      assert.equal((await retained.operations!.lookup(request("42"))).status, "denied");
+      assert.deepEqual(backend.registrations(), []);
+      assert.deepEqual(backend.events(), []);
+    }
+  } finally { f.cleanup(); }
+});
+
 for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds tampering, restores role and claims once`, async () => {
   const f = fixture();
   try {

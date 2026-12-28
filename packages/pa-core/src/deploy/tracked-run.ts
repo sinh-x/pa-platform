@@ -896,9 +896,12 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       }
       verifyStart(session, true);
       claimCompactDispatch(session);
-      const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
-      if (!started || !transport.roleReady()) throw new TrackedSelectionError("delivery");
-      return true;
+      try {
+        const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
+        if (started && transport.roleReady()) return true;
+      } catch { /* A direct owner cannot retain access after its start fails. */ }
+      transport.failRole();
+      throw new TrackedSelectionError("delivery");
     }, transport.failRole, deliveryOwner.handoff ? "offered" : true);
   }
   if (parsed.headless) {
