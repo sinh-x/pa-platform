@@ -83,7 +83,10 @@ export function trackedOperationOwner(store: Store, provider: TrackedFixtureProv
     return fn(db);
   });
   const operation = (db: Database.Database, id: string) => db.prepare("SELECT request, attempt, state FROM operations WHERE id = ?").get(id) as OperationRow | undefined;
-  return Object.freeze({ bind(session: InertSessionIdentity, verifyRole: () => void) {
+  // The launch receipt binds the authority independently of its own journal.
+  // Reopen and authenticate that journal before attaching a restored owner.
+  const authorityPin = () => access(() => sha(JSON.stringify([schema, owner, path, identity])));
+  return Object.freeze({ authorityPin, bind(session: InertSessionIdentity, verifyRole: () => void) {
     const record = session.selection;
     const selected = record.release.registrations;
     function binding(adapter: string): RegistrationBinding {

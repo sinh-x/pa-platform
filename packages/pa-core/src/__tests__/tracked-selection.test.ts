@@ -778,7 +778,12 @@ for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds t
     const [offer] = offers;
     assert.ok(offer);
     const { env, deploymentId } = offer;
-    const launchFile = join(getDeploymentsDir(), deploymentId, "headless-launch.json");
+    const dir = join(getDeploymentsDir(), deploymentId);
+    // develop reads supervisor.digest before claiming Codex and opens
+    // headless-launch.json before claiming Pi or Claude, even without a release.
+    assert.equal(existsSync(join(dir, "supervisor.digest")), false);
+    assert.equal(existsSync(join(dir, "headless-launch.json")), false);
+    const launchFile = join(dir, "compact-launch.json");
     const raw = readFileSync(launchFile, "utf8");
     const errors: string[] = [];
     const sup = (overrides: NodeJS.ProcessEnv = {}, installed: TrackedDeliveryOwner | null = owner) => builders[runtime]([], {
@@ -788,6 +793,9 @@ for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds t
     });
     assert.throws(() => resumeCompactDelivery(deploymentId, runtime, env, owner));
     assert.equal(await sup({}, null), 1);
+    assert.equal(existsSync(join(dir, "runtime.started")), false);
+    assert.equal(existsSync(join(dir, "supervisor.started")), false);
+    assert.equal(queryDeploymentStatus(deploymentId)?.status, "running");
     assert.equal(await sup({ PA_MODE: "altered" }), 1);
     const refusal = errors.at(-1)!;
     assert.match(refusal, /^PA did not confirm this background supervisor\./);
@@ -811,6 +819,11 @@ for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds t
       assert.equal(await sup(), 1);
       assert.equal(queryDeploymentStatus(deploymentId)?.status, "running", "first supervisor after duplicate");
       const resumed = resumeCompactDelivery(deploymentId, runtime, env, owner);
+      const backend = fixtureProvider(f.dir);
+      const store = initializeTrackedOperationStore(join(f.dir, "added.sqlite"), backend.provider.identity);
+      assert.throws(() => resumeCompactDelivery(deploymentId, runtime, env, {
+        ...owner, operations: trackedOperationOwner(store, backend.provider),
+      }));
       assert.equal(resumed.roleReady(), true);
       assert.equal(resumed.readGuide("docs/later.md", "before-stage"), "## Later\n\nLATER-MARKER");
       assert.throws(() => resumed.readPrimer());
@@ -820,6 +833,75 @@ for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds t
     assert.equal(await sup(), 1);
     assert.throws(() => resumeCompactDelivery(deploymentId, runtime, env, owner));
   } finally { f.cleanup(); }
+});
+
+test("lost offer replies retain the original operation authority and never warrant replay", async () => {
+  for (const reply of ["throw", "false"]) {
+    const f = fixture(), done = latch(), entered = latch();
+    let supervisor: Promise<number> | undefined;
+    try {
+      const backend = fixtureProvider(f.dir);
+      const store = initializeTrackedOperationStore(join(f.dir, "original.sqlite"), backend.provider.identity);
+      const original = () => trackedOperationOwner(store, backend.provider, { now: backend.now });
+      const otherDir = join(f.dir, "other");
+      mkdirSync(otherDir, { mode: 0o700 });
+      const other = fixtureProvider(otherDir);
+      const provider = { ...other.provider, identity: "alternate-authority" };
+      const different = trackedOperationOwner(initializeTrackedOperationStore(join(otherDir, "other.sqlite"), provider.identity), provider);
+      const empty = trackedOperationOwner(initializeTrackedOperationStore(join(otherDir, "empty.sqlite"), backend.provider.identity), backend.provider);
+      let retained: ReturnType<NonNullable<TrackedDeliveryOwner["restore"]>>;
+      let offer: Parameters<NonNullable<TrackedDeliveryOwner["handoff"]>>[0] | undefined;
+      let calls = 0;
+      const owner: TrackedDeliveryOwner = {
+        selection: f.owner, capabilities: () => goodCapabilities, operations: original(),
+        retain(_, selected) { retained = selected; }, restore() { return retained; },
+        async handoff(input) {
+          offer = input;
+          supervisor = runTrackedPi([], {
+            cwd: f.repo, binary: r.binary, deliveryOwner: owner,
+            env: { ...input.env, [PA_HEADLESS_SUPERVISOR_ENV]: input.deploymentId },
+            io: { stdout() {}, stderr() {} },
+          });
+          await Promise.race([entered.wait, supervisor]);
+          if (reply === "throw") throw Error("private owner error");
+          return false;
+        },
+        async run(host) {
+          calls++;
+          observeFirstTask(host, []);
+          const adapter = host.registrations.find(a => a.duties.some(d => d.id === "pi.tool-check"))!.adapter;
+          if (!await host.operations!.register(adapter)) throw Error("registration failed");
+          await host.operations!.lookup(request("42"));
+          entered.release();
+          await done.wait;
+          return { exitCode: 0 };
+        },
+      };
+      const r = realBuilder(f, "pi", owner, inertRelease(join(f.root, "release")));
+      assert.equal(await r.start(["--headless", "--objective", "explicit inert work"]), 1);
+      assert.ok(offer);
+      const { deploymentId, env } = offer;
+      assert.equal(queryDeploymentStatus(deploymentId)?.status, "running");
+      assert.deepEqual(backend.events().map(e => e.id), ["42"]);
+      const resume = (operations: TrackedDeliveryOwner["operations"]) =>
+        resumeCompactDelivery(deploymentId, "pi", env, { ...owner, operations });
+      for (const replacement of [different, empty, undefined, trackedOperationOwner(store, provider)]) {
+        assert.throws(() => resume(replacement));
+      }
+      const recovered = resume(original()).operations!;
+      assert.equal(await recovered.reconcile(request("42")), "completed");
+      assert.equal((await recovered.lookup(request("42"))).status, "completed");
+      assert.deepEqual([calls, backend.events().length, other.events().length, other.registrations().length], [1, 1, 0, 0]);
+      const error = r.errors.at(-1)!;
+      assert.match(error, /work may have started/);
+      assert.ok(error.includes(`pa status ${deploymentId}`));
+      assert.doesNotMatch(error, /withheld|private owner error|\x1b/);
+      assert.ok(error.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(error.split(`${label}:`).length, 2);
+      done.release();
+      assert.equal(await supervisor, 0);
+    } finally { done.release(); await supervisor; f.cleanup(); }
+  }
 });
 
 test("P4 actual Pi transport: external counts survive lost replies, contention, cancellation and owner restart", async () => {

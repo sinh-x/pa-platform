@@ -50,6 +50,7 @@ export const PA_HEADLESS_SUPERVISOR_ENV = "PA_RUN_HEADLESS_SUPERVISOR";
 /** In the deployment folder: the headless session's output, and the launch the supervisor runs. */
 export const HEADLESS_LOG_FILE = "headless.log";
 const HEADLESS_LAUNCH_FILE = "headless-launch.json";
+const COMPACT_LAUNCH_FILE = "compact-launch.json";
 
 export interface TrackedRunRequest { nativeModel?: string; team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; headless?: boolean; objective?: string; model?: string; provider?: string; effort?: ReasoningEffort; dryRun: boolean; passthrough: string[] }
 export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
@@ -842,8 +843,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   try {
     if (deliveryOwner && compact) {
       const child = buildChildEnv();
+      const operations = deliveryOwner.operations;
+      session.operationAuthority = operations ? operations.authorityPin() : null;
       session.lifecycle = sealTrackedSession(deployDir, session.binary, child, sha(primer));
-      delivery = compactDelivery(session, compact.selection, child, deliveryOwner);
+      delivery = compactDelivery(session, compact.selection, child, operations);
     }
     // A denied call revokes outcome evidence, never the launch identity.
     writeFileSync(resolve(deployDir, session.identityFile), codex ? sessionId : sessionId + "\n", { flag: "wx", mode: 0o600 });
@@ -949,6 +952,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
 interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean;
   compactBinding?: { selection: CompactSelection["record"]; startup: TrackedStartupLedger };
+  operationAuthority?: string | null;
   lifecycle?: TrackedSessionSeal;
 }
 
@@ -961,14 +965,14 @@ function verifyCompact(session: SupervisedSession, selection: CompactSelection, 
   selection.verify();
 }
 
-function compactDelivery(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+function compactDelivery(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv, operations: TrackedDeliveryOwner["operations"]) {
   if (!session.lifecycle) throw new TrackedSelectionError("delivery");
   const { deployDir, deploymentId, generation, lifecycle } = session;
   const primerPath = resolve(deployDir, "primer.md");
   const read = sourceReader(deployDir, () => true);
   return createTrackedDelivery({ deploymentId, sessionId: generation, primerPath }, selection,
     () => text(read("primer.md", lifecycle.primer)), trackedRoleState(deployDir, lifecycle),
-    () => { read("primer.md", lifecycle.primer); verifyCompact(session, selection, env); }, owner.operations);
+    () => { read("primer.md", lifecycle.primer); verifyCompact(session, selection, env); }, operations);
 }
 
 function claimCompactDispatch(session: SupervisedSession) {
@@ -996,17 +1000,19 @@ function readCompactHandoff(deploymentId: string, runtime: TrackedRuntimeName, e
   if (!/^d-[0-9a-f]{6}$/.test(deploymentId) || !owner.restore || Object.is(owner.run, runTrackedChild)) throw new TrackedSelectionError("delivery");
   const { deployDir } = getDeployPaths(deploymentId);
   const read = sourceReader(deployDir, () => true);
-  const file = lstatSync(resolve(deployDir, HEADLESS_LAUNCH_FILE));
+  const file = lstatSync(resolve(deployDir, COMPACT_LAUNCH_FILE));
   if (!file.isFile() || file.nlink !== 1 || file.mode & 0o077) throw new TrackedSelectionError("delivery");
-  const session = JSON.parse(text(read(HEADLESS_LAUNCH_FILE))) as SupervisedSession;
+  const session = JSON.parse(text(read(COMPACT_LAUNCH_FILE))) as SupervisedSession;
   if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || session.runtimeName !== runtime ||
       session.compactBinding?.selection.intent.launch !== "headless" || !session.lifecycle) throw new TrackedSelectionError("delivery");
   // Resolve only after the independent registry accepts the original bytes.
   verifyStart(session);
+  const operations = owner.operations;
+  if (session.operationAuthority !== (operations ? operations.authorityPin() : null)) throw new TrackedSelectionError("delivery");
   const selection = owner.restore(deploymentId);
   if (!selection) throw new TrackedSelectionError("delivery");
   verifyCompact(session, selection, env);
-  return { session, selection, delivery: compactDelivery(session, selection, env, owner) };
+  return { session, selection, delivery: compactDelivery(session, selection, env, operations) };
 }
 
 /** PA-internal recovery entry point. It restores confirmed role/reference access
@@ -1075,8 +1081,10 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   let handedOff = false;
   try {
     const serialized = JSON.stringify(session);
-    writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    if (session.version || session.lease) {
+    // Old Pi and Claude supervisors read the legacy file before claiming.
+    // Old Codex claims even earlier, after reading supervisor.digest.
+    writeFileSync(resolve(deployDir, inert ? COMPACT_LAUNCH_FILE : HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    if (!inert && (session.version || session.lease)) {
       env = { ...env, PA_HEADLESS_DIGEST: launchDigest(serialized, env) };
       if (session.version) writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
     }
@@ -1088,7 +1096,8 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
     if (handedOff) {
       io.stderr(runtime.label + " background start is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA retained the start record for ${deploymentId}`, source: "Detached supervisor handoff",
-        reason: inert ? "PA could not confirm the inert startup and role delivery; dependent work remains withheld" : "PA did not receive a reliable start response",
+        reason: inert === "offered" ? "PA could not confirm the handoff. The supervisor may have received it and work may have started"
+          : inert ? "PA could not confirm the inert startup and role delivery; dependent work remains withheld" : "PA did not receive a reliable start response",
         correction: `Inspect pa status ${deploymentId}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
         resumeAction: "Follow the original deployment and reconcile its state before another launch",
       }));
