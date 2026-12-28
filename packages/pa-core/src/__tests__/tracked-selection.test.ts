@@ -680,7 +680,7 @@ test("real compact transport refuses withdrawn admission and changed mandatory f
   }
 });
 
-test("real compact transport fails if the primer changes between the first read and role confirmation", async () => {
+test("real compact transport distinguishes primer drift before confirmation from withdrawal after work", async () => {
   const f = fixture();
   try {
     const r = realBuilder(f, "codex", { async run(host) {
@@ -694,6 +694,21 @@ test("real compact transport fails if the primer changes between the first read 
     assert.equal(await r.start([]), 1);
     assert.match(r.errors.join("\n"), /Role setup was not confirmed/);
   } finally { f.cleanup(); }
+  for (const runtime of hosts) {
+    const late = fixture();
+    try {
+      const events: string[] = [];
+      const r = realBuilder(late, runtime, { async run(host) {
+        observeFirstTask(host, events);
+        late.withdraw();
+        return { exitCode: 0 };
+      } });
+      assert.equal(await r.start([]), 1);
+      assert.equal(events.filter(event => event === "task-applied").length, 1);
+      assert.match(r.errors.at(-1)!, /work may have completed/i);
+      assert.doesNotMatch(r.errors.at(-1)!, /withheld|not confirmed|without confirming/);
+    } finally { late.cleanup(); }
+  }
 });
 
 test("real compact startup rejects unsupported Codex capability and raw inputs; inert headless delivery does not run the legacy supervisor", async () => {
@@ -1104,9 +1119,10 @@ test("P4 retained generation survives switching defaults and rollback; withdrawa
     assert.equal(await start(), 0);
     assert.throws(() => resumeCompactDelivery(original.deploymentId, "pi", original.env, { ...owner, restore: () => retained.get(offers[1]!.deploymentId) }));
     const enter = latch(), exit = latch();
+    const effects: string[] = [], errors: string[] = [];
     const supervisor = builders.pi([], { cwd: f.repo, env: { ...original.env, [PA_HEADLESS_SUPERVISOR_ENV]: original.deploymentId },
-      deliveryOwner: { ...owner, async run(host) { observeFirstTask(host, []); enter.release(); await exit.wait; return { exitCode: 0 }; } },
-      io: { stdout() {}, stderr() {} },
+      deliveryOwner: { ...owner, async run(host) { observeFirstTask(host, effects); enter.release(); await exit.wait; return { exitCode: 0 }; } },
+      io: { stdout() {}, stderr(message) { errors.push(message); } },
     });
     try {
       await Promise.race([enter.wait, supervisor.then(() => assert.fail("original not restored"))]);
@@ -1121,6 +1137,14 @@ test("P4 retained generation survives switching defaults and rollback; withdrawa
       assert.equal(binding.roleReady(), false);
       assert.throws(() => resumeCompactDelivery(original.deploymentId, "pi", original.env, owner));
     } finally { exit.release(); await supervisor; }
+    assert.equal(await supervisor, 1);
+    assert.equal(effects.filter(action => action === "task-applied").length, 1);
+    const diagnostic = errors.at(-1)!;
+    assert.match(diagnostic, /work may have completed/i);
+    assert.match(diagnostic, /reconcile/i);
+    assert.ok(diagnostic.includes(original.deploymentId) && diagnostic.length <= 2000);
+    assert.doesNotMatch(diagnostic, /withheld|not confirmed|without confirming|\x1b/);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(diagnostic.split(`${label}:`).length, 2);
   } finally { f.cleanup(); }
 });
 

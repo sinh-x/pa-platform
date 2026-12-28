@@ -478,6 +478,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
     });
   // A guide rendered as the team instruction still supplies a base for relative links.
   const sharedGuidePath = guides.length < selectedGuides.length ? identity : undefined;
+  if (input.tracked && captured && isPlaceholderTemplate(captured.body)) throw new TeamCompositionError("role");
   const skills = collectSkills(team, mode);
   if (identity) {
     const source = mode?.objective ?? team.objective;
@@ -576,7 +577,7 @@ export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, team
   return body;
 }
 
-function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig" | "trackedProjection">, mode: DeployMode | undefined): string {
+function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig" | "trackedProjection" | "tracked">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
   if (options.trackedProjection) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.trackedProjection.role(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
@@ -585,7 +586,9 @@ function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamCo
 
   const resolved = options.resolveFile?.(mode.objective) ?? resolve(getPlatformHomeDir(), mode.objective);
   if (!existsSync(resolved)) return applyTemplateVars(rawObjective, options.templateVars ?? {});
-  return applyTemplateVars(readFileSync(resolved, "utf-8"), options.templateVars ?? {});
+  const body = readFileSync(resolved, "utf-8");
+  if (options.tracked && isPlaceholderTemplate(body)) throw new TeamCompositionError("role");
+  return applyTemplateVars(body, options.templateVars ?? {});
 }
 
 function applyTemplateVars(content: string, vars: Record<string, string>): string {

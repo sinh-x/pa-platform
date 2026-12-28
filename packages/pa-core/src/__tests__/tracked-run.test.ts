@@ -643,6 +643,25 @@ test("PAP-466 validates raw inputs first and requires a complete tracked role be
         writeFileSync(guide, "# <Title>\n<Section>\n<Body>");
         await refuse(flags, /Required workflow guide #1 is empty or contains only a template/);
         rmSync(guide);
+        const path = "docs/role.md";
+        mkdirSync(join(home, "docs"), { recursive: true });
+        for (const role of [{ instruction: path }, { deploy_modes: [{ id: "rogue-one", objective: path }] }]) {
+          writeRogueOne(home, role);
+          const body = "# Template: <Role>\n\n<Duty> <Rule>";
+          writeFileSync(join(home, path), body);
+          await refuse(flags, /primer composition|team instructions/);
+          writeFileSync(join(home, path), "<!-- pa: keep-content -->\n" + body);
+          let prepared = false;
+          assert.equal(await runTrackedSession([...flags, "--dry-run"], {
+            ...adapter, command(launch) {
+              assert.match(readFileSync(launch.primerPath, "utf8"), /<Duty> <Rule>/);
+              prepared = true;
+              return { binary: "fixture", args: [] };
+            },
+          }, { cwd: f.repo, env: { NO_COLOR: "1" }, run: assert.fail, detach: assert.fail,
+            io: { stdout() {}, stderr: s => errors.push(s) } }), 0, errors.join("\n"));
+          assert.ok(prepared);
+        }
       }
       assert.equal(existsSync(process.env.PA_REGISTRY_DB!), false);
     }

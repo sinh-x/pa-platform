@@ -986,19 +986,26 @@ function claimCompactDispatch(session: SupervisedSession) {
   trackedRoleState(session.deployDir, session.lifecycle).advance("prepared", "offered");
 }
 
+const compactExitFailure = "PA could not verify the outcome after role confirmation";
+
 function compactRunner(session: SupervisedSession, selection: CompactSelection, delivery: TrackedDelivery, owner: TrackedDeliveryOwner): TrackedRunner {
   return async (binary, args, options) => {
     let dispatched = false;
+    // Remember the successful transition independently of current eligibility.
+    // Only this dispatch can confirm the role. Resume already requires readiness.
+    let confirmed = false;
     try {
       if (binary !== session.binary || options.cwd !== session.cwd || JSON.stringify(args) !== JSON.stringify(session.args)) throw new TrackedSelectionError("delivery");
       verifyCompact(session, selection, options.env);
       claimCompactDispatch(session);
       dispatched = true;
-      const result = await owner.run({ ...delivery, binary, args: Object.freeze([...args]), options: { cwd: options.cwd, env: { ...options.env } } });
+      const result = await owner.run({ ...delivery,
+        confirmRole() { delivery.confirmRole(); confirmed = true; },
+        binary, args: Object.freeze([...args]), options: { cwd: options.cwd, env: { ...options.env } } });
       if (delivery.roleReady()) return result;
     } catch { /* Never replay or forward owner errors as native output. */ }
     if (dispatched) delivery.failRole();
-    return { exitCode: 1, errorMessage: "Role setup was not confirmed" };
+    return { exitCode: 1, errorMessage: confirmed ? compactExitFailure : "Role setup was not confirmed" };
   };
 }
 
@@ -1303,7 +1310,9 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   try {
     const native = runtime.runtime !== "codex" ? undefined : !codexOutcomeIntact(deployDir, env.PA_CODEX_LAUNCH)
       ? "failed" : stream?.finish() ?? "complete";
-    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    const uncertainExit = inert && result.errorMessage === compactExitFailure;
+    const errorMessage = uncertainExit ? compactExitFailure : runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage;
+    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage, signal: result.signal ?? undefined, cli, label });
     let event: RegistryEvent;
     for (let attempt = 0; ; attempt++) {
       try { event = settle(); break; }
@@ -1315,7 +1324,15 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     }
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: runtime.runtime,
       body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), paths.activityLogPath);
-    if (event.event === "crashed" && inert && result.errorMessage === "Role setup was not confirmed") {
+    if (event.event === "crashed" && uncertainExit) {
+      io.stderr("The session outcome is uncertain. Work may have completed.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA recorded a failure for ${deploymentId} after the host confirmed role setup`,
+        source: "Tracked session exit check",
+        reason: "PA could not verify the final session state or obtain a reliable result. Starting again could repeat work",
+        correction: `Inspect pa status ${deploymentId} with the launch owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+        resumeAction: "Reconcile the original work and its effects with the owner before requesting another launch",
+      }, 1900));
+    } else if (event.event === "crashed" && inert && result.errorMessage === "Role setup was not confirmed") {
       io.stderr("Role setup was not confirmed.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA retained launch attempt ${deploymentId} without confirming role setup`,
         source: "Tracked startup delivery check",
