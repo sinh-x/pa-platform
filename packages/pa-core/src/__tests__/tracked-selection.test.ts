@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { closureFiles, type ReleaseOwner } from "../tracked-hooks/release.js";
+import test from "node:test";
+import { runTrackedSession, type TrackedLaunch, type TrackedRuntime } from "../deploy/tracked-run.js";
+import type { TrackedSelectionOwner } from "../deploy/tracked-selection/index.js";
+import { sha } from "../deploy/tracked-selection/source.js";
+import { enforceTrackedStartup, measureTrackedStartup } from "../primer/tracked-startup.js";
+import { getDeploymentsDir } from "../paths.js";
+import { builderFixture, clearPaEnvironment } from "./builder-session-fixture.js";
+import { writeRogueOne } from "./tracked-launch-fixture.js";
+
+clearPaEnvironment();
+const runtimeMap = { pi: "ppa", claudecode: "cpa", codex: "cxpa" } as const;
+const hosts = Object.keys(runtimeMap) as (keyof typeof runtimeMap)[];
+const workflowPath = "docs/ticket.md";
+const policyPin = "7bec40d20d52761e05e0426ae7a90c6d11d01892b4dcce57b5254f84e24822a9";
+function fixture() {
+  const f = builderFixture(), root = join(f.dir, "home"), pins: Record<string, string> = {};
+  function file(path: string, content: string | object) {
+    const body = typeof content === "string" ? content : JSON.stringify(content);
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), body);
+    pins[path] = sha(body);
+    return pins[path];
+  }
+  for (const [team, mode] of [["rogue-one", "rogue-one"], ["fresh-team", "new-mode"]] as const) file(`teams/${team}.yaml`, {
+    name: team, objective: `Role for ${team}.`, agents: [{ name: "fixture", role: "No task without the user", instruction: "docs/role.md" }],
+    default_mode: mode, deploy_modes: [{ id: mode, global_docs: ["docs/start.md", "docs/later.md"], ...(team === "fresh-team" ? { skills: [{ name: "fixture", "inject-as": "reference" }] } : {}) }],
+  });
+  const mandatory = (path: string, marker: string) => ({ path, sha256: file(path, marker), provider: "papc-guidance", required: true });
+  const instruction = { ...mandatory("docs/task.md", "## Duty\n\nUse the actually exposed `todo` tool. SHARED-DUTY\n"), kind: "instruction", intent: "inline", phase: "startup", section: "Duty", paragraph: 1, adaptation: "task-tracking-v1" };
+  const workflow = { path: workflowPath, sha256: sha("intentionally absent until request"), provider: "papc-guidance", required: true,
+    kind: "workflow", phase: "on-request", intent: "reference", sections: { pi: "Pi", claudecode: "Claude Code", codex: "Codex" }, trigger: "explicit-ticket-guidance", dependsOn: ["policy"] };
+  const policy = { kind: "policy", path: "hooks/default-selection.json", sha256: policyPin, provider: "pa-hook-release", required: true, intent: "native-owner", phase: "before-work" };
+  const a = { ...instruction, ...mandatory("docs/a.md", "## Duty\n\nOPTIONAL-A\n"), required: false };
+  const b = { ...instruction, ...mandatory("docs/b.md", "## Duty\n\nOPTIONAL-B\n"), required: false };
+  const optionalA = Object.fromEntries(Object.entries(a).filter(([key]) => key !== "adaptation"));
+  const optionalB = Object.fromEntries(Object.entries(b).filter(([key]) => key !== "adaptation"));
+  const declaration = {
+    schemaVersion: "pa-launch-selection/v1", scope: "ordinary-tracked", status: "staged", startupBudget: { targetBytes: 16384, ceilingBytes: 32768 },
+    sources: { teams: "teams", guidePairs: "launch-guide-pairs.yaml", skillGroups: { operating: { path: "skills/default-selection.yaml", field: "skills", intent: "reference" } } },
+    hosts: Object.fromEntries(hosts.map((host, i) => [host, { mapping: ["pi-paths", "claude-plugin", "codex-reference"][i], launchTypes: ["interactive", "headless"] }])),
+    resources: { instruction, policy, workflow, a: { ...optionalA, overrides: { disable: ["operator"], replace: {} as Record<string, string[]> } }, b: optionalB },
+    defaults: { resources: ["instruction", "policy", "workflow", "a"] }, teams: {}, modes: {},
+    compatibility: { hooksV3: { status: "reference-only", commit: "0".repeat(40), sha256: "0".repeat(64), contract: "docs/contracts/shared-hooks-v3.md", path: "hooks/v3/selection.json", bindingOwner: "PAP-494" } },
+  };
+  const guidePairs = {
+    schemaVersion: "pa-launch-guide-pairs/v1", status: "staged", sourceCommit: "a".repeat(40),
+    sources: {
+      "docs/role.md": { sha256: file("docs/role.md", "## Role\n\nROLE-MARKER"), firstUse: "entry" },
+      "docs/start.md": { sha256: file("docs/start.md", "## Start\n\nSTART-MARKER"), firstUse: "entry" },
+      "docs/later.md": { sha256: file("docs/later.md", "## Later\n\nLATER-MARKER"), firstUse: "before-stage" },
+    }, pageTemplates: {}, openingGroups: {}, modes: { "rogue-one/rogue-one": { launch: "both", gate: "ordinary-request" }, "fresh-team/new-mode": { launch: "interactive", gate: "new-mode-intake" } },
+  };
+  file("launch-guide-pairs.yaml", guidePairs);
+  file("launch-selection.yaml", declaration);
+  file("skills/global/fixture/SKILL.md", "SKILL-FIRST");
+  let eligible = true;
+  const owner: TrackedSelectionOwner = { root, pins, generation: "fixture-generation", eligible: () => eligible,
+    admit: (gate, request) => gate === (request.team === "rogue-one" ? "ordinary-request" : "new-mode-intake"),
+    delivery: () => ({ references: true, idleRole: "passive" }) };
+  return { ...f, file, owner, root, guidePairs, declaration, withdraw: () => { eligible = false; } };
+}
+function inertRelease(root: string, unavailable: ReadonlySet<string> = new Set(), eligible = () => true): ReleaseOwner {
+  const pins = Object.fromEntries(closureFiles.map((path, i) => {
+    const bytes = i === 0 ? readFileSync(new URL(`../../../../tests/fixtures/pap-463/${path}`, import.meta.url)) : "// inert fixture, never executed\n";
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), bytes);
+    return [path, sha(bytes)];
+  }));
+  return () => ({ root, generation: "inert-release", pins, unavailable, eligible, dispose() {} });
+}
+function launches(cwd: string, host: keyof typeof runtimeMap) {
+  const output: string[] = [], errors: string[] = [], launches: TrackedLaunch[] = [], primers: string[] = [];
+  let runs = 0;
+  const cli = runtimeMap[host];
+  const adapter: TrackedRuntime = { runtime: host, cli, label: cli, defaultModel: "fixture", sessionFileName: "identity", command(launch) {
+    launches.push(launch);
+    primers.push(readFileSync(launch.primerPath, "utf8"));
+    return { binary: "inert-fixture", args: [], env: { PA_CODEX_LAUNCH: launch.sessionId } };
+  } };
+  return { output, errors, launches, primers, runs: () => runs,
+    start: (args: string[], selectionOwner?: TrackedSelectionOwner, releaseOwner?: ReleaseOwner) => runTrackedSession(args, adapter, {
+      cwd, env: { NO_COLOR: "1", PA_PAPC_SELECTION: "1" }, io: { stdout: s => output.push(s), stderr: s => errors.push(s) }, selectionOwner, releaseOwner,
+      run: async () => { runs++; return { exitCode: 0 }; }, detach: async () => { runs++; return true; }, runningSessions: () => [],
+    }) };
+}
+
+test("the tracked entry preserves raw role intent and builds one counted startup view on each fake host", async () => {
+  const f = fixture();
+  try {
+    for (const host of hosts) {
+      const r = launches(f.repo, host);
+      assert.equal(await r.start([], f.owner), 0, r.errors.join("\n"));
+      assert.equal(await r.start(["--team", "rogue-one"], f.owner), 0);
+      assert.equal(r.runs(), 2);
+      const [bare, explicit] = r.launches;
+      assert.equal(bare!.prompt, undefined);
+      assert.match(explicit!.prompt!, /wait for the user's first request/);
+      const compact = bare!.compact!;
+      assert.equal(compact.selection.record.intent.explicitTeam, false);
+      assert.equal(explicit!.compact!.selection.record.intent.explicitTeam, true);
+      assert.equal(compact.selection.record.intent.team, "rogue-one");
+      assert.ok(Object.isFrozen(compact.selection.record.index.guides));
+      assert.equal(compact.startup.bytes, Buffer.byteLength(r.primers[0]!));
+      assert.equal(compact.selection.record.index.skills.length, 0);
+      assert.equal(compact.selection.record.index.workflows.length, 1);
+      assert.equal(compact.selection.record.release.generation, null);
+      assert.equal(compact.selection.record.release.nativeEffectsVerified, false);
+      assert.deepEqual(compact.selection.record.release.duties, []);
+      assert.deepEqual(compact.selection.record.release.registrations, []);
+      assert.deepEqual(compact.selection.record.release.omissions, ["package"]);
+      assert.throws(() => compact.selection.readWorkflow(workflowPath, "explicit-ticket-guidance"), /owner/);
+      for (const primer of r.primers) {
+        assert.ok(primer.indexOf("ROLE-MARKER") < primer.indexOf("SHARED-DUTY"));
+        assert.equal(primer.split("SHARED-DUTY").length, 2);
+        assert.ok(primer.includes("START-MARKER"));
+        assert.ok(!primer.includes("LATER-MARKER"));
+      }
+      assert.equal(compact.selection.readGuide("docs/later.md", "before-stage"), "## Later\n\nLATER-MARKER");
+      assert.throws(() => compact.selection.readGuide("docs/later.md", "entry"), /delivery/);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("unknown route or bytes, denied gate, held capability and missing raw work stop before dispatch", async () => {
+  const f = fixture();
+  try {
+    const r = launches(f.repo, "codex");
+    const marker = "secret-fixture-must-not-reach-diagnostic";
+    let inspection = 0;
+    const trap = () => { inspection++; throw new Error(marker); };
+    const hostile = new Proxy({}, { getPrototypeOf: trap, get: trap });
+    const getter = Object.defineProperties({}, { message: { get: trap }, causeCode: { get: trap }, code: { get: trap } });
+    const bad = [
+      [["--mode", "rogue-one"], f.owner, /needs --team/],
+      [["--headless"], f.owner, /needs --team or --objective/],
+      [["--team", "rogue-one", "--headless"], f.owner, /requires an original objective/],
+      [["--team", "fresh-team", "--headless", "--objective", "inert"], f.owner, /does not support this launch route/],
+      [[], { ...f.owner, admit: () => false }, /verify admission/],
+      [[], { ...f.owner, delivery: () => ({ references: true }) }, /compatible startup/],
+      [[], { ...f.owner, admit: () => { throw new Error(`\x1b[31m\nCondition: ${marker}`); } }, /verify the complete startup selection/],
+      ...[hostile, getter, marker, null].map(value => [[], { ...f.owner, admit: () => { throw value; } }, /verify the complete startup selection/] as const),
+    ] as const;
+    for (const [args, owner, message] of bad) {
+      assert.equal(await r.start([...args], owner), 1);
+      assert.match(r.errors.at(-1)!, message);
+      assert.ok(r.errors.at(-1)!.length <= 2000);
+      assert.ok(!r.errors.at(-1)!.includes(marker) && !r.errors.at(-1)!.includes("\x1b"));
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(r.errors.at(-1)!.split(`${label}:`).length, 2);
+    }
+    assert.equal(inspection, 0);
+    assert.equal(r.runs(), 0);
+    assert.equal(r.launches.length, 0);
+    assert.deepEqual(r.output, []);
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    const kickoff = { ...f.owner, delivery: () => ({ references: true, idleRole: "initialization-turn" as const }) };
+    assert.equal(await r.start([], kickoff), 0);
+    assert.match(r.launches[0]!.prompt!, /^Read the private PA primer .*wait for the user's first request\.$/);
+    assert.equal(r.launches[0]!.compact!.startup.occurrences.length, 2);
+    assert.equal(r.runs(), 1);
+  } finally { f.cleanup(); }
+});
+
+test("future team uses its own data; denied layer is atomic; reference drift and withdrawal do not substitute files", async () => {
+  const f = fixture();
+  try {
+    const r = launches(f.repo, "pi"), args = ["--team", "fresh-team", "--mode", "new-mode", "--model", "fixture-model", "--ticket", "FIX-1"];
+    const denied = { ...f.owner, operatorChanges: { replace: { a: "b" }, disable: ["policy"] } };
+    const releaseRoot = join(f.root, "inert-release");
+    for (const unavailable of [undefined, inertRelease(releaseRoot, new Set(), () => false),
+      inertRelease(releaseRoot, new Set(["shared.tool-check"])), inertRelease(releaseRoot, new Set(["pi.track@1"]))]) {
+      assert.equal(await r.start(args, denied, unavailable), 1);
+      assert.match(r.errors.at(-1)!, /refused a startup change.*required tool protection/);
+      assert.equal(r.runs(), 0);
+      assert.equal(r.launches.length, 0);
+      assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    }
+    const release = inertRelease(releaseRoot);
+    assert.equal(await r.start(args, denied, release), 0);
+    const selection = r.launches[0]!.compact!.selection;
+    assert.equal(r.runs(), 1);
+    assert.deepEqual(selection.record.release.duties, ["pi.launch-tracking", "pi.tool-check", "pi.utilities", "pi.context-view"]);
+    assert.equal(selection.record.release.nativeEffectsVerified, false);
+    assert.equal(selection.record.resources.some(row => row.id === "b"), false);
+    assert.deepEqual(r.errors.filter(s => s.startsWith("PA refused")), [
+      "PA refused a startup change and kept the previous selection. The launch can continue. If you need a change or an omitted resource, ask the configuration owner to check the selected mode and its startup resources before a new launch.",
+    ]);
+    assert.deepEqual(selection.record.dispositions.map(row => [row.id, row.reason]), [["a", "override-denied"], ["b", "layer-not-applied"], ["policy", "override-denied"]]);
+    assert.ok(r.primers[0]!.includes("OPTIONAL-A") && !r.primers[0]!.includes("OPTIONAL-B"));
+    assert.match(r.primers[0]!, /Role for fresh-team/);
+    assert.equal(selection.record.intent.model.value, "fixture-model");
+    assert.equal(selection.record.intent.ticketSource, "explicit");
+    assert.equal(selection.readSkill("fixture"), "SKILL-FIRST");
+    f.file("skills/global/fixture/SKILL.md", "SKILL-EDIT");
+    assert.equal(selection.readSkill("fixture"), "SKILL-EDIT");
+    f.file("docs/later.md", "lookalike");
+    assert.throws(() => selection.readGuide("docs/later.md", "before-stage"), /drift/);
+    f.withdraw();
+    assert.throws(() => selection.readSkill("fixture"), /owner/);
+  } finally { f.cleanup(); }
+});
+
+test("authorized replacement wins; optional omission, duplicate duties and unsafe source hold have distinct results", async () => {
+  const f = fixture();
+  try {
+    f.declaration.resources.a.overrides = { disable: ["operator"], replace: { operator: ["b"] } };
+    f.file("launch-selection.yaml", f.declaration);
+    const r = launches(f.repo, "claudecode");
+    assert.equal(await r.start([], { ...f.owner, operatorChanges: { replace: { a: "b" } } }), 0);
+    assert.ok(r.primers[0]!.includes("OPTIONAL-B") && !r.primers[0]!.includes("OPTIONAL-A"));
+    assert.equal(await r.start([], { ...f.owner, operatorChanges: { disable: ["a"] } }), 0);
+    assert.ok(!r.primers[1]!.includes("OPTIONAL-A"));
+    assert.equal(r.errors.filter(s => s.startsWith("PA omitted") || s.startsWith("PA refused")).length, 0);
+    f.file("launch-selection.yaml", { ...f.declaration, resources: { ...f.declaration.resources, a: { ...f.declaration.resources.a, dependsOn: ["b"] } } });
+    assert.equal(await r.start([], f.owner), 0);
+    assert.ok(!r.primers[2]!.includes("OPTIONAL-A"));
+    assert.deepEqual(r.launches[2]!.compact!.selection.record.dispositions, [{ id: "a", origin: "default", reason: "dependency:b" }]);
+    assert.equal(r.errors.filter(s => s.startsWith("PA omitted unavailable optional startup resources.")).length, 1);
+    assert.equal(r.errors.filter(s => s.startsWith("PA refused")).length, 0);
+    f.file("launch-selection.yaml", { ...f.declaration, resources: { ...f.declaration.resources, duplicate: f.declaration.resources.instruction } });
+    assert.equal(await r.start([], f.owner), 1);
+    assert.match(r.errors.at(-1)!, /duties conflict/);
+    f.file("launch-selection.yaml", f.declaration);
+    symlinkSync("role.md", join(f.root, "docs", "alias.md"));
+    f.file("teams/rogue-one.yaml", { name: "rogue-one", objective: "role", agents: [{ name: "a", role: "role", instruction: "docs/alias.md" }], default_mode: "rogue-one", deploy_modes: [{ id: "rogue-one" }] });
+    f.file("launch-guide-pairs.yaml", { ...f.guidePairs, sources: { ...f.guidePairs.sources, "docs/alias.md": f.guidePairs.sources["docs/role.md"] } });
+    assert.equal(await r.start([], f.owner), 1);
+    assert.match(r.errors.at(-1)!, /verify admission/);
+    assert.equal(r.runs(), 3);
+  } finally { f.cleanup(); }
+});
+
+test("budget counts actual UTF-8 and excludes one original occurrence, not repeated objectives or opening reads", async () => {
+  const payload = "é".repeat(30);
+  for (const n of [16384, 16385, 32768, 32769]) {
+    const ledger = measureTrackedStartup([{ id: "primer", text: payload.repeat(2) + "é".repeat(17) + "x".repeat(n - 96) }, { id: "opening", text: "λ" }], payload, 0);
+    assert.equal(ledger.bytes, n);
+    assert.equal(ledger.excess, Math.max(0, n - 16384));
+    assert.equal(ledger.originalBytes, 60);
+    if (n > 32768) assert.throws(() => enforceTrackedStartup(ledger), /budget/);
+    else enforceTrackedStartup(ledger);
+  }
+  const f = fixture();
+  try {
+    const r = launches(f.repo, "pi");
+    const path = "docs/start.md";
+    f.guidePairs.sources[path].sha256 = f.file(path, `## Opening\n\n${payload}`);
+    f.file("launch-guide-pairs.yaml", { ...f.guidePairs, sources: { ...f.guidePairs.sources,
+      [path]: { ...f.guidePairs.sources[path], firstUse: "before-task" } } });
+    assert.equal(await r.start(["--objective", payload], f.owner), 0);
+    const actual = r.launches[0]!.compact!.startup;
+    assert.equal(r.primers[0]!.split(payload).length, 4); // user objective, context, before-task guide
+    assert.equal(actual.bytes, Buffer.byteLength(r.primers[0]!) + Buffer.byteLength(r.launches[0]!.prompt!) - Buffer.byteLength(payload));
+  } finally { f.cleanup(); }
+  const oversized = fixture();
+  try {
+    const path = "docs/start.md";
+    oversized.guidePairs.sources[path].sha256 = oversized.file(path, "É".repeat(17000));
+    oversized.file("launch-guide-pairs.yaml", oversized.guidePairs);
+    const r = launches(oversized.repo, "pi");
+    const hadDeploymentDir = existsSync(getDeploymentsDir());
+    assert.equal(await r.start(["--objective", payload], oversized.owner), 1);
+    assert.match(r.errors.at(-1)!, /32,768 UTF-8 bytes \(\d+ bytes measured\)/);
+    assert.equal(r.runs(), 0);
+    assert.equal(r.launches.length, 0);
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    assert.equal(existsSync(getDeploymentsDir()), hadDeploymentDir);
+  } finally { oversized.cleanup(); }
+});
+
+test("present staged files and dry-run do not select compact behavior", async () => {
+  const f = fixture();
+  try {
+    writeRogueOne(f.root);
+    const r = launches(f.repo, "pi");
+    assert.equal(await r.start([], undefined), 0);
+    assert.equal(await r.start(["--dry-run"], { ...f.owner, eligible: () => { throw new Error("preview must not consult owner"); } }), 0);
+    assert.equal(r.runs(), 1);
+    assert.ok(r.launches.every(launch => launch.compact === undefined));
+    assert.ok(r.primers.every(primer => !primer.includes("Startup reference index")));
+  } finally { f.cleanup(); }
+});

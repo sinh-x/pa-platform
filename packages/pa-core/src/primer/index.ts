@@ -1,5 +1,6 @@
 import { TeamCompositionError } from "./team-errors.js";
 import { teamSection, checkTeamBoundary, nestTeamHeadings } from "./team-markdown.js";
+import { renderTrackedStartup, type TrackedPrimerProjection } from "./tracked-startup.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -37,6 +38,8 @@ export interface GeneratePrimerOptions {
   tracked?: boolean;
   teamInstruction?: TeamInstruction;
   onTeamSection?: (section: string) => void;
+  /** Internal tracked-only data view. Never supplied by managed admission. */
+  trackedProjection?: TrackedPrimerProjection;
   mode?: string;
   objective?: string;
   resolveFile?: (relativePath: string) => string | undefined;
@@ -113,8 +116,10 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
       || !isDeepStrictEqual(parseTeamYamlContent(resources.read(binding.resourcePath)), options.teamConfig)
       || !isDeepStrictEqual(mode?.capability_policy, binding.policy)) throw new ModeCapabilityError("CAPABILITY_BINDING");
   }
+  const projection = options.trackedProjection;
+  if (projection && (!options.tracked || options.workflow || options.modeResources || options.rogueOneConfig)) throw new TeamCompositionError("conflict");
   const budget = options.modeResources ? selectedPrimerBudget(options.modeResources) : undefined;
-  const emitted = budget === undefined && !options.rogueOneConfig ? undefined : new Set<string>([mode?.objective ?? options.teamConfig.objective]);
+  const emitted = budget === undefined && !options.rogueOneConfig && !projection ? undefined : new Set<string>([mode?.objective ?? options.teamConfig.objective]);
   const skillsDir = options.modeResources ? resolve(options.modeResources.binding.configRoot, "skills/global") : options.skillsDir ?? getSkillsDir();
   const userObjective = options.objective ? adaptContentForRuntime(applyTemplateVars(options.objective, options.templateVars ?? {}), options.runtime) : undefined;
   const setup = options.runtime === "pi" && options.teamConfig.name === "repo-setup" && mode?.id === "setup";
@@ -131,10 +136,13 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     description: demoteAuthoritativeAdditionalInstructionsHeading,
     context: options.rogueOne && options.teamConfig.context ? adaptContentForRuntime(demoteAuthoritativeAdditionalInstructionsHeading([options.teamConfig.context.organization, options.teamConfig.context.notes].filter(Boolean).join("\n\n")), options.runtime) : "",
     agents: agents => renderAgents(agents, options, options.runtime, emitted),
-    procedures: skills => renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
-    guides: docs => renderProjectAgentGuides(docs, options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted, options.tracked),
-    beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), "## Skills"],
-    skills: skills => renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
+    procedures: skills => projection ? "" : renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
+    guides: docs => projection ? renderTrackedStartup(projection,
+      raw => demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(raw, options.runtime)),
+      raw => demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(applyTemplateVars(raw, launchVars), options.runtime)))
+      : renderProjectAgentGuides(docs, options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted, options.tracked),
+    beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), ...(projection ? [] : ["## Skills"])],
+    skills: skills => projection ? "" : renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
   });
   const additionalInstructions = renderAdditionalInstructions(userObjective, adaptedExtraInstructions, repository, options.repositoryAdmission, options.treehouse, options.ticketWorktreeSelection);
 
@@ -421,7 +429,7 @@ function countAuthoritativeAdditionalInstructionsHeadings(content: string): numb
  * deployment instructions or claims about another adapter's tools. */
 export class CodexGuideError extends TeamCompositionError {}
 
-type TeamInput = Pick<GeneratePrimerOptions, "tracked" | "teamConfig" | "templateVars" | "teamInstruction" | "resolveFile" | "modeResources" | "rogueOneConfig" | "configResourceRoot" | "skillsDir" | "workflow">;
+type TeamInput = Pick<GeneratePrimerOptions, "tracked" | "teamConfig" | "templateVars" | "teamInstruction" | "resolveFile" | "modeResources" | "rogueOneConfig" | "configResourceRoot" | "skillsDir" | "workflow" | "trackedProjection">;
 
 interface TeamRenderer {
   instructionVars?: Record<string, string>;
@@ -438,7 +446,7 @@ interface TeamRenderer {
 function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: string | undefined, adapter: string, render: TeamRenderer) {
   const { teamConfig: team, templateVars = {} } = input;
   const retained = input.modeResources ?? input.rogueOneConfig;
-  const root = input.configResourceRoot ?? input.rogueOneConfig?.root ?? input.modeResources?.binding.configRoot;
+  const root = input.trackedProjection?.root ?? input.configResourceRoot ?? input.rogueOneConfig?.root ?? input.modeResources?.binding.configRoot;
   if (team.instruction && input.workflow && !root) throw new Error("Missing retained team source");
   const captured = input.teamInstruction ?? captureTeamInstruction(team, retained ?? (root ? { root } : undefined));
   if (captured?.path !== team.instruction) throw new Error("Team instruction selection changed");
@@ -448,7 +456,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
     if (!identity || !home) return false;
     const path = resolve(home, file);
     if (identity === path) return true;
-    if (!retained && existsSync(path) && realpathSync(path) === identity) throw new TeamCompositionError("alias");
+    if (!retained && !input.trackedProjection && existsSync(path) && realpathSync(path) === identity) throw new TeamCompositionError("alias");
     return false;
   }
   const agents = selectAgents(team, mode).map(agent =>
@@ -479,7 +487,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
   let roles: string;
   try { roles = render.agents(agents); }
   catch (error) {
-    if (!section || retained) throw error;
+    if (!section || retained || input.trackedProjection) throw error;
     throw new TeamCompositionError("role");
   }
   const separator = adapter === "pa" || section ? "\n\n" : "\n";
@@ -499,22 +507,25 @@ export function codexTeamInstructions(teamConfig: TeamConfig, mode: DeployMode |
 }
 
 /** Check Markdown in the actual session wrapper, including its user objective. */
-export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction): string {
+export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction, trackedProjection?: TrackedPrimerProjection): string {
   const emitted = new Set<string>();
   const adapt = (text: string) => text.replaceAll("<runtime-adapter>", "pa");
   function include(file: string, label: string, position?: number) {
-    const path = resolve(getPlatformHomeDir(), file);
+    const path = resolve(trackedProjection?.root ?? getPlatformHomeDir(), file);
     if (emitted.has(path)) return "";
     let body: string;
-    try { body = readFileSync(path, "utf8"); }
-    catch { throw position ? new CodexGuideError(position) : new TeamCompositionError("role"); }
+    try { body = trackedProjection ? trackedProjection.role(file) : readFileSync(path, "utf8"); }
+    catch (error) {
+      if (trackedProjection) throw error;
+      throw position ? new CodexGuideError(position) : new TeamCompositionError("role");
+    }
     if (!body.trim() || isPlaceholderTemplate(body)) throw position ? new CodexGuideError(position, true) : new TeamCompositionError("role");
     emitted.add(path);
     return `${label} (${path})\n\n${adapt(applyTemplateVars(body, { ...templateVars, RUNTIME_ADAPTER: "pa" }))}`;
   }
   const repoKey = mode?.project_guides && Object.keys(mode.project_guides).length
     ? resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true }).repoKey : undefined;
-  const content = composeTeam({ tracked: true, teamConfig, templateVars, teamInstruction }, mode, repoKey, "pa", {
+  const content = composeTeam({ tracked: true, teamConfig, templateVars, teamInstruction, trackedProjection }, mode, repoKey, "pa", {
     objective(text) {
       if (!text.trim() || (mode?.objective?.endsWith(".md") && text === mode.objective)) throw new Error("Missing objective");
       return adapt(text);
@@ -524,6 +535,8 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
       return agents.flatMap(agent => [`### Agent: ${agent.name}`, adapt(agent.role), agent.instruction ? include(agent.instruction, "Role instructions") : ""]).filter(Boolean).join("\n\n");
     },
     guides(guides, sharedGuidePath) {
+      if (trackedProjection) return renderTrackedStartup(trackedProjection, adapt,
+        raw => adapt(applyTemplateVars(raw, { ...templateVars, RUNTIME_ADAPTER: "pa" })));
       if (!guides.length && !sharedGuidePath) return "";
       const lines = ["## Workflow guides",
         "Resolve relative links from each source file. Apply guidance for tracked Codex only. Use cxpa task for task tracking. Pi and Claude tools are unavailable here. Follow the launch facts below and report missing capabilities."];
@@ -534,6 +547,7 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
       return lines.filter(Boolean).join("\n\n");
     },
     skills(skills) {
+      if (trackedProjection) return "";
       const lines = [];
       for (const skill of skills) {
         const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
@@ -550,8 +564,9 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
   return body;
 }
 
-function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig">, mode: DeployMode | undefined): string {
+function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig" | "trackedProjection">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
+  if (options.trackedProjection) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.trackedProjection.role(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});
   if (!mode?.objective) return applyTemplateVars(rawObjective, options.templateVars ?? {});
@@ -615,6 +630,7 @@ function renderAgents(agents: TeamConfig["agents"], options: GeneratePrimerOptio
 }
 
 function resolveInstruction(options: GeneratePrimerOptions, instruction: string): string {
+  if (options.trackedProjection) return applyTemplateVars(options.trackedProjection.role(instruction), options.templateVars ?? {});
   if (options.rogueOneConfig) return applyTemplateVars(options.rogueOneConfig.read(instruction), options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(instruction), options.templateVars ?? {});
   const resolved = options.resolveFile?.(instruction) ?? resolve(getPlatformHomeDir(), instruction);

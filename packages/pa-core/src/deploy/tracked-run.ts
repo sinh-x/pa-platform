@@ -12,6 +12,8 @@ import { resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
 import { CodexGuideError, appendCodexTeam, generatePrimer } from "../primer/index.js";
+import { enforceTrackedStartup, measureTrackedStartup, type TrackedPrimerProjection, type TrackedStartupLedger } from "../primer/tracked-startup.js";
+import { openTrackedSelection, selectionDiagnostic, TrackedSelectionError, type CompactSelection, type TrackedSelectionOwner } from "./tracked-selection/index.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
@@ -54,6 +56,8 @@ export type TrackedRunner = (binary: string, args: readonly string[], opts: { cw
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
   nativeReader?: NativeReader;
+  /** P2 offline seam; not wired to any installed launcher or profile. */
+  selectionOwner?: TrackedSelectionOwner;
   releaseOwner?: ReleaseOwner & Partial<ReturnType<typeof installationOwner>>;
   run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies;
   detach?: HeadlessDetacher; runningSessions?: () => DeploymentStatus[];
@@ -73,6 +77,8 @@ export interface TrackedLaunch {
   readonly skills: ReadonlyArray<{ name: string; path: string }>;
   /** Interactive role initialization carries no assignment, even with an explicit kickoff. */
   readonly initializeOnly?: boolean;
+  /** Counted and bound composition for an admitted compatible adapter only. */
+  readonly compact?: { readonly selection: CompactSelection; readonly startup: TrackedStartupLedger };
   /** Kickoff for team or objective launches when the adapter owns the initial prompt. */
   readonly prompt?: string;
 }
@@ -367,12 +373,36 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
 
+  const denySelection = (error: unknown): number => {
+    const reasons = {
+      invalid: "The startup declarations are invalid", missing: "Required startup material is missing",
+      drift: "Selected startup material no longer matches its verified source", conflict: "Selected startup duties conflict",
+      route: "The selected mode does not support this launch route", owner: "PA could not verify admission for this configuration and route",
+      ticket: "The selected mode needs a ticket", work: "This background route requires an original objective",
+      delivery: "PA could not verify a compatible startup and reference delivery path", budget: "Required startup material exceeds 32,768 UTF-8 bytes",
+      "override-policy": "PA refused a startup change and could not verify that required tool protection was available for the previous selection",
+    };
+    const issue = selectionDiagnostic(error);
+    const reason = (issue && reasons[issue.cause]) ?? "PA could not verify the complete startup selection";
+    const measured = issue?.cause === "budget" && Number.isSafeInteger(issue.bytes) ? ` (${issue.bytes} bytes measured)` : "";
+    io.stderr("Tracked session not started.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "The runtime did not start. Any prepared checkout or private files are retained",
+      source: "PA startup selection check", reason: reason + measured,
+      correction: "Ask the configuration and launch owners to inspect the selected mode and startup material. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: retain the original request and any prepared checkout",
+      resumeAction: "Retry the original request only after the owners correct the cause and reconcile retained work. PA checks admission again",
+    }, 1900));
+    return 1;
+  };
   const selectedTeam = parsed.team ?? "rogue-one";
   let team: TeamConfig;
+  let selection: ReturnType<typeof openTrackedSelection> | undefined;
   try {
-    team = loadTeamConfig(selectedTeam, undefined, "tracked");
+    // Preview intentionally stays on the installed compatibility layout.
+    if (!parsed.dryRun && deps.selectionOwner) selection = openTrackedSelection(deps.selectionOwner);
+    team = selection ? selection.teamConfig(selectedTeam) : loadTeamConfig(selectedTeam, undefined, "tracked");
     if (team.name !== selectedTeam) throw new Error("Team identity mismatch");
   } catch (error) {
+    if (!parsed.dryRun && deps.selectionOwner) return denySelection(error);
     if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
     io.stderr(notStarted(runtime, parsed.team ? "PA could not load the selected team" : "PA could not load the default team rogue-one",
       "Check the team name and configuration"));
@@ -417,6 +447,22 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const effortSelection = resolveTrackedEffort(runtime.runtime, parsed, intent, team, mode, defaults);
   if ("issue" in effortSelection) return denyEffort(effortSelection.issue);
   const effort = effortSelection.effort;
+  let compactPlan: ReturnType<NonNullable<typeof selection>["resolve"]> | undefined;
+  if (selection) {
+    if (!mode || runtime.probe || !deps.run || deps.run === runTrackedChild || (parsed.headless && (!deps.detach || deps.detach === detachHeadlessSupervisor))) {
+      return denySelection(new TrackedSelectionError("delivery"));
+    }
+    try {
+      compactPlan = selection.resolve(team, mode, {
+        host: runtime.runtime, launch: parsed.headless ? "headless" : "interactive", team: teamName, mode: mode.id,
+        explicitTeam: parsed.team !== undefined, explicitMode: parsed.mode !== undefined, hasObjective: !!parsed.objective,
+        nativeArguments: parsed.passthrough.length > 0, ticket, ticketSource: parsed.ticket ? "explicit" : ticket ? "inherited" : "none",
+        ticketWorktree: !!parsed.ticketWorktree,
+        model: { value: effortModel(runtime.runtime, parsed.passthrough, intent).model ?? intent.model, provider: intent.provider, origin: intent.source ?? "native default" },
+        ...(effort ? { effort: { level: effort.level, origin: effort.source } } : {}),
+      });
+    } catch (error) { return denySelection(error); }
+  }
   let executable: TrackedExecutable | undefined;
   if (effort) {
     const issue = worktreeTicketError(parsed);
@@ -449,8 +495,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   let teamInstruction;
-  try { teamInstruction = captureTeamInstruction(team); }
-  catch (error) {
+  try {
+    teamInstruction = compactPlan ? (team.instruction ? { path: team.instruction, body: compactPlan.role(team.instruction) } : undefined) : captureTeamInstruction(team);
+  } catch (error) {
+    if (compactPlan) return denySelection(error);
     if (!(error instanceof TeamInstructionError)) throw error;
     io.stderr(error.diagnostic());
     return 1;
@@ -538,16 +586,20 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (!parsed.ticketWorktree && !claimTarget(cwd)) return 1;
   const paths = getDeployPaths(deploymentId);
   const deployDir = paths.deployDir;
-  try {
-    // Never reuse or change the permissions of another session's directory.
-    mkdirSync(getDeploymentsDir(), { recursive: true });
-    mkdirSync(deployDir, { mode: 0o700 });
-  } catch { io.stderr(startFailure(deploymentId, "reservation")); return 1; }
+  function reserveDeployment() {
+    try {
+      // Never reuse or change the permissions of another session's directory.
+      mkdirSync(getDeploymentsDir(), { recursive: true });
+      mkdirSync(deployDir, { mode: 0o700 });
+      return true;
+    } catch { io.stderr(startFailure(deploymentId, "reservation")); return false; }
+  }
+  if (!compactPlan && !reserveDeployment()) return 1;
   const identity: Identity = { deploymentId, team: teamName, mode: mode?.id, ticket, cwd, objective: parsed.objective };
 
   // Optional skills may be absent even when a required team file blocks launch.
   const skills: Array<{ name: string; path: string }> = [];
-  for (const [index, skill] of (mode?.skills ?? []).entries()) {
+  for (const [index, skill] of (compactPlan ? [] : mode?.skills ?? []).entries()) {
     const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
     if (existsSync(path)) skills.push({ name: skill.name, path });
     else if (codex || teamInstruction) {
@@ -573,6 +625,14 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     hooks.causes.add("adapter");
     Object.assign(hooks, hooks.disposition());
   }
+  let compactSelection: CompactSelection | undefined;
+  let trackedProjection: TrackedPrimerProjection | undefined;
+  if (compactPlan) {
+    try {
+      compactSelection = compactPlan.bind(release);
+      trackedProjection = { root: compactPlan.root, role: compactPlan.role, opening: compactPlan.opening, inline: compactPlan.inline, index: compactSelection.record.index };
+    } catch (error) { return denySelection(error); }
+  }
   const helpers = runtime.runtime === "pi" && !hooks.selected.has("pi.utilities")
     ? "omitted: Todo, Question, pa_bulletin, pa_registry, pa_status, pa_ticket" : runtime.sessionHelpers;
   let primer: string;
@@ -580,9 +640,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     try {
       primer = codexPrimerHeader(runtime, identity);
       primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
-        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
+        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction, trackedProjection);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
+      if (compactPlan) return denySelection(error);
       if (teamInstruction) return blockedPrimer("composition", error);
       const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
       io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
@@ -591,12 +652,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   } else {
     try {
       primer = generatePrimer({
-        runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
+        runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, trackedProjection, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
         templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
         extraInstructions: contextBlock(identity),
       });
     } catch (error) {
+      if (compactPlan) return denySelection(error);
       return blockedPrimer("composition", error);
     }
   }
@@ -610,6 +672,22 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     codex ? "CLI: pa status and pa ticket show. Team selection grants no additional permissions." : `CLI: ${cli} (ticket show, ticket update, ticket comment, ticket attach; bulletin list; registry list, registry complete; delegate).`, ""].join("\n");
   if (effort) primer += `\n${requestedEffortText(effort)}\n`;
   const primerPath = resolve(deployDir, "primer.md");
+  const initializeOnly = teamName === "rogue-one" && !parsed.objective && !parsed.headless;
+  const kickoff = (codex || parsed.passthrough.length === 0) && !!(parsed.team || parsed.objective);
+  const prompt = compactPlan?.idleRole === "initialization-turn"
+    ? `Read the private PA primer at ${JSON.stringify(primerPath)}. Apply only its role and mandatory policies, then wait for the user's first request.`
+    : kickoff ? initializeOnly ? "Apply the Rogue-One role and wait for the user's first request." : TRACKED_KICKOFF_PROMPT : undefined;
+  let compact: TrackedLaunch["compact"];
+  if (compactSelection) {
+    const startup = measureTrackedStartup([{ id: "primer", text: primer }, ...(prompt ? [{ id: "initial-turn", text: prompt }] : [])], parsed.objective, 0);
+    try { enforceTrackedStartup(startup); }
+    catch (error) { return denySelection(error); }
+    // A budget pass cannot qualify new cycle framing. Until a paired verifier
+    // certifies the compact path, only the unchanged compatibility path owns it.
+    if (compactSelection.record.gate.startsWith("cycle-")) return denySelection(new TrackedSelectionError("delivery"));
+    compact = Object.freeze({ selection: compactSelection, startup });
+    if (!reserveDeployment()) return 1;
+  }
   try {
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
     if (!readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
@@ -618,14 +696,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
 
   const sessionId = randomUUID();
-  const initializeOnly = teamName === "rogue-one" && !parsed.objective && !parsed.headless;
-  const kickoff = (codex || parsed.passthrough.length === 0) && !!(parsed.team || parsed.objective);
   const launch: TrackedLaunch = {
     hooks, initializeOnly, deploymentId, deployDir, primerPath, sessionId, cwd, skills,
     request: { ...parsed, model: intent.model, provider: intent.provider },
     ...(effort ? { effort, executable } : {}),
-    ...(kickoff ? { prompt: initializeOnly
-      ? "Apply the Rogue-One role and wait for the user's first request." : TRACKED_KICKOFF_PROMPT } : {}) };
+    ...(compact ? { compact } : {}), ...(prompt ? { prompt } : {}) };
   let built;
   try {
     built = runtime.command(launch);
@@ -662,7 +737,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   const recorded = true;
   const session: SupervisedSession = { lease, duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
-    generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName };
+    generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName,
+    ...(compact ? { compactBinding: { selection: compact.selection.record, startup: compact.startup } } : {}) };
   if (parsed.headless && codex) {
     session.version = 2;
     session.runtime = "codex";
@@ -722,6 +798,16 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr((hooks.warning ?? "Codex can continue with native permissions.") + " " + trust);
   }
   if (!codex && hooks.warning) io.stderr(hooks.warning);
+  if (compactSelection) {
+    const rows = compactSelection.record.dispositions;
+    const refused = rows.some(item => item.reason === "override-denied");
+    const omitted = rows.some(item => !["disabled", "replaced", "not-applicable", "override-denied", "layer-not-applied"].includes(item.reason));
+    if (refused || omitted) io.stderr([
+      refused ? "PA refused a startup change and kept the previous selection." : "",
+      omitted ? "PA omitted unavailable optional startup resources." : "",
+      "The launch can continue. If you need a change or an omitted resource, ask the configuration owner to check the selected mode and its startup resources before a new launch.",
+    ].filter(Boolean).join(" "));
+  }
   io.stdout(`Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}`);
   if (effort) io.stdout(requestedEffortText(effort));
 
@@ -757,7 +843,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   return exitCode;
 }
 
-interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean }
+interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean;
+  compactBinding?: { selection: CompactSelection["record"]; startup: TrackedStartupLedger };
+}
 
 /** Another running session of the same team and mode in the same folder, other than the caller. Codex child exit does not establish launcher settlement. */
 function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string; conservative?: boolean }): string | undefined {
@@ -864,6 +952,8 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     }
     const raw = readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8");
     session = JSON.parse(raw) as SupervisedSession;
+    // Retained compact handoff/recovery is not owned by this legacy supervisor.
+    if (session.compactBinding !== undefined) throw Error("this supervisor cannot restore the startup selection");
     if (session.lease && (env.PA_HEADLESS_DIGEST !== launchDigest(raw, env) ||
         session.lease.path !== session.cwd || session.lease.ticket !== env.PA_TICKET_ID)) throw Error("launch file does not match");
     if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args)) throw Error("launch file does not match");
