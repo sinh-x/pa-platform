@@ -243,7 +243,7 @@ test("authorized replacement wins; optional omission, duplicate duties and unsaf
   } finally { f.cleanup(); }
 });
 
-test("budget counts actual UTF-8 and excludes one original occurrence, not repeated objectives or opening reads", async () => {
+test("budget counts actual UTF-8 and excludes one original occurrence, not repeated objectives or opening reads", async t => {
   const payload = "é".repeat(30);
   for (const n of [16384, 16385, 32768, 32769]) {
     const ledger = measureTrackedStartup([{ id: "primer", text: payload.repeat(2) + "é".repeat(17) + "x".repeat(n - 96) }, { id: "opening", text: "λ" }], payload, 0);
@@ -252,6 +252,7 @@ test("budget counts actual UTF-8 and excludes one original occurrence, not repea
     assert.equal(ledger.originalBytes, 60);
     if (n > 32768) assert.throws(() => enforceTrackedStartup(ledger), /budget/);
     else enforceTrackedStartup(ledger);
+    t.diagnostic(`PAP-466 metric budget-${n} ${ledger.bytes} bytes`);
   }
   const f = fixture();
   try {
@@ -330,7 +331,7 @@ function observeFirstTask(host: TrackedDelivery, events: string[]) {
   return body;
 }
 
-test("real tracked builders deliver role, references and grouped inert registrations without copying a library", async () => {
+test("real tracked builders deliver role, references and grouped inert registrations without copying a library", async t => {
   const f = fixture();
   try {
     const guide = readFileSync(new URL("./fixtures/pap-466/p3/ticket-read-only.md", import.meta.url), "utf8");
@@ -360,7 +361,11 @@ test("real tracked builders deliver role, references and grouped inert registrat
         }
         assert.throws(() => host.readWorkflow(workflowPath, "explicit-ticket-guidance"), /delivery/);
         const body = observeFirstTask(host, events);
+        assert.ok(body.includes(populated ? "Role for fresh-team." : "Role for rogue-one."));
+        assert.ok(!body.includes(populated ? "Role for rogue-one." : "Role for fresh-team."));
+        assert.equal(body.split("ROLE-MARKER").length, 2);
         assert.equal(body.split("SHARED-DUTY").length, 2);
+        t.diagnostic(`PAP-466 metric delivery-${runtime}-${populated ? "populated" : requestWorkflow ? "request" : "idle"} ${Buffer.byteLength(body)} bytes`);
         assert.doesNotMatch(body, /LATER-MARKER|SKILL-FIRST|Return the example/);
         assert.equal(host.readGuide("docs/later.md", "before-stage"), "## Later\n\nLATER-MARKER");
         assert.throws(() => host.readGuide("docs/later.md", "entry"));
@@ -382,6 +387,9 @@ test("real tracked builders deliver role, references and grouped inert registrat
           events.push("workflow-open");
         }
         if (populated) {
+          const localSkill = join(f.repo, "skills/global/fixture");
+          mkdirSync(localSkill, { recursive: true });
+          writeFileSync(join(localSkill, "SKILL.md"), "PROJECT-LOOKALIKE");
           assert.equal(host.readSkill("fixture"), "SKILL-FIRST");
           assert.ok(host.args.includes("fixture-model"));
           assert.ok(host.args.includes(runtime === "codex" ? 'model_reasoning_effort="high"' : "high"));
@@ -397,6 +405,46 @@ test("real tracked builders deliver role, references and grouped inert registrat
       assert.deepEqual(registered.sort(), [...expected[runtime]].sort());
       assert.deepEqual(effects, ["inert fixture result\n", "inert fixture result\n"]);
       assert.deepEqual(events, ["input-refused", "primer-read", "input-refused", "role-confirmed", "task-applied", ...(requestWorkflow ? ["workflow-open"] : [])]);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("real adapters distinguish catalog loss from evaluator loss without fallback", async () => {
+  const f = fixture();
+  try {
+    const guide = readFileSync(new URL("./fixtures/pap-466/p3/ticket-read-only.md", import.meta.url), "utf8");
+    f.declaration.resources.workflow.sha256 = f.file(workflowPath, guide);
+    f.file("launch-selection.yaml", f.declaration);
+    // Expected interactive PA duties after evaluator loss, not computed from the selected catalog.
+    const surviving = {
+      pi: ["pi.context-view", "pi.launch-tracking", "pi.utilities"],
+      claudecode: ["claudecode.context-view", "claudecode.launch-tracking"],
+      codex: ["codex.context-view", "codex.startup-observation"],
+    };
+    const substitute = join(f.repo, "hooks/default-selection.json");
+    mkdirSync(dirname(substitute), { recursive: true });
+    writeFileSync(substitute, readFileSync(new URL("../../../../tests/fixtures/pap-463/hooks/default-selection.json", import.meta.url)));
+    for (const runtime of hosts) for (const loss of ["catalog", "evaluator"]) {
+      let deliveries = 0;
+      const bound = inertRelease(join(f.root, "release"), new Set(["shared.tool-check"]));
+      if (loss === "catalog") unlinkSync(join(f.root, "release/hooks/default-selection.json"));
+      const r = realBuilder(f, runtime, { async run(host) {
+        deliveries++;
+        if (runtime === "codex") {
+          assert.equal(r.output.filter(s => s.endsWith("No native runtime or protection is verified.")).length, 1);
+        } else {
+          assert.equal(r.errors.filter(s => s.startsWith("PA will continue with native permissions.")).length, 1);
+          assert.match(r.errors.join("\n"), /PA tool protection is unavailable/);
+        }
+        assert.doesNotMatch([...r.output, ...r.errors].join("\n"), /\x1b/);
+        assert.match(observeFirstTask(host, []), /ROLE-MARKER/);
+        assert.deepEqual(host.registrations.flatMap(row => row.duties.map(duty => duty.id)).sort(), loss === "catalog" ? [] : surviving[runtime]);
+        assert.throws(() => host.readWorkflow(workflowPath, "explicit-ticket-guidance"), /owner/);
+        assert.equal(host.operations, undefined);
+        return { exitCode: 0 };
+      } }, bound);
+      assert.equal(await r.start([]), 0, r.errors.join("\n"));
+      assert.equal(deliveries, 1);
     }
   } finally { f.cleanup(); }
 });
@@ -442,15 +490,25 @@ test("real adapter honors replacement authority, optional opt-out and reference 
 test("both real bare Codex mappings honor one transport, withhold early input and fail failed or interrupted reads", async () => {
   const f = fixture();
   try {
+    const backend = fixtureProvider(f.dir);
+    const store = initializeTrackedOperationStore(join(f.dir, "codex-resume.sqlite"), backend.provider.identity);
+    const operations = trackedOperationOwner(store, backend.provider, { now: backend.now });
+    const release = inertRelease(join(f.root, "release"));
     for (const viaPa of [false, true]) for (const passthrough of [false, true]) {
       const bare = ["run", ...(viaPa ? ["codex"] : []), "--model", "fixture-model", ...(passthrough ? ["--", "--no-alt-screen"] : [])];
       const launch = viaPa ? selectRun(bare, {}) : { binary: "cxpa", args: bare };
       assert.ok("args" in launch && launch.binary === "cxpa" && launch.args[0] === "run");
       for (const state of ["passive", "initialization-turn", "none", "failed", "interrupted"] as const) {
-        let dispatched = 0, turns = 0;
+        let dispatched = 0, turns = 0, reading = false, readChecks = 0;
+        let duringRead: (() => void) | undefined;
         const mode = state === "passive" ? state : state === "none" ? undefined : "initialization-turn";
         const r = realBuilder(f, "codex", {
-          selection: { ...f.owner, delivery: () => ({ references: true, idleRole: mode }) },
+          operations,
+          selection: { ...f.owner, delivery: () => ({ references: true, idleRole: mode }), admit(gate, input) {
+            // readPrimer has entered the reading state before it revalidates admission.
+            if (reading) { readChecks++; duringRead?.(); }
+            return f.owner.admit(gate, input);
+          } },
           capabilities: () => ({ ...goodCapabilities, passiveRole: mode === "passive", initializationTurn: mode === "initialization-turn" }),
           async run(host) {
             dispatched++;
@@ -460,19 +518,54 @@ test("both real bare Codex mappings honor one transport, withhold early input an
             turns = host.args.filter(s => s.startsWith("Read the PA primer")).length;
             assert.ok(!host.args.some(s => s.includes("begin the assigned work")));
             if (turns) assert.ok(host.args.some(s => s.includes(JSON.stringify(host.primerPath))));
-            assert.equal(host.roleReady(), false);
-            if (state === "failed") {
-              writeFileSync(host.primerPath, "wrong role");
-              assert.throws(() => host.readPrimer(), /drift/);
+            const refusesResume = () => {
+              assert.throws(() => host.resume(), /delivery/);
+              assert.equal(host.roleReady(), false);
+            };
+            const refusedLookup = async (id: string) => {
+              assert.equal((await host.operations!.lookup(request(id))).status, "denied");
+              assert.deepEqual(backend.events(), []);
+            };
+            refusesResume();
+            await refusedLookup("before-read");
+            let resumeWhileReading = 0;
+            duringRead = () => {
+              duringRead = undefined;
+              const checksBefore = readChecks;
+              refusesResume();
               assert.throws(() => host.readPrimer(), /delivery/);
-            } else if (state === "interrupted") {
-              assert.match(host.readPrimer(), /ROLE-MARKER/);
-              host.failRole();
+              assert.equal(readChecks, checksBefore, "refusals did not reenter delivery verification");
+              resumeWhileReading++;
+            };
+            if (state === "failed") writeFileSync(host.primerPath, "wrong role");
+            reading = true;
+            try {
+              if (state === "failed") assert.throws(() => host.readPrimer(), /drift/);
+              else assert.match(host.readPrimer(), /ROLE-MARKER/);
+            } finally { reading = false; duringRead = undefined; }
+            assert.equal(resumeWhileReading, 1);
+            refusesResume();
+            await refusedLookup("before-confirmation");
+            if (state === "interrupted") host.failRole();
+            if (state === "failed" || state === "interrupted") {
+              refusesResume();
               assert.throws(() => host.confirmRole(), /delivery/);
-            } else assert.match(observeFirstTask(host, []), /ROLE-MARKER/);
+              assert.throws(() => host.readPrimer(), /delivery/);
+              await refusedLookup("terminal-failure");
+            } else {
+              host.confirmRole();
+              const resumed = host.resume();
+              assert.equal(resumed.roleReady(), true);
+              assert.deepEqual([resumed.deploymentId, resumed.sessionId], [host.deploymentId, host.sessionId]);
+              assert.throws(() => resumed.readPrimer(), /delivery/);
+              assert.throws(() => resumed.confirmRole(), /delivery/);
+              assert.equal((await resumed.operations!.lookup(request("without-registration"))).status, "denied");
+            }
+            assert.deepEqual(backend.events(), []);
+            assert.deepEqual(backend.registrations(), []);
             return { exitCode: 0 };
           },
-        });
+        }, release);
         const success = state === "passive" || state === "initialization-turn";
         assert.equal(await r.start(launch.args.slice(1)), success ? 0 : 1, r.errors.join("\n"));
         assert.equal(dispatched, state === "none" ? 0 : 1);

@@ -1,0 +1,14 @@
+{
+  "name": "reviewer",
+  "description": "Local reviewer team for inert layout checks.",
+  "objective": "Default objective must not replace the explicit mode.",
+  "default_mode": "analysis",
+  "agents": [
+    { "name": "analyst-checker", "role": "Check analysis fixture only." },
+    { "name": "development-checker", "role": "Check development fixture only." }
+  ],
+  "deploy_modes": [
+    { "id": "analysis", "agents": ["analyst-checker"], "require_ticket": true, "objective": "docs/analysis-objective.md", "global_docs": ["docs/reader.md", "docs/analysis.md"] },
+    { "id": "development", "agents": ["development-checker"], "require_ticket": true, "objective": "docs/development-objective.md", "global_docs": ["docs/reader.md", "docs/development.md"] }
+  ]
+}

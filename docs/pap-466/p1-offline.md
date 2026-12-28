@@ -4,6 +4,8 @@ P1 is a test-side contract, not a launcher reader. It does not import or execute
 
 ## Reproduce
 
+For the independent PA-only command, see [P5 conformance](conformance.md). The paired comparison below still requires its explicit PAPC pin.
+
 From a clean PA checkout of P0 `83fbaa62baa585a9cb311e87bc1e8a32762a6b91` plus these P1 files, or the P1 commit, use existing development dependencies and a normal umask. Build the local source (`corepack pnpm build`) if its `dist` entry points are absent or not known to correspond to this checkout. The command reads an explicit clean PAPC checkout of `429263761c6abd8e4c5f9c6d7590cb4db4bd1a5c`, parent `8bc024d6bd82586d325296f0d7f338c793e43484`. It refuses missing or different input. Never point the scratch argument at a profile, a configuration checkout or the PA worktree. The preview worker uses a new subdirectory inside the supplied private scratch root and removes only that subdirectory. The JSON on stdout does not contain primer bodies or user text.
 
 ```sh

@@ -1,6 +1,6 @@
 # PAP-466 · Inert tracked lifecycle
 
-This is an internal PA contract exercised with local inert fixtures. No installed entry point constructs an owner. A selection, a profile, a manifest or a user-visible tool name cannot construct one. The callbacks must never delegate to an installed runner, execute staged code, or use a live backend.
+This is an internal PA contract exercised with local inert fixtures. No installed entry point constructs an owner. A selection, a profile, a manifest or a user-visible tool name cannot construct one. The callbacks must never delegate to an installed runner, execute staged code, or use a live backend. See [PA-only conformance and the later integration checklist](conformance.md) for the workspace command and qualification boundary.
 
 ## Startup and restoration
 
