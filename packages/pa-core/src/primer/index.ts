@@ -530,19 +530,20 @@ export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, team
       if (trackedProjection) throw error;
       throw position ? new CodexGuideError(position) : new TeamCompositionError("role");
     }
-    if (!body.trim() || isPlaceholderTemplate(body)) throw position ? new CodexGuideError(position, true) : new TeamCompositionError("role");
+    if (!body.trim() || (runtime === "codex" && isPlaceholderTemplate(body))) throw position ? new CodexGuideError(position, true) : new TeamCompositionError("role");
     emitted.add(path);
     return `${label} (${path})\n\n${adapt(applyTemplateVars(body, { ...templateVars, RUNTIME_ADAPTER: "pa" }))}`;
   }
   const repoKey = mode?.project_guides && Object.keys(mode.project_guides).length
     ? resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true }).repoKey : undefined;
-  const content = composeTeam({ tracked: true, teamConfig, templateVars, teamInstruction, trackedProjection }, mode, repoKey, "pa", {
+  const content = composeTeam({ tracked: runtime === "codex", teamConfig, templateVars, teamInstruction, trackedProjection }, mode, repoKey, "pa", {
     objective(text) {
       if (!text.trim() || (mode?.objective?.endsWith(".md") && text === mode.objective)) throw new Error("Missing objective");
       return adapt(text);
     },
     description: adapt,
     agents(agents) {
+      if (runtime === "agy" && mode?.agents?.some(name => !agents.some(agent => agent.name === name))) throw new TeamCompositionError("role");
       return agents.flatMap(agent => [`### Agent: ${agent.name}`, adapt(agent.role), agent.instruction ? include(agent.instruction, "Role instructions") : ""]).filter(Boolean).join("\n\n");
     },
     guides(guides, sharedGuidePath) {

@@ -104,7 +104,7 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
   const dispositions: { id: string; reason: string; origin: Origin }[] = [];
   let selected = defaults.map(key => ({ key, origin: "default" as Origin }));
   const disabled = new Set<string>();
-  const groups = new Set<string>();
+  let operatingOrigin: Level | undefined;
   const modeKey = `${team.name}/${mode.id}`;
   const layers = [["team", optional(scopes, team.name, {})], ["mode", optional(modes, modeKey, {})], ["operator", operator === undefined ? {} : operator]] as const;
   for (const [level, raw] of layers) {
@@ -140,22 +140,29 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
       selected = selected.filter(x => x.key !== key);
       dispositions.push({ id: key, origin: level, reason: "disabled" });
     }
-    for (const group of skillGroups) groups.add(group);
+    if (skillGroups.includes("operating")) operatingOrigin = level;
   }
-  const skills = new Map<string, SkillEntry>();
-  if (groups.has("operating")) {
+  const skills = new Map<string, { entry: SkillEntry; origin: Level }>();
+  function selectSkill(entry: SkillEntry, origin: Level) {
+    const previous = skills.get(entry.name);
+    // A more specific declaration can repeat an intent, but there is no
+    // replacement authority for a different delivery method.
+    requireSelection(!previous || previous.entry["inject-as"] === entry["inject-as"], "conflict");
+    skills.set(entry.name, { entry, origin });
+  }
+  if (operatingOrigin) {
     const names = list(object(parse(read(groupSource))).skills, id);
-    for (const name of names) skills.set(name, { name, "inject-as": "reference" });
+    for (const name of names) selectSkill({ name, "inject-as": "reference" }, operatingOrigin);
   }
   for (const skill of mode.skills ?? []) {
     requireSelection(id(skill.name) && oneOf(skillIntents)(skill["inject-as"]));
-    skills.set(skill.name, { ...skill });
+    selectSkill({ ...skill }, "mode");
   }
-  for (const [name] of skills) {
+  for (const [name, { origin }] of skills) {
     try { read.check(`skills/global/${name}/SKILL.md`); }
     catch (error) {
       if (!(error instanceof TrackedSelectionError)) throw error;
-      dispositions.push({ id: name, origin: "mode", reason: `skill-${error.causeCode}` });
+      dispositions.push({ id: name, origin, reason: `skill-${error.causeCode}` });
       skills.delete(name);
     }
   }
@@ -194,7 +201,7 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
   });
   const h = choice(host, hosts);
   return {
-    entries, dispositions, skills: [...skills.values()], policyPin: entries.find(e => e.kind === "policy")!.sha256,
+    entries, dispositions, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
     inline: entries.flatMap(r => r.kind === "instruction" ? [{ path: r.path, ...paragraphs.get(r.id)! }] : []),
     workflow: entries.filter(r => r.kind === "workflow").map(r => ({ ...r, firstUse: "explicit-ticket-guidance" as const, section: ticketHeadings[h] })),
     readWorkflow(path: string, pin: string) {

@@ -26,15 +26,19 @@ test("runtime-specific fields at every scope; legacy pair maps only at a mode", 
     assert.equal(resolveTrackedModel(runtime, request, team, mode, config).model, models[0]);
     assert.equal(resolveTrackedModel(runtime, request, team, undefined, config).model, models[1]);
     assert.equal(resolveTrackedModel(runtime, request, undefined, undefined, config).model, models[2]);
+    assert.equal(resolveTrackedModel(runtime, request, team, mode, config).source, "mode");
+    assert.equal(resolveTrackedModel(runtime, request, team, undefined, config).source, "team");
+    assert.equal(resolveTrackedModel(runtime, request, undefined, undefined, config).source, "external defaults");
+    assert.equal(resolveTrackedModel(runtime, request, undefined, undefined, { local: external, external }).source, "local defaults");
   }
   assert.equal(resolveTrackedModel("pi", request, team, mode, config).provider, "openai-codex");
-  assert.deepEqual(resolveTrackedModel("pi", request, team, { ...mode, pi_model: "openai/native" }, config), { provider: "openai", model: "native" });
+  assert.deepEqual(resolveTrackedModel("pi", request, team, { ...mode, pi_model: "openai/native" }, config), { provider: "openai", model: "native", source: "mode" });
   const local = { defaults: { pi: { provider: "deepseek", model: "local" } } };
   assert.equal(resolveTrackedModel("pi", request, undefined, undefined, { local, external }).model, "local");
   assert.equal(resolveTrackedModel("pi", request, undefined, undefined, { local: { defaults: { ...local.defaults, pi_model: "openai/dedicated" } }, external }).model, "dedicated");
   assert.throws(() => resolveTrackedModel("pi", request, undefined, undefined, { local: { defaults: { pi: { provider: "openai", model: "anthropic/conflict" } } }, external }));
   assert.equal(resolveTrackedModel("claudecode", request, undefined, undefined, { local, external }).model, "claude-global");
-  assert.deepEqual(resolveTrackedModel("pi", request, undefined, undefined, { local: {}, external: {} }), {});
+  assert.deepEqual(resolveTrackedModel("pi", request, undefined, undefined, { local: {}, external: {} }), { source: "native default" });
 });
 
 test("all completion tokens resolve to their displayed native choice, including collisions", () => {
@@ -48,6 +52,7 @@ test("all completion tokens resolve to their displayed native choice, including 
         const intent = resolveTrackedModel(runtime, { ...request, provider, model: alias }, team, mode, config);
         assert.equal(intent.model, model);
         assert.equal(intent.provider, runtime === "pi" ? p : undefined);
+        assert.equal(intent.source, "PA --model");
       }
     }
   }
@@ -55,13 +60,13 @@ test("all completion tokens resolve to their displayed native choice, including 
   assert.throws(() => pick("pi", "fast"), /more than one provider/);
   assert.throws(() => pick("pi", "openai-codex/fast", "deepseek"), /different provider/);
   assert.throws(() => pick("claudecode", "deepseek/fast"), /different provider/);
-  assert.deepEqual(pick("claudecode", "opus[1m]"), { model: "opus[1m]" });
-  assert.deepEqual(resolveTrackedModel("pi", { ...request, provider: "custom" }, team, mode, config), { provider: "custom" });
+  assert.deepEqual(pick("claudecode", "opus[1m]"), { model: "opus[1m]", source: "PA --model" });
+  assert.deepEqual(resolveTrackedModel("pi", { ...request, provider: "custom" }, team, mode, config), { provider: "custom", source: "PA --provider" });
 });
 
 test("native selectors suppress PA defaults, but option values and literals do not", () => {
   for (const [runtime, args] of [["pi", ["--models", "native"]], ["pi", ["--provider", "native"]], ["claudecode", ["--model=opus"]]] as const) {
-    assert.deepEqual(resolveTrackedModel(runtime, { passthrough: args }, team, mode, config), { nativeSelector: true });
+    assert.deepEqual(resolveTrackedModel(runtime, { passthrough: args }, team, mode, config), { nativeSelector: true, source: "native selector" });
     assert.throws(() => resolveTrackedModel(runtime, { passthrough: args, model: "fast" }, team, mode, config), /both PA and native/);
   }
   for (const passthrough of [["--system-prompt", "--model"], ["--", "--model"], ["--thinking", "low"]]) {

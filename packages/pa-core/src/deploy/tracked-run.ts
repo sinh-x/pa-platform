@@ -505,12 +505,13 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       return denySelection(new TrackedSelectionError("delivery"));
     }
     try {
+      const selectedModel = effortModel(runtime.runtime, parsed.passthrough, intent);
       compactPlan = selection.resolve(team, mode, {
         host: runtime.runtime, launch: parsed.headless ? "headless" : "interactive", team: teamName, mode: mode.id,
         explicitTeam: parsed.team !== undefined, explicitMode: parsed.mode !== undefined, hasObjective: !!parsed.objective,
         nativeArguments: parsed.passthrough.length > 0 || !!parsed.nativeModel, ticket, ticketSource: parsed.ticket ? "explicit" : ticket ? "inherited" : "none",
         ticketWorktree: !!parsed.ticketWorktree,
-        model: { value: effortModel(runtime.runtime, parsed.passthrough, intent).model ?? intent.model, provider: intent.provider, origin: intent.source ?? "native default" },
+        model: { value: selectedModel.model ?? intent.model, provider: selectedModel.provider ?? intent.provider, origin: intent.source },
         ...(effort ? { effort: { level: effort.level, origin: effort.source } } : {}),
       });
     } catch (error) { return denySelection(error); }

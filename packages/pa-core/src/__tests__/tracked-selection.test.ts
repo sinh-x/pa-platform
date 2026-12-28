@@ -137,6 +137,72 @@ test("the tracked entry preserves raw role intent and builds one counted startup
   } finally { f.cleanup(); }
 });
 
+test("equal model values retain the winning source through mode, explicit and native selection", async () => {
+  const f = fixture();
+  try {
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], pi_model: "fixture/same", claudecode_model: "same" }] });
+    for (const host of ["pi", "claudecode"] as const) {
+      const r = launches(f.repo, host);
+      for (const [args, origin] of [[[], "mode"], [["--model", "same"], "PA --model"], [["--", "--model", "same"], "native selector"]] as const) {
+        assert.equal(await r.start([...args], f.owner), 0, r.errors.join("\n"));
+        const launch = r.launches.at(-1)!;
+        const stored = JSON.parse(JSON.stringify(launch.compact!.selection.record));
+        assert.equal(stored.intent.model.origin, origin);
+        assert.equal(stored.intent.model.value, "same");
+        assert.equal(launch.request.model, origin === "native selector" ? undefined : "same");
+        assert.deepEqual(launch.request.passthrough, origin === "native selector" ? ["--model", "same"] : []);
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
+test("operating group omissions retain the selecting layer and coalesce equal mode intents", async () => {
+  const f = fixture();
+  try {
+    f.file("skills/default-selection.yaml", { skills: ["absent", "fixture"] });
+    const group = { skillGroups: ["operating"] };
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    for (const origin of ["team", "mode group", "mode entry"]) {
+      f.file("launch-selection.yaml", { ...f.declaration, teams: { "rogue-one": group },
+        modes: origin === "mode group" ? { "rogue-one/rogue-one": group } : {} });
+      const skills = origin === "mode entry" ? ["fixture", "fixture", "absent"].map(name => ({ name, "inject-as": "reference" })) : [];
+      f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], skills }] });
+      const r = launches(f.repo, "pi");
+      assert.equal(await r.start([], f.owner), 0, r.errors.join("\n"));
+      const selection = r.launches[0]!.compact!.selection;
+      assert.deepEqual(selection.record.dispositions, [{ id: "absent", origin: origin === "team" ? "team" : "mode", reason: "skill-missing" }]);
+      assert.deepEqual(selection.record.index.skills.map(item => item.name), ["fixture"]);
+      assert.throws(() => selection.skillPath("absent"));
+    }
+  } finally { f.cleanup(); }
+});
+
+test("contradictory skill intents cannot reach any adapter regardless of declaration order", async () => {
+  const f = fixture();
+  try {
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    const release = inertRelease(join(f.root, "release"));
+    f.file("skills/default-selection.yaml", { skills: ["fixture"] });
+    const ref = { name: "fixture", "inject-as": "reference" };
+    const global = { ...ref, "inject-as": "global-skill" };
+    for (const skills of [[ref, global], [global, ref], [global]]) {
+      f.file("launch-selection.yaml", { ...f.declaration, teams: skills.length === 1 ? { "rogue-one": { skillGroups: ["operating"] } } : {} });
+      f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], skills }] });
+      for (const runtime of hosts) {
+        const r = realBuilder(f, runtime, { run: assert.fail }, release);
+        assert.equal(await r.start([]), 1);
+        assert.match(r.errors.at(-1)!, /conflict/i);
+        assert.deepEqual(r.output, []);
+      }
+    }
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+  } finally { f.cleanup(); }
+});
+
 test("unknown route or bytes, denied gate, held capability and missing raw work stop before dispatch", async () => {
   const f = fixture();
   try {

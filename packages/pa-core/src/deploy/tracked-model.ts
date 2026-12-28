@@ -7,7 +7,9 @@ import type { DeployMode, RuntimeName, TrackedRuntimeName, TeamConfig } from "..
 import { trackedNativeOptions } from "./tracked-native-options.js";
 
 type Mapping = Record<string, unknown>;
-type Intent = { source?: string; provider?: string; model?: string };
+type Intent = { provider?: string; model?: string };
+type ModelSource = "PA --model" | "PA --provider" | "native --model" | "native selector" | "mode" | "team"
+  | "local defaults" | "external defaults" | "Codex default" | "native default";
 export class ModelChoiceError extends Error {
   constructor(reason: string, readonly correction: string) { super(reason); }
 }
@@ -133,7 +135,7 @@ function claudeModel(value: unknown): Intent {
   if (pair.provider && pair.provider !== "anthropic") invalid();
   return { model: pair.model };
 }
-export function resolveTrackedModel(runtime: TrackedRuntimeName, request: Intent & { nativeModel?: string; passthrough: readonly string[] }, team?: TeamConfig, mode?: DeployMode, config = trackedModelConfig()): Intent & { nativeSelector?: true } {
+export function resolveTrackedModel(runtime: TrackedRuntimeName, request: Intent & { nativeModel?: string; passthrough: readonly string[] }, team?: TeamConfig, mode?: DeployMode, config = trackedModelConfig()): Intent & { source: ModelSource; nativeSelector?: true } {
   if (runtime === "codex") {
     if (request.provider !== undefined) invalid();
     if (request.nativeModel) return { model: token(request.nativeModel, "model"), source: "native --model" };
@@ -151,24 +153,26 @@ export function resolveTrackedModel(runtime: TrackedRuntimeName, request: Intent
   }
   if (nativeSelector(runtime, request.passthrough)) {
     if (request.model || request.provider) throw new ModelChoiceError("both PA and native options select the model", "Keep the model selection on one side of --");
-    return { nativeSelector: true };
+    return { nativeSelector: true, source: "native selector" };
   }
   if (request.provider !== undefined) token(request.provider, "name");
-  if (request.model !== undefined) return explicit(config, runtime, request.model, request.provider);
-  if (request.provider !== undefined) return { provider: request.provider };
-  const preference = scoped(runtime, mode) ?? scoped(runtime, team);
-  if (preference) return preference;
-  for (const layer of [config.local, config.external]) {
+  if (request.model !== undefined) return { ...explicit(config, runtime, request.model, request.provider), source: "PA --model" };
+  if (request.provider !== undefined) return { provider: request.provider, source: "PA --provider" };
+  for (const [source, scope] of [["mode", mode], ["team", team]] as const) {
+    const preference = scoped(runtime, scope);
+    if (preference) return { ...preference, source };
+  }
+  for (const [source, layer] of [["local defaults", config.local], ["external defaults", config.external]] as const) {
     const value = field(layer.defaults, `${runtime}_model`);
-    if (value !== undefined) return runtime === "pi" ? piModel(value) : claudeModel(value);
+    if (value !== undefined) return { ...(runtime === "pi" ? piModel(value) : claudeModel(value)), source };
     const legacy = field(layer.defaults, runtime);
     if (legacy === undefined) continue;
     const model = field(legacy, "model");
-    if (runtime === "claudecode") return claudeModel(model);
+    if (runtime === "claudecode") return { ...claudeModel(model), source };
     const provider = token(field(legacy, "provider"), "name");
     const pair = qualified(token(model, "model"));
     if (pair.provider && pair.provider !== provider) invalid();
-    return { provider, model: pair.model };
+    return { provider, model: pair.model, source };
   }
-  return {};
+  return { source: "native default" };
 }
