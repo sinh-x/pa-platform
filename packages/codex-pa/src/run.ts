@@ -117,7 +117,7 @@ export function codexStartup(path: string, transport: { passive: boolean; kickof
 }
 
 function interactiveArgs(launch: Parameters<TrackedRuntime["command"]>[0], footer: string[] = []) {
-  const startup = launch.initializeOnly
+  const startup = launch.inertDelivery ? (launch.prompt ? [launch.prompt] : []) : launch.initializeOnly
     ? codexStartup(launch.primerPath, { passive: false, kickoff: true }) : [kickoff(launch.primerPath)];
   return ["--approve-for-me", "--no-daemon", ...selectionArgs(launch.request.model, launch.effort?.level),
     ...launch.request.passthrough, ...footer, ...startup];
@@ -159,6 +159,8 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
   return {
     runtime: "codex", cli: "cxpa", label: "Codex", defaultModel,
     effort: { binary, evidence },
+    compactDelivery: { prompt: (path, initializeOnly) => initializeOnly
+      ? codexStartup(path, { passive: false, kickoff: true })[0]! : kickoff(path) },
     sessionHelpers: "Use cxpa task list, add <text> [--parent <id>] [--estimate-seconds <seconds>], update <id> <text>, delete <id> for an unstarted plan, start <id>, complete <id> or cancel <id> in the shell. Start the parent before transferring to a child. Finish or cancel each child before starting a sibling and close the parent separately. Use cxpa report list and cxpa report resolve reports/<name>.html for your own ticket reports. Report lookup grants no publication rights. If a required tool is unavailable, report the gap.",
     sessionFileName: "session-id-codex.txt", help, validate,
     background: {
@@ -192,7 +194,7 @@ export function codexRuntime(env: NodeJS.ProcessEnv, evidence?: TrackedEffortEvi
       const effort = launch.effort?.level;
       const launchBinary = launch.executable?.path ?? binary;
       if (launch.request.headless) return {
-        binary: launch.executable?.path ?? (launch.request.dryRun ? binary : executable(binary, env) ?? binary),
+        binary: launch.executable?.path ?? (launch.request.dryRun || launch.inertDelivery ? binary : executable(binary, env) ?? binary),
         args: backgroundArgs(launch.primerPath, launch.request.model, effort), env: { PA_CODEX_LAUNCH: launch.sessionId },
       };
       const args = interactiveArgs(launch, launch.request.dryRun ? footerSettings(launchBinary, env, launch)?.args : undefined);

@@ -1,9 +1,10 @@
+import { join } from "node:path";
 import type { DeployMode, TeamConfig, TrackedRuntimeName } from "../../types.js";
-import type { bindHooks } from "../../tracked-hooks/release.js";
+import { checkedContext, type bindHooks } from "../../tracked-hooks/release.js";
 import { parseTeamYamlContent } from "../../yaml-parser.js";
 import { readGuidePlan, opening, type GuideTrigger, type LaunchType } from "./guides.js";
 import { readResources } from "./resources.js";
-import { hex, id, immutable, own, requireSelection, sourceReader, text } from "./source.js";
+import { hex, id, immutable, own, requireSelection, sourceReader, text, TrackedSelectionError } from "./source.js";
 
 export interface SelectionIntent {
   readonly host: TrackedRuntimeName;
@@ -65,7 +66,8 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
       requireSelection(owner.admit(route.gate, intent), "owner");
       const delivery = owner.delivery(intent);
       requireSelection(delivery?.references, "delivery");
-      const bareCodex = input.host === "codex" && input.launch === "interactive" && !input.explicitTeam && !input.hasObjective && !input.nativeArguments;
+      // The Codex adapter validates its narrow display/model arguments before selection.
+      const bareCodex = input.host === "codex" && input.launch === "interactive" && !input.explicitTeam && !input.hasObjective;
       requireSelection(!bareCodex || delivery.idleRole === "passive" || delivery.idleRole === "initialization-turn", "delivery");
       const guides = route.capture();
       const resources = readResources(read, pin("launch-selection.yaml"), team, mode, input.host, input.launch, owner.operatorChanges);
@@ -107,6 +109,13 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
             guides: guides.index, workflows: resources.workflow,
             skills: resources.skills.map(skill => ({ name: skill.name, intent: skill["inject-as"], path: `skills/global/${skill.name}/SKILL.md` })),
           });
+          const requiredPins = new Map<string, string>([
+            [`teams/${team.name}.yaml`, pin(`teams/${team.name}.yaml`)],
+            ["launch-selection.yaml", pin("launch-selection.yaml")],
+            ["launch-guide-pairs.yaml", pin("launch-guide-pairs.yaml")],
+            ...guides.index.filter(ref => ref.embedded || opening.has(ref.firstUse)).map(ref => [ref.path, ref.sha256] as const),
+            ...resources.entries.filter(entry => entry.required && entry.kind === "instruction").map(entry => [entry.path, entry.sha256] as const),
+          ]);
           const record = immutable({ generation, intent, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined, index,
             selectionSha256: pin("launch-selection.yaml"), guidePairsSha256: pin("launch-guide-pairs.yaml"), teamSha256: pin(`teams/${team.name}.yaml`),
             resources: resources.entries, dispositions: resources.dispositions,
@@ -114,6 +123,20 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
           });
           return Object.freeze({
             record,
+            verify() {
+              requireSelection(owner.admit(route.gate, intent) && (!installed || release.lease?.eligible()), "owner");
+              if (installed && duties.includes(`${input.host}.tool-check`)) {
+                try { checkedContext(installed); }
+                catch { throw new TrackedSelectionError("drift"); }
+              }
+              for (const [path, hash] of requiredPins) read(path, hash);
+            },
+            skillPath(name: string) {
+              const selected = index.skills.find(item => item.name === name);
+              requireSelection(selected, "missing");
+              read.check(selected.path);
+              return join(owner.root, selected.path);
+            },
             readGuide: guides.readGuide,
             readWorkflow(path: string, trigger: "explicit-ticket-guidance") {
               const selected = index.workflows.find(item => item.path === path && item.firstUse === trigger);
