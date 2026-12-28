@@ -94,6 +94,7 @@ async function main() {
     for (const [key, bytes] of [...evidence.metrics].sort(([a], [b]) => a.localeCompare(b))) console.log(`  ${key}: ${bytes} UTF-8 bytes`);
   }
   console.log(`PA-only conformance passed: ${total} tests, no skips. Installed hosts, trust and activation were not tested.`);
+  console.log("Shipping remains on hold for PAP-438. A running Rogue-One job still blocks a second background job for that role in the same folder.");
 }
 
 await main();

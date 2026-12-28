@@ -659,17 +659,32 @@ test("PAP-466 independent requests beside legacy general use distinct bindings a
     const before = structuredClone(prior);
     const ids = new Set<string>();
     const errors: string[] = [];
-    for (const flags of [[], ["--team", "rogue-one"], ["--team", "rogue-one"], []]) {
-      const args = ["--headless", "--objective", "same", ...flags];
+    const explicit = ["--team", "rogue-one"];
+    for (const first of [[], explicit]) for (const second of [[], explicit]) {
+      const args = ["--headless", "--objective", "same", ...first];
+      let activeId = "";
       assert.equal(await runTrackedSession(args, adapter, {
         cwd: f.repo, runningSessions: () => prior, run: assert.fail, io: { stdout() {}, stderr: s => errors.push(s) },
         detach: async ({ deploymentId, env }) => {
           ids.add(deploymentId);
+          activeId = deploymentId;
           assert.deepEqual({ team: env.PA_TEAM, mode: env.PA_MODE }, { team: "rogue-one", mode: "rogue-one" });
           assert.equal(env.PA_DEPLOYMENT_ID, deploymentId);
           return true;
         },
       }), 0, errors.join("\n"));
+      const active = queryDeploymentStatus(activeId);
+      assert.ok(active);
+      assert.equal(active.status, "running");
+      const original = structuredClone(active);
+      // Characterize the existing owner until PAP-438 replaces this gate.
+      // At integration each second request must instead get a distinct ID.
+      assert.equal(await runTrackedSession(["--headless", "--objective", "same", ...second], adapter, {
+        cwd: f.repo, runningSessions: () => [active], detach: assert.fail, run: assert.fail,
+        io: { stdout: assert.fail, stderr: s => errors.push(s) },
+      }), 1);
+      assert.ok(errors.at(-1)?.includes(active.deploy_id));
+      assert.deepEqual(queryDeploymentStatus(active.deploy_id), original);
     }
     assert.equal(ids.size, 4);
     assert.deepEqual(prior, before);

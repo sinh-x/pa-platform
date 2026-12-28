@@ -31,6 +31,23 @@ NO_COLOR=1 node scripts/dev/isolated-test-env.mjs -- corepack pnpm exec tsx --te
 
 Run those commands from a development shell without ambient PA profiles or credentials; the harness separates PA state but does not sanitize all shell variables in these direct diagnostic invocations. The conformance command itself uses an allowlisted child environment. The grouped check does not replace the workspace suite, development review, installed comparisons or human UAT.
 
+## Same-folder background jobs still require PAP-438
+
+Shipping remains on hold for the independent-start part of AC9 (V2).
+In this checkout a live Rogue-One job blocks a second headless Rogue-One
+request in the same folder. This applies whether either request omits
+`--team` or supplies `--team rogue-one`. The local check exercises all four
+orders and verifies that refusal preserves the first deployment. The
+registration, handoff and recovery checks do not establish concurrent
+launch support.
+
+After integrating the shared PAP-438 admission policy, change the four
+expectations in `tracked-run.test.ts` to require a distinct deployment for
+each request with the first record unchanged. Keep the refusal control for
+a different team using the same mode name, and the one-use supervisor tests.
+Verify the integrated candidate before shipping. PAPC-138 supplies no
+admission policy for this check.
+
 ## For the later PAPC-138 integration owner (V9)
 
 1. **Bring exact inputs, not flags.** Prepare an independently reviewed physical config root and pins for `teams/<team>.yaml`, `launch-selection.yaml`, `launch-guide-pairs.yaml` and mandatory bodies. Use `pa-launch-selection/v1` (`ordinary-tracked`, `staged`): declare `startupBudget`, `sources`, `hosts`, `resources`, `defaults`, `teams`, `modes` and `compatibility`. Resource entries carry `kind`, `path`, `sha256`, `provider`, `required`, `intent`, and `phase`, plus only the declared route, dependency, kind and override fields. For example an `instruction` selects a `section` and one-based `paragraph` for startup; the ticket `workflow` uses the `explicit-ticket-guidance` trigger and the `Pi`, `Claude Code` and `Codex` sections. The `policy` binds `hooks/default-selection.json` to `pa-hook-release`; `hooksV3` is reference-only. Mode skill references point to `skills/global/<name>/SKILL.md`. Validate named use triggers and size without omitting opening duties. Verify complete executable and dependency identity independently of the config pins and of reported tool names.
