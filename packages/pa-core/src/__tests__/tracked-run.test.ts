@@ -631,7 +631,9 @@ test("PAP-466 validates raw inputs first and requires a complete tracked role be
       await refuse(["--headless", "--objective", "   "], /needs a value/);
       await refuse([], /default team rogue-one/);
       writeRogueOne(home);
-      await refuse(["--team", "rogue-one", "--mode", "bad"], /mode is unavailable/);
+      await refuse(["--team", "rogue-one", "--mode", "bad"], runtime === "codex"
+        ? /the selected mode is unavailable/
+        : /team rogue-one has no mode bad.*fixture deploy rogue-one --list-modes/s);
       for (const flags of [[], ["--team", "rogue-one"]]) {
         writeRogueOne(home, { agents: [{ name: "lead", role: "Lead", instruction: "PRIVATE.md" }] });
         await refuse(flags, /primer composition|team instructions/);
