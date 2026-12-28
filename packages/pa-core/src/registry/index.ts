@@ -1136,12 +1136,12 @@ function upsertDeployment(db: ReturnType<typeof getDb>, event: RegistryEvent): v
   if (event.event === "started") {
     db.prepare(`
       INSERT INTO deployments (
-        review_checkout, deployment_id, team, status, started_at, pid, primer, agents, models,
+        review_checkout, deployment_id, team, status, started_at, pid, primer, agents, models, log_file,
         ticket_id, objective, repo, repo_root, worktree_root, repository_slot, parent_deployment_id, builder_authority,
         treehouse_path, treehouse_lease_id, treehouse_lease_holder, branch_state, branch_base_sha, branch_head_sha, ticket_slot_id, repository_permit,
         mode, provider, resumed_from_deployment_id, runtime, binary, effective_timeout_seconds, rogue_one, invocation_channel, ticket_worktree_selection, mode_capability_binding
       ) VALUES (
-        @review_checkout, @deployment_id, @team, 'running', @timestamp, @pid, @primer, @agents, @models,
+        @review_checkout, @deployment_id, @team, 'running', @timestamp, @pid, @primer, @agents, @models, @log_file,
         @ticket_id, @objective, @repo, @repo_root, @worktree_root, @repository_slot, @parent_deployment_id, @builder_authority,
         @treehouse_path, @treehouse_lease_id, @treehouse_lease_holder, @branch_state, @branch_base_sha, @branch_head_sha, @ticket_slot_id, @repository_permit,
         @mode, @provider, @resumed_from_deployment_id, @runtime, @binary, @effective_timeout_seconds, @rogue_one, @invocation_channel, @ticket_worktree_selection, @mode_capability_binding
@@ -1153,6 +1153,7 @@ function upsertDeployment(db: ReturnType<typeof getDb>, event: RegistryEvent): v
         primer = excluded.primer,
         agents = excluded.agents,
         models = excluded.models,
+        log_file = excluded.log_file,
         ticket_id = excluded.ticket_id,
         objective = excluded.objective,
         repo = excluded.repo,
@@ -1192,13 +1193,13 @@ function upsertDeployment(db: ReturnType<typeof getDb>, event: RegistryEvent): v
   } else if (event.event === "completed") {
     db.prepare(`
       UPDATE deployments SET status = @status, completed_at = @timestamp, summary = @summary,
-        log_file = @log_file, rating = @rating, error = NULL, exit_code = @exit_code, fallback = @fallback,
+        log_file = CASE WHEN runtime = 'agy' THEN log_file ELSE @log_file END, rating = @rating, error = NULL, exit_code = @exit_code, fallback = @fallback,
         branch_state = COALESCE(@branch_state, branch_state), branch_base_sha = COALESCE(@branch_base_sha, branch_base_sha),
         branch_head_sha = COALESCE(@branch_head_sha, branch_head_sha)
       WHERE deployment_id = @deployment_id
     `).run({ ...row, status: event.status ?? "success" });
   } else if (event.event === "crashed") {
-    db.prepare("UPDATE deployments SET status = 'crashed', completed_at = @timestamp, summary = NULL, log_file = NULL, rating = NULL, error = @error, exit_code = @exit_code, fallback = 0, branch_state = COALESCE(@branch_state, branch_state), branch_base_sha = COALESCE(@branch_base_sha, branch_base_sha), branch_head_sha = COALESCE(@branch_head_sha, branch_head_sha) WHERE deployment_id = @deployment_id").run(row);
+    db.prepare("UPDATE deployments SET status = 'crashed', completed_at = @timestamp, summary = NULL, log_file = CASE WHEN runtime = 'agy' THEN log_file ELSE NULL END, rating = NULL, error = @error, exit_code = @exit_code, fallback = 0, branch_state = COALESCE(@branch_state, branch_state), branch_base_sha = COALESCE(@branch_base_sha, branch_base_sha), branch_head_sha = COALESCE(@branch_head_sha, branch_head_sha) WHERE deployment_id = @deployment_id").run(row);
   }
   if (event.event === "completed" || event.event === "crashed") {
     deactivateReviewAuthorizationClaim(db, event.deployment_id);

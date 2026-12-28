@@ -102,11 +102,14 @@ function incompleteReasons(scan: RuntimeScan): string[] {
   if (scan.skippedLines > 0) reasons.push(`${plural(scan.skippedLines, "unreadable line")} skipped`);
   if (scan.partialFiles > 0) reasons.push(`${plural(scan.partialFiles, "file")} with a cut-off last line`);
   if (scan.unreadableFiles > 0) reasons.push(`${plural(scan.unreadableFiles, "file or folder", "files or folders")} could not be read`);
-  if (scan.runtime === "codex") {
+  if (scan.runtime === "agy") {
+    if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "unusable record or uncertain interval", "unusable records or uncertain intervals")} excluded`);
+    if (scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "conflicting usage position")} found`);
+  } else if (scan.runtime === "codex") {
     if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "unusable record or unmatched summary", "unusable records or unmatched summaries")} excluded`);
     if (scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "response with conflicting copies", "responses with conflicting copies")} excluded`);
   } else if (scan.uncountedRecords > 0) reasons.push(`${plural(scan.uncountedRecords, "usage record")} without a time or call id left out`);
-  if (scan.runtime !== "codex" && scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "possible duplicate entry", "possible duplicate entries")} set aside because a copy could not be proven`);
+  if (scan.runtime !== "codex" && scan.runtime !== "agy" && scan.ambiguousCopies > 0) reasons.push(`${plural(scan.ambiguousCopies, "possible duplicate entry", "possible duplicate entries")} set aside because a copy could not be proven`);
   if (scan.limitHit === "bytes") reasons.push("the read size limit was reached before the oldest files");
   if (scan.limitHit === "files") reasons.push("the file count limit was reached");
   return reasons;
@@ -114,6 +117,10 @@ function incompleteReasons(scan: RuntimeScan): string[] {
 
 function sourceLine(scan: RuntimeScan): string {
   const label = RUNTIME_LABEL[scan.runtime];
+  if (scan.runtime === "agy" && scan.rootState !== "ok") {
+    const cause = scan.rootState === "unconfigured" ? "no metadata file configured" : "the selected metadata file could not be read";
+    return `Antigravity usage unavailable: ${cause}. Select authorized metadata with --agy-usage-file or PA_AGY_USAGE_FILE.`;
+  }
   if (scan.rootState !== "ok") {
     const cause = scan.rootState === "missing" ? "was not found" : "could not be read";
     const option = SESSION_FLAG[scan.runtime];
@@ -149,6 +156,7 @@ export function renderUsageReport(input: ReportInput): string[] {
   const out: string[] = [
     `AI usage, ${span} (${window.timezone}).`,
     ...(sources.length ? [`USD is estimated: ${sources.join("; ")}. Not a charge or subscription cost.`] : []),
+    ...(runtimes.has("agy") && usage.rows.some(row => row.runtime === "agy") ? ["Antigravity metadata reports total tokens only. Component totals exclude Antigravity."] : []),
     ...(runtimes.has("codex") ? ["Codex costs are unavailable. Codex input includes cached tokens and output includes reasoning tokens."] : []),
     "",
   ];
@@ -156,7 +164,12 @@ export function renderUsageReport(input: ReportInput): string[] {
     const partial = scans.some((scan) => isIncomplete(scan) || scan.rootState !== "ok");
     const lines: string[][] = [HEADERS];
     for (const day of usage.days) {
-      for (const row of usage.rows) if (row.date === day.date) lines.push([row.date, RUNTIME_LABEL[row.runtime], row.model, ...numbers(row)]);
+      for (const row of usage.rows) {
+        if (row.date !== day.date) continue;
+        const cells = numbers(row);
+        if (row.runtime === "agy") cells.splice(0, 4, "—", "—", "—", "—");
+        lines.push([row.date, RUNTIME_LABEL[row.runtime], row.model, ...cells]);
+      }
       if (usage.days.length > 1) lines.push([day.date, "Day total", "", ...numbers(day)]);
     }
     lines.push([partial ? "Range total (incomplete)" : "Range total", "", "", ...numbers(usage.range)]);

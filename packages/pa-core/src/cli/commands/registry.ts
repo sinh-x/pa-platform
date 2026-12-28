@@ -218,6 +218,13 @@ function runRegistryComplete(argv: string[], io: Required<CliIo>): number {
     io.stderr(`Deployment not found: ${deployId}`);
     return 1;
   }
+  if (deployment.runtime === "agy") return printError("agy completion was not recorded.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "PA did not accept a completion declaration",
+    source: "agy tracking lifecycle",
+    reason: "Only the tracking launcher records native exit. A normal exit records a partial outcome",
+    correction: "Inspect the existing deployment with pa status. Impact: read-only. Actor: operator. Approval: none. Prerequisite: deployment access",
+    resumeAction: "Wait for the tracking launcher to settle or ask the PA owner to reconcile an unresolved deployment",
+  }), io);
   const parsed = parseRegistryCompleteArgs(rest);
   if ("error" in parsed) {
     io.stderr(parsed.error);
@@ -509,7 +516,7 @@ function runRegistryClean(argv: string[], io: Required<CliIo>): number {
   const now = Date.now();
   // Neither age nor the native child PID proves the Codex launcher has
   // stopped finalizing. Preserve its ownership even before PID publication.
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.runtime !== "agy" && deployment.status === "running" && now - parseTimestamp(deployment.started_at).getTime() > thresholdMs);
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;
@@ -598,7 +605,7 @@ function runRegistrySweep(argv: string[], io: Required<CliIo>): number {
   if (unsupported) return printError(`Unsupported registry sweep option: ${unsupported}`, io);
   // Neither age nor the native child PID proves the Codex launcher has
   // stopped finalizing. Preserve its ownership even before PID publication.
-  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
+  const orphans = queryDeploymentStatuses().filter((deployment) => deployment.runtime !== "codex" && deployment.runtime !== "agy" && deployment.status === "running" && (!deployment.pid || !isProcessAlive(deployment.pid)));
   if (orphans.length === 0) {
     io.stdout("No orphaned deployments found.");
     return 0;
