@@ -14,7 +14,8 @@ import { getDeploymentsDir, getSkillsDir } from "../paths.js";
 import { CodexGuideError, appendCodexTeam, generatePrimer } from "../primer/index.js";
 import { enforceTrackedStartup, measureTrackedStartup, type TrackedPrimerProjection, type TrackedStartupLedger } from "../primer/tracked-startup.js";
 import { openTrackedSelection, selectionDiagnostic, TrackedSelectionError, type CompactSelection, type TrackedSelectionOwner } from "./tracked-selection/index.js";
-import { createTrackedDelivery, type TrackedDeliveryOwner } from "./tracked-delivery.js";
+import { createTrackedDelivery, type TrackedDelivery, type TrackedDeliveryOwner } from "./tracked-delivery.js";
+import { sealTrackedSession, trackedRoleState, verifyTrackedCommand, type TrackedSessionSeal } from "./tracked-session.js";
 import { sha, sourceReader, text } from "./tracked-selection/source.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
@@ -368,8 +369,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   if (supervised !== undefined && deps.deliveryOwner) {
-    io.stderr(notStarted(runtime, "This supervisor cannot restore the compact startup selection", "Ask the PA launch owner to inspect the retained attempt"));
-    return 1;
+    return superviseCompact(supervised, runtime, io, env, deps.deliveryOwner);
   }
   if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
   const parsed = parseOptions(argv, runtime);
@@ -409,7 +409,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const selectionOwner = parsed.dryRun ? undefined : deliveryOwner?.selection ?? deps.selectionOwner;
   if (deliveryOwner && (!runtime.compactDelivery || !deliveryOwner.selection || typeof deliveryOwner.run !== "function" ||
       deps.selectionOwner || deps.run || deps.detach || Object.is(deliveryOwner.run, runTrackedChild) ||
-      (parsed.headless && (typeof deliveryOwner.detach !== "function" || Object.is(deliveryOwner.detach, detachHeadlessSupervisor))))) {
+      (parsed.headless && (deliveryOwner.handoff
+        ? typeof deliveryOwner.restore !== "function" || Object.is(deliveryOwner.handoff, detachHeadlessSupervisor) || !!deliveryOwner.detach
+        : typeof deliveryOwner.detach !== "function" || Object.is(deliveryOwner.detach, detachHeadlessSupervisor))))) {
     return denySelection(new TrackedSelectionError("delivery"));
   }
   let team: TeamConfig;
@@ -742,18 +744,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     request: { ...parsed, model: intent.model, provider: intent.provider },
     ...(effort ? { effort, executable } : {}),
     ...(compact ? { compact } : {}), ...(deliveryOwner ? { inertDelivery: true as const } : {}), ...(prompt ? { prompt } : {}) };
-  let delivery: ReturnType<typeof createTrackedDelivery> | undefined;
-  let verifyDelivery: () => void = () => {};
   let built;
   try {
     if (deliveryOwner) {
       if (!compact) throw new TrackedSelectionError("delivery");
-      const read = sourceReader(deployDir, () => true), pin = sha(primer);
-      const capturePrimer = () => text(read("primer.md", pin));
-      const selection = compact.selection;
-      verifyDelivery = () => { selection.verify(); capturePrimer(); };
-      verifyDelivery();
-      delivery = createTrackedDelivery(launch, selection, capturePrimer);
+      compact.selection.verify();
     }
     built = runtime.command(launch);
     if (codex && !parsed.dryRun) writeFileSync(resolve(deployDir, "codex-outcome"), sessionId, { flag: "wx", mode: 0o600 });
@@ -791,6 +786,23 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   let launcher: ReturnType<typeof holdTrackedLock> | undefined;
   using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   const recorded = true;
+  const root = selected?.repoRoot ?? checkout.checkoutRoot;
+  const buildChildEnv = () => {
+    const childEnv: NodeJS.ProcessEnv = { ...env,
+      PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
+      PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
+      [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
+      PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
+    if (!codex) {
+      delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
+      delete childEnv["PA_ROGUE_ONE"];
+    }
+    if (runtime.runtime === "pi") {
+      if (!hooks.selected.has("pi.utilities")) childEnv.PA_RUN_UTILITIES = "0";
+      if (!hooks.selected.has("pi.context-view")) childEnv.PA_RUN_CONTEXT = "0";
+    }
+    return childEnv;
+  };
   const session: SupervisedSession = { lease, duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
     generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName,
     ...(compact ? { compactBinding: { selection: compact.selection.record, startup: compact.startup } } : {}) };
@@ -802,17 +814,21 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     // This tuple is independent of argv and covered by the existing handoff digest.
     session.selection = { model: intent.model ?? null, effort: effort?.level ?? null, executableStamp: executable?.stamp ?? null };
   }
+  let delivery: TrackedDelivery | undefined;
   try {
+    if (deliveryOwner && compact) {
+      const child = buildChildEnv();
+      session.lifecycle = sealTrackedSession(deployDir, session.binary, child, sha(primer));
+      delivery = compactDelivery(session, compact.selection, child, deliveryOwner);
+    }
     // A denied call revokes outcome evidence, never the launch identity.
     writeFileSync(resolve(deployDir, session.identityFile), codex ? sessionId : sessionId + "\n", { flag: "wx", mode: 0o600 });
     if (!readFileSync(primerPath).equals(Buffer.from(primer))) throw Error();
   } catch { io.stderr(startFailure(deploymentId, "preparation")); return 1; }
-  let root: string | undefined;
   try {
     if (codex) launcher = holdTrackedLock(resolve(deployDir, "codex-owner.sqlite"), "launch",
       JSON.stringify([deploymentId, startedAt]));
     clearPiForegroundCompletion(deployDir);
-    root = selected?.repoRoot ?? checkout.checkoutRoot;
     saveStart(session, () => emitTrackedStart({
       deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
       agents: mode?.agents ?? team.agents.map(agent => agent.name), models: { team: modelLabel },
@@ -868,30 +884,22 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   io.stdout(`Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}`);
   if (effort) io.stdout(requestedEffortText(effort));
 
-  const childEnv: NodeJS.ProcessEnv = { ...env,
-    PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
-    PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
-    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
-    PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
-  // Preserve the existing Pi and Claude track-only environment contract.
-  if (!codex) {
-    delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
-    delete childEnv["PA_ROGUE_ONE"];
-  }
-  if (runtime.runtime === "pi") {
-    if (!hooks.selected.has("pi.utilities")) childEnv.PA_RUN_UTILITIES = "0";
-    if (!hooks.selected.has("pi.context-view")) childEnv.PA_RUN_CONTEXT = "0";
-  }
+  const childEnv = buildChildEnv();
   if (parsed.headless && delivery && deliveryOwner) {
     const transport = delivery;
-    try {
-      return await startHeadless(session, runtime, io, childEnv, async options => {
-        verifyDelivery();
-        const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
-        if (started && !transport.roleReady()) throw new TrackedSelectionError("delivery");
-        return started;
-      }, transport.failRole, true);
-    } finally { transport.failRole(); }
+    return await startHeadless(session, runtime, io, childEnv, async options => {
+      verifyCompact(session, compact!.selection, options.env);
+      if (deliveryOwner.handoff) {
+        deliveryOwner.retain?.(deploymentId, compact!.selection);
+        if (!(await deliveryOwner.handoff(options))) throw new TrackedSelectionError("delivery");
+        return true;
+      }
+      verifyStart(session, true);
+      claimCompactDispatch(session);
+      const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
+      if (!started || !transport.roleReady()) throw new TrackedSelectionError("delivery");
+      return true;
+    }, transport.failRole, deliveryOwner.handoff ? "offered" : true);
   }
   if (parsed.headless) {
     const owner = deps.releaseOwner;
@@ -904,16 +912,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
-  const transport = delivery;
-  const run: TrackedRunner = transport && deliveryOwner ? async (binary, args, options) => {
-    try {
-      verifyDelivery();
-      const result = await deliveryOwner.run({ ...transport, binary, args: Object.freeze([...args]), options: { cwd: options.cwd, env: { ...options.env } } });
-      if (transport.roleReady()) return result;
-    } catch { /* Never replay or forward owner errors as native output. */ }
-    finally { transport.failRole(); }
-    return { exitCode: 1, errorMessage: "Role setup was not confirmed" };
-  } : deps.run ?? runTrackedChild;
+  const run = delivery && deliveryOwner ? compactRunner(session, compact!.selection, delivery, deliveryOwner) : deps.run ?? runTrackedChild;
   const exitCode = await superviseChild(session, runtime, io, childEnv, run, release.binding ? release : undefined, deps.nativeReader, deps.worktree, false, !!delivery);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
@@ -923,6 +922,91 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
 
 interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean;
   compactBinding?: { selection: CompactSelection["record"]; startup: TrackedStartupLedger };
+  lifecycle?: TrackedSessionSeal;
+}
+
+function verifyCompact(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv) {
+  if (!session.lifecycle || JSON.stringify(selection.record) !== JSON.stringify(session.compactBinding?.selection)) {
+    throw new TrackedSelectionError("delivery");
+  }
+  verifyStart(session);
+  verifyTrackedCommand(session.lifecycle, session.binary, env);
+  selection.verify();
+}
+
+function compactDelivery(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+  if (!session.lifecycle) throw new TrackedSelectionError("delivery");
+  const { deployDir, deploymentId, generation, lifecycle } = session;
+  const primerPath = resolve(deployDir, "primer.md");
+  const read = sourceReader(deployDir, () => true);
+  return createTrackedDelivery({ deploymentId, sessionId: generation, primerPath }, selection,
+    () => text(read("primer.md", lifecycle.primer)), trackedRoleState(deployDir, lifecycle),
+    () => { read("primer.md", lifecycle.primer); verifyCompact(session, selection, env); }, owner.operations);
+}
+
+function claimCompactDispatch(session: SupervisedSession) {
+  if (!session.lifecycle) throw new TrackedSelectionError("delivery");
+  trackedRoleState(session.deployDir, session.lifecycle).advance("prepared", "offered");
+}
+
+function compactRunner(session: SupervisedSession, selection: CompactSelection, delivery: TrackedDelivery, owner: TrackedDeliveryOwner): TrackedRunner {
+  return async (binary, args, options) => {
+    let dispatched = false;
+    try {
+      if (binary !== session.binary || options.cwd !== session.cwd || JSON.stringify(args) !== JSON.stringify(session.args)) throw new TrackedSelectionError("delivery");
+      verifyCompact(session, selection, options.env);
+      claimCompactDispatch(session);
+      dispatched = true;
+      const result = await owner.run({ ...delivery, binary, args: Object.freeze([...args]), options: { cwd: options.cwd, env: { ...options.env } } });
+      if (delivery.roleReady()) return result;
+    } catch { /* Never replay or forward owner errors as native output. */ }
+    if (dispatched) delivery.failRole();
+    return { exitCode: 1, errorMessage: "Role setup was not confirmed" };
+  };
+}
+
+function readCompactHandoff(deploymentId: string, runtime: TrackedRuntimeName, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+  if (!/^d-[0-9a-f]{6}$/.test(deploymentId) || !owner.restore || Object.is(owner.run, runTrackedChild)) throw new TrackedSelectionError("delivery");
+  const { deployDir } = getDeployPaths(deploymentId);
+  const read = sourceReader(deployDir, () => true);
+  const file = lstatSync(resolve(deployDir, HEADLESS_LAUNCH_FILE));
+  if (!file.isFile() || file.nlink !== 1 || file.mode & 0o077) throw new TrackedSelectionError("delivery");
+  const session = JSON.parse(text(read(HEADLESS_LAUNCH_FILE))) as SupervisedSession;
+  if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || session.runtimeName !== runtime ||
+      session.compactBinding?.selection.intent.launch !== "headless" || !session.lifecycle) throw new TrackedSelectionError("delivery");
+  // Resolve only after the independent registry accepts the original bytes.
+  verifyStart(session);
+  const selection = owner.restore(deploymentId);
+  if (!selection) throw new TrackedSelectionError("delivery");
+  verifyCompact(session, selection, env);
+  return { session, selection, delivery: compactDelivery(session, selection, env, owner) };
+}
+
+/** PA-internal recovery entry point. It restores confirmed role/reference access
+ * of a still-running handoff; it never claims or dispatches a native process. */
+export function resumeCompactDelivery(deploymentId: string, runtime: TrackedRuntimeName, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+  return readCompactHandoff(deploymentId, runtime, env, owner).delivery.resume();
+}
+
+async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner): Promise<number> {
+  try {
+    if (!runtime.compactDelivery) throw new TrackedSelectionError("delivery");
+    const { session, selection, delivery } = readCompactHandoff(deploymentId, runtime.runtime, env, owner);
+    verifyStart(session, true);
+    const child = { ...env };
+    delete child[PA_HEADLESS_SUPERVISOR_ENV];
+    delete child.PA_HEADLESS_DIGEST;
+    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, undefined, undefined, true, true);
+  } catch {
+    io.stderr("PA did not confirm this background supervisor.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "The outcome of this supervisor attempt is not confirmed",
+      source: "Tracked background handoff",
+      reason: "PA could not verify the retained start, take its one-use claim or confirm the outcome. Do not infer that the original work did not start",
+      correction: "Ask the PA launch owner to inspect the retained attempt. Impact: read-only. Actor: operator. Approval: none. Prerequisite: the original deployment reference",
+      resumeAction: "Keep the original record and wait for the owner to reconcile it before another start",
+    }, 1900));
+    return 1;
+  }
 }
 
 /** Another running session of the same team and mode in the same folder, other than the caller. Codex child exit does not establish launcher settlement. */
@@ -957,7 +1041,7 @@ export const detachHeadlessSupervisor: HeadlessDetacher = ({ deploymentId, cwd, 
   finally { if (fd !== undefined) closeSync(fd); }
 });
 
-async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, detach: HeadlessDetacher, cancel: () => void, inert = false): Promise<number> {
+async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, detach: HeadlessDetacher, cancel: () => void, inert: boolean | "offered" = false): Promise<number> {
   const { deploymentId, deployDir, team, cwd } = session;
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
@@ -997,7 +1081,8 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
     return 1;
   }
   if (inert) {
-    io.stdout(`Inert background handoff confirmed role delivery: ${deploymentId}. No native process was started.`);
+    io.stdout(inert === "offered" ? `Inert background handoff accepted: ${deploymentId}. Role delivery is not yet confirmed; no native process was started.`
+      : `Inert background handoff confirmed role delivery: ${deploymentId}. No native process was started.`);
     return 0;
   }
   io.stdout(`Started in the background: ${deploymentId}. This command returns now; the session keeps running.`);
@@ -1020,6 +1105,10 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
   try {
     if (!/^d-[0-9a-f]{6}$/.test(deploymentId)) throw new Error("invalid deployment id");
     const deployDir = getDeployPaths(deploymentId).deployDir;
+    // An incompatible supervisor must not claim or settle compact work,
+    // even when its launch file cannot be parsed. Leave legacy validation and
+    // its settlement order alone for records without a compact journal.
+    if (existsSync(resolve(deployDir, "compact-session.sqlite"))) throw Error("this supervisor cannot restore the startup selection");
     if (runtime.runtime === "codex") {
       if (!env.PA_HEADLESS_DIGEST || env.PA_DEPLOYMENT_ID !== deploymentId || env.PA_DEPLOYMENT_DIR !== deployDir ||
           readFileSync(resolve(deployDir, "supervisor.digest"), "utf8") !== env.PA_HEADLESS_DIGEST) throw Error();
@@ -1034,8 +1123,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     }
     const raw = readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8");
     session = JSON.parse(raw) as SupervisedSession;
-    // Retained compact handoff/recovery is not owned by this legacy supervisor.
-    if (session.compactBinding !== undefined) throw Error("this supervisor cannot restore the startup selection");
+    if (session.compactBinding !== undefined || session.lifecycle !== undefined) throw Error("this supervisor cannot restore the startup selection");
     if (session.lease && (env.PA_HEADLESS_DIGEST !== launchDigest(raw, env) ||
         session.lease.path !== session.cwd || session.lease.ticket !== env.PA_TICKET_ID)) throw Error("launch file does not match");
     if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args)) throw Error("launch file does not match");
@@ -1120,7 +1208,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   const { label } = runtime;
   const cli = runtime.runtime === "codex" ? "pa" : runtime.cli;
   const paths = getDeployPaths(deploymentId);
-  const stream = session.version ? runtime.background?.events(deployDir, name => {
+  const stream = session.version && !inert ? runtime.background?.events(deployDir, name => {
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: "text", source: runtime.runtime, body: name }), paths.activityLogPath);
   }) : undefined;
   // Recovery cannot assume a missing PID means no child was spawned.

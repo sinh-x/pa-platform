@@ -1,3 +1,5 @@
+import type { TrackedOperationOwner, TrackedOperationSession } from "./tracked-operation.js";
+import type { TrackedRoleState } from "./tracked-session.js";
 import type { HeadlessDetacher, TrackedLaunch, TrackedRunner } from "./tracked-run.js";
 import { TrackedSelectionError, type CompactSelection, type GuideTrigger, type TrackedSelectionOwner } from "./tracked-selection/index.js";
 
@@ -14,6 +16,13 @@ export interface TrackedDeliveryOwner {
   readonly selection: TrackedSelectionOwner;
   readonly run: (input: TrackedDelivery & { readonly binary: string; readonly args: readonly string[]; readonly options: Parameters<TrackedRunner>[2] }) => ReturnType<TrackedRunner>;
   readonly detach?: (input: TrackedDelivery & Parameters<HeadlessDetacher>[0] & { readonly binary: string; readonly args: readonly string[] }) => ReturnType<HeadlessDetacher>;
+  /** Separate-process inert supervisor. Restoration is by original deployment,
+   * not by following selection paths or rebuilding from the current default. */
+  readonly handoff?: HeadlessDetacher;
+  /** The owner must independently retain any original leases past launcher exit. */
+  retain?(deploymentId: string, selection: CompactSelection): void;
+  restore?(deploymentId: string): CompactSelection | undefined;
+  readonly operations?: TrackedOperationOwner;
   capabilities(launch: Pick<TrackedLaunch, "request" | "effort" | "executable">): TrackedDeliveryCapabilities | undefined;
 }
 
@@ -29,40 +38,44 @@ export interface TrackedDelivery {
   confirmRole(): void;
   failRole(): void;
   roleReady(): boolean;
+  /** Reopen confirmed startup state without a new primer delivery or user turn. */
+  resume(): TrackedDelivery;
+  readonly operations?: TrackedOperationSession;
   readGuide(path: string, trigger: GuideTrigger): string;
   readWorkflow(path: string, trigger: "explicit-ticket-guidance"): string;
   readSkill(name: string): string;
 }
 
-export function createTrackedDelivery(launch: TrackedLaunch, selection: CompactSelection, readPrimer: () => string): TrackedDelivery {
-  let state: "waiting" | "read" | "ready" | "failed" = "waiting";
-  const verify = () => {
-    try { selection.verify(); }
-    catch (error) { state = "failed"; throw error; }
-  };
+export function createTrackedDelivery(launch: Pick<TrackedLaunch, "deploymentId" | "sessionId" | "primerPath">, selection: CompactSelection,
+    readPrimer: () => string, state: TrackedRoleState, verifyBinding: () => void, operations?: TrackedOperationOwner): TrackedDelivery {
+  const verify = () => { selection.verify(); verifyBinding(); };
   const requireReady = () => {
-    if (state !== "ready") throw new TrackedSelectionError("delivery");
-    verify();
+    if (!state.is("ready")) throw new TrackedSelectionError("delivery");
+    try { verify(); } catch { throw new TrackedSelectionError("delivery"); }
   };
+  const fail = () => { try { state.fail(); } catch { /* An unusable journal cannot admit work. */ } };
   return Object.freeze<TrackedDelivery>({
     deploymentId: launch.deploymentId, sessionId: launch.sessionId, primerPath: launch.primerPath,
     idleRole: selection.record.idleRole, index: selection.record.index, registrations: selection.record.release.registrations,
     readPrimer() {
-      if (state !== "waiting") throw new TrackedSelectionError("delivery");
+      state.advance("offered", "reading");
       try {
         verify();
         const text = readPrimer();
-        state = "read";
+        state.advance("reading", "read");
         return text;
-      } catch (error) { state = "failed"; throw error; }
+      } catch (error) { fail(); throw error; }
     },
     confirmRole() {
-      if (state !== "read") throw new TrackedSelectionError("delivery");
-      try { verify(); readPrimer(); state = "ready"; }
-      catch (error) { state = "failed"; throw error; }
+      if (!state.is("read")) throw new TrackedSelectionError("delivery");
+      try { verify(); }
+      catch (error) { fail(); throw error; }
+      state.advance("read", "ready");
     },
-    failRole() { state = "failed"; },
-    roleReady() { if (state !== "ready") return false; try { verify(); return true; } catch { state = "failed"; return false; } },
+    failRole: fail,
+    roleReady() { try { requireReady(); return true; } catch { return false; } },
+    resume() { requireReady(); return createTrackedDelivery(launch, selection, readPrimer, state, verifyBinding, operations); },
+    ...(operations ? { operations: operations.bind(Object.freeze({ deploymentId: launch.deploymentId, sessionId: launch.sessionId, selection: selection.record }), requireReady) } : {}),
     readGuide(path, trigger) { requireReady(); return selection.readGuide(path, trigger); },
     readWorkflow(path, trigger) { requireReady(); return selection.readWorkflow(path, trigger); },
     readSkill(name) { requireReady(); return selection.readSkill(name); },

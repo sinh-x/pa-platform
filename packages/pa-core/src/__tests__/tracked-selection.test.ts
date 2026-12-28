@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { runTrackedPi } from "../../../pi-pa/src/run.js";
 import { runTrackedClaude } from "../../../claudecode-pa/src/run.js";
@@ -13,6 +15,9 @@ import type { TrackedSelectionOwner } from "../deploy/tracked-selection/index.js
 import { sha } from "../deploy/tracked-selection/source.js";
 import { enforceTrackedStartup, measureTrackedStartup } from "../primer/tracked-startup.js";
 import { getDeploymentsDir } from "../paths.js";
+import { PA_HEADLESS_SUPERVISOR_ENV, queryDeploymentStatus, resumeCompactDelivery } from "@pa-platform/pa-core";
+import { initializeTrackedOperationStore, trackedOperationOwner } from "../deploy/tracked-operation.js";
+import { fixtureProvider, latch, request } from "./tracked-operation-fixture.js";
 import { builderFixture, clearPaEnvironment } from "./builder-session-fixture.js";
 import { writeRogueOne } from "./tracked-launch-fixture.js";
 
@@ -296,7 +301,7 @@ function realBuilder(f: ReturnType<typeof fixture>, host: keyof typeof builders,
   const output: string[] = [], errors: string[] = [], observations: unknown[] = [];
   const binary = join(f.root, "must-not-execute");
   // Executable metadata is needed by the Codex effort check. The file is not a process.
-  writeFileSync(binary, "inert, not executable code", { mode: 0o700 });
+  if (!existsSync(binary)) writeFileSync(binary, "inert, not executable code", { mode: 0o700 });
   return { binary, output, errors, start: async (args: readonly string[]) => {
     const code = await builders[host](args, {
       cwd: f.repo, env: { NO_COLOR: "1", PATH: "", PA_CXPA_CODEX_BIN: binary }, binary,
@@ -556,5 +561,292 @@ test("real compact startup rejects unsupported Codex capability and raw inputs; 
     assert.equal(checks, 2);
     assert.equal(detaches, 1);
     assert.equal(runs, 0);
+  } finally { f.cleanup(); }
+});
+
+for (const runtime of hosts) test(`P4 ${runtime}: actual tracked handoff holds tampering, restores role and claims once`, async () => {
+  const f = fixture();
+  try {
+    const entered = latch(), done = latch();
+    const offers: Parameters<NonNullable<TrackedDeliveryOwner["handoff"]>>[0][] = [];
+    const retained = new Map<string, ReturnType<NonNullable<TrackedDeliveryOwner["restore"]>>>();
+    let dispatches = 0, reads = 0, tasks = 0, supervisorError: unknown;
+    const owner = {
+      selection: f.owner, capabilities: () => goodCapabilities,
+      retain(id, selected) { retained.set(id, selected); },
+      restore(id) { return retained.get(id); },
+      async handoff(offer) { offers.push(offer); return true; },
+      async run(host) {
+        dispatches++;
+        try {
+          assert.equal(host.roleReady(), false);
+          assert.match(host.readPrimer(), /ROLE-MARKER/); reads++;
+          assert.throws(() => host.resume());
+          host.confirmRole();
+          assert.equal(host.resume().roleReady(), true);
+          assert.throws(() => host.resume().readPrimer());
+          tasks++;
+          entered.release(); await done.wait;
+          return { exitCode: 0 };
+        } catch (error) { supervisorError = error; entered.release(); throw error; }
+      },
+    } satisfies TrackedDeliveryOwner;
+    const r = realBuilder(f, runtime, owner);
+    assert.equal(await r.start(["--headless", "--objective", "explicit inert work"]), 0, r.errors.join("\n"));
+    assert.match(r.output.join("\n"), /Role delivery is not yet confirmed/);
+    const [offer] = offers;
+    assert.ok(offer);
+    const { env, deploymentId } = offer;
+    const launchFile = join(getDeploymentsDir(), deploymentId, "headless-launch.json");
+    const raw = readFileSync(launchFile, "utf8");
+    const errors: string[] = [];
+    const sup = (overrides: NodeJS.ProcessEnv = {}, installed: TrackedDeliveryOwner | null = owner) => builders[runtime]([], {
+      cwd: f.repo, env: { ...env, [PA_HEADLESS_SUPERVISOR_ENV]: deploymentId, ...overrides }, binary: r.binary,
+      deliveryOwner: installed ?? undefined, io: { stdout() {}, stderr: message => { errors.push(message); } },
+      run: installed ? undefined : async () => assert.fail("legacy must not dispatch compact handoff"),
+    });
+    assert.throws(() => resumeCompactDelivery(deploymentId, runtime, env, owner));
+    assert.equal(await sup({}, null), 1);
+    assert.equal(await sup({ PA_MODE: "altered" }), 1);
+    const refusal = errors.at(-1)!;
+    assert.match(refusal, /^PA did not confirm this background supervisor\./);
+    assert.match(refusal, /reconcile it before another start/);
+    assert.doesNotMatch(refusal, /\x1b|explicit inert work|nothing was recorded/);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(refusal.split(`${label}:`).length, 2);
+    assert.ok(refusal.length <= 2000);
+    type Retained = { args: string[]; lifecycle: { version: string }; generation: string };
+    for (const mutate of [(item: Retained) => item.args.push("altered"), (item: Retained) => { item.lifecycle.version = "unknown/v9"; }, (item: Retained) => { item.generation = "other-session"; }]) {
+      const item = JSON.parse(raw) as Retained; mutate(item); writeFileSync(launchFile, JSON.stringify(item));
+      assert.equal(await sup(), 1);
+    }
+    writeFileSync(launchFile, raw);
+    assert.equal(await sup({}, { ...owner, restore: () => undefined }), 1);
+    assert.equal(dispatches, 0);
+    const first = sup();
+    try {
+      await Promise.race([entered.wait, first.then(() => assert.fail("supervisor did not reach role readiness"))]);
+      if (supervisorError) throw supervisorError;
+      assert.equal(queryDeploymentStatus(deploymentId)?.status, "running", "first supervisor before duplicate");
+      assert.equal(await sup(), 1);
+      assert.equal(queryDeploymentStatus(deploymentId)?.status, "running", "first supervisor after duplicate");
+      const resumed = resumeCompactDelivery(deploymentId, runtime, env, owner);
+      assert.equal(resumed.roleReady(), true);
+      assert.equal(resumed.readGuide("docs/later.md", "before-stage"), "## Later\n\nLATER-MARKER");
+      assert.throws(() => resumed.readPrimer());
+      assert.deepEqual([dispatches, reads, tasks], [1, 1, 1]);
+    } finally { done.release(); await first; }
+    assert.equal(await first, 0);
+    assert.equal(await sup(), 1);
+    assert.throws(() => resumeCompactDelivery(deploymentId, runtime, env, owner));
+  } finally { f.cleanup(); }
+});
+
+test("P4 actual Pi transport: external counts survive lost replies, contention, cancellation and owner restart", async () => {
+  const f = fixture();
+  try {
+    const backend = fixtureProvider(f.dir);
+    const store = initializeTrackedOperationStore(join(f.dir, "fixture-operations.sqlite"), backend.provider.identity);
+    const operations = trackedOperationOwner(store, backend.provider, { now: backend.now });
+    const r = realBuilder(f, "pi", { operations, async run(host) {
+      const initial = host.operations!;
+      assert.equal(await initial.register(host.registrations[0]!.adapter), false);
+      assert.equal((await initial.lookup(request("42"))).status, "denied");
+      observeFirstTask(host, []);
+      const adapter = host.registrations.find(a => a.duties.some(d => d.id === "pi.tool-check"))!.adapter;
+      backend.controls.loseRegistration = true;
+      const resumed = host.resume().operations!;
+      assert.ok((await Promise.all([initial.register(adapter), resumed.register(adapter)])).includes(true));
+      assert.equal(await resumed.register(adapter), true);
+      assert.equal(await resumed.register("same-name-substitute"), false);
+      assert.deepEqual(backend.registrations().map(a => a.count), [1]);
+
+      const pause = latch(), entered = latch();
+      backend.controls.beforeAccess = async attempt => { if (attempt.id === "42") { entered.release(); await pause.wait; } };
+      const first = initial.lookup(request("42"));
+      try {
+        await entered.wait;
+        assert.deepEqual(backend.events(), []);
+        assert.equal((await resumed.lookup({ ...request("42"), alias: "fixture.lookup" })).status, "held");
+        assert.equal((await resumed.lookup({ ...request("42"), key: "altered" })).status, "denied");
+        assert.equal(await resumed.reconcile(request("42"), true), "held");
+        assert.deepEqual(await resumed.lookup(request("43")), { status: "performed", value: "A" });
+        assert.deepEqual(backend.events().map(e => e.id), ["43"]);
+        backend.controls.proveExclusion = true;
+        assert.equal(await resumed.reconcile(request("42"), true), "excluded");
+        backend.controls.beforeAccess = async () => {};
+        backend.value("B");
+        backend.controls.loseReply = true;
+        assert.equal((await resumed.lookup(request("42"))).status, "held");
+      } finally { pause.release(); await first; }
+      assert.equal((await first).status, "held");
+      assert.equal(await resumed.reconcile(request("42")), "completed");
+      assert.deepEqual(await resumed.lookup(request("42")), { status: "completed" });
+      assert.deepEqual(backend.events().map(e => [e.id, e.value]), [["43", "A"], ["42", "B"]]);
+      backend.controls.loseReply = false;
+      backend.value("C");
+      assert.deepEqual(await resumed.lookup(request("53")), { status: "performed", value: "C" });
+      assert.deepEqual(backend.events().map(e => e.value), ["A", "B", "C"]);
+      const actual = backend.grants[0]!.registration;
+      backend.replaceRegistration(actual, "substituted", 2);
+      assert.equal(await resumed.register(adapter), false);
+      assert.equal((await resumed.lookup(request("substitute"))).status, "denied");
+      assert.equal(backend.events().length, 3);
+      unlinkSync(store.path);
+      assert.equal((await resumed.lookup(request("42"))).status, "denied");
+      assert.equal(await resumed.reconcile(request("42")), "held");
+      return { exitCode: 0 };
+    } }, inertRelease(join(f.root, "release")));
+    assert.equal(await r.start([]), 0, r.errors.join("\n"));
+  } finally { f.cleanup(); }
+});
+
+test("P4 actual Codex transport: native and fresh matching proof at boundary; late, expired and withdrawn work never opens fixture", async () => {
+  const f = fixture();
+  try {
+    const backend = fixtureProvider(f.dir);
+    const store = initializeTrackedOperationStore(join(f.dir, "fixture-operations.sqlite"), backend.provider.identity);
+    let releaseEligible = true;
+    const operations = trackedOperationOwner(store, backend.provider, { now: backend.now, timeoutMs: 100 });
+    const r = realBuilder(f, "codex", { operations, async run(host) {
+      observeFirstTask(host, []);
+      const ongoing = host.operations!;
+      const adapter = host.registrations.find(a => a.duties.some(d => d.id === "codex.tool-check"))!.adapter;
+      assert.equal(await ongoing.register(adapter), true);
+      assert.equal((await ongoing.lookup(request("unverified"))).status, "denied");
+      assert.equal((await ongoing.lookup({ ...request("unverified"), alias: "fixture.lookup" })).status, "denied");
+      backend.controls.codex = true;
+      backend.controls.native = false;
+      assert.equal((await ongoing.lookup(request("native-denial"))).status, "denied");
+      backend.controls.native = true;
+      assert.equal((await ongoing.lookup({ ...request("peer"), caller: "lookalike" })).status, "denied");
+      for (const [id, answer] of [
+        ["missing", () => undefined],
+        ["wrong-attempt", (d: NonNullable<ReturnType<typeof backend.controls.answer>>) => ({ ...d, attempt: "different" })],
+        ["wrong-input", (d: NonNullable<ReturnType<typeof backend.controls.answer>>) => ({ ...d, request: "different" })],
+      ] as const) {
+        backend.controls.answer = answer;
+        assert.equal((await ongoing.lookup(request(id))).status, "denied");
+      }
+      backend.controls.answer = d => d;
+      const late = latch();
+      backend.controls.beforeDecision = () => late.wait;
+      assert.equal((await ongoing.lookup(request("late"))).status, "held");
+      late.release();
+      backend.controls.beforeDecision = async () => {};
+      backend.controls.beforeAccess = async () => backend.advance(25);
+      assert.equal((await ongoing.lookup(request("expired"))).status, "held");
+      backend.controls.beforeAccess = async () => {};
+      assert.deepEqual(await ongoing.lookup(request("allowed")), { status: "performed", value: "A" });
+      backend.controls.beforeAccess = async () => { releaseEligible = false; };
+      assert.equal((await ongoing.lookup(request("withdrawn"))).status, "held");
+      assert.equal(host.roleReady(), false);
+      assert.deepEqual(backend.events().map(event => event.id), ["allowed"]);
+      return { exitCode: 0 };
+    } }, inertRelease(join(f.root, "release"), new Set(), () => releaseEligible));
+    assert.equal(await r.start([]), 1);
+  } finally { f.cleanup(); }
+});
+
+test("P4 retained generation survives switching defaults and rollback; withdrawal prevents recovery", async () => {
+  const f = fixture();
+  try {
+    let current = f.owner.generation;
+    const retained = new Map<string, ReturnType<NonNullable<TrackedDeliveryOwner["restore"]>>>();
+    const offers: Parameters<NonNullable<TrackedDeliveryOwner["handoff"]>>[0][] = [];
+    const seen: string[] = [];
+    const a = f.owner;
+    let latest: TrackedSelectionOwner = a;
+    const owner = {
+      get selection() { return latest; }, capabilities: () => goodCapabilities,
+      retain(id, selection) { retained.set(id, selection); seen.push(selection.record.generation); },
+      restore(id) { return retained.get(id); },
+      async handoff(offer) { offers.push(offer); return true; },
+      async run() { return { exitCode: 0 }; },
+    } satisfies TrackedDeliveryOwner;
+    const start = () => realBuilder(f, "pi", owner).start(["--headless", "--objective", "Same independent request"]);
+    assert.equal(await start(), 0);
+    const original = offers[0]!;
+    current = "generation-b";
+    latest = { ...a, generation: current, eligible: () => true };
+    assert.equal(await start(), 0);
+    assert.throws(() => resumeCompactDelivery(original.deploymentId, "pi", original.env, { ...owner, restore: () => retained.get(offers[1]!.deploymentId) }));
+    const enter = latch(), exit = latch();
+    const supervisor = builders.pi([], { cwd: f.repo, env: { ...original.env, [PA_HEADLESS_SUPERVISOR_ENV]: original.deploymentId },
+      deliveryOwner: { ...owner, async run(host) { observeFirstTask(host, []); enter.release(); await exit.wait; return { exitCode: 0 }; } },
+      io: { stdout() {}, stderr() {} },
+    });
+    try {
+      await Promise.race([enter.wait, supervisor.then(() => assert.fail("original not restored"))]);
+      const binding = resumeCompactDelivery(original.deploymentId, "pi", original.env, owner);
+      assert.equal(binding.roleReady(), true);
+      latest = a;
+      assert.equal(await start(), 0);
+      assert.deepEqual(seen, [a.generation, current, a.generation]);
+      assert.equal(new Set(offers.map(offer => offer.deploymentId)).size, 3);
+      assert.equal(binding.roleReady(), true);
+      f.withdraw();
+      assert.equal(binding.roleReady(), false);
+      assert.throws(() => resumeCompactDelivery(original.deploymentId, "pi", original.env, owner));
+    } finally { exit.release(); await supervisor; }
+  } finally { f.cleanup(); }
+});
+
+test("P4 independent supervisor processes serialize one durable compact start transition", async () => {
+  const f = fixture();
+  try {
+    const file = join(f.dir, "inert-executable");
+    writeFileSync(file, "data only; never executed", { mode: 0o700 });
+    const { sealTrackedSession, trackedRoleState } = await import("../deploy/tracked-session.js");
+    const seal = sealTrackedSession(f.dir, file, {}, sha("test primer"));
+    const moduleUrl = new URL("../deploy/tracked-session.ts", import.meta.url).href;
+    const program = `import { trackedRoleState } from ${JSON.stringify(moduleUrl)};
+      const [dir, seal] = process.argv.slice(1);
+      try { trackedRoleState(dir, JSON.parse(seal)).advance('prepared', 'offered'); console.log('claimed'); }
+      catch { console.log('refused'); }`;
+    const worker = () => promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program, f.dir, JSON.stringify(seal)], { timeout: 10_000 });
+    const outcomes = await Promise.all([worker(), worker()]);
+    assert.deepEqual(outcomes.map(item => item.stdout.trim()).sort(), ["claimed", "refused"]);
+    const store = trackedRoleState(f.dir, seal);
+    assert.equal(store.is("offered"), true);
+    assert.throws(() => store.advance("prepared", "offered"));
+  } finally { f.cleanup(); }
+});
+
+test("P4 restarted fixture coordinators share one logical operation and independent filesystem effect", async () => {
+  const f = fixture();
+  try {
+    const trace = join(f.dir, "process-effects"), fixtureFile = join(f.dir, "provider-data");
+    writeFileSync(fixtureFile, "A"); writeFileSync(trace, "");
+    const owner = "process-fixture-owner";
+    const store = initializeTrackedOperationStore(join(f.dir, "process-journal.sqlite"), owner);
+    const moduleUrl = new URL("../deploy/tracked-operation.ts", import.meta.url).href;
+    const program = `import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
+      import { trackedOperationOwner } from ${JSON.stringify(moduleUrl)};
+      const [store, owner, data, trace, id] = process.argv.slice(1);
+      const setup = trace + '.registration';
+      const provider = { identity: owner, eligible: () => true,
+        registration() { try { return { pin: readFileSync(setup, 'utf8'), count: 1 }; } catch (error) { if (error.code === 'ENOENT') return 'absent'; throw error; } },
+        async install(binding, activate) { activate(() => writeFileSync(setup, binding.pin, { flag: 'wx' })); },
+        member: a => a.caller === 'fixture-caller', nativeAllow: () => true,
+        knownOperation: id => readFileSync(trace, 'utf8').split('\\n').some(line => line.startsWith(id + ':')) ? 'known' : 'absent',
+        async decision(a) { return { allow: true, attempt: a.attempt, request: a.request, expiresAt: Date.now() + 1500 }; },
+        async perform(a, access) { return access(() => { const value = readFileSync(data, 'utf8'); appendFileSync(trace, a.id + ':' + a.attempt + ':' + value + '\\n'); return value; }); },
+        async outcome(a) { if (readFileSync(trace, 'utf8').split('\\n').includes(a.id + ':' + a.attempt + ':A')) return { attempt: a.attempt, request: a.request, status: 'completed' }; }
+      };
+      // The process fixture pins one independent selected identity; adapter
+      // launch, receipt verification and role authority are checked separately.
+      const session = trackedOperationOwner(JSON.parse(store), provider).bind({ deploymentId: 'd-111111', sessionId: 'fixture-session',
+        selection: { intent: { host: 'pi' }, release: { closure: 'fixture-closure', registrations: [{ adapter: 'fixture-adapter', duties: [{ id: 'pi.tool-check', provider: 'shared.tool-check' }] }] } }
+      }, () => {});
+      if (id === 'register') console.log(await session.register('fixture-adapter'));
+      else console.log((await session.lookup({ id, alias: 'lookup', caller: 'fixture-caller', key: 'fixture' })).status);`;
+    const worker = async (id: string) => (await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program,
+      JSON.stringify(store), owner, fixtureFile, trace, id], { timeout: 10_000 })).stdout.trim();
+    assert.equal(await worker("register"), "true");
+    const raced = await Promise.all([worker("42"), worker("42"), worker("43")]);
+    assert.ok(["held", "completed"].includes(raced[0]!) || ["held", "completed"].includes(raced[1]!));
+    assert.equal(raced[2], "performed");
+    assert.equal(await worker("42"), "completed");
+    assert.deepEqual(readFileSync(trace, "utf8").trimEnd().split("\n").map(line => line.split(":")[0]).sort(), ["42", "43"]);
   } finally { f.cleanup(); }
 });

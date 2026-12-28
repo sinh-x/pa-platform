@@ -1,10 +1,11 @@
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { DeployMode, TeamConfig, TrackedRuntimeName } from "../../types.js";
-import { checkedContext, type bindHooks } from "../../tracked-hooks/release.js";
+import { bindingDigest, checkedContext, type bindHooks } from "../../tracked-hooks/release.js";
 import { parseTeamYamlContent } from "../../yaml-parser.js";
 import { readGuidePlan, opening, type GuideTrigger, type LaunchType } from "./guides.js";
 import { readResources } from "./resources.js";
-import { hex, id, immutable, own, requireSelection, sourceReader, text, TrackedSelectionError } from "./source.js";
+import { hex, id, immutable, own, requireSelection, sha, sourceReader, text, TrackedSelectionError } from "./source.js";
 
 export interface SelectionIntent {
   readonly host: TrackedRuntimeName;
@@ -41,9 +42,11 @@ export interface TrackedSelectionOwner {
 
 export function openTrackedSelection(owner: TrackedSelectionOwner) {
   requireSelection(typeof owner.generation === "string" && /^[\w.-]{1,128}$/.test(owner.generation) && owner.eligible(), "owner");
-  const generation = owner.generation;
+  const { generation, root } = owner;
   const pins = Object.freeze({ ...owner.pins });
-  const read = sourceReader(owner.root, () => owner.generation === generation && owner.eligible());
+  const read = sourceReader(root, () => owner.root === root && owner.generation === generation && owner.eligible());
+  const physical = lstatSync(root, { bigint: true });
+  const rootIdentity = sha(JSON.stringify([root, String(physical.dev), String(physical.ino), String(physical.birthtimeNs)]));
   function pin(path: string) {
     requireSelection(own(pins, path) && hex(pins[path]), "owner");
     return pins[path]!;
@@ -81,7 +84,7 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
       }
       return {
         intent, generation, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined,
-        role: (path: string) => translateInline(path, guides.readRole(path)), root: owner.root,
+        role: (path: string) => translateInline(path, guides.readRole(path)), root,
         opening: openingRefs.map(ref => ({ path: ref.path, body: translateInline(ref.path, guides.readGuide(ref.path, ref.firstUse)) })),
         inline: resources.inline.filter(r => !openingRefs.some(ref => ref.path === r.path) && !guides.index.some(ref => ref.embedded && ref.path === r.path))
           .map(({ path, adapted }) => ({ path, body: adapted })),
@@ -116,10 +119,10 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
             ...guides.index.filter(ref => ref.embedded || opening.has(ref.firstUse)).map(ref => [ref.path, ref.sha256] as const),
             ...resources.entries.filter(entry => entry.required && entry.kind === "instruction").map(entry => [entry.path, entry.sha256] as const),
           ]);
-          const record = immutable({ generation, intent, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined, index,
+          const record = immutable({ generation, rootIdentity, intent, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined, index,
             selectionSha256: pin("launch-selection.yaml"), guidePairsSha256: pin("launch-guide-pairs.yaml"), teamSha256: pin(`teams/${team.name}.yaml`),
             resources: resources.entries, dispositions: resources.dispositions,
-            release: { generation: installed?.generation ?? null, duties, registrations, lost: [...release.hooks.lost], omissions: [...release.hooks.causes], nativeEffectsVerified: false as const },
+            release: { generation: installed?.generation ?? null, closure: installed ? bindingDigest(installed) : null, duties, registrations, lost: [...release.hooks.lost], omissions: [...release.hooks.causes], nativeEffectsVerified: false as const },
           });
           return Object.freeze({
             record,
@@ -135,7 +138,7 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
               const selected = index.skills.find(item => item.name === name);
               requireSelection(selected, "missing");
               read.check(selected.path);
-              return join(owner.root, selected.path);
+              return join(root, selected.path);
             },
             readGuide: guides.readGuide,
             readWorkflow(path: string, trigger: "explicit-ticket-guidance") {
