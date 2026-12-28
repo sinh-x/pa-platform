@@ -30,14 +30,22 @@ changes. It cannot establish whether a live launch or a hook will work.
 Use `--ticket` to override PA_TICKET_ID. A mode that requires a ticket checks
 for its presence. Verify the actual ticket before relying on its contents.
 
-A team or objective starts one prompt asking Codex to read the private primer.
-This works even with `--no-alt-screen`. The primer includes the selected role,
-mode objective, skill references or inline content, checkout and ticket facts.
-Missing optional skills produce a warning with a short skill name or its position in the mode’s list. Missing requested instructions
-stop the launch. A plain session waits for input. The optional startup hook
-supplies a primer reference. Keep secrets out of objectives, which PA also
-records in the registry. A model reading or following instructions requires
-separate observation.
+Both `pa run codex` and `cxpa run` default to the Rogue-One team. With no
+objective, an interactive Rogue-One session starts with one setup turn, even
+when you select `--team rogue-one` explicitly. This can use a model request.
+The prompt asks Codex to read the private primer and required role resources,
+stop if a read fails, and wait for your first task. A ticket alone assigns no
+work. An objective or a different explicit team starts a prompt asking Codex
+to read the primer and begin the assignment. Both paths work with
+`--no-alt-screen`.
+
+The primer includes the selected role, mode objective, skill references or
+inline content, checkout and ticket facts. Missing optional skills produce a
+warning with a short skill name or its position in the mode’s list. Missing
+requested instructions stop the launch. The optional startup hook supplies a
+primer reference. Keep secrets out of objectives, which PA also records in
+the registry. Observe the session separately to verify that the model reads
+and follows the instructions.
 
 ## Model selection
 
