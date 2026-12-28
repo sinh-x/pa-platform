@@ -330,11 +330,14 @@ function codexPrimerHeader(runtime: TrackedRuntime, input: Identity): string {
 }
 
 /** Codex requires consistent native and staged evidence. Preserve legacy precedence elsewhere. */
-export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed" }): RegistryEvent {
+export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed"; inert?: boolean }): RegistryEvent {
   const base = { deployment_id: input.deploymentId, team: input.team, timestamp: new Date().toISOString() };
+  const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
   let staged: ReturnType<typeof readPiForegroundCompletion>;
   try {
-    if (!input.native || (input.native !== "failed" && !input.exitCode && !input.signal && !input.errorMessage)) {
+    // A compact host can stage its result before PA checks role delivery at
+    // exit. Only ordinary Pi and Claude launches retain legacy precedence.
+    if ((!input.native && !input.inert) || (input.native !== "failed" && clean)) {
       staged = readPiForegroundCompletion(input.deployDir);
     }
   } catch (error) {
@@ -342,7 +345,6 @@ export function finalizeTrackedSession(input: { deploymentId: string; team: stri
     input = { ...input, native: "failed" };
   }
   let event: RegistryEvent;
-  const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
   if (input.native === "failed" && clean) {
     event = { ...base, event: "completed", status: "failed", summary: "Codex reported a failure or PA could not verify the event stream.", exit_code: 1 };
   } else if (staged && staged.deploymentId === input.deploymentId &&
@@ -538,8 +540,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       const idleRole = compactPlan?.idleRole;
       // Pi and Claude always carry the role through the system-prompt file slot.
       const passive = !codex || idleRole === "passive";
+      // Explicit Codex launches use the kickoff transport even when idleRole
+      // is absent. An idle passive capability cannot certify that turn.
       if (!capabilities?.references || (passive && !capabilities.passiveRole) ||
-          (idleRole === "initialization-turn" && (!capabilities.initializationTurn || capabilities.passiveRole)) ||
+          (!passive && !capabilities.initializationTurn) ||
+          (idleRole === "initialization-turn" && capabilities.passiveRole) ||
           (codex && (!capabilities.codex?.autoReview || !(parsed.headless ? capabilities.codex.json : capabilities.codex.dedicatedProcess) ||
             (effort && !capabilities.codex.config)))) throw new TrackedSelectionError("delivery");
     } catch (error) { return denySelection(error); }
@@ -921,15 +926,20 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const childEnv = buildChildEnv();
   if (parsed.headless && delivery && deliveryOwner) {
     const transport = delivery;
-    return await startHeadless(session, runtime, io, childEnv, async options => {
+    return await startHeadless(session, runtime, io, childEnv, async (options, markHandoff) => {
       verifyCompact(session, compact!.selection, options.env);
       if (deliveryOwner.handoff) {
-        deliveryOwner.retain?.(deploymentId, compact!.selection);
+        if (deliveryOwner.retain) {
+          deliveryOwner.retain(deploymentId, compact!.selection);
+          verifyCompact(session, compact!.selection, options.env);
+        }
+        markHandoff();
         if (!(await deliveryOwner.handoff(options))) throw new TrackedSelectionError("delivery");
         return true;
       }
       verifyStart(session, true);
       claimCompactDispatch(session);
+      markHandoff();
       try {
         const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
         if (started && transport.roleReady()) return true;
@@ -946,7 +956,11 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         owner.offer(session.generation, release.lease, release.binding);
       } catch { return failedBinding(session, io); }
     }
-    return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
+    const detach = deps.detach ?? detachHeadlessSupervisor;
+    return await startHeadless(session, runtime, io, childEnv, (options, markHandoff) => {
+      markHandoff();
+      return detach(options);
+    },
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
   const run = delivery && deliveryOwner ? compactRunner(session, compact!.selection, delivery, deliveryOwner) : deps.run ?? runTrackedChild;
@@ -1088,7 +1102,9 @@ export const detachHeadlessSupervisor: HeadlessDetacher = ({ deploymentId, cwd, 
   finally { if (fd !== undefined) closeSync(fd); }
 });
 
-async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, detach: HeadlessDetacher, cancel: () => void, inert: boolean | "offered" = false): Promise<number> {
+async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv,
+    detach: (options: Parameters<HeadlessDetacher>[0], markHandoff: () => void) => Promise<boolean>,
+    cancel: () => void, inert: boolean | "offered" = false): Promise<number> {
   const { deploymentId, deployDir, team, cwd } = session;
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
@@ -1104,8 +1120,7 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
     }
     try { verifyStart(session); }
     catch { cancel(); io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
-    handedOff = true;
-    started = await detach({ deploymentId, cwd, env, logPath });
+    started = await detach({ deploymentId, cwd, env, logPath }, () => { handedOff = true; });
   } catch {
     if (handedOff) {
       io.stderr(runtime.label + " background start is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
@@ -1121,7 +1136,17 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   if (!started) {
     cancel();
     if (session.recorded) {
-      try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
+      try { finalizeTrackedSession({ deploymentId, team, deployDir, inert: !!inert, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
+    }
+    if (inert && !handedOff) {
+      io.stderr("PA stopped before handing over the background session.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA retained the start attempt for ${deploymentId}. No background work was dispatched`,
+        source: "Background launch preparation",
+        reason: "PA could not prepare or verify the handoff. The final registry status may need reconciliation",
+        correction: `Inspect pa status ${deploymentId} with the launch owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+        resumeAction: "Wait for the owner to reconcile the record and verify startup access before a new launch",
+      }, 1900));
+      return 1;
     }
     if (session.version) {
       io.stderr(notStarted(runtime, "PA could not start the Codex supervisor", `Check pa status ${deploymentId} before retrying`));
@@ -1313,7 +1338,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
       ? "failed" : stream?.finish() ?? "complete";
     const uncertainExit = inert && result.errorMessage === compactExitFailure;
     const errorMessage = uncertainExit ? compactExitFailure : runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage;
-    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage, signal: result.signal ?? undefined, cli, label });
+    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, inert, exitCode: result.exitCode, errorMessage, signal: result.signal ?? undefined, cli, label });
     let event: RegistryEvent;
     for (let attempt = 0; ; attempt++) {
       try { event = settle(); break; }

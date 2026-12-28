@@ -15,6 +15,7 @@ import type { TrackedSelectionOwner } from "../deploy/tracked-selection/index.js
 import { sha } from "../deploy/tracked-selection/source.js";
 import { enforceTrackedStartup, measureTrackedStartup } from "../primer/tracked-startup.js";
 import { getDeploymentsDir } from "../paths.js";
+import { writePiForegroundCompletion } from "../registry/index.js";
 import { PA_HEADLESS_SUPERVISOR_ENV, queryDeploymentStatus, resumeCompactDelivery } from "@pa-platform/pa-core";
 import { initializeTrackedOperationStore, trackedOperationOwner } from "../deploy/tracked-operation.js";
 import { fixtureProvider, latch, request } from "./tracked-operation-fixture.js";
@@ -517,6 +518,28 @@ test("real adapters distinguish catalog loss from evaluator loss without fallbac
   } finally { f.cleanup(); }
 });
 
+test("a later addition needs its own authority and cannot restore a disabled resource", async () => {
+  const f = fixture();
+  try {
+    const { a } = f.declaration.resources;
+    const release = inertRelease(join(f.root, "release"));
+    const r = launches(f.repo, "pi");
+    for (const action of ["replace", "disable"]) {
+      f.file("launch-selection.yaml", {
+        ...f.declaration, resources: { ...f.declaration.resources,
+          a: { ...a, overrides: { replace: { team: ["b"] }, disable: ["team"], add: ["mode"] } } },
+        teams: { "rogue-one": action === "replace" ? { replace: { a: "b" } } : { disable: ["a"] } },
+        modes: { "rogue-one/rogue-one": { add: ["a"] } },
+      });
+      assert.equal(await r.start([], f.owner, release), action === "replace" ? 0 : 1);
+    }
+    assert.equal(r.runs(), 1);
+    assert.match(r.errors.at(-1)!, /conflict/);
+    assert.match(r.primers[0]!, /OPTIONAL-B[\s\S]*OPTIONAL-A/);
+    for (const marker of ["OPTIONAL-A", "OPTIONAL-B"]) assert.equal(r.primers[0]!.split(marker).length, 2);
+  } finally { f.cleanup(); }
+});
+
 test("real adapter honors replacement authority, optional opt-out and reference withdrawal without substitute effects", async () => {
   const f = fixture();
   try {
@@ -808,6 +831,73 @@ test("real compact startup rejects unsupported Codex capability and raw inputs; 
     assert.equal(detaches, 1);
     assert.equal(runs, 0);
   } finally { f.cleanup(); }
+});
+
+test("staged success cannot mask failed compact role delivery or withdrawal after work", async () => {
+  for (const runtime of hosts) for (const outcome of ["unconfirmed", "withdrawn", "clean"]) {
+    const f = fixture();
+    try {
+      let id = "", calls = 0;
+      const r = realBuilder(f, runtime, { async run(host) {
+        calls++;
+        id = host.deploymentId;
+        if (outcome !== "unconfirmed") observeFirstTask(host, []);
+        writePiForegroundCompletion(dirname(host.primerPath), {
+          type: "registry_complete", deploymentId: id, timestamp: new Date().toISOString(), status: "success",
+        });
+        if (outcome === "withdrawn") f.withdraw();
+        return { exitCode: 0 };
+      } });
+      assert.equal(await r.start([]), outcome === "clean" ? 0 : 1);
+      assert.equal(calls, 1);
+      assert.equal(queryDeploymentStatus(id)?.status, outcome === "clean" ? "success" : "crashed", runtime + " " + outcome);
+      if (outcome !== "clean") {
+        assert.doesNotMatch(r.output.join("\n"), /recorded as success/);
+        assert.match(r.errors.at(-1)!, outcome === "unconfirmed" ? /Role setup was not confirmed/ : /Work may have completed/);
+      }
+    } finally { f.cleanup(); }
+  }
+});
+
+test("explicit compact Codex launches require a compatible kickoff before dispatch", async () => {
+  const f = fixture();
+  try {
+    const r = realBuilder(f, "codex", {
+      capabilities: () => ({ ...goodCapabilities, passiveRole: false, initializationTurn: false }),
+      run: assert.fail, detach: assert.fail,
+    });
+    for (const args of [["--team", "rogue-one"], ["--objective", "work"], ["--headless", "--objective", "work"]]) {
+      assert.equal(await r.start(args), 1);
+      assert.match(r.errors.at(-1)!, /compatible startup/);
+    }
+    assert.deepEqual(r.output, []);
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+  } finally { f.cleanup(); }
+});
+
+test("headless withdrawal before the owner call records a refusal without an uncertain handoff", async () => {
+  for (const runtime of hosts) for (const path of ["handoff", "detach"]) {
+    const f = fixture();
+    try {
+      let id = "", calls = 0;
+      const start = async () => { calls++; return true; };
+      const r = realBuilder(f, runtime, { run: assert.fail,
+        ...(path === "handoff" ? { restore: () => undefined, handoff: start } : { detach: start }),
+      }, undefined, message => {
+        if (!message.startsWith("Deployment:")) return;
+        id = message.split(" ")[1]!;
+        f.withdraw();
+      });
+      assert.equal(await r.start(["--headless", "--objective", "work"]), 1);
+      assert.equal(calls, 0);
+      assert.equal(queryDeploymentStatus(id)?.status, "crashed");
+      const notice = r.errors.at(-1)!;
+      assert.match(notice, /before handing over/);
+      assert.doesNotMatch(notice, /may have started|nothing was recorded|\x1b/);
+      assert.ok(notice.length <= 2000 && notice.includes(id));
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(notice.split(`${label}:`).length, 2);
+    } finally { f.cleanup(); }
+  }
 });
 
 test("direct detach failure permanently withholds role confirmation, resume and operations", async () => {
