@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { runTrackedPi } from "../../../pi-pa/src/run.js";
@@ -18,7 +18,9 @@ import { getDeploymentsDir } from "../paths.js";
 import { PA_HEADLESS_SUPERVISOR_ENV, queryDeploymentStatus, resumeCompactDelivery } from "@pa-platform/pa-core";
 import { initializeTrackedOperationStore, trackedOperationOwner } from "../deploy/tracked-operation.js";
 import { fixtureProvider, latch, request } from "./tracked-operation-fixture.js";
-import { builderFixture, clearPaEnvironment } from "./builder-session-fixture.js";
+import { builderFixture, clearPaEnvironment, git } from "./builder-session-fixture.js";
+import { TicketStore } from "../tickets/store.js";
+import { readWorktreeBindings } from "../worktree-return/state.js";
 import { writeRogueOne } from "./tracked-launch-fixture.js";
 
 clearPaEnvironment();
@@ -689,6 +691,57 @@ test("direct detach failure permanently withholds role confirmation, resume and 
       assert.deepEqual(backend.registrations(), []);
       assert.deepEqual(backend.events(), []);
     }
+  } finally { f.cleanup(); }
+});
+
+test("compact supervisor records the exit branch with the same injected worktree client", async () => {
+  const f = fixture();
+  try {
+    const bin = join(f.dir, "bin");
+    mkdirSync(bin);
+    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
+    writeFileSync(join(f.dir, "config/repos.yaml"), `repos:\n  fixture:\n    path: ${f.repo}\n    prefix: PAP\n    develop_branch: develop\n`);
+    const store = new TicketStore();
+    const ticket = store.create({ project: "fixture", title: "Fixture", summary: "Fixture", description: "",
+      status: "implementing", priority: "high", type: "feature", assignee: "builder", estimate: "M",
+      from: "", to: "", tags: [], blockedBy: [], doc_refs: [], comments: [] }, "test").id;
+    const branch = `feature/${ticket}-compact`;
+    const lease = { path: f.checkout, leaseId: "fixture-lease", leaseHolder: `pa:fixture:${ticket}` };
+    let acquired = false, inside = false, exitChecks = 0;
+    const worktree = { treehouse: {
+      inspectAvailability() {
+        if (inside) exitChecks++;
+        return { entries: acquired ? [{ ...lease, leased: true }] : [], hasAvailable: !acquired };
+      },
+      getLease() { assert.equal(acquired, false); acquired = true; return lease; },
+    } };
+    let retained: ReturnType<NonNullable<TrackedDeliveryOwner["restore"]>>;
+    let offer: Parameters<NonNullable<TrackedDeliveryOwner["handoff"]>>[0] | undefined;
+    const deliveryOwner: TrackedDeliveryOwner = {
+      selection: f.owner, capabilities: () => goodCapabilities,
+      retain(_, selected) { retained = selected; }, restore: () => retained,
+      async handoff(value) { offer = value; return true; },
+      async run(host) {
+        observeFirstTask(host, []);
+        assert.equal(host.options.cwd, f.checkout);
+        git(["switch", "-c", branch], f.checkout);
+        inside = true;
+        return { exitCode: 0 };
+      },
+    };
+    const errors: string[] = [];
+    const deps = { cwd: f.repo, worktree, deliveryOwner, binary: join(bin, "inert-pi"), runningSessions: () => [],
+      io: { stdout() {}, stderr: (s: string) => errors.push(s) } };
+    writeFileSync(deps.binary, "inert", { mode: 0o700 });
+    const env = { PATH: bin, NO_COLOR: "1", PA_TREEHOUSE_BINARY: join(bin, "no-treehouse") };
+    assert.equal(await runTrackedPi(["--headless", "--objective", "fixture", "--ticket", ticket, "--ticket-worktree"], { ...deps, env }), 0, errors.join("\n"));
+    assert.ok(offer);
+    assert.deepEqual(readWorktreeBindings(), [{ ...lease, ticket, repoKey: "fixture" }]);
+    assert.equal(await runTrackedPi([], { ...deps, env: { ...offer.env, [PA_HEADLESS_SUPERVISOR_ENV]: offer.deploymentId } }), 0, errors.join("\n"));
+    assert.ok(exitChecks > 0, errors.join("\n"));
+    assert.deepEqual(readWorktreeBindings().at(-1), { ...lease, ticket, repoKey: "fixture", branch });
+    assert.equal(store.get(ticket)?.linkedBranches[0]?.branch, branch);
+    assert.doesNotMatch(errors.join("\n"), /binding/);
   } finally { f.cleanup(); }
 });
 

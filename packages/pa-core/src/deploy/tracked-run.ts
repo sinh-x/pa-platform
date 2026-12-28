@@ -369,7 +369,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   if (supervised !== undefined && deps.deliveryOwner) {
-    return superviseCompact(supervised, runtime, io, env, deps.deliveryOwner);
+    return superviseCompact(supervised, runtime, io, env, deps.deliveryOwner, deps.worktree);
   }
   if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
   const parsed = parseOptions(argv, runtime);
@@ -991,7 +991,7 @@ export function resumeCompactDelivery(deploymentId: string, runtime: TrackedRunt
   return readCompactHandoff(deploymentId, runtime, env, owner).delivery.resume();
 }
 
-async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner): Promise<number> {
+async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner, worktree?: TrackedWorktreeDependencies): Promise<number> {
   try {
     if (!runtime.compactDelivery) throw new TrackedSelectionError("delivery");
     const { session, selection, delivery } = readCompactHandoff(deploymentId, runtime.runtime, env, owner);
@@ -999,7 +999,7 @@ async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, i
     const child = { ...env };
     delete child[PA_HEADLESS_SUPERVISOR_ENV];
     delete child.PA_HEADLESS_DIGEST;
-    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, undefined, undefined, true, true);
+    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, undefined, worktree, true, true);
   } catch {
     io.stderr("PA did not confirm this background supervisor.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "The outcome of this supervisor attempt is not confirmed",
