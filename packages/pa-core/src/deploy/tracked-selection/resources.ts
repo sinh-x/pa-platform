@@ -1,5 +1,5 @@
 import type { DeployMode, SkillEntry, TeamConfig, TrackedRuntimeName } from "../../types.js";
-import { hosts, launchTypes, type LaunchType } from "./guides.js";
+import { hosts, launchTypes, requireGuidance, type LaunchType } from "./guides.js";
 import { choice, fields, hex, id, list, locator, object, oneOf, optional, own, parse, requireSelection, sha, text, TrackedSelectionError, type SourceReader } from "./source.js";
 
 const catalog = "hooks/default-selection.json";
@@ -178,11 +178,11 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
     if (r.kind !== "instruction") continue;
     try {
       const content = section(text(read(r.path, r.sha256)), r.r.section as string).split(/\n\s*\n/)[Number(r.r.paragraph) - 1];
-      requireSelection(content?.trim());
-      if (r.r.adaptation) requireSelection(content!.split(taskPhrase).length === 2);
-      else requireSelection(!content!.includes("`todo`"));
-      const body = r.r.adaptation ? content!.replace(taskPhrase, taskPhrases[host as typeof hosts[number]]) : content!;
-      paragraphs.set(key, { source: content!, adapted: body });
+      requireGuidance(r.path, content);
+      if (r.r.adaptation) requireSelection(content.split(taskPhrase).length === 2);
+      else requireSelection(!content.includes("`todo`"));
+      const body = r.r.adaptation ? content.replace(taskPhrase, taskPhrases[host as typeof hosts[number]]) : content;
+      paragraphs.set(key, { source: content, adapted: body });
     } catch (error) {
       if (r.required || !(error instanceof TrackedSelectionError)) throw error;
       excluded.set(key, error.causeCode);
@@ -203,9 +203,16 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
     }
     return [{ id: key, origin, kind: r.kind, provider: r.provider, path: r.path, sha256: r.sha256, required: r.required, dependencies: r.dependencies }];
   });
+  // Full-document reads cannot preserve a paragraph-level omission. Use
+  // the final selection so an authorized later addition still takes effect.
+  const retained = new Set(entries.map(entry => entry.id));
+  const blockedGuidePaths = new Set(workflowPaths);
+  for (const r of parsed.values()) {
+    if (r.kind === "instruction" && !retained.has(r.key)) blockedGuidePaths.add(r.path);
+  }
   const h = choice(host, hosts);
   return {
-    entries, dispositions, workflowPaths, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
+    entries, dispositions, blockedGuidePaths, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
     inline: entries.flatMap(r => r.kind === "instruction" ? [{ path: r.path, ...paragraphs.get(r.id)! }] : []),
     workflow: entries.filter(r => r.kind === "workflow").map(r => ({ ...r, firstUse: "explicit-ticket-guidance" as const, section: ticketHeadings[h] })),
     readWorkflow(path: string, pin: string) {

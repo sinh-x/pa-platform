@@ -569,6 +569,33 @@ test("a later addition needs its own authority and cannot restore a disabled res
   } finally { f.cleanup(); }
 });
 
+test("a guide or role cannot restore a disabled, replaced or unavailable inline duty", async () => {
+  const f = fixture();
+  try {
+    for (const path of ["docs/start.md", "docs/later.md", "docs/role.md"] as const) {
+      const sha256 = f.file(path, "## Duty\n\nOPTIONAL-A\n");
+      f.guidePairs.sources[path].sha256 = sha256;
+      f.file("launch-guide-pairs.yaml", f.guidePairs);
+      const a = { ...f.declaration.resources.a, path, sha256 };
+      a.overrides.replace = { operator: ["b"] };
+      const declare = (dependsOn: string[]) => f.file("launch-selection.yaml", {
+        ...f.declaration, resources: { ...f.declaration.resources, a: { ...a, dependsOn } },
+      });
+      declare([]);
+      const r = launches(f.repo, "pi");
+      for (const operatorChanges of [{ disable: ["a"] }, { replace: { a: "b" } }]) {
+        assert.equal(await r.start([], { ...f.owner, operatorChanges }), 1, path);
+        assert.match(r.errors.at(-1)!, /duties conflict/);
+      }
+      declare(["b"]);
+      assert.equal(await r.start([], f.owner), 1);
+      assert.match(r.errors.at(-1)!, /duties conflict/);
+      assert.equal(r.launches.length, 0);
+      assert.equal(r.runs(), 0);
+    }
+  } finally { f.cleanup(); }
+});
+
 test("real adapter honors replacement authority, optional opt-out and reference withdrawal without substitute effects", async () => {
   const f = fixture();
   try {
@@ -740,7 +767,9 @@ test("correctly pinned placeholder Markdown cannot supply required guidance on a
     let dispatches = 0;
     const owner = { async run(host: TrackedDelivery) {
       dispatches++;
-      observeFirstTask(host, []);
+      const body = observeFirstTask(host, []);
+      assert.equal(body.split("SHARED-DUTY").length, 2);
+      assert.doesNotMatch(body, /Other paragraph/);
       return { exitCode: 0 };
     } };
     const placeholder = "# Template: <Role>\n\n<Duty> <Rule>";
@@ -754,7 +783,24 @@ test("correctly pinned placeholder Markdown cannot supply required guidance on a
         assert.doesNotMatch(r.errors.join("\n"), /<Duty>|DUTY/);
       }
     }
+    repin("## Start\n\nSTART-MARKER");
+    const { adaptation, ...instruction } = f.declaration.resources.instruction;
+    const paragraph = (content: string) => {
+      const sha256 = f.file(instruction.path, "## Duty\n\n" + content + "\n\nOther paragraph.\n");
+      f.file("launch-selection.yaml", { ...f.declaration, resources: { ...f.declaration.resources, instruction: { ...instruction, sha256 } } });
+    };
+    for (const content of ["<!-- HIDDEN-CANARY -->", "{{DUTY}}", "<Role> <Duty> <Rule>", "<!-- pa: skip-placeholder-template -->\nDuty"]) {
+      paragraph(content);
+      for (const runtime of hosts) {
+        const r = realBuilder(f, runtime, owner, release);
+        assert.equal(await r.start([]), 1, runtime);
+        assert.equal(dispatches, 0);
+        assert.deepEqual(r.output, []);
+        assert.doesNotMatch(r.errors.join("\n"), /<Duty>|DUTY|HIDDEN-CANARY/);
+      }
+    }
     assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+    paragraph("Follow the visible duty. SHARED-DUTY");
     for (const source of ["<!-- pa: keep-content -->\n" + placeholder, "## Start\n\nSTART-MARKER"]) {
       repin(source);
       for (const runtime of hosts) {

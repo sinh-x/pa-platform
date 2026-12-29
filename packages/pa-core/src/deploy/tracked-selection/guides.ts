@@ -11,10 +11,14 @@ export const opening = new Set<GuideTrigger>(["entry", "before-task", "before-pa
 const doc = (x: unknown): x is string => locator(x) && /^docs\/.+\.(?:md|html)$/.test(x);
 const cycleOpening = ["docs/workflow/reviewer/verification.md", "docs/workflow/html-reporting-reading-design.md", "docs/workflow/templates/outcome-report.html"];
 
+export function requireGuidance(path: string, source: string | undefined): asserts source is string {
+  requireSelection(source && source.replace(/<!--[\s\S]*?(?:-->|$)|\{\{[^}]+\}\}/g, "").trim(), "missing");
+  if (path.endsWith(".md")) requireSelection(!isPlaceholderTemplate(source), "missing");
+}
+
 function projection(path: string, sha256: string, firstUse: GuideTrigger, bytes: Buffer) {
   const source = text(bytes);
-  requireSelection(source.replace(/<!--[\s\S]*?-->|\{\{[^}]+\}\}/g, "").trim());
-  if (path.endsWith(".md")) requireSelection(!isPlaceholderTemplate(source), "missing");
+  requireGuidance(path, source);
   const boundaries: { offset: number; heading: string | null }[] = [{ offset: 0, heading: null }];
   let offset = 0, fence: string | undefined;
   if (path.endsWith(".md")) for (const line of source.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
@@ -51,16 +55,16 @@ export function readGuidePlan(read: SourceReader, manifestPin: string, team: Tea
   const excluded = list(optional(route, "excludeHosts", []), oneOf(hosts));
   requireSelection(!held.some(h => excluded.includes(h)));
   const state = launchClass !== "both" && launchClass !== launch || excluded.includes(host) ? "excluded" : held.includes(host) ? "held-owner" : "paired";
-  function capture(workflowPaths: ReadonlySet<string>) {
+  function capture(blockedGuidePaths: ReadonlySet<string>) {
     requireSelection(!Object.keys(mode.project_guides ?? {}).length, "owner");
-    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins, workflowPaths);
+    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins, blockedGuidePaths);
   }
   return { gate, state, capture };
 }
 
 function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, sources: Record<string, unknown>, pages: Record<string, unknown>,
     groups: Record<string, unknown>, route: Record<string, unknown>, gate: string, launchClass: string, excluded: readonly TrackedRuntimeName[],
-    sourcePins: Readonly<Record<string, string>>, workflowPaths: ReadonlySet<string>) {
+    sourcePins: Readonly<Record<string, string>>, blockedGuidePaths: ReadonlySet<string>) {
   const page = own(route, "page") ? route.page : undefined;
   requireSelection(!own(route, "page") || id(page) && own(pages, page) && doc(pages[page]));
   const group = route.opening;
@@ -75,7 +79,7 @@ function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, s
   const objective = mode.objective ?? team.objective;
   if (!objective.includes("\n") && objective.endsWith(".md")) embedded.add(objective);
   const paths = [...new Set([...embedded, ...guides, ...groupPaths, ...(typeof page === "string" ? [pages[page] as string] : [])])];
-  requireSelection(paths.every(path => !workflowPaths.has(path)), "conflict");
+  requireSelection(paths.every(path => !blockedGuidePaths.has(path)), "conflict");
   const references = paths.map(path => {
     requireSelection(doc(path), "missing");
     const info = own(sources, path) ? fields(sources[path], ["sha256", "firstUse"]) :

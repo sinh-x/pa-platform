@@ -73,7 +73,7 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
       const bareCodex = input.host === "codex" && input.launch === "interactive" && !input.explicitTeam && !input.hasObjective;
       requireSelection(!bareCodex || delivery.idleRole === "passive" || delivery.idleRole === "initialization-turn", "delivery");
       const resources = readResources(read, pin("launch-selection.yaml"), team, mode, input.host, input.launch, owner.operatorChanges);
-      const guides = route.capture(resources.workflowPaths);
+      const guides = route.capture(resources.blockedGuidePaths);
       const openingRefs = guides.index.filter(item => !item.embedded && opening.has(item.firstUse));
       function translateInline(path: string, body: string) {
         for (const item of resources.inline.filter(item => item.path === path)) {
