@@ -60,9 +60,10 @@ When no look succeeds for five seconds, or a reported task is not in the list,
 displays say that PA cannot read the list and stop its clocks. Fifteen seconds
 after the last look they say that PA no longer updates it.
 
-If `CLAUDE_CODE_ENABLE_TODO_TOOLS` is empty, `0`, `false`, `no` or `off`, PA
-starts no reader. Instructions and displays say that this session has no task
-tools. PA treats any other value as on.
+In `CLAUDE_CODE_ENABLE_TODO_TOOLS` only `1`, `true`, `yes` and `on` switch the
+task tools on, in any letter case and with spaces around them. Without a value
+PA sets `1`. Any other value, also an empty one, switches them off: PA starts no
+reader, and instructions and displays say that this session has no task tools.
 
 A new Codex list without a saved file reads "Waiting for first task". A damaged
 one reads as unavailable or unconfirmed, never as waiting or empty.

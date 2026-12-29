@@ -11,8 +11,8 @@ import { claudeTaskFolder, claudeTaskList } from "./task-list.js";
 /** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
 export const CLAUDE_TASK_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 
-/** Claude Code reads these as no, also when the value is empty. Any other value counts as yes. */
-const taskToolsOff = (env: NodeJS.ProcessEnv) => /^\s*(|0|false|no|off)\s*$/i.test(env[CLAUDE_TASK_TOOLS_ENV] ?? "1");
+/** Claude Code reads only these values as yes. Any other value, also an empty one, counts as no. PA sets 1 when there is none. */
+const taskToolsOff = (env: NodeJS.ProcessEnv) => !/^\s*(1|true|yes|on)\s*$/i.test(env[CLAUDE_TASK_TOOLS_ENV] ?? "1");
 
 export interface ClaudeRunDependencies extends TrackedRunDependencies {
   binary?: string; hookScriptPath?: string;

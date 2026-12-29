@@ -296,7 +296,7 @@
     "packages/pa-core/src/passive-recording.ts": "2f1c8b6203e2e6d2ac7a786a6b4bb16d03c183181da387993ee1092c058ea091",
     "packages/claudecode-pa/src/bridge/passive-hook.ts": "7b8309a5d4b91f5dfcc9fe51a473430223e4e19ed3b745a068b080eb3147ab88",
     "packages/claudecode-pa/src/index.ts": "a3303e18aafe514184164f3131723cc45fb1d26eeecfdc922475f81888a07aa9",
-    "packages/claudecode-pa/src/run.ts": "3e16235637ad177c5401dc520d485d89c934148eead7e1acf18a08957e81bb32",
+    "packages/claudecode-pa/src/run.ts": "f3f3f2974cffbff6ad1fda562d5b3165bcfaf9015651168f400c26b8fa6f1474",
     "packages/pi-pa/src/context-extension.ts": "1c7c933aa3ae90a6f68b498b549d2da08d259423a8228b7408dfd9d34467c366",
     "packages/pi-pa/src/passive-extension.ts": "7ed619bdbf31e01296efc351c37ebb602fed2696393cf961ddfb1953e1eb9b1a",
     "packages/pi-pa/src/pi-extension/git-context-ui.ts": "83005d9fa3113825608223e9ec99ce7474bdd993e53dff62d0294c9612edf5dd",

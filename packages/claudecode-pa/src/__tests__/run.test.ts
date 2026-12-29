@@ -881,11 +881,28 @@ test("without the tool check Claude Code's task calls stay silent and the list i
   });
 });
 
+test("only 1, true, yes and on switch the task tools on", () => {
+  const read = (value: string) => {
+    const env = { ...process.env, [CLAUDE_TASK_TOOLS_ENV]: value }, runtime = claudeTrackedRuntime({ env });
+    return { list: runtime.taskList!("list", env, process.cwd()), helpers: String(runtime.sessionHelpers) };
+  };
+  for (const value of ["1", "true", "YES", " On "]) {
+    const { list, helpers } = read(value);
+    assert.equal(typeof list, "function", value);
+    assert.match(helpers, /^TaskCreate accepts/, value);
+  }
+  for (const value of ["no", "maybe", "2", "y", "t", "enabled"]) {
+    const { list, helpers } = read(value);
+    assert.equal(list, "off", value);
+    assert.match(helpers, /^This session has no task tools/, value);
+  }
+});
+
 test("a session without task tools says so everywhere, starts no reader and keeps the caller's value", async () => {
   await withFixture(async f => {
     const sentence = "This session has no task tools";
     allowCalls(f, harness(f));
-    for (const [index, value] of ["", "0", "false", "No", " OFF "].entries()) {
+    for (const [index, value] of ["", "0", "false", "disabled", " OFF "].entries()) {
       const h = harness(f), headless = index % 2 === 1;
       let handoff: NodeJS.ProcessEnv | undefined, id = "";
       const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js"), env: { ...process.env, [CLAUDE_TASK_TOOLS_ENV]: value } };

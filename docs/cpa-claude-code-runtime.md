@@ -132,7 +132,7 @@ What it does:
 
 To measure the `PreToolUse` cost after a build, run `node packages/claudecode-pa/scripts/time-tracked-hook.mjs`. It times 30 fresh Node processes for each of an allowed and a denied call, including JSON transport and activity logging. For local regression review, investigate a p95 over 150 ms on an idle development host. This is a timing target, not a hook timeout or a reason to skip the check.
 
-Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, `cpa run` keeps your value. With an empty value, `0`, `false`, `no` or `off`, the instructions and `cpa status` say that this session has no task tools.
+Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, `cpa run` keeps your value. Only `1`, `true`, `yes` and `on` switch the Task tools on, in any letter case and with spaces around them. With any other value, also an empty one, the instructions and `cpa status` say that this session has no task tools.
 
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 
