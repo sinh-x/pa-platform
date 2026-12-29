@@ -133,6 +133,8 @@ export interface SavedClaudeTasks {
   lost: number[];
   /** Only when unreadable: the last good look at the right list. Clocks stop here. */
   since?: string;
+  /** PA was there when the session ended. Without this mark tasks may have changed after the last look. */
+  ended?: true;
 }
 
 export const claudeTasksPath = (deployDir: string) => deploymentTaskSnapshotPath(deployDir) + ".claude";
@@ -142,11 +144,11 @@ export function claudeTasksToken({ state, snapshot, lost, since }: Pick<SavedCla
   return createHash("sha256").update(JSON.stringify([state, snapshot.tasks, snapshot.nextId, lost, since])).digest("hex");
 }
 
-export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, nextId, tracks, look }: ClaudeTaskState, unreadableSince?: number): SavedClaudeTasks {
+export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, nextId, tracks, look }: ClaudeTaskState, unreadableSince?: number, ended = false): SavedClaudeTasks {
   const lookedAt = new Date(look.end).toISOString();
   return { launch, lookedAt, state: unreadableSince !== undefined ? "unreadable" : tasks.length ? "current" : "waiting",
     ...(unreadableSince !== undefined ? { since: new Date(unreadableSince).toISOString() } : {}),
-    lost: tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id),
+    lost: tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id), ...(ended ? { ended } : {}),
     snapshot: createDeploymentTaskSnapshot({ deploymentId, updatedAt: lookedAt, tasks, nextId, severalActive: true }) };
 }
 
@@ -157,8 +159,8 @@ export function claudeTasksOff(deploymentId: string, launch: string): SavedClaud
 }
 
 export function writeClaudeTasks(deployDir: string, saved: SavedClaudeTasks): void {
-  const { launch, state, lookedAt, snapshot, lost, since } = saved;
-  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, since, lost, snapshot }) + "\n";
+  const { launch, state, lookedAt, snapshot, lost, since, ended } = saved;
+  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, since, ended, lost, snapshot }) + "\n";
   if (Buffer.byteLength(body) > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw Error("Task list is too large");
   atomicTaskWrite(claudeTasksPath(deployDir), body);
 }
@@ -179,11 +181,11 @@ export function readClaudeTasks(deployDir: string, deploymentId: string, launch:
     text = readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
   const value = JSON.parse(text);
-  const { state, lookedAt, lost, since } = value;
+  const { state, lookedAt, lost, since, ended } = value;
   const snapshot = validateDeploymentTaskSnapshot(value.snapshot, deploymentId, { severalActive: true });
-  if (value.version !== 1 || value.deployment !== deploymentId || value.launch !== launch || lookedAt !== snapshot.updatedAt ||
+  if (value.version !== 1 || value.deployment !== deploymentId || value.launch !== launch || lookedAt !== snapshot.updatedAt || (ended !== undefined && ended !== true) ||
       (state === "unreadable" ? typeof since !== "string" || new Date(since).toISOString() !== since
         : since !== undefined || (state !== (snapshot.tasks.length ? "current" : "waiting") && (state !== "off" || snapshot.tasks.length))) ||
       !Array.isArray(lost) || !lost.every(id => snapshot.tasks.some(task => task.id === id))) throw Error();
-  return { launch, state, lookedAt, snapshot, lost, ...(since ? { since } : {}) };
+  return { launch, state, lookedAt, snapshot, lost, ...(since ? { since } : {}), ...(ended ? { ended } : {}) };
 }

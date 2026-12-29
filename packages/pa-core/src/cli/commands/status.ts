@@ -52,6 +52,8 @@ const MIN_STATUS_WAIT_SECONDS = 60;
 const MAX_STATUS_WAIT_SECONDS = 7200;
 const PI_SUPERVISOR_FILE = "pi-supervisor.json";
 const PI_SUPERVISOR_POLL_MS = 250;
+/** The PA process of a tracked session records the outcome shortly after the runtime ended. */
+const LAUNCHER_FINISH_MS = 30_000;
 const PROCESS_CLEANUP_TIMEOUT_MS = 4_900;
 const PROCESS_TERM_GRACE_MS = 250;
 const PROCESS_CLEANUP_POLL_MS = 25;
@@ -160,6 +162,7 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
   const startedAt = runtime.clock();
   let activityCursor: number | undefined;
   let ownedStaleSince: number | undefined;
+  let launcherStaleSince: number | undefined;
   while (true) {
     const deployment = queryDeploymentStatus(deployId);
     if (!deployment) return printError(`Deployment not found: ${deployId}`, io);
@@ -198,6 +201,14 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
     // respect the wait-only timeout even while the launcher drains output.
     if (deployment.runtime !== "codex" && deployment.runtime !== "agy" && deployment.status === "running" &&
         deployment.pid !== undefined && !runtime.processAlive(deployment.pid)) {
+      const launcher = trackedLauncherPid(deployId);
+      if (launcher !== undefined && runtime.processAlive(launcher)) {
+        launcherStaleSince ??= runtime.clock();
+        if (runtime.clock() - launcherStaleSince < LAUNCHER_FINISH_MS) {
+          await runtime.sleep(PI_SUPERVISOR_POLL_MS);
+          continue;
+        }
+      }
       const supervisor = piSupervisor;
       const supervisorOwnsFinalization = supervisor?.ready === true && (supervisor.state === "active" || supervisor.state === "finalizing");
       if (supervisorOwnsFinalization && runtime.processAlive(supervisor.supervisorPid)) {
@@ -244,6 +255,14 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
     }
     await runtime.sleep(STATUS_WAIT_POLL_INTERVAL_SECONDS * 1000);
   }
+}
+
+/** The PA process that started a tracked session. It settles the outcome, so its record comes first. */
+function trackedLauncherPid(deployId: string): number | undefined {
+  try {
+    const { deployment, pid } = JSON.parse(readFileSync(resolve(getDeploymentDir(deployId), "task-owner.json"), "utf8"));
+    return deployment === deployId && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  } catch { return undefined; }
 }
 
 function readPiSupervisorEvidence(deployId: string): PiSupervisorEvidence | undefined {

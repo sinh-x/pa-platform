@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { TicketStore, associateDeploymentTicket, getDeploymentEvents, runTrackedSession } from "@pa-platform/pa-core";
+import { TicketStore, associateDeploymentTicket, getDeploymentEvents, runCoreCommand, runTrackedSession } from "@pa-platform/pa-core";
 import { commandHost, throughNested } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { claudeTrackedRuntime } from "../run.js";
 import { built, fixture, paProcess, pause, sessionDisplays, status, type Session } from "./task-list-fixture.mjs";
@@ -180,7 +180,25 @@ test("a PA process that is killed, paused or cannot save no longer updates the l
     const age = (Date.now() - Date.parse(/Freshness: (\S+)/.exec(text)![1]!)) / 1000;
     assert.ok(age >= 15 && age < 20, `shown ${age} s after the last look`);
     await stopped(t, `PA killed, last look ${age.toFixed(1)} s ago`, c, OUTDATED, after, "1/2");
+    await sweep(pa, /1\/2 completed/);
+  }
+  /** Claude Code goes on without PA and ends. Nobody saw its last tasks, also not once the session is marked as ended. */
+  async function sweep(pa: Awaited<ReturnType<typeof paProcess>>, shown: RegExp) {
+    for (const id of [1, 2, 3]) pa.list.put(id, { status: "completed" });
     await pa.end();
+    assert.equal(await runCoreCommand(["status", pa.id, "--wait"], { io: { stdout() {}, stderr() {} } }), 1);
+    const text = await status(pa.id);
+    assert.match(text, /Status: +crashed/);
+    assert.match(text, OUTDATED);
+    assert.match(text, shown);
+    assert.doesNotMatch(text, NEVER);
+  }
+  async function killedBeforeFirstTask() {
+    const pa = await paProcess(t, f);
+    await until(pa.id, /Waiting for first task/, 30);
+    pa.child.kill("SIGKILL");
+    await pa.exited;
+    await sweep(pa, /^(?![^]*Session tasks)/);
   }
   async function clockBack() {
     const { pa } = await open();
@@ -221,7 +239,7 @@ test("a PA process that is killed, paused or cannot save no longer updates the l
     } finally { chmodSync(dir, 0o700); }
     await c.shows(/^(?![^]*no longer)[^]*▶ #2 .* running /);
   });
-  await Promise.all([killed(), clockBack(), paused(), ...(process.getuid?.() === 0 ? [] : [unsaved()])]);
+  await Promise.all([killed(), killedBeforeFirstTask(), clockBack(), paused(), ...(process.getuid?.() === 0 ? [] : [unsaved()])]);
 });
 
 test("a hanging disk does not hold up the end of the PA process, its exit code or a tool check", async t => {

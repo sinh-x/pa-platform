@@ -612,7 +612,7 @@ export interface TaskPublication {
   lost?: number[];
   /** The notice is about reading the list itself and stands above it. */
   unread?: true;
-  /** PA no longer updates the list. After the end of the session this is what counts instead. */
+  /** What counts instead once the session has ended: the list as PA left it, or that PA stopped before the end. */
   settled?: TaskPublication;
   /** Internal revision binding for the Pi display challenge. */
   journalToken?: string;
@@ -628,7 +628,7 @@ export const claudeUnreadableNotice = (since?: string) => since
   ? `PA cannot read Claude Code’s task list since ${clockTime(since)}. See the session` : "PA cannot read Claude Code’s task list. See the session";
 export const claudeOutdatedNotice = (lookedAt: string) => `PA no longer updates this task list. Last look ${clockTime(lookedAt)}`;
 
-function claudePublication({ state, lookedAt, snapshot, lost, since }: SavedClaudeTasks, now: Date): TaskPublication {
+function claudePublication({ state, lookedAt, snapshot, lost, since, ended }: SavedClaudeTasks, now: Date): TaskPublication {
   if (state === "off") return { notice: NO_TASK_TOOLS };
   const known = snapshot.tasks.length > 0;
   /** The last list with its clocks stopped, or the sentence alone when PA never read one. */
@@ -637,7 +637,9 @@ function claudePublication({ state, lookedAt, snapshot, lost, since }: SavedClau
   const saved: TaskPublication = state === "unreadable" ? stopped(since!, claudeUnreadableNotice(known ? since : undefined))
     : state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true } : { snapshot, ...(lost.length ? { lost } : {}) };
   const age = now.getTime() - Date.parse(lookedAt);
-  return age > OUTDATED_MS || age < -FUTURE_MS ? { ...stopped(lookedAt, claudeOutdatedNotice(lookedAt)), settled: saved } : saved;
+  const outdated = stopped(lookedAt, claudeOutdatedNotice(lookedAt));
+  if (age > OUTDATED_MS || age < -FUTURE_MS) return ended ? { ...outdated, settled: saved } : outdated;
+  return ended ? saved : { ...saved, settled: outdated };
 }
 
 /**

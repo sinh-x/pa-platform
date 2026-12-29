@@ -37,7 +37,9 @@ test("the saved list is one private file that readers trust only as a whole", t 
   assert.deepEqual(readTaskPublication(plain, ID, "claudecode", undefined, NOW), { notice: TASK_TIMING_UNAVAILABLE });
   let state = emptyClaudeTasks(at(0));
   writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
-  assert.deepEqual(readTaskPublication(plain, ID, "claudecode", undefined, NOW), { notice: "Waiting for first task", waiting: true });
+  const { settled, ...waiting } = readTaskPublication(plain, ID, "claudecode", undefined, NOW);
+  assert.deepEqual(waiting, { notice: "Waiting for first task", waiting: true });
+  assert.match(settled!.notice!, /^PA no longer updates/);
   state = mergeClaudeTasks(state, [row(1, "in_progress", 0.5), row(2, "in_progress", 0.7), row(3, "in_progress", 0.7)], at(1));
   const saved = savedClaudeTasks(ID, LAUNCH, state);
   writeClaudeTasks(dir, saved);
@@ -242,7 +244,39 @@ test("a list in which nothing happens for ten minutes stays current all the time
   // After the end the list is history and its age means nothing.
   const context = initialContextSnapshot({ cwd: w.dir, todo: old(9999) }, { env: { PA_DEPLOYMENT_ID: ID } });
   assert.match(formatContextLines(context).join("\n"), /PA no longer[^]*0\/1 completed/);
+  await w.watcher.finish();
   assert.equal(todoContext(old(9999), true).notice, undefined);
+});
+
+test("only a PA process that saw the end lets an ended session speak for its list", async t => {
+  const lost = "PA no longer updates this task list. Last look 01:00 UTC";
+  for (const rows of [[], [row(1, "completed", 0.5), row(2, "in_progress", 0.5)]]) {
+    const w = watched(t), after = (seconds: number) => {
+      const todo = readPublishedTodo(deploymentTaskSnapshotPath(w.dir), ID, "claudecode", new Date(BASE + seconds * 1000));
+      const { notice, waiting, total, active } = todoContext(todo, true);
+      return { notice, waiting, total, active: active?.id };
+    };
+    w.list(rows);
+    await w.tick(2);
+    // PA stops without a word. Tasks may follow, so the last look proves nothing about the end.
+    const unseen = { notice: lost, waiting: undefined, total: rows.length, active: undefined };
+    assert.deepEqual([after(3), after(9999)], [unseen, unseen]);
+    assert.equal(w.todo().notice, rows.length ? undefined : "Waiting for first task");
+    // The same after an end that PA saw but could not save.
+    chmodSync(w.dir, 0o500);
+    const twin = watchTasks({ deployDir: w.dir, deploymentId: ID, generation: LAUNCH }, async () => ({ state: "list", rows }));
+    await twin.finish();
+    chmodSync(w.dir, 0o700);
+    if (process.getuid?.() !== 0) assert.deepEqual(after(9999), unseen);
+    await w.watcher.finish();
+    const seen = rows.length ? { notice: undefined, waiting: undefined, total: 2, active: 2 } : { notice: "Waiting for first task", waiting: true, total: 0, active: undefined };
+    assert.deepEqual([after(3), after(9999)], [seen, seen]);
+    const path = claudeTasksPath(w.dir), value = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(value.ended, true);
+    writeFileSync(path, JSON.stringify({ ...value, ended: "yes" }));
+    assert.throws(() => readClaudeTasks(w.dir, ID, LAUNCH));
+    t.mock.timers.reset();
+  }
 });
 
 test("a clock that is set back or forward is corrected by the next renewal", async t => {

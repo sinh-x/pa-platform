@@ -34,8 +34,8 @@ export function watchTasks(launch: { deploymentId: string; deployDir: string; ge
   /** Claude Code never uses a number twice in one list. What PA knew five seconds before a report decides. */
   let highest: { steady: number; id: number }[] = [{ steady: -Infinity, id: 0 }];
 
-  function save(always: boolean, unreadableSince?: number) {
-    const next = savedClaudeTasks(launch.deploymentId, launch.generation, state, unreadableSince);
+  function save(always: boolean, unreadableSince?: number, end = false) {
+    const next = savedClaudeTasks(launch.deploymentId, launch.generation, state, unreadableSince, end);
     const nextToken = claudeTasksToken(next);
     if (!always && nextToken === token && state.look.steady - savedSteady < RENEW_MS) return;
     writeClaudeTasks(launch.deployDir, next);
@@ -64,7 +64,7 @@ export function watchTasks(launch: { deploymentId: string; deployDir: string; ge
     const now = clock.steady();
     const report = reports.find(item => end || now - item.steady >= UNREADABLE_MS);
     const failed = now - state.look.steady >= UNREADABLE_MS || (end && !good && !state.tasks.length);
-    try { save(end, report?.since ?? (failed ? state.look.end : undefined)); } catch { /* The earlier save stays, and the next look saves. */ }
+    try { save(end, report?.since ?? (failed ? state.look.end : undefined), end); } catch { /* The earlier save stays, and the next look saves. */ }
   }
   /** True for a good look that nothing replaced meanwhile. */
   async function look(): Promise<boolean> {
