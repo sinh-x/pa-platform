@@ -73,7 +73,9 @@ one reads as unavailable or unconfirmed, never as waiting or empty.
 
 ## Automatic views and exact inspection
 
-Every automatic view uses the current launch owner. A nested launch that
+Every automatic view uses the current launch owner. When that owner does not
+answer in time, a Claude Code view reads the list that PA saved for the same
+launch. A nested launch that
 inherits another launch's IDs receives none of that launch's tasks, objective
 or ticket, and it cannot change them. Its own IDs show its own list. A person
 or program can still name another deployment to inspect it. That read changes
@@ -107,12 +109,15 @@ from entry. Measure the complete invocation separately. The Claude status
 command has a separate 500 ms limit from invocation through exit. Its entry
 starts a monotonic clock before renderer imports. Git has at most 100 ms and
 stops by 350 ms from entry. Input and lookup stop by 400 ms, leaving at least
-100 ms for startup overhead, output and exit. An expired lookup cannot supply
-verified task data.
+100 ms for startup overhead, output and exit. For Pi and Codex an expired lookup
+cannot supply verified task data. Claude Code's status line waits 100 ms for the
+owner and then reads PA's saved list of the same launch. PA renews that list at
+least every 5 s. When it is 15 s old, the line says that PA no longer updates it.
 
 For Pi and Codex each list read hashes every saved revision again. A process remembers which
 exact chains it has verified, so an unchanged long history does not repeat the
 full comparison. A changed byte always requires full verification. Claude Code's
 list is one replaced file without a history, so its read checks only that file.
 The limits use elapsed time. A saturated computer can delay a new process long
-enough to show `PA unavailable` or `git ?`. PA never shows older task data instead.
+enough to show `PA unavailable` or `git ?`. For Pi and Codex PA never shows older
+task data instead. For Claude Code it can show the saved list described above.

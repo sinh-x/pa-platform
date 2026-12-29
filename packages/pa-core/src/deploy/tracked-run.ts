@@ -226,6 +226,13 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   child.once(opts.onData ? "close" : "exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
 
+/** The runner gives up its handlers when the child ends. PA still has a last look and the outcome to save. */
+function holdSignals(): Disposable {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const, ignore = (): void => undefined;
+  for (const signal of signals) process.on(signal, ignore);
+  return { [Symbol.dispose]() { for (const signal of signals) process.off(signal, ignore); } };
+}
+
 function codexBusyMessage(busy: string): string {
   const unreadable = busy === "unreadable";
   const inspect = /^d-[a-f0-9]{6}$/.test(busy) ? `pa status ${busy}` : "pa status --running";
@@ -967,6 +974,8 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   try { verifyStart(session); }
   catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
   if (channel) Object.assign(env, channel.env);
+  // Held from before the start, so that no moment stays open between the runner's handlers and these.
+  using signals = holdSignals();
   const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
     try { taskChannel.attach(pid); } catch { /* No implicit access without proof. */ }
     try { channel?.attach(pid); } catch { /* A missing peer cannot authorize a check. */ }

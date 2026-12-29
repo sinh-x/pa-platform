@@ -2,7 +2,6 @@
 // through the launcher. Cases run side by side, because five and fifteen seconds
 // are the requirement and are really waited for.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -248,9 +247,7 @@ test("a hanging disk does not hold up the end of the PA process, its exit code o
     const pa = await paProcess(t, f);
     pa.list.put(1, { status: "in_progress" });
     await until(pa.id, /▶ #1 .* running /, 30);
-    const readers = spawnSync("ps", ["--ppid", String(pa.child.pid), "-o", "pid=,args="], { encoding: "utf8" }).stdout.split("\n").filter(line => /task-list\.(ts|js)/.test(line));
-    assert.equal(readers.length, 1, readers.join("\n"));
-    const reader = Number(readers[0]!.trim().split(" ")[0]);
+    const reader = pa.reader();
     if (hang) {
       // To PA a stopped reader is a file read that never returns.
       process.kill(reader, "SIGSTOP");
@@ -275,6 +272,30 @@ test("a hanging disk does not hold up the end of the PA process, its exit code o
   }));
   // One second is the limit. The rest is for a busy computer, and far below a hanging read.
   assert.ok(ends[1]! - ends[0]! < 1000 + 1500, `${ends}`);
+});
+
+test("a stop signal during the last look loses neither the outcome nor the exit code", async t => {
+  const f = fixture(t);
+  await Promise.all((["SIGINT", "SIGTERM", "SIGHUP"] as const).map(async signal => {
+    const pa = await paProcess(t, f);
+    pa.list.put(1, { status: "in_progress" });
+    await until(pa.id, /▶ #1 .* running /, 30);
+    const reader = pa.reader();
+    process.kill(reader, "SIGSTOP");
+    t.after(() => { try { process.kill(reader, "SIGCONT"); } catch { /* already gone */ } });
+    await pa.end(7);
+    // The held reader makes the last look take its whole second. The second signal is an impatient user.
+    for (const wait of [0, 200]) {
+      await pause(wait);
+      assert.equal(pa.child.exitCode ?? pa.child.signalCode, null, `${signal}: PA ended before the signal`);
+      pa.child.kill(signal);
+    }
+    assert.equal(await pa.exited, 7, `${signal} ${pa.child.signalCode} ${pa.errors()}`);
+    process.kill(reader, "SIGCONT");
+    const ends = getDeploymentEvents(pa.id).filter(item => item.event === "completed" || item.event === "crashed");
+    assert.deepEqual(ends.map(item => [item.event, item.exit_code]), [["crashed", 7]], signal);
+    assert.match(await status(pa.id), /Status: +crashed[^]*▶ #1 Task 1 · interrupted · end unknown$/);
+  }));
 });
 
 test("a look that fails or takes ten seconds changes no tool check and no exit code, and looks never overlap", async t => {

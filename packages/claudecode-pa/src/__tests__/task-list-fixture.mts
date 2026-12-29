@@ -1,6 +1,6 @@
 // The real launcher with a stand-in Claude Code that writes a list folder (PAP-470).
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +164,12 @@ export async function paProcess(t: TestContext, f: { root: string; work: string 
   };
   t.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
   const { env, pid } = await appears("session.json");
+  /** The process that reads the task files for PA. */
+  const reader = () => {
+    const readers = spawnSync("ps", ["--ppid", String(child.pid), "-o", "pid=,args="], { encoding: "utf8" }).stdout.split("\n").filter(line => /task-list\.(ts|js)/.test(line));
+    assert.equal(readers.length, 1, readers.join("\n"));
+    return Number(readers[0]!.trim().split(" ")[0]);
+  };
   let calls = 0, ended = false;
   t.after(() => { if (!ended) process.kill(pid, "SIGKILL"); });
   const run: Run = async (argv, input = "") => {
@@ -177,5 +183,5 @@ export async function paProcess(t: TestContext, f: { root: string; work: string 
     writeFileSync(join(dir, "end"), String(code));
     for (;;) { try { process.kill(pid, 0); await pause(5); } catch { ended = true; return; } }
   };
-  return { child, exited, env: env as NodeJS.ProcessEnv, id: env.PA_DEPLOYMENT_ID as string, list: nativeList(env), run, end, errors: () => errors };
+  return { child, exited, env: env as NodeJS.ProcessEnv, id: env.PA_DEPLOYMENT_ID as string, list: nativeList(env), reader, run, end, errors: () => errors };
 }

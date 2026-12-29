@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { getDeploymentEvents, runTrackedSession } from "@pa-platform/pa-core";
+import { getDeploymentEvents, runCoreCommand, runTrackedSession } from "@pa-platform/pa-core";
 import { commandHost } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime } from "../run.js";
 import { built, fixture, pause } from "./task-list-fixture.mjs";
@@ -47,15 +47,23 @@ for (const headless of [false, true]) for (const hooks of [true, false]) {
 
 test("a list that never gets a task is waiting, and empty only after the end", async t => {
   const f = fixture(t);
+  /** What a program reads from outside the session. */
+  const notice = async (id: string) => {
+    const out: string[] = [];
+    assert.equal(await runCoreCommand(["context", "--deployment", id, "--json"], { binaryName: "cpa", io: { stdout: line => { out.push(line); }, stderr: assert.fail } }), 0);
+    return JSON.parse(out.join("\n")).todo.notice;
+  };
   for (const headless of [false, true]) for (const folder of ["missing", "empty"]) {
-    const result = await f.launch(async ({ list, status }) => {
+    const result = await f.launch(async ({ id, list, status }) => {
       if (folder === "empty") mkdirSync(list.dir, { recursive: true });
       await pause(1200);
       const text = await status();
       assert.match(text, /\n\nWaiting for first task$/);
       assert.doesNotMatch(text, /unavailable|0\/0|No session tasks|No tasks in this session/);
+      assert.equal(await notice(id), "Waiting for first task");
     }, { headless });
     assert.match(result.after, /\n\nNo tasks in this session$/);
+    assert.equal(await notice(result.id), "No tasks in this session");
   }
 });
 
