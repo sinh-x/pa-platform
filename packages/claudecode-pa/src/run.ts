@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
 import { CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
+import { claudeTaskFolder, claudeTaskList } from "./task-list.js";
 
 /** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
 export const CLAUDE_TASK_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
@@ -50,9 +51,10 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
         ...(launch.effort ? ["--effort", launch.effort.level] : []),
         ...launch.request.passthrough, ...(launch.prompt ? ["--", launch.prompt] : [])];
       // Claude Code hides its Task tools on newer models unless this is set (PAP-423). The operator's own value wins.
-      const taskTools: Record<string, string> = launch.hooks.valid && env[CLAUDE_TASK_TOOLS_ENV] === undefined ? { [CLAUDE_TASK_TOOLS_ENV]: "1" } : {};
+      const taskTools: Record<string, string> = env[CLAUDE_TASK_TOOLS_ENV] === undefined ? { [CLAUDE_TASK_TOOLS_ENV]: "1" } : {};
       return { binary: launch.executable?.path ?? binary, args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId, ...taskTools } };
     },
+    taskList: (session, childEnv, cwd) => claudeTaskList(claudeTaskFolder(session, childEnv, cwd)),
     transcript(launch) {
       // Written by the bridge hook at session start. The transcript is not copied.
       const pointer = resolve(launch.deployDir, "claudecode", "transcript-path.txt");

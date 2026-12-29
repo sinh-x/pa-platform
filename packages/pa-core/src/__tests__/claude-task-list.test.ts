@@ -1,0 +1,205 @@
+// PAP-470: the saved copy of Claude Code's own list and its readers.
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { ActivityBudget } from "../daily-activity/budget.js";
+import { readProgress, wroteSince } from "../daily-activity/progress-read.js";
+import { claudeTasksPath, claudeTasksToken, emptyClaudeTasks, mergeClaudeTasks, readClaudeTasks, savedClaudeTasks, writeClaudeTasks,
+  type LookTime, type NativeTaskLook, type NativeTaskRow } from "../deploy/claude-task-list.js";
+import { taskJournal } from "../deploy/task-journal.js";
+import { activeDeploymentTask, createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, formatDeploymentTaskSection, readTaskPublication, TASK_TIMING_UNAVAILABLE } from "../deploy/task-snapshot.js";
+import { readPublishedTodo } from "../deploy/task-store.js";
+import { initialContextSnapshot } from "../context/context-state.js";
+import { formatContextLines } from "../context/render.js";
+import { statusTasksFromSnapshot } from "../context/status-layout.js";
+import { watchTasks } from "../tracked-hooks/task-watcher.js";
+
+const ID = "d-abc123", LAUNCH = "launch-1", BASE = Date.parse("2026-12-20T01:00:00.000Z");
+const at = (seconds: number): LookTime => ({ start: BASE + seconds * 1000, end: BASE + seconds * 1000, steady: seconds * 1000 });
+const iso = (seconds: number) => new Date(BASE + seconds * 1000).toISOString();
+const row = (id: number, status: NativeTaskRow["status"] = "pending", changed = 0, fields: Partial<NativeTaskRow> = {}): NativeTaskRow =>
+  ({ id, text: "Task " + id, status, dependencies: [], changedAt: BASE + changed * 1000, ...fields });
+
+function folder(t: TestContext, runtime = "claudecode") {
+  const dir = mkdtempSync(join(tmpdir(), "claude-saved-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "task-owner.json"), JSON.stringify({ deployment: ID, runtime, generation: LAUNCH }), { mode: 0o600 });
+  return dir;
+}
+
+test("the saved list is one private file that readers trust only as a whole", t => {
+  const dir = folder(t), path = claudeTasksPath(dir), plain = deploymentTaskSnapshotPath(dir);
+  // A run from the time of the fault has the owner record and no list.
+  assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: TASK_TIMING_UNAVAILABLE });
+  let state = emptyClaudeTasks(at(0));
+  writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
+  assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: "Waiting for first task", waiting: true });
+  state = mergeClaudeTasks(state, [row(1, "in_progress", 0.5), row(2, "in_progress", 0.7), row(3, "in_progress", 0.7)], at(1));
+  const saved = savedClaudeTasks(ID, LAUNCH, state);
+  writeClaudeTasks(dir, saved);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(dir).sort(), ["deployment-tasks.json.claude", "task-owner.json"]);
+  assert.deepEqual(readClaudeTasks(dir, ID, LAUNCH), saved);
+  const todo = readPublishedTodo(plain, ID, "claudecode");
+  // The one started last, and the higher number when two started together.
+  assert.equal(activeDeploymentTask(todo.tasks)?.id, 3);
+  // Every other saved list still allows one active task only.
+  assert.throws(() => createDeploymentTaskSnapshot({ deploymentId: ID, tasks: saved.snapshot.tasks, nextId: 4 }), /only one task/);
+
+  const good = readFileSync(path, "utf8"), value = JSON.parse(good);
+  const refused = () => assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: TASK_TIMING_UNAVAILABLE });
+  for (const change of [{ launch: "other" }, { deployment: "d-other1" }, { version: 2 }, { state: "waiting" }, { lost: [9] }, { lookedAt: iso(9) }, { snapshot: {} }]) {
+    writeFileSync(path, JSON.stringify({ ...value, ...change }));
+    refused();
+  }
+  writeFileSync(path, good.slice(0, 80));
+  refused();
+  writeFileSync(path, good);
+  chmodSync(path, 0o644);
+  refused();
+  chmodSync(path, 0o600);
+  assert.equal(readTaskPublication(plain, ID, "claudecode").notice, undefined);
+  renameSync(path, join(dir, "away"));
+  symlinkSync(join(dir, "away"), path);
+  refused();
+});
+
+test("the token names the list, not the time of the look", () => {
+  const one = mergeClaudeTasks(emptyClaudeTasks(at(0)), [row(1, "pending", 0.5)], at(1));
+  const later = mergeClaudeTasks(one, [row(1, "pending", 0.5)], at(2));
+  const changed = mergeClaudeTasks(later, [row(1, "in_progress", 2.5)], at(3));
+  const token = (state: typeof one) => claudeTasksToken(savedClaudeTasks(ID, LAUNCH, state));
+  assert.equal(token(one), token(later));
+  assert.notEqual(token(later), token(changed));
+});
+
+test("the watcher saves a change at once, renews a quiet list every five seconds and outlives errors", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const dir = folder(t);
+  let time = 0, looks = 0, answer: () => Promise<NativeTaskLook> = async () => ({ state: "missing" });
+  const watcher = watchTasks({ deployDir: dir, deploymentId: ID, generation: LAUNCH }, () => { looks++; return answer(); },
+    { now: () => BASE + time, steady: () => time });
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  const tick = async (seconds = 1) => { for (let i = 0; i < seconds; i++) { time += 1000; t.mock.timers.tick(1000); await settle(); } };
+  const looked = () => (Date.parse(readClaudeTasks(dir, ID, LAUNCH)!.lookedAt) - BASE) / 1000;
+  assert.equal(watcher.view().state, "absent");
+  await tick(4);
+  assert.equal(looked(), 0);
+  await tick();
+  assert.equal(looked(), 5);
+  answer = async () => ({ state: "list", rows: [row(1)] });
+  await tick();
+  assert.equal(looked(), 6);
+  const view = watcher.view();
+  assert.ok(view.state === "current" && view.snapshot.tasks.length === 1);
+  await tick(5);
+  assert.equal(looked(), 11);
+  assert.deepEqual({ ...watcher.view(), snapshot: 0 }, { ...view, snapshot: 0 }, "a renewal changed the token");
+  // Neither a failed look nor a missing folder changes a list that PA has seen.
+  for (const bad of [async () => { throw Error("disk"); }, async () => ({ state: "unreadable" as const }), async () => ({ state: "missing" as const })]) {
+    answer = bad;
+    await tick(6);
+    assert.equal(looked(), 11);
+  }
+  // Only one look runs at a time.
+  let release = (_: NativeTaskLook) => {};
+  answer = () => new Promise(resolve => { release = resolve; });
+  const before = looks;
+  await tick(3);
+  assert.equal(looks, before + 1);
+  release({ state: "list", rows: [row(1, "completed", 30)] });
+  await settle();
+  assert.equal(readClaudeTasks(dir, ID, LAUNCH)!.snapshot.tasks[0]!.status, "completed");
+  // A save that fails is repeated by the next look.
+  answer = async () => ({ state: "list", rows: [row(1, "completed", 30), row(2)] });
+  chmodSync(dir, 0o500);
+  await tick();
+  if (process.getuid?.() !== 0) assert.equal(readClaudeTasks(dir, ID, LAUNCH)!.snapshot.tasks.length, 1);
+  chmodSync(dir, 0o700);
+  await tick();
+  assert.equal(readClaudeTasks(dir, ID, LAUNCH)!.snapshot.tasks.length, 2);
+  await watcher.finish();
+  const end = looks;
+  await tick(5);
+  assert.equal(looks, end);
+});
+
+/** One small plan, entered in each runtime: an estimate of 120 seconds and one sub-task. */
+function plan(t: TestContext, runtime: "claudecode" | "codex" | "pi") {
+  const dir = folder(t, runtime);
+  if (runtime === "claudecode") {
+    const parent = { estimateSeconds: 120 }, child = { parentId: 1 };
+    let state = emptyClaudeTasks(at(0));
+    state = mergeClaudeTasks(state, [row(1, "in_progress", 0.5, parent), row(2, "pending", 0.6, child)], at(1));
+    state = mergeClaudeTasks(state, [row(1, "pending", 1.4, parent), row(2, "in_progress", 1.5, child)], at(2));
+    const step = (done: boolean) => {
+      if (done) state = mergeClaudeTasks(state, [row(1, "pending", 1.4, parent), row(2, "completed", 2.5, child)], at(3));
+      writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
+    };
+    return { dir, step };
+  }
+  const journal = taskJournal(dir, ID, LAUNCH, () => {});
+  let operation = 0;
+  const submit = (change: Parameters<typeof journal.submit>[1]) => assert.equal(journal.submit("o" + ++operation, change).state, "committed");
+  submit({ action: "add", text: "Task 1", estimateSeconds: 120 });
+  submit({ action: "add", text: "Task 2", parentId: 1 });
+  submit({ action: "start", id: 1 });
+  submit({ action: "start", id: 2 });
+  return { dir, step(done: boolean) { if (done) submit({ action: "complete", id: 2 }); } };
+}
+
+test("the same plan gives the same rows for Claude Code, Codex and Pi in every display", t => {
+  const shown = (["claudecode", "codex", "pi"] as const).map(runtime => {
+    const { dir, step } = plan(t, runtime), path = deploymentTaskSnapshotPath(dir);
+    const views = [false, true].flatMap(done => {
+      step(done);
+      // Pi names the time of its save; that note is known and not compared here.
+      const { snapshot } = readTaskPublication(path, ID, runtime);
+      const todo = readPublishedTodo(path, ID, runtime);
+      if (runtime === "pi") { delete todo.notice; delete todo.frozenAt; delete todo.unverifiedSave; }
+      const context = initialContextSnapshot({ cwd: dir, todo }, { env: {} });
+      const tasks = statusTasksFromSnapshot(context);
+      assert.equal(tasks.state, "ok");
+      if (tasks.state === "ok" && tasks.active) delete tasks.active.elapsedMs;
+      const times = (text: string) => text.replace(/\d{4}-\S+Z/g, "<time>").replace(/(running|actual|computed) (?:<1s|[\dhms ]*\d[hms])/g, "$1 <span>");
+      return [times(formatDeploymentTaskSection(snapshot!, undefined, { asOf: new Date().toISOString() })), tasks,
+        formatContextLines(context).slice(-3).map(times)];
+    });
+    const from = Date.parse("2026-12-01T00:00:00Z");
+    const daily = readProgress({ id: ID, folder: dir, runtime, from, to: Date.now() + 60_000 }, new ActivityBudget());
+    assert.deepEqual([daily.tasks, daily.activity.map(item => item.evidence)], [[], ["recorded"]]);
+    assert.equal(wroteSince(ID, dir, from), true);
+    return views;
+  });
+  assert.match(String(shown[0]![0]), /0\/2 completed[^]*○ #1 Task 1 · tracking children · actual <span> · computed <span> so far · estimate 2m\n {4}▶ #2 Task 2 · running <span>/);
+  assert.match(String(shown[0]![3]), /1\/2 completed[^]*✓ #2 Task 2 · actual <span>/);
+  assert.deepEqual(shown[0], shown[1]);
+  assert.deepEqual(shown[0], shown[2]);
+});
+
+test("the daily view counts the days on which a task started or ended, not the renewals", t => {
+  const dir = folder(t), day = 24 * 3600;
+  let state = emptyClaudeTasks(at(0));
+  state = mergeClaudeTasks(state, [row(1, "in_progress", 0.5), row(2, "pending", 0.6)], at(1));
+  // Created is not worked. The renewed copy is written three days later.
+  state = { ...state, look: at(3 * day - 1) };
+  state = mergeClaudeTasks(state, [row(1, "completed", 3 * day - 0.5), row(2, "pending", 0.6)], at(3 * day));
+  state = mergeClaudeTasks({ ...state, look: at(5 * day - 1) }, [row(1, "completed", 0), row(2, "pending", 0)], at(5 * day));
+  writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
+  const read = (from: number) => readProgress({ id: ID, folder: dir, runtime: "claudecode", from: BASE + from * day * 1000, to: BASE + (from + 1) * day * 1000 }, new ActivityBudget());
+  const worked = (from: number) => read(from).activity.map(item => item.at);
+  // A file time before the day hides nothing, and one inside it proves nothing.
+  for (const time of [BASE / 1000 - day, BASE / 1000 + 5 * day]) {
+    utimesSync(claudeTasksPath(dir), time, time);
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map(worked), [[iso(0.5)], [], [iso(3 * day - 0.5)], [], [], []]);
+    assert.equal(wroteSince(ID, dir, BASE + 2 * day * 1000), true);
+    assert.equal(wroteSince(ID, dir, BASE + 3 * day * 1000), false);
+  }
+  const small = new ActivityBudget({ collectionMs: 10000, inputBytes: 200, records: 100 });
+  assert.deepEqual(readProgress({ id: ID, folder: dir, runtime: "claudecode", from: BASE, to: BASE + 1000 }, small).tasks, ["budget-bytes"]);
+  writeFileSync(claudeTasksPath(dir), "{");
+  assert.deepEqual(read(0).tasks, ["source-unreadable"]);
+  assert.equal(wroteSince(ID, dir, BASE + 3 * day * 1000), true);
+});

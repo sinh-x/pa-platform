@@ -35,11 +35,14 @@ export interface TodoDetails extends Record<string, unknown> {
   notice?: string;
   frozenAt?: string;
   unverifiedSave?: true;
+  waiting?: true;
+  lost?: number[];
 }
 
 export function readPublishedTodo(path: string, id: string, runtime?: string, now?: Date): TodoDetails {
-  const { snapshot, notice, frozenAt, unverifiedSave } = readTaskPublication(path, id, runtime, undefined, now);
-  return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt, ...(unverifiedSave ? { unverifiedSave } : {}) };
+  const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost } = readTaskPublication(path, id, runtime, undefined, now);
+  return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt, ...(unverifiedSave ? { unverifiedSave } : {}),
+    ...(waiting ? { waiting } : {}), ...(lost ? { lost } : {}) };
 }
 
 export class TodoStore {

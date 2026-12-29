@@ -17,12 +17,12 @@ interface TaskPayload {
 }
 type Observe = (kind: "text" | "error", body: string, partType: string) => void;
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected task object");
   return value as Record<string, unknown>;
 }
 
-function taskId(value: unknown): number {
+export function taskId(value: unknown): number {
   const id = typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
   if (!Number.isSafeInteger(id) || id >= Number.MAX_SAFE_INTEGER) throw new Error("Invalid task ID");
   return id;

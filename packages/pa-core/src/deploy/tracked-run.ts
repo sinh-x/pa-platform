@@ -21,6 +21,7 @@ import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, T
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import type { NativeReader } from "../tracked-hooks/native-observation.js";
+import type { NativeTaskList } from "./claude-task-list.js";
 import { serveTasks } from "../tracked-hooks/task-server.js";
 import { serveChecks, type HeldRelease } from "../tracked-hooks/server.js";
 import { bindHooks, bindingDigest, type installationOwner, type ReleaseOwner } from "../tracked-hooks/release.js";
@@ -111,6 +112,8 @@ export interface TrackedRuntime {
   /** Build the command line. May write runtime files into the deployment folder.
    * For legacy adapters only, PA puts `--print` in front of these arguments; the runtime must accept it. */
   command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
+  /** The runtime's own task list for a launch, with the environment and directory of the session. */
+  taskList?(session: string, env: NodeJS.ProcessEnv, cwd: string): NativeTaskList;
   /** Where the runtime left the conversation record, when known after exit. */
   transcript?(launch: TrackedLaunch): string | undefined;
 }
@@ -965,7 +968,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   let owner: Awaited<ReturnType<typeof serveTasks>> | undefined;
   try {
     if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
-    owner = await serveTasks(session, observer);
+    owner = await serveTasks(session, observer, observer ? undefined : runtime.taskList?.(session.generation, env, cwd));
   }
   catch { return failedBinding(session, io, "tasks"); }
   using taskChannel = owner;
@@ -987,6 +990,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     if (!stream) throw error;
     return { exitCode: 127, errorMessage: "Codex process startup failed" };
   });
+  await taskChannel.finish();
 
   if (session.lease) {
     try { recordBinding(session.lease, "exit", env, worktree); }

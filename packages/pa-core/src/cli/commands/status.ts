@@ -5,6 +5,7 @@ import { maskSecrets, readActivityEvents } from "../../activity/index.js";
 import type { ActivityEvent } from "../../activity/index.js";
 import {
   deploymentTaskSnapshotPath,
+  NO_TASKS_IN_SESSION,
   deploymentTaskSnapshotUnavailableReason,
   formatDeploymentTaskSection,
   formatDeploymentTasksUnavailable,
@@ -596,10 +597,10 @@ function localDate(timestamp: string): string {
 async function formatDeploymentTaskEvidence(deployId: string, asOf: string | undefined, runtime: string | undefined, now: Date): Promise<string> {
   const path = deploymentTaskSnapshotPath(getDeploymentDir(deployId));
   try {
-    const { snapshot, notice, frozenAt, unverifiedSave } = await humanTaskPublication(path, deployId, runtime, !!asOf, now);
+    const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost } = await humanTaskPublication(path, deployId, runtime, !!asOf, now);
     return snapshot ? formatDeploymentTaskSection(snapshot, notice, {
-      asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt, saved: !!unverifiedSave,
-    }) : notice!;
+      asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt, saved: !!unverifiedSave, lost,
+    }) : waiting && !asOf ? NO_TASKS_IN_SESSION : notice!;
   } catch (error) {
     return formatDeploymentTasksUnavailable(deploymentTaskSnapshotUnavailableReason(error));
   }

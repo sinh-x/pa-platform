@@ -7,6 +7,8 @@ import { nativeSocket, receive } from "./channel.js";
 import { launchMembership } from "./membership.js";
 import { launchTasks, type TaskRequest, type TaskChange } from "./tasks.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
+import { watchTasks } from "./task-watcher.js";
+import type { NativeTaskList } from "../deploy/claude-task-list.js";
 import { inLaunchDirectory, type NativeEvent, type TaskCommand } from "./task-client.js";
 
 type Launch = LaunchReceipt & { duties: string[] };
@@ -44,7 +46,8 @@ function identify(launch: Launch, pid: number, runtime: number) {
       launch.duties.includes("claudecode.accepted-task-events")) return "cancel";
 }
 
-export async function serveTasks(launch: Launch, reader?: NativeReader) {
+export async function serveTasks(launch: Launch, reader?: NativeReader, list?: NativeTaskList) {
+  let watcher: ReturnType<typeof watchTasks> | undefined;
   const nativeRequests = new Map<string, { request: TaskRequest; session: string }>();
   function acceptNative(tasks: NonNullable<ReturnType<typeof launchTasks>>, event: NativeEvent, operation: string) {
     if (!reader || event.list !== launch.generation || !event.session || !operation ||
@@ -118,8 +121,8 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
         }
         if (outcome?.state !== "committed" && outcome?.state !== "replay") throw Error();
       }
-      const publication = tasks.publication()();
-      const waiting = launch.runtimeName === "codex" && publication.state === "absent";
+      const publication = watcher ? watcher.view() : tasks.publication()();
+      const waiting = (!!watcher || launch.runtimeName === "codex") && publication.state === "absent";
       const view = publication.state === "absent" || publication.state === "unconfirmed"
         ? { state: "unavailable" } : publication;
       if (!tasks.valid() || (!read && command.action !== "invalidate" && command.action !== "native" && view.state !== "current")) throw Error();
@@ -128,6 +131,7 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
   });
   function close() {
     epoch++;
+    watcher?.close();
     membership?.dispose();
     for (const socket of clients) socket.destroy();
     server.close();
@@ -148,7 +152,9 @@ export async function serveTasks(launch: Launch, reader?: NativeReader) {
       server.listen({ fd }, resolve);
     });
   } catch (error) { close(); throw error; }
+  if (list) watcher = watchTasks(launch, list);
   return {
+    async finish() { await watcher?.finish(); },
     env: { PA_TASK_SOCKET: path, PA_TASK_OWNER: String(process.pid) },
     attach(pid: number) {
       const runtime = readProcessFingerprint(pid);

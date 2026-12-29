@@ -1,6 +1,7 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { taskJournal } from "../deploy/task-journal.js";
+import { claudeTasksPath, readClaudeTasks, type SavedClaudeTasks } from "../deploy/claude-task-list.js";
 import { getActivityLogPath } from "../activity/index.js";
 import { deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, readTaskPublication } from "../deploy/task-snapshot.js";
 import type { ActivityBudget } from "./budget.js";
@@ -72,10 +73,20 @@ export function wroteSince(id: string, folder: string, from: number): boolean {
   if (recent(getActivityLogPath(id, folder))) return true;
   try {
     if (lstatSync(join(folder, "task-owner.json"), { throwIfNoEntry: false })) {
+      const claude = existsSync(claudeTasksPath(folder)) &&
+        claudeList(folder, id, JSON.parse(readFileSync(join(folder, "task-owner.json"), "utf8")));
+      // PA renews this file while nothing happens. Only the times of its tasks are work.
+      if (claude) return claude.snapshot.tasks.some(task => [task.startedAt, task.endedAt].some(at => (sourceTime(at) ?? -1) >= from));
       return ["current", "pending", "native"].some(key => recent(join(folder, "tasks-v2-" + key)));
     }
     return recent(deploymentTaskSnapshotPath(folder)) || recent(join(folder, "tasks-v2-current"));
   } catch { return true; }
+}
+
+/** PA's copy of Claude Code's own list. */
+function claudeList(folder: string, id: string, owner: Record<string, unknown>, budget?: ActivityBudget): SavedClaudeTasks | undefined {
+  if (owner["runtime"] !== "claudecode" || owner["deployment"] !== id || typeof owner["generation"] !== "string") throw new SourceGap("records-malformed");
+  return readClaudeTasks(folder, id, owner["generation"], bytes => { budget?.chargeRecords(); budget?.chargeBytes(bytes); });
 }
 
 function readLog(run: RunWindow, budget: ActivityBudget, note: Note): CoverageReason[] {
@@ -121,6 +132,11 @@ function readTasks(run: RunWindow, budget: ActivityBudget, note: Note): Coverage
   try {
     const owner = join(run.folder, "task-owner.json");
     if (lstatSync(owner, { throwIfNoEntry: false })) {
+      if (lstatSync(claudeTasksPath(run.folder), { throwIfNoEntry: false })) {
+        const claude = claudeList(run.folder, run.id, readRecord(owner, 4096, budget), budget);
+        if (claude) noteTimes(claude.snapshot.tasks);
+        return [];
+      }
       const pointer = join(run.folder, "tasks-v2-current");
       const dirty = ["pending", "native"].some(key => lstatSync(join(run.folder, "tasks-v2-" + key), { throwIfNoEntry: false }));
       if (dirty) return ["source-unreadable"];

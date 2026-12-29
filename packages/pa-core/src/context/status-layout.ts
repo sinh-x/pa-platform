@@ -10,7 +10,7 @@
 import { deploymentTaskDurationMs, formatTaskSeconds, sanitizeDeploymentTaskText } from "../deploy/task-snapshot.js";
 import type { GitDisplaySummary } from "./git-summary.js";
 import type { PaContextSnapshot } from "./context-state.js";
-import { contextClock } from "./render.js";
+import { contextClock, taskSegment } from "./render.js";
 
 export type StatusKind =
   | "model" | "effort" | "path" | "branch" | "git" | "add" | "del" | "untracked"
@@ -30,6 +30,7 @@ export type StatusTasks =
   | { state: "hidden" }
   | { state: "unavailable" }
   | { state: "empty" }
+  | { state: "waiting"; text: string }
   | { state: "notice"; text: string; completed?: number; total?: number }
   | { state: "ok"; completed: number; total: number; active?: { id: number; parentId?: number; text: string; elapsedMs?: number; estimateSeconds?: number } };
 
@@ -85,6 +86,7 @@ export function statusIdentityFromSnapshot(snapshot: PaContextSnapshot): StatusD
 export function statusTasksFromSnapshot(snapshot: PaContextSnapshot, options: { hidden?: boolean; available?: boolean } = {}): StatusTasks {
   if (options.hidden) return { state: "hidden" };
   const todo = snapshot.todo;
+  if (todo.waiting) return { state: "waiting", text: taskSegment(todo, contextClock(snapshot)) };
   if (todo.notice && !todo.frozenAt) return { state: "notice", text: todo.notice };
   if (options.available === false) return { state: "unavailable" };
   if (todo.notice) return { state: "notice", text: todo.notice, completed: todo.completed, total: todo.total };
@@ -261,6 +263,7 @@ function taskGroups(tasks: StatusTasks, detail: Detail): StatusGroup[] {
     case "hidden": return [];
     case "unavailable": return [[f("Tasks unavailable", "warning")]];
     case "empty": return [[f("No task added yet", "progress")]];
+    case "waiting": return [[f(tasks.text, "progress")]];
     case "notice": {
       const count = tasks.total !== undefined ? [[f(`${tasks.completed ?? 0}/${tasks.total}`, "progress")]] : [];
       const text = cleanStatusText(tasks.text, detail.taskText ? 72 : 24) ?? "Tasks unavailable";

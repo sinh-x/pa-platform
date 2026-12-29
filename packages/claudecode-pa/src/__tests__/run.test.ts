@@ -30,7 +30,7 @@ interface Settings {
 }
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
-  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$|CLAUDE_CONFIG_DIR$)/.test(key)));
   const root = mkdtempSync(join(realpathSync(tmpdir()), "cpa-run-"));
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
@@ -39,11 +39,11 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
   writeFileSync(join(config, "config.yaml"), "repos: {}\n");
   for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
-  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") });
   try { await run({ root, work }); }
   finally {
     closeDb();
-    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_|CLAUDE_CONFIG_DIR$)/.test(key)) delete process.env[key];
     Object.assign(process.env, saved);
     rmSync(root, { recursive: true, force: true });
   }
@@ -681,7 +681,7 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         assert.match(h.stderr[0]!, /accepted task updates/);
         assert.ok(!launch!.env.PA_HOOK_DUTIES?.includes("accepted-task-events"));
         const settings = readSettings(launch!);
-        assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? (missing ? undefined : "1"));
+        assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? "1");
         assert.equal(launch!.env.PA_CPA_SESSION_ID, launch!.env.CLAUDE_CODE_TASK_LIST_ID);
         const plugin = launch!.args[launch!.args.indexOf("--plugin-dir") + 1]!;
         assert.equal(existsSync(join(plugin, "commands/context.md")), !missing);

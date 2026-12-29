@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { ContextNativeReader, type ContextReadResult } from "./context-reader.js";
 import { CONTEXT_STARTED_AT_ENV, openDisplayCache } from "./display-cache.js";
 import type { TodoDetails, TodoTask } from "../deploy/task-store.js";
+import { activeDeploymentTask } from "../deploy/task-snapshot.js";
 
 const defaultNativeReader = new ContextNativeReader();
 const execFileAsync = promisify(execFile);
@@ -79,6 +80,10 @@ export interface TodoContext {
   frozenAt?: string;
   /** PAP-456 R9: frozen at an unconfirmed Pi save. */
   unverifiedSave?: true;
+  /** PA looks at the list and has not seen a task yet. */
+  waiting?: true;
+  /** Open tasks with an unknown end. */
+  lost?: number[];
   tasks: TodoTask[];
   total: number;
   completed: number;
@@ -392,7 +397,9 @@ export function todoContext(details: TodoDetails | undefined): TodoContext {
     ...(details?.notice ? { notice: details.notice, frozenAt: details.frozenAt, ...(details.unverifiedSave ? { unverifiedSave: true as const } : {}) } : {}),
     total: tasks.length,
     completed: tasks.filter((task) => task.status === "completed").length,
-    active: details?.notice ? undefined : tasks.find((task) => task.status === "in_progress"),
+    ...(details?.waiting ? { waiting: true as const } : {}),
+    ...(details?.lost ? { lost: [...details.lost] } : {}),
+    active: details?.notice ? undefined : activeDeploymentTask(tasks, details?.lost),
   };
 }
 

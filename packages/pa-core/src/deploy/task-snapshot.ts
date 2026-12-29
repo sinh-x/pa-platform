@@ -1,4 +1,5 @@
 import { taskJournal } from "./task-journal.js";
+import { readClaudeTasks } from "./claude-task-list.js";
 import { existsSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -38,6 +39,7 @@ export interface CreateDeploymentTaskSnapshotInput {
   updatedAt?: string;
   tasks: readonly DeploymentTask[];
   nextId: number;
+  severalActive?: boolean;
 }
 
 export interface DeploymentTaskSnapshotWriteOptions {
@@ -68,10 +70,11 @@ export function createDeploymentTaskSnapshot(input: CreateDeploymentTaskSnapshot
     tasks: input.tasks.map(cloneTask),
     nextId: input.nextId,
   };
-  return validateDeploymentTaskSnapshot(candidate, input.deploymentId);
+  return validateDeploymentTaskSnapshot(candidate, input.deploymentId, input);
 }
 
-export function validateDeploymentTaskSnapshot(value: unknown, expectedDeploymentId: string): DeploymentTaskSnapshot {
+/** Only PA's copy of Claude Code's own list may hold several active tasks. */
+export function validateDeploymentTaskSnapshot(value: unknown, expectedDeploymentId: string, options: { severalActive?: boolean } = {}): DeploymentTaskSnapshot {
   if (!isRecord(value)) throw malformed("snapshot must be an object");
   if (value["schemaVersion"] !== DEPLOYMENT_TASK_SNAPSHOT_VERSION) {
     throw new DeploymentTaskSnapshotError("unsupported_version", "Unsupported deployment task snapshot schema version");
@@ -113,7 +116,7 @@ export function validateDeploymentTaskSnapshot(value: unknown, expectedDeploymen
   }
   const maximumId = tasks.reduce((maximum, task) => Math.max(maximum, task.id), 0);
   if (value["nextId"] <= maximumId) throw malformed("nextId must be greater than every task ID");
-  if (tasks.filter((task) => task.status === "in_progress").length > 1) {
+  if (!options.severalActive && tasks.filter((task) => task.status === "in_progress").length > 1) {
     throw malformed("only one task may be in progress");
   }
   if (hasDeploymentTaskDependencyCycle(tasks)) throw malformed("task dependencies must not contain a cycle");
@@ -157,7 +160,7 @@ export function writeDeploymentTaskSnapshot(
   atomicTaskWrite(path, body, options);
 }
 
-function atomicTaskWrite(path: string, body: string, options: DeploymentTaskSnapshotWriteOptions = {}): void {
+export function atomicTaskWrite(path: string, body: string, options: DeploymentTaskSnapshotWriteOptions = {}): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
   try {
@@ -219,17 +222,21 @@ export interface TaskClock {
   frozen?: boolean;
   /** Frozen at an unconfirmed save: label open intervals as saved, not actual. */
   saved?: boolean;
+  /** Open tasks whose list vanished unseen: no running clock, end unknown. */
+  lost?: readonly number[];
 }
 
 function taskTiming(task: DeploymentTask, children: DeploymentTask[], clock: TaskClock): string {
   const fields: string[] = [];
-  const tracking = !clock.interrupted && !terminal(task) && !!task.startedAt && children.some(child => child.status === "in_progress");
+  const interrupted = clock.interrupted || !!clock.lost?.includes(task.id);
+  const tracking = !interrupted && !terminal(task) && !!task.startedAt &&
+    children.some(child => child.status === "in_progress" && !clock.lost?.includes(child.id));
   if (tracking) fields.push("tracking children");
   if (task.status === "cancelled") fields.push("cancelled");
   if (terminal(task)) {
     fields.push("actual " + durationLabel(deploymentTaskDurationMs(task)));
   } else if (task.startedAt || task.status === "in_progress") {
-    if (clock.interrupted) fields.push("interrupted", "end unknown");
+    if (interrupted) fields.push("interrupted", "end unknown");
     else {
       const label = clock.frozen && clock.saved && task.status === "in_progress" ? "saved"
         : tracking || task.status === "pending" || clock.frozen ? "actual" : "running";
@@ -245,14 +252,14 @@ function taskTiming(task: DeploymentTask, children: DeploymentTask[], clock: Tas
           (task.endedAt && child.endedAt && Date.parse(child.endedAt) > Date.parse(task.endedAt)))) {
         incomplete = true;
       }
-      const elapsed = deploymentTaskDurationMs(child, clock.asOf);
+      const elapsed = deploymentTaskDurationMs(child, clock.lost?.includes(child.id) ? undefined : clock.asOf);
       if (elapsed !== undefined) {
         timed++;
         subtotal += elapsed;
       }
     }
     if (incomplete) fields.push("inconsistent progress", "total incomplete");
-    const ongoing = !terminal(task) && !clock.interrupted && timed > 0;
+    const ongoing = !terminal(task) && !interrupted && timed > 0;
     fields.push("computed " + durationLabel(timed ? subtotal : undefined) + (ongoing ? " so far" : ""));
     if (timed < children.length) fields.push(`${timed} of ${children.length} timed`);
     if (pending) fields.push(`${pending} pending`);
@@ -459,6 +466,14 @@ function terminal(task: DeploymentTask): boolean {
   return task.status === "completed" || task.status === "cancelled";
 }
 
+export const isTerminalDeploymentTask = terminal;
+
+/** The task a status line names: the active one started last, or the higher number. */
+export function activeDeploymentTask<T extends DeploymentTask>(tasks: readonly T[], lost: readonly number[] = []): T | undefined {
+  return tasks.filter(task => task.status === "in_progress" && !lost.includes(task.id))
+    .sort((a, b) => (Date.parse(b.startedAt ?? "") || 0) - (Date.parse(a.startedAt ?? "") || 0) || b.id - a.id)[0];
+}
+
 /** Only call for a proven event. Reading or restoring a list supplies no such evidence. */
 export function recordDeploymentTaskEvent(
   task: DeploymentTask,
@@ -544,6 +559,8 @@ export function transitionDeploymentTask(
 }
 
 export const TASK_TIMING_UNAVAILABLE = "Task timing unavailable · last update unverified";
+export const WAITING_FOR_FIRST_TASK = "Waiting for first task";
+export const NO_TASKS_IN_SESSION = "No tasks in this session";
 type PublicationPhase = "updating" | "conflict" | "current";
 
 export function initializeClaudeTasks(dir: string, deploymentId: string, sessionId: string): void {
@@ -588,6 +605,10 @@ export interface TaskPublication {
   frozenAt?: string;
   /** A Pi list whose session branch was not confirmed current: frozen at its save. */
   unverifiedSave?: true;
+  /** PA looks at Claude Code's list and has not seen a task yet. */
+  waiting?: true;
+  /** Open tasks of a Claude Code list that vanished unseen. */
+  lost?: number[];
   /** Internal revision binding for the Pi display challenge. */
   journalToken?: string;
 }
@@ -614,6 +635,9 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       if (legacyOnly) return { notice: TASK_TIMING_UNAVAILABLE };
       const record = JSON.parse(readFileSync(owner, "utf8"));
       if (record.deployment !== id || (runtime && record.runtime !== runtime) || !record.generation) throw Error();
+      const claude = record.runtime === "claudecode" ? readClaudeTasks(dir, id, record.generation) : undefined;
+      if (claude) return claude.state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true }
+        : { snapshot: claude.snapshot, ...(claude.lost.length ? { lost: claude.lost } : {}) };
       const view = taskJournal(dir, id, record.generation, () => {}).readState();
       if (view.state === "unconfirmed") return { notice: record.runtime === "claudecode"
         ? "Task progress unconfirmed. Check the original operation with the session owner before retrying."

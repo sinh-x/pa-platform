@@ -1,4 +1,4 @@
-import { deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
+import { NO_TASKS_IN_SESSION, deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
 import type { ContextReadFailure, ContextReadStage } from "./context-reader.js";
 import type { PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
@@ -13,12 +13,12 @@ export function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot)
   const verified = deployment.projectionAvailable && !deployment.stale;
   if (verified && deployment.status && deployment.status !== "running") return { interrupted: true };
   if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}) };
-  if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString() };
+  if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString(), ...(todo.lost ? { lost: todo.lost } : {}) };
   return {};
 }
 
 export function taskSegment(todo: PaContextSnapshot["todo"], clock: TaskClock): string {
-  if (todo.notice) return todo.notice;
+  if (todo.notice) return todo.waiting && clock.interrupted ? NO_TASKS_IN_SESSION : todo.notice;
   const count = `todo:${todo.completed}/${todo.total}`;
   const task = todo.active;
   const { asOf } = clock;
@@ -82,7 +82,7 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
         ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
     : ["No session tasks"];
   const taskSection = snapshot.todo.notice && !snapshot.todo.frozenAt
-    ? [snapshot.todo.notice]
+    ? [taskSegment(snapshot.todo, contextClock(snapshot))]
     : [...(snapshot.todo.notice ? [snapshot.todo.notice] : []), `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines];
   return [
     ...deployment,
