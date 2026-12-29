@@ -19,8 +19,9 @@ const skillIntents = ["reference", "global-skill", "shared-skill"] as const;
 const heading = (value: unknown): value is string => typeof value === "string" && /^[\w .-]{1,100}$/.test(value);
 
 function section(source: string, name: string) {
-  const lines = source.split(/\r?\n/);
-  const indexes = lines.flatMap((line, index) => line === `## ${name}` ? [index] : []);
+  // Keep the original paragraph separators for exact projection from the pinned file.
+  const lines = source.split("\n");
+  const indexes = lines.flatMap((line, index) => line.replace(/\r$/, "") === `## ${name}` ? [index] : []);
   requireSelection(indexes.length === 1);
   const start = indexes[0]! + 1;
   const end = lines.findIndex((line, index) => index >= start && /^#{1,2} /.test(line));
@@ -177,7 +178,7 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
     if (!r.hostList.includes(host as typeof hosts[number]) || !r.launchList.includes(launch)) { excluded.set(key, "not-applicable"); continue; }
     if (r.kind !== "instruction") continue;
     try {
-      const content = section(text(read(r.path, r.sha256)), r.r.section as string).split(/\n\s*\n/)[Number(r.r.paragraph) - 1];
+      const content = section(text(read(r.path, r.sha256)), r.r.section as string).split(/\r?\n\s*\n/)[Number(r.r.paragraph) - 1];
       requireGuidance(r.path, content);
       if (r.r.adaptation) requireSelection(content.split(taskPhrase).length === 2);
       else requireSelection(!content.includes("`todo`"));

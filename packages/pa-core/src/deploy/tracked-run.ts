@@ -11,7 +11,7 @@ import { closeSync, constants, fstatSync, readSync, realpathSync, lstatSync, mkd
 import { isAbsolute, resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
-import { CodexGuideError, appendCodexTeam, generatePrimer } from "../primer/index.js";
+import { CodexGuideError, appendCodexTeam, generatePrimer, renderTrackedGuide } from "../primer/index.js";
 import { enforceTrackedStartup, measureTrackedStartup, type TrackedPrimerProjection, type TrackedStartupLedger } from "../primer/tracked-startup.js";
 import { openTrackedSelection, selectionDiagnostic, TrackedSelectionError, type CompactSelection, type TrackedSelectionOwner } from "./tracked-selection/index.js";
 import { createTrackedDelivery, type TrackedDelivery, type TrackedDeliveryOwner } from "./tracked-delivery.js";
@@ -700,9 +700,12 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   let compactSelection: CompactSelection | undefined;
   let trackedProjection: TrackedPrimerProjection | undefined;
+  const templateVars = { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10),
+    ...(ticket || codex ? { TICKET_ID: ticket ?? "" } : {}) };
   if (compactPlan) {
     try {
-      compactSelection = compactPlan.bind(release);
+      const host = runtime.runtime;
+      compactSelection = compactPlan.bind(release, raw => renderTrackedGuide(raw, host, templateVars));
       trackedProjection = { root: compactPlan.root, role: compactPlan.role, opening: compactPlan.opening, inline: compactPlan.inline, index: compactSelection.record.index };
     } catch (error) { return denySelection(error); }
   }
@@ -712,8 +715,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (codex) {
     try {
       primer = codexPrimerHeader(runtime, identity);
-      primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
-        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction, trackedProjection);
+      primer = appendCodexTeam(primer + "\n", team, mode, templateVars, cwd, teamInstruction, trackedProjection);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
       if (compactPlan) return denySelection(error);
@@ -727,7 +729,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       primer = generatePrimer({
         runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, trackedProjection, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
-        templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
+        templateVars,
         literalContext: contextBlock(identity),
       });
     } catch (error) {

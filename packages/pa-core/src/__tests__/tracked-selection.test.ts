@@ -147,13 +147,15 @@ test("tracked mode prose ending in a Markdown filename stays literal while absen
     for (const host of hosts) for (const owner of [undefined, f.owner]) {
       const r = launches(f.repo, host);
       const configure = (objective: string) => f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], objective }] });
+      const flags = owner ? [] : ["--dry-run"];
       configure(prose);
-      assert.equal(await r.start(["--dry-run"], owner), 0, r.errors.join("\n"));
+      assert.equal(await r.start(flags, owner), 0, r.errors.join("\n"));
+      assert.equal(!!r.launches[0]!.compact, !!owner);
       assert.equal(r.primers[0]!.split(prose).length, 2);
       configure("docs/absent.md");
-      assert.equal(await r.start(["--dry-run"], owner), 1);
+      assert.equal(await r.start(flags, owner), 1);
       assert.equal(r.launches.length, 1);
-      assert.equal(r.runs(), 0);
+      assert.equal(r.runs(), owner ? 1 : 0);
     }
   } finally { f.cleanup(); }
 });
@@ -527,12 +529,71 @@ test("real tracked builders deliver role, references and grouped inert registrat
   } finally { f.cleanup(); }
 });
 
-test("deferred reads verify the entire guide and omit only the duty already delivered at startup", async () => {
+test("deferred guide commands and variables use the original launch on every host", async () => {
+  const f = fixture();
+  try {
+    const path = "docs/later.md";
+    const text = "## Later\n\npa ticket show {{TICKET_ID}}\n<runtime-adapter> {{RUNTIME_ADAPTER}} {{TEAM_NAME}} {{DEPLOY_ID}}";
+    f.guidePairs.sources[path].sha256 = f.file(path, text);
+    f.file("launch-guide-pairs.yaml", f.guidePairs);
+    const release = inertRelease(join(f.root, "release"));
+    for (const runtime of hosts) {
+      const r = realBuilder(f, runtime, { async run(host) {
+        observeFirstTask(host, []);
+        const cli = runtime === "codex" ? "pa" : runtimeMap[runtime];
+        const expected = `## Later\n\n${cli} ticket show FIX-1\n${cli} ${cli} rogue-one ${host.deploymentId}`;
+        assert.equal(host.readGuide(path, "before-stage"), expected);
+        assert.equal(host.resume().readGuide(path, "before-stage"), expected);
+        writeFileSync(join(f.root, path), "altered");
+        assert.throws(() => host.readGuide(path, "before-stage"), /drift/);
+        writeFileSync(join(f.root, path), text);
+        return { exitCode: 0 };
+      } }, release);
+      assert.equal(await r.start(["--ticket", "FIX-1"]), 0, r.errors.join("\n"));
+    }
+  } finally { f.cleanup(); }
+});
+
+test("ambiguous inline duties in later guides refuse before dispatch", async () => {
   const f = fixture();
   try {
     const path = "docs/later.md";
     const duty = "Use the actually exposed `todo` tool. SHARED-DUTY";
-    const guide = "## Duty\n\n" + duty + "\n\nUnique later paragraph.\n";
+    const sha256 = f.file(path, "## Duty\n\n" + duty + "\n\n" + duty);
+    f.guidePairs.sources[path].sha256 = sha256;
+    f.file("launch-guide-pairs.yaml", f.guidePairs);
+    Object.assign(f.declaration.resources.instruction, { path, sha256 });
+    f.file("launch-selection.yaml", f.declaration);
+    for (const host of hosts) {
+      const r = launches(f.repo, host);
+      assert.equal(await r.start([], f.owner), 1);
+      assert.match(r.errors.at(-1)!, /duties conflict/);
+      assert.equal(r.launches.length, 0);
+    }
+    assert.ok(!existsSync(process.env.PA_REGISTRY_DB!));
+  } finally { f.cleanup(); }
+});
+
+test("a compact objective shared with an agent instruction appears once on each host", async () => {
+  const f = fixture();
+  try {
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], objective: "docs/role.md" }] });
+    for (const host of hosts) {
+      const r = launches(f.repo, host);
+      assert.equal(await r.start([], f.owner), 0, r.errors.join("\n"));
+      assert.equal(r.primers[0]!.split("ROLE-MARKER").length, 2, host);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("deferred reads verify the entire guide and omit only the duty already delivered at startup", async () => {
+  const f = fixture();
+  try {
+    const path = "docs/later.md";
+    const duty = "Use the actually exposed `todo` tool.\r\nSHARED-DUTY";
+    const guide = "## Duty\r\n\r\n" + duty + "\r\n\r\nUnique later paragraph.\r\n";
     const sha256 = f.file(path, guide);
     f.guidePairs.sources[path].sha256 = sha256;
     f.file("launch-guide-pairs.yaml", f.guidePairs);

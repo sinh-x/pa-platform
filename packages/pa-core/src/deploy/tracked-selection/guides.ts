@@ -55,16 +55,16 @@ export function readGuidePlan(read: SourceReader, manifestPin: string, team: Tea
   const excluded = list(optional(route, "excludeHosts", []), oneOf(hosts));
   requireSelection(!held.some(h => excluded.includes(h)));
   const state = launchClass !== "both" && launchClass !== launch || excluded.includes(host) ? "excluded" : held.includes(host) ? "held-owner" : "paired";
-  function capture(blockedGuidePaths: ReadonlySet<string>) {
+  function capture(blockedGuidePaths: ReadonlySet<string>, checkProjection: (path: string, body: string) => void) {
     requireSelection(!Object.keys(mode.project_guides ?? {}).length, "owner");
-    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins, blockedGuidePaths);
+    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins, blockedGuidePaths, checkProjection);
   }
   return { gate, state, capture };
 }
 
 function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, sources: Record<string, unknown>, pages: Record<string, unknown>,
     groups: Record<string, unknown>, route: Record<string, unknown>, gate: string, launchClass: string, excluded: readonly TrackedRuntimeName[],
-    sourcePins: Readonly<Record<string, string>>, blockedGuidePaths: ReadonlySet<string>) {
+    sourcePins: Readonly<Record<string, string>>, blockedGuidePaths: ReadonlySet<string>, checkProjection: (path: string, body: string) => void) {
   const page = own(route, "page") ? route.page : undefined;
   requireSelection(!own(route, "page") || id(page) && own(pages, page) && doc(pages[page]));
   const group = route.opening;
@@ -90,6 +90,7 @@ function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, s
     const firstUse = choice(info.firstUse, triggers);
     requireSelection(!embedded.has(path) || firstUse === "entry");
     const body = read(path, pin);
+    checkProjection(path, text(body));
     return { path, sha256: pin, firstUse: groupPaths.includes(path) ? "cycle-opening" as const : firstUse,
       projectionSha256: projection(path, pin, firstUse, body), sourceFirstUse: firstUse, embedded: embedded.has(path) };
   });

@@ -17,7 +17,7 @@ import { getDeploymentDir, getPlatformHomeDir, getSkillsDir } from "../paths.js"
 import { selectedPrimerBudget, SELECTED_PRIMER_BUDGET_PATH, SELECTED_RESOURCE_PREFIX } from "../selected-mode-resources.js";
 import { DEPLOYMENT_ID_PATTERN, MAX_DEPLOYMENT_CORRELATION_PATH_CHARS } from "../deploy/correlation.js";
 import { resolveRepoExecutionPath } from "../repos.js";
-import type { DeployMode, RuntimeName, SkillEntry, TeamConfig } from "../types.js";
+import type { DeployMode, RuntimeName, SkillEntry, TeamConfig, TrackedRuntimeName } from "../types.js";
 import { assertSupportedRuntime } from "../deploy/runtime-config.js";
 import { isPlainInteractiveMode } from "../deploy/control.js";
 import type { RepositoryAdmissionEvidence } from "../deploy/repository-admission.js";
@@ -141,7 +141,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
     procedures: skills => projection ? "" : renderAvailableProcedures(skills, skillsDir, options.runtime, options.modeResources, budget !== undefined),
     guides: docs => projection ? renderTrackedStartup(projection,
       raw => demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(raw, options.runtime)),
-      raw => demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(applyTemplateVars(raw, launchVars), options.runtime)))
+      raw => renderTrackedGuide(raw, options.runtime, launchVars))
       : renderProjectAgentGuides(docs, options.resolveFile, options.runtime, options.modeResources, options.templateVars, emitted, options.tracked),
     beforeSkills: () => [renderDeploymentInstructions(options.teamConfig, mode, options.runtime, document, options), ...(projection ? [] : ["## Skills"])],
     skills: skills => projection ? "" : renderSkills(skills, skillsDir, options.runtime, options.modeResources, emitted),
@@ -520,6 +520,8 @@ export function appendCodexTeam(prefix: string, teamConfig: TeamConfig, mode: De
 
 export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, teamConfig: TeamConfig, mode: DeployMode | undefined, templateVars: Record<string, string>, cwd: string, teamInstruction?: TeamInstruction, trackedProjection?: TrackedPrimerProjection): string {
   const emitted = new Set<string>();
+  const objective = mode?.objective ?? teamConfig.objective;
+  if (trackedProjection && isTrackedObjectiveFile(objective)) emitted.add(resolve(trackedProjection.root, objective));
   const adapt = (text: string) => text.replaceAll("<runtime-adapter>", "pa");
   function include(file: string, label: string, position?: number) {
     const path = resolve(trackedProjection?.root ?? getPlatformHomeDir(), file);
@@ -548,7 +550,7 @@ export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, team
     },
     guides(guides, sharedGuidePath) {
       if (trackedProjection) return renderTrackedStartup(trackedProjection, adapt,
-        raw => adapt(applyTemplateVars(raw, { ...templateVars, RUNTIME_ADAPTER: "pa" })));
+        raw => renderTrackedGuide(raw, "codex", templateVars));
       if (!guides.length && !sharedGuidePath) return "";
       const lines = ["## Workflow guides",
         runtime === "agy"
@@ -605,6 +607,14 @@ function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamCo
   const body = readFileSync(resolved, "utf-8");
   if (options.tracked && isPlaceholderTemplate(body)) throw new TeamCompositionError("role");
   return applyTemplateVars(body, options.templateVars ?? {});
+}
+
+/** Opening and deferred guides use the same launch context after source verification. */
+export function renderTrackedGuide(raw: string, runtime: TrackedRuntimeName, vars: Record<string, string>): string {
+  const adapter = runtime === "codex" ? "pa" : RUNTIME_ADAPTER[runtime];
+  const expanded = applyTemplateVars(raw, { TICKET_ID: "", ...vars, RUNTIME_ADAPTER: adapter });
+  return runtime === "codex" ? expanded.replaceAll("<runtime-adapter>", adapter)
+    : demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(expanded, runtime));
 }
 
 function applyTemplateVars(content: string, vars: Record<string, string>): string {

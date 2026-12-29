@@ -73,8 +73,6 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
       const bareCodex = input.host === "codex" && input.launch === "interactive" && !input.explicitTeam && !input.hasObjective;
       requireSelection(!bareCodex || delivery.idleRole === "passive" || delivery.idleRole === "initialization-turn", "delivery");
       const resources = readResources(read, pin("launch-selection.yaml"), team, mode, input.host, input.launch, owner.operatorChanges);
-      const guides = route.capture(resources.blockedGuidePaths);
-      const openingRefs = guides.index.filter(item => !item.embedded && opening.has(item.firstUse));
       function projectInline(path: string, body: string, phase: "startup" | "later") {
         for (const item of resources.inline.filter(item => item.path === path)) {
           requireSelection(body.split(item.source).length === 2, "conflict");
@@ -82,13 +80,16 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
         }
         return body;
       }
+      // Detect ambiguous overlaps during the existing verified capture, before dispatch.
+      const guides = route.capture(resources.blockedGuidePaths, (path, body) => projectInline(path, body, "later"));
+      const openingRefs = guides.index.filter(item => !item.embedded && opening.has(item.firstUse));
       return {
         intent, generation, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined,
         role: (path: string) => projectInline(path, guides.readRole(path), "startup"), root,
         opening: openingRefs.map(ref => ({ path: ref.path, body: projectInline(ref.path, guides.readGuide(ref.path, ref.firstUse), "startup") })),
         inline: resources.inline.filter(r => !openingRefs.some(ref => ref.path === r.path) && !guides.index.some(ref => ref.embedded && ref.path === r.path))
           .map(({ path, adapted }) => ({ path, body: adapted })),
-        bind(release: ReturnType<typeof bindHooks>) {
+        bind(release: ReturnType<typeof bindHooks>, renderGuide: (raw: string) => string) {
           const installed = release.binding;
           // Do not read the staged catalog as a release or bind it again. A
           // mismatching *existing* release cannot satisfy this admitted pair.
@@ -142,7 +143,7 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
             },
             readGuide(path: string, trigger: GuideTrigger) {
               // Verify the complete source before removing a duty already delivered at startup.
-              return projectInline(path, guides.readGuide(path, trigger), "later");
+              return renderGuide(projectInline(path, guides.readGuide(path, trigger), "later"));
             },
             readWorkflow(path: string, trigger: "explicit-ticket-guidance") {
               const selected = index.workflows.find(item => item.path === path && item.firstUse === trigger);
