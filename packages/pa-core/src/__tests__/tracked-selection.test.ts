@@ -400,6 +400,35 @@ function observeFirstTask(host: TrackedDelivery, events: string[]) {
   return body;
 }
 
+test("a workflow cannot also supply opening or deferred guides, roles or inline instructions", async () => {
+  const f = fixture();
+  try {
+    const guide = readFileSync(new URL("./fixtures/pap-466/p3/ticket-read-only.md", import.meta.url), "utf8");
+    const release = inertRelease(join(f.root, "release"));
+    for (const path of ["docs/start.md", "docs/later.md", "docs/role.md", "docs/task.md"] as const) {
+      const sha256 = path === "docs/task.md" ? f.declaration.resources.instruction.sha256 : f.file(path, guide);
+      if (path !== "docs/task.md") {
+        f.guidePairs.sources[path].sha256 = sha256;
+        f.file("launch-guide-pairs.yaml", f.guidePairs);
+      }
+      Object.assign(f.declaration.resources.workflow, { path, sha256 });
+      f.file("launch-selection.yaml", f.declaration);
+      for (const owner of [undefined, release]) {
+        const r = launches(f.repo, "pi");
+        assert.equal(await r.start([], f.owner, owner), 1, path);
+        assert.match(r.errors.at(-1)!, /duties conflict/);
+        assert.equal(r.launches.length, 0);
+      }
+      // The same conflict must win even if reading this source would fail.
+      unlinkSync(join(f.root, path));
+      const absent = launches(f.repo, "codex");
+      assert.equal(await absent.start([], f.owner), 1);
+      assert.match(absent.errors.at(-1)!, /duties conflict/);
+      f.file(path, guide);
+    }
+  } finally { f.cleanup(); }
+});
+
 test("real tracked builders deliver role, references and grouped inert registrations without copying a library", async t => {
   const f = fixture();
   try {
@@ -1163,6 +1192,17 @@ test("P4 actual Pi transport: external counts survive lost replies, contention, 
       assert.equal(await resumed.register(adapter), true);
       assert.equal(await resumed.register("same-name-substitute"), false);
       assert.deepEqual(backend.registrations().map(a => a.count), [1]);
+
+      const waiting = latch(), allowAccess = latch();
+      backend.controls.beforeAccess = async () => { waiting.release(); await allowAccess.wait; };
+      const cancelled = initial.lookup(request("41"));
+      try {
+        await waiting.wait;
+        assert.equal(await resumed.reconcile(request("41"), true), "held");
+      } finally { allowAccess.release(); }
+      assert.equal((await cancelled).status, "held");
+      assert.equal((await host.resume().operations!.lookup(request("41"))).status, "held");
+      assert.deepEqual(backend.events(), []);
 
       const pause = latch(), entered = latch();
       backend.controls.beforeAccess = async attempt => { if (attempt.id === "42") { entered.release(); await pause.wait; } };

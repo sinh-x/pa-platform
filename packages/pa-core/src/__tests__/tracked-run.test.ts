@@ -645,8 +645,14 @@ test("PAP-466 validates raw inputs first and requires a complete tracked role be
         rmSync(guide);
         const path = "docs/role.md";
         mkdirSync(join(home, "docs"), { recursive: true });
-        for (const role of [{ instruction: path }, { deploy_modes: [{ id: "rogue-one", objective: path }] }]) {
+        for (const role of [{ instruction: path }, { deploy_modes: [{ id: "rogue-one", objective: path }] }, { objective: path }]) {
           writeRogueOne(home, role);
+          if (role.objective) {
+            rmSync(join(home, path), { force: true });
+            await refuse(flags, /primer composition|team instructions/);
+            writeFileSync(join(home, path), "  \n");
+            await refuse(flags, /primer composition|team instructions/);
+          }
           const body = "# Template: <Role>\n\n<Duty> <Rule>";
           writeFileSync(join(home, path), body);
           await refuse(flags, /primer composition|team instructions/);
@@ -654,7 +660,7 @@ test("PAP-466 validates raw inputs first and requires a complete tracked role be
           let prepared = false;
           assert.equal(await runTrackedSession([...flags, "--dry-run"], {
             ...adapter, command(launch) {
-              assert.match(readFileSync(launch.primerPath, "utf8"), /<Duty> <Rule>/);
+              assert.equal(readFileSync(launch.primerPath, "utf8").split("<Duty> <Rule>").length, 2);
               prepared = true;
               return { binary: "fixture", args: [] };
             },
@@ -662,6 +668,19 @@ test("PAP-466 validates raw inputs first and requires a complete tracked role be
             io: { stdout() {}, stderr: s => errors.push(s) } }), 0, errors.join("\n"));
           assert.ok(prepared);
         }
+        writeRogueOne(home, { objective: "docs/absent.md", deploy_modes: [{ id: "rogue-one", objective: "Use literal prose." }] });
+        let override = false;
+        assert.equal(await runTrackedSession([...flags, "--dry-run", "--objective", "docs/operator.md"], {
+          ...adapter, command(launch) {
+            const primer = readFileSync(launch.primerPath, "utf8");
+            assert.match(primer, /Use literal prose\./);
+            assert.doesNotMatch(primer, /absent\.md/);
+            override = true;
+            return { binary: "fixture", args: [] };
+          },
+        }, { cwd: f.repo, env: { NO_COLOR: "1" }, run: assert.fail, detach: assert.fail,
+          io: { stdout() {}, stderr: s => errors.push(s) } }), 0, errors.join("\n"));
+        assert.ok(override);
       }
       assert.equal(existsSync(process.env.PA_REGISTRY_DB!), false);
     }

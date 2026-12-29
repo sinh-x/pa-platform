@@ -51,15 +51,16 @@ export function readGuidePlan(read: SourceReader, manifestPin: string, team: Tea
   const excluded = list(optional(route, "excludeHosts", []), oneOf(hosts));
   requireSelection(!held.some(h => excluded.includes(h)));
   const state = launchClass !== "both" && launchClass !== launch || excluded.includes(host) ? "excluded" : held.includes(host) ? "held-owner" : "paired";
-  function capture() {
+  function capture(workflowPaths: ReadonlySet<string>) {
     requireSelection(!Object.keys(mode.project_guides ?? {}).length, "owner");
-    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins);
+    return captureGuides(read, team, mode, sources, pages, groups, route, gate, launchClass, excluded, sourcePins, workflowPaths);
   }
   return { gate, state, capture };
 }
 
 function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, sources: Record<string, unknown>, pages: Record<string, unknown>,
-    groups: Record<string, unknown>, route: Record<string, unknown>, gate: string, launchClass: string, excluded: readonly TrackedRuntimeName[], sourcePins: Readonly<Record<string, string>>) {
+    groups: Record<string, unknown>, route: Record<string, unknown>, gate: string, launchClass: string, excluded: readonly TrackedRuntimeName[],
+    sourcePins: Readonly<Record<string, string>>, workflowPaths: ReadonlySet<string>) {
   const page = own(route, "page") ? route.page : undefined;
   requireSelection(!own(route, "page") || id(page) && own(pages, page) && doc(pages[page]));
   const group = route.opening;
@@ -74,6 +75,7 @@ function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, s
   const objective = mode.objective ?? team.objective;
   if (!objective.includes("\n") && objective.endsWith(".md")) embedded.add(objective);
   const paths = [...new Set([...embedded, ...guides, ...groupPaths, ...(typeof page === "string" ? [pages[page] as string] : [])])];
+  requireSelection(paths.every(path => !workflowPaths.has(path)), "conflict");
   const references = paths.map(path => {
     requireSelection(doc(path), "missing");
     const info = own(sources, path) ? fields(sources[path], ["sha256", "firstUse"]) :

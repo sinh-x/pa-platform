@@ -83,6 +83,10 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
     }
     return [key, { key, kind, path, sha256, provider, required, intent, phase, hostList, launchList, dependencies, add, disable, successors, r }] as const;
   }));
+  // A workflow has a separate, host-scoped reader. Reserve its locator
+  // before any startup paragraph or guide can read the same file.
+  const workflowPaths = new Set([...parsed.values()].filter(r => r.kind === "workflow").map(r => r.path));
+  for (const r of parsed.values()) if (r.kind === "instruction") requireSelection(!workflowPaths.has(r.path), "conflict");
   const done = new Set<string>(), visiting = new Set<string>();
   function visit(key: string) {
     if (done.has(key)) return;
@@ -201,7 +205,7 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
   });
   const h = choice(host, hosts);
   return {
-    entries, dispositions, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
+    entries, dispositions, workflowPaths, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
     inline: entries.flatMap(r => r.kind === "instruction" ? [{ path: r.path, ...paragraphs.get(r.id)! }] : []),
     workflow: entries.filter(r => r.kind === "workflow").map(r => ({ ...r, firstUse: "explicit-ticket-guidance" as const, section: ticketHeadings[h] })),
     readWorkflow(path: string, pin: string) {

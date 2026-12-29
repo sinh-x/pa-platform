@@ -583,7 +583,16 @@ function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamCo
   if (options.trackedProjection) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.trackedProjection.role(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});
-  if (!mode?.objective) return applyTemplateVars(rawObjective, options.templateVars ?? {});
+  if (!mode?.objective) {
+    // Only an inherited configuration reference can supply this file.
+    // Operator text is rendered separately in Additional Instructions.
+    if (options.tracked && rawObjective.endsWith(".md") && !/\s/.test(rawObjective)) {
+      const role = captureTeamInstruction({ ...options.teamConfig, instruction: rawObjective });
+      if (!role || isPlaceholderTemplate(role.body)) throw new TeamCompositionError("role");
+      return applyTemplateVars(role.body, options.templateVars ?? {});
+    }
+    return applyTemplateVars(rawObjective, options.templateVars ?? {});
+  }
 
   const resolved = options.resolveFile?.(mode.objective) ?? resolve(getPlatformHomeDir(), mode.objective);
   if (!existsSync(resolved)) return applyTemplateVars(rawObjective, options.templateVars ?? {});
