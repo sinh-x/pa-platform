@@ -1,9 +1,9 @@
-import { taskJournal, type NativeSource, type JournalView, type Projection, type Outcome } from "../deploy/task-journal.js";
+import { taskJournal, type JournalView, type Projection, type Outcome } from "../deploy/task-journal.js";
 import { requireProof, type TaskRequest } from "../deploy/task-history.js";
 import type { launchMembership } from "./membership.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
 
-export type { NativeSource, Outcome, Projection, TaskRequest };
+export type { Outcome, Projection, TaskRequest };
 export type { TaskChange } from "../deploy/task-history.js";
 
 // Only the supervisor supplies the receipt and membership owner. A wire
@@ -22,11 +22,9 @@ export function launchTasks(receipt: LaunchReceipt, membership: ReturnType<typeo
     dispose: attachment.dispose,
     read: journal.read,
     submit: role === "tasks" ? journal.submit : undefined,
-    reserveNative: role === "tasks" ? journal.reserveNative : undefined,
-    reconcile: role === "tasks" ? journal.reconcile : undefined,
-    apply(request: TaskRequest, native?: NativeSource): Outcome {
+    apply(request: TaskRequest): Outcome {
       if (role !== "tasks") return { state: "unavailable" };
-      return journal.apply(request, native);
+      return journal.apply(request);
     },
     publication: taskPublication(journal.readState),
   };
@@ -43,8 +41,7 @@ export function taskPublication(read: () => JournalView) {
       if (selected !== sequence || observed.state === "unavailable") return { state: "unavailable" };
       const current = read();
       if (selected !== sequence || current.state !== observed.state ||
-          ("token" in current && (!("token" in observed) || current.token !== observed.token)) ||
-          (current.state === "stale" && observed.state === "stale" && current.reason !== observed.reason)) {
+          ("token" in current && (!("token" in observed) || current.token !== observed.token))) {
         return { state: "unavailable" };
       }
       return current;

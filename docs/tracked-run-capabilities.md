@@ -62,7 +62,7 @@ Exactly one `## Launch facts` section describes the launch observation, not curr
 | `Branch` | Branch name, `detached HEAD`, or `unknown`. |
 | `Ticket` | Supplied or inherited ID; `none` if absent. |
 | `Ticket worktree` | `not requested`, `reused`, `acquired`; in preview `would reuse` or `would acquire`. Includes the selection warning if a branch switch was not made. Treehouse may retain its ticket lease; that is not PA writer custody. |
-| `PA helpers` | Pi utility names, with omitted tools marked; Claude Code: `no in-session PA tools`. This does not enumerate the runtime's own tools. Codex: the `cxpa task` and `cxpa report` commands. |
+| `PA helpers` | Pi utility names, with omitted tools marked; Claude Code: how to use the metadata of `TaskCreate`, or that this session has no task tools. This does not enumerate the runtime's own tools. Codex: the `cxpa task` and `cxpa report` commands. |
 | `CLI` | `ppa` or `cpa` and the common ticket, bulletin, registry and delegate commands. Codex: `pa status` and `pa ticket show`. |
 
 Git observations are best effort and bounded. An unreadable checkout does not prevent a session from starting. If the branch matters to an edit, inspect it again immediately before editing.
@@ -92,7 +92,7 @@ The Codex column comes from [the Codex guide](codex-tracked-run.md) and its scri
 
 `PA_RUN_TOOLS=0` omits Pi's four `pa_*` tools; `PA_RUN_UTILITIES=0` also omits Todo and Question. On Pi, neither disables the shell CLI or turns off the shared tool-call safety checks. Claude Code in-session PA tools are unavailable by design (CPA adapter); use `cpa` in the shell.
 
-**Claude task comparison:** on Claude Code 2.1.337, the plain `claude -p /cost` initialization listed `Task` and `TaskStop`, but not `TaskCreate`, `TaskGet`, `TaskList` or `TaskUpdate`. The same print-mode probe under `cpa run` listed all four. PAP-423 already sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` unless the operator has supplied a value. No new task-tool override is necessary. This is a Claude Code switch; recheck it after upgrading.
+**Claude task comparison:** on Claude Code 2.1.337, the plain `claude -p /cost` initialization listed `Task` and `TaskStop`, but not `TaskCreate`, `TaskGet`, `TaskList` or `TaskUpdate`. The same print-mode probe under `cpa run` listed all four. PA sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` on every tracked launch, also without an eligible hook release, unless the operator has supplied a value. This is a Claude Code switch; recheck it after upgrading.
 
 ## Check the sample team
 

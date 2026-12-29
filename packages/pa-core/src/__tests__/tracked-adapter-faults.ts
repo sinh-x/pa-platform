@@ -97,8 +97,13 @@ export function savedTasks(dir: string) {
     requests: bytes.map(text => JSON.parse(text).request as { operation: string; change: SavedChange }),
     tasks: (bytes.length ? JSON.parse(bytes.at(-1)!).result.snapshot.tasks : []) as Row[],
     pending: has("pending"),
-    native: has("native"),
+    /** PA's copy of Claude Code's own list, without the time of the last look. */
+    copy: existsSync(join(dir, "deployment-tasks.json.claude")) ? copied(dir) : undefined,
   };
+}
+function copied(dir: string) {
+  const { state, snapshot } = JSON.parse(readFileSync(join(dir, "deployment-tasks.json.claude"), "utf8"));
+  return { state, tasks: snapshot.tasks as Row[] };
 }
 type Saved = ReturnType<typeof savedTasks>;
 
@@ -114,7 +119,7 @@ export type Change = { action: "add"; text: string; parentId?: number } | { acti
   | { action: "start" | "complete" | "cancel" | "delete"; id: number };
 
 export interface TaskAdapter {
-  host: "pi" | "claudecode" | "codex";
+  host: "pi" | "codex";
   dir: string;
   /** One native attempt. True only when the adapter itself confirmed it. */
   apply(operation: string, change: Change): Promise<boolean>;
@@ -122,10 +127,6 @@ export interface TaskAdapter {
   read(): Promise<Row[] | undefined>;
   /** The host can present the same operation identity again. */
   replays: boolean;
-  /** Host event before the fault, such as a native preflight. */
-  prepare?(operation: string, change: Change): Promise<void>;
-  /** The host changed nothing it can prove. The adapter must keep withholding. */
-  unproven?(operation: string, change: Change): Promise<void>;
   /** Attempt a change that the owner must refuse. */
   refuse(operation: string, change: Change): Promise<void>;
 }
@@ -165,13 +166,12 @@ export async function faultCorpus(t: TestContext, faults: ReturnType<typeof owne
   await intact(3);
   const record = (fault: string, before: Saved, middle: Saved, effect: number) => t.diagnostic(JSON.stringify({
     host: a.host, fault, predecessor: before.pointer?.token.slice(0, 12), interrupted: middle.pointer?.token.slice(0, 12),
-    pending: middle.pending, divergence: middle.native, successor: savedTasks(a.dir).pointer?.token.slice(0, 12), effect,
+    pending: middle.pending, successor: savedTasks(a.dir).pointer?.token.slice(0, 12), effect,
   }));
 
   for (const fault of ["lock", "writer", "pointer", "switched"] as const) {
     const change: Change = { action: "update", id: 6, text: "after " + fault };
     const operation = "fault-" + fault;
-    await a.prepare?.(operation, change);
     const before = savedTasks(a.dir);
     let release;
     if (fault === "lock") release = await holdLock(a.dir);
@@ -188,7 +188,6 @@ export async function faultCorpus(t: TestContext, faults: ReturnType<typeof owne
     assert.equal(middle.pending, fault !== "lock");
     // A reader sees a complete frame or nothing. It cannot call the old one current.
     if (middle.pending) assert.equal(await a.read(), undefined);
-    await a.unproven?.(operation, change);
     if (a.replays) {
       assert.equal(await a.apply(operation, change), true, "the original operation did not reconcile");
       const settled = savedTasks(a.dir);
@@ -215,12 +214,11 @@ export async function faultCorpus(t: TestContext, faults: ReturnType<typeof owne
 
   // The save commits and only its reply is lost: 3/8 becomes 4/8 exactly once.
   const done: Change = { action: "complete", id: 7 };
-  await a.prepare?.("fault-ack", done);
   const before = savedTasks(a.dir);
   faults.arm("ack");
   const confirmed = await a.apply("fault-ack", done);
   assert.equal(faults.armed, undefined);
-  if (a.host !== "claudecode") assert.equal(confirmed, false);
+  assert.equal(confirmed, false);
   const middle = savedTasks(a.dir);
   assert.equal(middle.pointer?.revision, before.pointer!.revision + 1);
   const finished = (await intact(4))[6]!;

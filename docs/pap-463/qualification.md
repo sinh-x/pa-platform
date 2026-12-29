@@ -82,5 +82,6 @@ For each route, record:
 A failed or missing row keeps that route unqualified. Do not shorten the table
 to make it pass.
 
-Known gaps: Claude Code offers no independent ordered source of task changes.
-Codex can continue after some hook failures. A stand-in host proves neither.
+Known gaps: Claude Code's task files and its task tool switch are internal, so
+recheck both after an upgrade. Codex can continue after some hook failures. A
+stand-in host proves neither.

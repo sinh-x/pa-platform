@@ -6,6 +6,7 @@ import type { ActivityEvent } from "../../activity/index.js";
 import {
   deploymentTaskSnapshotPath,
   NO_TASKS_IN_SESSION,
+  WAITING_FOR_FIRST_TASK,
   deploymentTaskSnapshotUnavailableReason,
   formatDeploymentTaskSection,
   formatDeploymentTasksUnavailable,
@@ -599,9 +600,10 @@ async function formatDeploymentTaskEvidence(deployId: string, asOf: string | und
   try {
     const saved = await humanTaskPublication(path, deployId, runtime, !!asOf, now);
     const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost, unread } = !asOf && saved.settled ? saved.settled : saved;
+    if (waiting) return asOf ? WAITING_FOR_FIRST_TASK : NO_TASKS_IN_SESSION;
     return snapshot ? (unread ? notice + "\n" : "") + formatDeploymentTaskSection(snapshot, unread ? undefined : notice, {
       asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt, saved: !!unverifiedSave, lost,
-    }) : waiting && !asOf ? NO_TASKS_IN_SESSION : notice!;
+    }) : notice!;
   } catch (error) {
     return formatDeploymentTasksUnavailable(deploymentTaskSnapshotUnavailableReason(error));
   }

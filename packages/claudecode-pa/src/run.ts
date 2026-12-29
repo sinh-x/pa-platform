@@ -4,12 +4,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runTrackedSession, type TrackedEffortEvidenceReader, type TrackedRunDependencies, type TrackedRuntime } from "@pa-platform/pa-core";
-import { CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
+import { CLAUDE_NO_TASK_TOOLS, CLAUDE_TASK_GUIDE, CLAUDE_BINARY_ENV, CLAUDE_SESSION_FILE } from "./adapter.js";
 import { writeClaudeEnvelope } from "./envelope.js";
 import { claudeTaskFolder, claudeTaskList } from "./task-list.js";
 
 /** Internal Claude Code switch (read from 2.1.337, not documented): recheck after Claude Code upgrades. */
 export const CLAUDE_TASK_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+
+/** Claude Code reads these as no, also when the value is empty. Any other value counts as yes. */
+const taskToolsOff = (env: NodeJS.ProcessEnv) => /^\s*(|0|false|no|off)\s*$/i.test(env[CLAUDE_TASK_TOOLS_ENV] ?? "1");
 
 export interface ClaudeRunDependencies extends TrackedRunDependencies {
   binary?: string; hookScriptPath?: string;
@@ -35,7 +38,7 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
   const binary = deps.binary ?? env[CLAUDE_BINARY_ENV] ?? "claude";
   return {
     runtime: "claudecode", cli: "cpa", label: "Claude Code", defaultModel: "claude-code-default", provider: "anthropic", sessionFileName: CLAUDE_SESSION_FILE,
-    sessionHelpers: CLAUDE_TASK_GUIDE,
+    sessionHelpers: taskToolsOff(env) ? CLAUDE_NO_TASK_TOOLS : CLAUDE_TASK_GUIDE,
     effort: { binary, evidence: deps.effortEvidence ?? directClaudeEffort },
     helpNotes: ["Adds the read-only PA status line for this launch. Set PA_RUN_CONTEXT=0 to keep your profile's status line."],
     command(launch) {
@@ -54,7 +57,7 @@ export function claudeTrackedRuntime(deps: ClaudeRunDependencies = {}): TrackedR
       const taskTools: Record<string, string> = env[CLAUDE_TASK_TOOLS_ENV] === undefined ? { [CLAUDE_TASK_TOOLS_ENV]: "1" } : {};
       return { binary: launch.executable?.path ?? binary, args, env: { PA_CPA_SESSION_ID: launch.sessionId, CLAUDE_CODE_TASK_LIST_ID: launch.sessionId, ...taskTools } };
     },
-    taskList: (session, childEnv, cwd) => claudeTaskList(claudeTaskFolder(session, childEnv, cwd)),
+    taskList: (session, childEnv, cwd) => taskToolsOff(childEnv) ? "off" : claudeTaskList(claudeTaskFolder(session, childEnv, cwd)),
     transcript(launch) {
       // Written by the bridge hook at session start. The transcript is not copied.
       const pointer = resolve(launch.deployDir, "claudecode", "transcript-path.txt");

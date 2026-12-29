@@ -1,15 +1,14 @@
-import { nativeObservation, type NativeReader } from "./native-observation.js";
 import { writeFileSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { readProcessFingerprint } from "../deploy/repository-admission.js";
 import { nativeSocket, receive } from "./channel.js";
 import { launchMembership } from "./membership.js";
-import { launchTasks, type TaskRequest, type TaskChange } from "./tasks.js";
+import { launchTasks, type TaskChange } from "./tasks.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
 import { watchTasks } from "./task-watcher.js";
-import type { NativeTaskList } from "../deploy/claude-task-list.js";
-import { inLaunchDirectory, type NativeEvent, type TaskCommand, type TaskNews } from "./task-client.js";
+import { claudeTasksOff, writeClaudeTasks, type NativeTaskList } from "../deploy/claude-task-list.js";
+import { inLaunchDirectory, type TaskCommand, type TaskNews } from "./task-client.js";
 
 type Launch = LaunchReceipt & { duties: string[] };
 function parent(pid: number) {
@@ -30,10 +29,8 @@ function identify(launch: Launch, pid: number, runtime: number) {
     if (host === "codex" && entry("codex-pa/dist/statusline") && launch.duties.includes("codex.context-view")) return "display";
     if (host === "codex" && entry("codex-pa/dist/bridge/status-start") && launch.duties.includes("codex.startup-observation")) return "startup";
     if (host === "claudecode" && entry("claudecode-pa/dist/bridge/statusline") && launch.duties.includes("claudecode.context-view")) return "display";
-    if (host === "claudecode" && entry("claudecode-pa/dist/bridge/hook") && flag === "--track-only") {
-      if (launch.duties.includes("claudecode.accepted-task-events")) return "native";
-      if (launch.duties.includes("claudecode.launch-tracking")) return "news";
-    }
+    if (host === "claudecode" && entry("claudecode-pa/dist/bridge/hook") && flag === "--track-only" &&
+        launch.duties.includes("claudecode.accepted-task-events")) return "news";
   }
   if (action === "context" && readFileSync(`/proc/${ancestor}/cmdline`, "utf8").split("\0")[1] ===
       fileURLToPath(new URL("../cli/launcher.js", import.meta.url))) ancestor = parent(ancestor);
@@ -44,8 +41,6 @@ function identify(launch: Launch, pid: number, runtime: number) {
   if (ancestor !== runtime) return;
   if (action === "context" && ["pi", "claudecode", "codex"].some(name => entry(name + "-pa/dist/cli"))) return "display";
   if (entry("codex-pa/dist/cli") && host === "codex") return action === "task" ? "codex" : action === "report" ? "display" : undefined;
-  if (entry("claudecode-pa/dist/cli") && host === "claudecode" && action === "task" && flag === "cancel" &&
-      launch.duties.includes("claudecode.accepted-task-events")) return "cancel";
 }
 
 /** The number of one task and what happened to it. Any other field refuses the whole message. */
@@ -57,28 +52,8 @@ function taskNews(message: Record<string, unknown>, list: string): TaskNews {
   return command;
 }
 
-export async function serveTasks(launch: Launch, reader?: NativeReader, list?: NativeTaskList) {
+export async function serveTasks(launch: Launch, list?: NativeTaskList | "off") {
   let watcher: ReturnType<typeof watchTasks> | undefined;
-  const nativeRequests = new Map<string, { request: TaskRequest; session: string }>();
-  function acceptNative(tasks: NonNullable<ReturnType<typeof launchTasks>>, event: NativeEvent, operation: string) {
-    if (!reader || event.list !== launch.generation || !event.session || !operation ||
-        !["add", "delete", "external"].includes(event.change.action)) throw Error();
-    const prior = tasks.read();
-    const known = nativeRequests.get(operation);
-    if (!known && prior.state === "stale") throw Error();
-    const request = known?.request ?? { operation, change: event.change,
-      predecessor: prior.state === "current" ? prior.token : null };
-    if (known && (known.session !== event.session || JSON.stringify(request.change) !== JSON.stringify(event.change))) throw Error();
-    if (!known) {
-      if (tasks.reserveNative?.(request) !== "reserved") throw Error();
-      nativeRequests.set(operation, { request, session: event.session });
-    }
-    if (event.phase === "reserve") return;
-    const source = nativeObservation(reader, event, operation);
-    if (!source || event.phase !== "result") throw Error();
-    const result = source.restored ? tasks.reconcile?.(request, source) : tasks.apply(request, source);
-    if (result?.state !== "committed" && result?.state !== "replay") throw Error();
-  }
   const open = nativeSocket();
   const dir = mkdtempSync("/tmp/pa-tasks-");
   const path = dir + "/peer";
@@ -113,15 +88,11 @@ export async function serveTasks(launch: Launch, reader?: NativeReader, list?: N
         return;
       }
       verifyStart(launch);
-      if (command.action === "native") {
-        if (role !== "native") throw Error();
-        acceptNative(tasks, command, message.operation);
-      } else if (command.action === "invalidate") {
-        if (role !== "pi" && role !== "native") throw Error();
+      if (command.action === "invalidate") {
+        if (role !== "pi") throw Error();
         epoch++;
       } else if (!read) {
-        if (role === "cancel" ? command.action !== "cancel" :
-            role === "startup" || role === "native" ? command.action !== "initialize" :
+        if (role === "startup" ? command.action !== "initialize" :
             role === "pi" || role === "codex" ? command.action === "external" ||
               (role === "codex" && command.action === "initialize") : true) throw Error();
         // Only a lock miss before any journal access may be retried. Never
@@ -144,7 +115,7 @@ export async function serveTasks(launch: Launch, reader?: NativeReader, list?: N
       const waiting = (!!watcher || launch.runtimeName === "codex") && publication.state === "absent";
       const view = publication.state === "absent" || publication.state === "unconfirmed"
         ? { state: "unavailable" } : publication;
-      if (!tasks.valid() || (!read && command.action !== "invalidate" && command.action !== "native" && view.state !== "current")) throw Error();
+      if (!tasks.valid() || (!read && command.action !== "invalidate" && view.state !== "current")) throw Error();
       socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view, waiting } }));
     }
   });
@@ -171,7 +142,9 @@ export async function serveTasks(launch: Launch, reader?: NativeReader, list?: N
       server.listen({ fd }, resolve);
     });
   } catch (error) { close(); throw error; }
-  if (list) watcher = watchTasks(launch, list);
+  if (list === "off") {
+    try { writeClaudeTasks(launch.deployDir, claudeTasksOff(launch.deploymentId, launch.generation)); } catch { /* Displays say that the list is unavailable. */ }
+  } else if (list) watcher = watchTasks(launch, list);
   return {
     async finish() { await watcher?.finish(); },
     env: { PA_TASK_SOCKET: path, PA_TASK_OWNER: String(process.pid) },

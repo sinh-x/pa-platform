@@ -20,7 +20,6 @@ import { loadTeamConfig } from "../teams/index.js";
 import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
-import type { NativeReader } from "../tracked-hooks/native-observation.js";
 import type { NativeTaskList } from "./claude-task-list.js";
 import { serveTasks } from "../tracked-hooks/task-server.js";
 import { serveChecks, type HeldRelease } from "../tracked-hooks/server.js";
@@ -54,7 +53,6 @@ export type TrackedRunner = (binary: string, args: readonly string[], opts: { cw
 /** Starts the detached supervisor for a headless session; resolves false when it could not be started. */
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
-  nativeReader?: NativeReader;
   releaseOwner?: ReleaseOwner & Partial<ReturnType<typeof installationOwner>>;
   run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies;
   detach?: HeadlessDetacher; runningSessions?: () => DeploymentStatus[];
@@ -112,8 +110,8 @@ export interface TrackedRuntime {
   /** Build the command line. May write runtime files into the deployment folder.
    * For legacy adapters only, PA puts `--print` in front of these arguments; the runtime must accept it. */
   command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
-  /** The runtime's own task list for a launch, with the environment and directory of the session. */
-  taskList?(session: string, env: NodeJS.ProcessEnv, cwd: string): NativeTaskList;
+  /** The runtime's own task list for a launch, with the environment and directory of the session. Off: it has no task tools. */
+  taskList?(session: string, env: NodeJS.ProcessEnv, cwd: string): NativeTaskList | "off";
   /** Where the runtime left the conversation record, when known after exit. */
   transcript?(launch: TrackedLaunch): string | undefined;
 }
@@ -359,7 +357,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, "Codex background execution is unavailable", "Check the parent launch settings"));
     return 1;
   }
-  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
+  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.worktree);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   const denyEffort = (issue: TrackedEffortIssue, level?: ReasoningEffort): number => {
@@ -571,10 +569,6 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const release = bindHooks(runtime.runtime, !!parsed.headless, env, parsed.dryRun, deps.releaseOwner);
   using retention = { [Symbol.dispose]() { release.lease?.dispose(); } };
   const { hooks } = release;
-  if (!deps.nativeReader && hooks.selected.delete("claudecode.accepted-task-events")) {
-    hooks.causes.add("adapter");
-    Object.assign(hooks, hooks.disposition());
-  }
   const helpers = runtime.runtime === "pi" && !hooks.selected.has("pi.utilities")
     ? "omitted: Todo, Question, pa_bulletin, pa_registry, pa_status, pa_ticket" : runtime.sessionHelpers;
   let primer: string;
@@ -750,7 +744,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
-  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeReader, deps.worktree);
+  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.worktree);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
   if (transcript) io.stdout(`Transcript: ${transcript}`);
@@ -842,7 +836,7 @@ function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
-async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeReader, worktree?: TrackedWorktreeDependencies): Promise<number> {
+async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], worktree?: TrackedWorktreeDependencies): Promise<number> {
   let session: SupervisedSession;
   let claimed: { deployDir: string; team: string } | undefined;
   let supervisor: ReturnType<typeof holdTrackedLock> | undefined;
@@ -914,7 +908,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     } catch { return failedBinding(session, io); }
   }
   using retention = { [Symbol.dispose]() { held?.lease.dispose(); } };
-  return await superviseChild(session, runtime, io, childEnv, run, held, observer, worktree, true);
+  return await superviseChild(session, runtime, io, childEnv, run, held, worktree, true);
 }
 
 // Only before handoff, or under the exclusive start claim before spawn.
@@ -939,7 +933,7 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies, claimed = false): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, worktree?: TrackedWorktreeDependencies, claimed = false): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();
@@ -966,10 +960,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   } catch { return failedBinding(session, io); }
   using channel = connection;
   let owner: Awaited<ReturnType<typeof serveTasks>> | undefined;
-  try {
-    if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
-    owner = await serveTasks(session, observer, observer ? undefined : runtime.taskList?.(session.generation, env, cwd));
-  }
+  try { owner = await serveTasks(session, runtime.taskList?.(session.generation, env, cwd)); }
   catch { return failedBinding(session, io, "tasks"); }
   using taskChannel = owner;
   Object.assign(env, taskChannel.env);

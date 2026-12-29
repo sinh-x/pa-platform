@@ -111,7 +111,7 @@ test("trusted SessionStart proves emptiness once and never binds the first foote
   const observe = () => observeStatusStart(JSON.stringify({ hook_event_name: "SessionStart", session_id: "native-1",
     source: "startup", cwd: process.env.HOME }), { ...env, PA_REPO: process.env.HOME });
   observe();
-  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.match(await read("native-1"), /demo · d-123abc · <> · Waiting for first task/);
   assert.equal(await read("foreign"), "PA unavailable");
   sessionTask(["add", "Check startup"]);
   assert.equal(await start(), undefined);
@@ -155,7 +155,7 @@ test("launch-only startup links one empty footer without a tool or transcript bi
   assert.equal(existsSync(proof), false);
   assert.equal(await read("other"), "PA · Waiting for first task");
   observeStatusStart(raw, context);
-  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.match(await read("native-1"), /demo · d-123abc · <> · Waiting for first task/);
   assert.equal(statSync(proof).mode & 0o777, 0o600);
   assert.equal(existsSync(pointer), false);
   sessionTask(["add", "Do work"]);
@@ -310,7 +310,7 @@ test("a scoped task resource moves from waiting through two local tasks", async 
   assert.doesNotMatch(complete, /#\d|Inspect|Verify/);
 });
 
-test("a separate scoped task resource reports verified startup as empty", async t => {
+test("a separate scoped task resource reports a verified startup as waiting", async t => {
   const { dir, env, launch } = taskFixture(t)("d-456abc", true);
   const cwd = process.env.HOME!;
   const context = { ...env, PA_REPO: cwd };
@@ -323,8 +323,8 @@ test("a separate scoped task resource reports verified startup as empty", async 
   const snapshot = deploymentTaskSnapshotPath(dir);
   const initialized = readFileSync(snapshot, "utf8");
   const empty = await readTaskResource();
-  assert.match(empty, /No task added yet/);
-  assert.doesNotMatch(empty, /Waiting for first task|#\d/);
+  assert.match(empty, /d-456abc · <> · Waiting for first task/);
+  assert.doesNotMatch(empty, /No task added yet|#\d/);
   assert.equal(await readTaskResource("native-2"), "PA unavailable");
   assert.equal(readFileSync(snapshot, "utf8"), initialized);
 });

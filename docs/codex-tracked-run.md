@@ -371,7 +371,7 @@ Set `PA_RUN_SESSION_START=0` to stop registering the command. This display hook 
 not enable the optional tool bridge or record a transcript pointer.
 
 With a trusted SessionStart hook, a fresh interactive session shows its verified
-identity and **No task added yet**. Missing or unreadable task evidence stays
+identity and **Waiting for first task**. A damaged or unreadable list stays
 unavailable. Without the hook, the footer shows **PA · Waiting for first task**. When
 Codex first adds a task with `cxpa task add`, PA saves it in the current
 launch's task list. Switching threads within that launch keeps the list.

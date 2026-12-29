@@ -7,7 +7,7 @@
  * and Git values are never changed or cut mid-field.
  */
 
-import { deploymentTaskDurationMs, formatTaskSeconds, sanitizeDeploymentTaskText } from "../deploy/task-snapshot.js";
+import { NO_TASK_TOOLS, deploymentTaskDurationMs, formatTaskSeconds, sanitizeDeploymentTaskText } from "../deploy/task-snapshot.js";
 import type { GitDisplaySummary } from "./git-summary.js";
 import type { PaContextSnapshot } from "./context-state.js";
 import { contextClock, taskSegment } from "./render.js";
@@ -86,7 +86,8 @@ export function statusIdentityFromSnapshot(snapshot: PaContextSnapshot): StatusD
 export function statusTasksFromSnapshot(snapshot: PaContextSnapshot, options: { hidden?: boolean; available?: boolean } = {}): StatusTasks {
   if (options.hidden) return { state: "hidden" };
   const todo = snapshot.todo;
-  if (todo.waiting) return { state: "waiting", text: taskSegment(todo, contextClock(snapshot)) };
+  // A session without task tools is no fault either, so its sentence is neither cut nor a warning.
+  if (todo.waiting || todo.notice === NO_TASK_TOOLS) return { state: "waiting", text: taskSegment(todo, contextClock(snapshot)) };
   if (todo.notice && !todo.frozenAt) return { state: "notice", text: todo.notice };
   if (options.available === false) return { state: "unavailable" };
   if (todo.notice) return { state: "notice", text: todo.notice, completed: todo.completed, total: todo.total };

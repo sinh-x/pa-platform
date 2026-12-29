@@ -93,7 +93,6 @@ export const interactionCatalogue: readonly CatalogueEntry[] = Object.freeze([
       "Preserve bound leases for verified reuse without a request. Identical rows deduplicate and a branch change at exit can add a row. Stop on uncertainty. After refusal verify absence and correct the cause under separate authority. Any retry requires fresh admission and selection.",
     ].join(" "),
   }),
-  entry("claudecode.task-cancel", ["cpa task cancel"], "write", "owner", "packages/claudecode-pa/src/cli.ts", "tracked Claude PA task history"),
   entry("codex.task-delete", ["cxpa task delete"], "destructive", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex unstarted plans"),
   entry("codex.task-read", ["cxpa task list"], "read", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex task snapshot"),
   entry("codex.task-write", ["cxpa task add", "cxpa task add --parent", "cxpa task add --estimate-seconds", "cxpa task start", "cxpa task complete", "cxpa task cancel", "cxpa task update"], "write", "owner", "packages/codex-pa/src/session-tools.ts", "tracked Codex task snapshot"),
@@ -403,7 +402,7 @@ const finiteEffects: Readonly<Record<string, InteractionEffect>> = Object.freeze
   "ticket.status.inspect": "read", "ticket.status.set": "write",
   "ticket.report.capabilities": "read", "ticket.report.list": "read", "ticket.report.resolve": "read", "ticket.report.add-if-missing": "write",
   "ticket.branch.capabilities": "read", "ticket.branch.inspect": "read",
-  "codex.task-delete": "destructive", "claudecode.task-cancel": "write",
+  "codex.task-delete": "destructive",
   "private-release.create": "write", "private-release.verify": "read",
   "phase-report.attach-actual": "write", "phase-report.observe-actual": "write", "ticket.planned-actual": "read", "resource.selected.read": "read",
 });

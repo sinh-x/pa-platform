@@ -561,6 +561,7 @@ export function transitionDeploymentTask(
 export const TASK_TIMING_UNAVAILABLE = "Task timing unavailable · last update unverified";
 export const WAITING_FOR_FIRST_TASK = "Waiting for first task";
 export const NO_TASKS_IN_SESSION = "No tasks in this session";
+export const NO_TASK_TOOLS = "This session has no task tools";
 type PublicationPhase = "updating" | "conflict" | "current";
 
 export function initializeClaudeTasks(dir: string, deploymentId: string, sessionId: string): void {
@@ -605,7 +606,7 @@ export interface TaskPublication {
   frozenAt?: string;
   /** A Pi list whose session branch was not confirmed current: frozen at its save. */
   unverifiedSave?: true;
-  /** PA looks at Claude Code's list and has not seen a task yet. */
+  /** The list can be read, and nobody has added a task yet. */
   waiting?: true;
   /** Open tasks of a Claude Code list that vanished unseen. */
   lost?: number[];
@@ -628,6 +629,7 @@ export const claudeUnreadableNotice = (since?: string) => since
 export const claudeOutdatedNotice = (lookedAt: string) => `PA no longer updates this task list. Last look ${clockTime(lookedAt)}`;
 
 function claudePublication({ state, lookedAt, snapshot, lost, since }: SavedClaudeTasks, now: Date): TaskPublication {
+  if (state === "off") return { notice: NO_TASK_TOOLS };
   const known = snapshot.tasks.length > 0;
   /** The last list with its clocks stopped, or the sentence alone when PA never read one. */
   const stopped = (at: string, notice: string): TaskPublication => ({ notice, unread: true,
@@ -650,6 +652,9 @@ export function unverifiedSaveNotice(savedAt: string, now: Date): string {
   return `Last saved ${at} · age ${age} · session branch unverified · timer stopped at save`;
 }
 
+/** A deleted task leaves its number behind. */
+export const noTaskYet = ({ tasks, nextId }: Pick<DeploymentTaskSnapshot, "tasks" | "nextId">) => !tasks.length && nextId === 1;
+
 /** Only the Pi owner can independently attest the selected branch AND task revision. */
 export function readTaskPublication(path: string, id: string, runtime?: string,
   confirmsPi?: (snapshot: DeploymentTaskSnapshot, sha256: string) => boolean, now: Date = new Date(), legacyOnly = false): TaskPublication {
@@ -663,20 +668,16 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       const claude = record.runtime === "claudecode" ? readClaudeTasks(dir, id, record.generation) : undefined;
       if (claude) return claudePublication(claude, now);
       const view = taskJournal(dir, id, record.generation, () => {}).readState();
-      if (view.state === "unconfirmed") return { notice: record.runtime === "claudecode"
-        ? "Task progress unconfirmed. Check the original operation with the session owner before retrying."
-        : TASK_TIMING_UNAVAILABLE };
-      if (view.state === "unavailable" || view.state === "absent") return { notice: TASK_TIMING_UNAVAILABLE };
+      // Only a list without any saved file is new. A damaged one is unconfirmed or unavailable.
+      if (view.state === "absent" && record.runtime === "codex") return { notice: WAITING_FOR_FIRST_TASK, waiting: true };
+      if (view.state === "unconfirmed" || view.state === "unavailable" || view.state === "absent") return { notice: TASK_TIMING_UNAVAILABLE };
       if (view.state === "stale") return { snapshot: view.snapshot, frozenAt: view.frozenAt,
-        notice: view.reason === "divergence" ? "Native tasks differ from the PA save. Timer stopped. Ask the session owner to reconcile the change."
-          : view.reason === "native-unconfirmed"
-            ? "Task progress unconfirmed. Timer stopped. Check the original operation with the session owner before retrying."
-            : "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
+        notice: "Task save unconfirmed. Timer stopped. Check the original operation before retrying." };
       if (record.runtime === "pi" && !confirmsPi?.(view.snapshot, view.token)) {
         return { snapshot: view.snapshot, journalToken: view.token, frozenAt: view.snapshot.updatedAt,
           unverifiedSave: true, notice: unverifiedSaveNotice(view.snapshot.updatedAt, now) };
       }
-      return { snapshot: view.snapshot };
+      return { snapshot: view.snapshot, ...(record.runtime === "codex" && noTaskYet(view.snapshot) ? { waiting: true } : {}) };
     }
     if (claudeTaskLaunch(path, id)) {
       const marker = path + ".publication";

@@ -124,7 +124,8 @@ function dropBadLinks(tasks: DeploymentTask[]): void {
 
 export interface SavedClaudeTasks {
   launch: string;
-  state: "waiting" | "current" | "unreadable";
+  /** Off: the session was started without task tools, so PA never looks. */
+  state: "waiting" | "current" | "unreadable" | "off";
   /** The last good look. It is renewed while nothing changes. */
   lookedAt: string;
   snapshot: DeploymentTaskSnapshot;
@@ -147,6 +148,12 @@ export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, 
     ...(unreadableSince !== undefined ? { since: new Date(unreadableSince).toISOString() } : {}),
     lost: tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id),
     snapshot: createDeploymentTaskSnapshot({ deploymentId, updatedAt: lookedAt, tasks, nextId, severalActive: true }) };
+}
+
+/** Saved once, in place of a watched list. */
+export function claudeTasksOff(deploymentId: string, launch: string): SavedClaudeTasks {
+  const now = Date.now();
+  return { ...savedClaudeTasks(deploymentId, launch, emptyClaudeTasks({ start: now, end: now, steady: 0 })), state: "off" };
 }
 
 export function writeClaudeTasks(deployDir: string, saved: SavedClaudeTasks): void {
@@ -176,7 +183,7 @@ export function readClaudeTasks(deployDir: string, deploymentId: string, launch:
   const snapshot = validateDeploymentTaskSnapshot(value.snapshot, deploymentId, { severalActive: true });
   if (value.version !== 1 || value.deployment !== deploymentId || value.launch !== launch || lookedAt !== snapshot.updatedAt ||
       (state === "unreadable" ? typeof since !== "string" || new Date(since).toISOString() !== since
-        : since !== undefined || state !== (snapshot.tasks.length ? "current" : "waiting")) ||
+        : since !== undefined || (state !== (snapshot.tasks.length ? "current" : "waiting") && (state !== "off" || snapshot.tasks.length))) ||
       !Array.isArray(lost) || !lost.every(id => snapshot.tasks.some(task => task.id === id))) throw Error();
   return { launch, state, lookedAt, snapshot, lost, ...(since ? { since } : {}) };
 }

@@ -9,6 +9,7 @@ import { CLAUDE_ORDINARY_TOOLS, writeClaudeEnvelope, type ClaudeEnvelope } from 
 import { CPA_SELECTED_CHECKOUT_ENV } from "./bridge/worktree-policy.js";
 
 export const CLAUDE_TASK_GUIDE = "TaskCreate accepts optional numeric metadata.parentId and metadata.estimateSeconds. Start the parent, set it to pending with TaskUpdate before starting its child, then resolve all children before closing the parent separately.";
+export const CLAUDE_NO_TASK_TOOLS = "This session has no task tools, because CLAUDE_CODE_ENABLE_TODO_TOOLS switches them off. Do not call TaskCreate, TaskUpdate or TaskList. Keep the task plan and its progress on your report page.";
 export const CLAUDE_SESSION_FILE = "session-id-claudecode.txt";
 export const CLAUDE_TRANSCRIPT_FILE = "transcript.claudecode.jsonl";
 export const CLAUDE_BINARY_ENV = "PA_CPA_CLAUDE_BIN";

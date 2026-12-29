@@ -25,14 +25,6 @@ export function inLaunchDirectory(root?: string, directory?: string): boolean {
   } catch { return false; }
 }
 
-export type NativeEvent = {
-  action: "native";
-  phase: "reserve" | "result";
-  session: string;
-  list: string;
-  change: TaskChange;
-  resultId?: number;
-};
 /** Asks PA to look at Claude Code's list. It carries no title and no state, so nothing in it can reach a display. */
 export interface TaskNews {
   action: "look";
@@ -40,7 +32,7 @@ export interface TaskNews {
   task: number;
   change: "new" | "changed" | "deleted";
 }
-export type TaskCommand = NativeEvent | TaskNews | TaskChange | { action: "list" | "observe" | "invalidate" };
+export type TaskCommand = TaskNews | TaskChange | { action: "list" | "observe" | "invalidate" };
 export interface TaskDelivery {
   view: Projection;
   epoch: number;
@@ -172,7 +164,6 @@ export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelive
     throw error;
   }
   if (previous && (previous.waiting !== result.waiting || previous.view.state !== result.view.state ||
-      (previous.view.state === "stale" && result.view.state === "stale" && previous.view.reason !== result.view.reason) ||
       (previous.view.state !== "unavailable" && result.view.state !== "unavailable" &&
         previous.view.token !== result.view.token))) throw Error();
   return result;
