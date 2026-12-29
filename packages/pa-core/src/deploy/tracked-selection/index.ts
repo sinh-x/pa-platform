@@ -75,17 +75,17 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
       const resources = readResources(read, pin("launch-selection.yaml"), team, mode, input.host, input.launch, owner.operatorChanges);
       const guides = route.capture(resources.blockedGuidePaths);
       const openingRefs = guides.index.filter(item => !item.embedded && opening.has(item.firstUse));
-      function translateInline(path: string, body: string) {
+      function projectInline(path: string, body: string, phase: "startup" | "later") {
         for (const item of resources.inline.filter(item => item.path === path)) {
           requireSelection(body.split(item.source).length === 2, "conflict");
-          body = body.replace(item.source, () => item.adapted);
+          body = body.replace(item.source, () => phase === "startup" ? item.adapted : "");
         }
         return body;
       }
       return {
         intent, generation, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined,
-        role: (path: string) => translateInline(path, guides.readRole(path)), root,
-        opening: openingRefs.map(ref => ({ path: ref.path, body: translateInline(ref.path, guides.readGuide(ref.path, ref.firstUse)) })),
+        role: (path: string) => projectInline(path, guides.readRole(path), "startup"), root,
+        opening: openingRefs.map(ref => ({ path: ref.path, body: projectInline(ref.path, guides.readGuide(ref.path, ref.firstUse), "startup") })),
         inline: resources.inline.filter(r => !openingRefs.some(ref => ref.path === r.path) && !guides.index.some(ref => ref.embedded && ref.path === r.path))
           .map(({ path, adapted }) => ({ path, body: adapted })),
         bind(release: ReturnType<typeof bindHooks>) {
@@ -140,7 +140,10 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
               read.check(selected.path);
               return join(root, selected.path);
             },
-            readGuide: guides.readGuide,
+            readGuide(path: string, trigger: GuideTrigger) {
+              // Verify the complete source before removing a duty already delivered at startup.
+              return projectInline(path, guides.readGuide(path, trigger), "later");
+            },
             readWorkflow(path: string, trigger: "explicit-ticket-guidance") {
               const selected = index.workflows.find(item => item.path === path && item.firstUse === trigger);
               requireSelection(selected && protection(), "owner");

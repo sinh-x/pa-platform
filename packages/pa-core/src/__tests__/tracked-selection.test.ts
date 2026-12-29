@@ -527,6 +527,39 @@ test("real tracked builders deliver role, references and grouped inert registrat
   } finally { f.cleanup(); }
 });
 
+test("deferred reads verify the entire guide and omit only the duty already delivered at startup", async () => {
+  const f = fixture();
+  try {
+    const path = "docs/later.md";
+    const duty = "Use the actually exposed `todo` tool. SHARED-DUTY";
+    const guide = "## Duty\n\n" + duty + "\n\nUnique later paragraph.\n";
+    const sha256 = f.file(path, guide);
+    f.guidePairs.sources[path].sha256 = sha256;
+    f.file("launch-guide-pairs.yaml", f.guidePairs);
+    Object.assign(f.declaration.resources.instruction, { path, sha256 });
+    f.file("launch-selection.yaml", f.declaration);
+    const release = inertRelease(join(f.root, "release"));
+    for (const runtime of hosts) {
+      f.file(path, guide);
+      const r = realBuilder(f, runtime, { async run(host) {
+        const body = observeFirstTask(host, []);
+        assert.equal(body.split("SHARED-DUTY").length, 2);
+        assert.doesNotMatch(body, /Unique later paragraph/);
+        assert.ok(body.includes(runtime === "pi" ? "`todo`" : runtime === "codex" ? "cxpa task" : "TaskCreate"));
+        assert.equal(host.readGuide(path, "before-stage"), guide.replace(duty, ""));
+        const resumed = host.resume();
+        assert.equal(resumed.readGuide(path, "before-stage"), guide.replace(duty, ""));
+        writeFileSync(join(f.root, path), guide.replace("SHARED-DUTY", "ALTERED"));
+        // The delivery boundary checks mandatory startup pins before serving a read.
+        assert.throws(() => resumed.readGuide(path, "before-stage"), /delivery/);
+        writeFileSync(join(f.root, path), guide);
+        return { exitCode: 0 };
+      } }, release);
+      assert.equal(await r.start([]), 0, r.errors.join("\n"));
+    }
+  } finally { f.cleanup(); }
+});
+
 test("real adapters distinguish catalog loss from evaluator loss without fallback", async () => {
   const f = fixture();
   try {
