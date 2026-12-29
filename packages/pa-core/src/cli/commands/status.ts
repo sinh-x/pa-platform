@@ -163,6 +163,12 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
   let activityCursor: number | undefined;
   let ownedStaleSince: number | undefined;
   let launcherStaleSince: number | undefined;
+  /** The caller's own time limit holds in every kind of wait below. */
+  const timedOut = () => {
+    if (timeout.seconds === undefined || runtime.clock() - startedAt < timeout.seconds * 1000) return false;
+    io.stderr(`Timed out waiting for deployment ${deployId} after ${timeout.seconds}s`);
+    return true;
+  };
   while (true) {
     const deployment = queryDeploymentStatus(deployId);
     if (!deployment) return printError(`Deployment not found: ${deployId}`, io);
@@ -205,6 +211,8 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
       if (launcher !== undefined && runtime.processAlive(launcher)) {
         launcherStaleSince ??= runtime.clock();
         if (runtime.clock() - launcherStaleSince < LAUNCHER_FINISH_MS) {
+          if (options?.activity) activityCursor = showActivityTail(deployId, io, options.verbose ?? false, activityCursor);
+          if (timedOut()) return 1;
           await runtime.sleep(PI_SUPERVISOR_POLL_MS);
           continue;
         }
@@ -217,6 +225,7 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
         const remaining = Math.max(0, supervisor.finalizationDeadlineMs - elapsed);
         if (remaining > 0) {
           if (options?.activity) activityCursor = showActivityTail(deployId, io, options.verbose ?? false, activityCursor);
+          if (timedOut()) return 1;
           await runtime.sleep(Math.min(PI_SUPERVISOR_POLL_MS, remaining));
           continue;
         }
@@ -249,10 +258,7 @@ async function waitForDeployment(deployId: string, io: Required<CliIo>, runtime:
       return deployment.status === "success" || deployment.status === "partial" ? 0 : 1;
     }
     if (options?.activity) activityCursor = showActivityTail(deployId, io, options.verbose ?? false, activityCursor);
-    if (timeout.seconds !== undefined && runtime.clock() - startedAt >= timeout.seconds * 1000) {
-      io.stderr(`Timed out waiting for deployment ${deployId} after ${timeout.seconds}s`);
-      return 1;
-    }
+    if (timedOut()) return 1;
     await runtime.sleep(STATUS_WAIT_POLL_INTERVAL_SECONDS * 1000);
   }
 }

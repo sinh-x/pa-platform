@@ -173,10 +173,9 @@ test("cpa run supplies verified context and the configured Claude status callbac
             tool_response: tool_name === "TaskCreate" ? { task: { id: String(id), subject: "Fresh" } } : { taskId: String(id), success: true } });
           const until = async (good: (todo: { tasks: Array<{ status: string; text: string }>; completed: number }) => boolean) => {
             for (const end = performance.now() + 20_000;;) {
-              // A read that the next look overtakes shows nothing instead of an older list.
-              const current = await context().catch(() => undefined);
-              if (current && good(current.todo)) return current;
-              assert.ok(performance.now() < end, JSON.stringify(current?.todo));
+              const current = await context();
+              if (good(current.todo)) return current;
+              assert.ok(performance.now() < end, JSON.stringify(current.todo));
               await pause(50);
             }
           };

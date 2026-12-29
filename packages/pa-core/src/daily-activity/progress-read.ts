@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { taskJournal } from "../deploy/task-journal.js";
 import { claudeTasksPath, readClaudeTasks, type SavedClaudeTasks } from "../deploy/claude-task-list.js";
 import { getActivityLogPath } from "../activity/index.js";
-import { deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, readTaskPublication } from "../deploy/task-snapshot.js";
+import { CLAUDE_OUTDATED_MS, deploymentTaskSnapshotPath, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, readTaskPublication } from "../deploy/task-snapshot.js";
 import type { ActivityBudget } from "./budget.js";
 import type { ActivitySessionRecord } from "./day-view.js";
 import { gapReason, inspectFile, isRecord, readLines, readRecord, SourceGap, sourceTime } from "./line-reader.js";
@@ -19,6 +19,8 @@ export interface RunWindow {
   /** The part of the day in which the run could work, in epoch milliseconds. `to` is exclusive. */
   from: number;
   to: number;
+  /** When the record of the run was closed, also when that proves no exit. */
+  closed?: number;
 }
 export interface ProgressRead {
   /** At most two entries: the last request and the last progress in the window. */
@@ -89,6 +91,13 @@ function claudeList(folder: string, id: string, owner: Record<string, unknown>, 
   return readClaudeTasks(folder, id, owner["generation"], bytes => { budget?.chargeRecords(); budget?.chargeBytes(bytes); });
 }
 
+/** PA stopped looking although the run went on in this part of the day. Later tasks are unknown. */
+function stoppedEarly({ state, lookedAt, ended }: SavedClaudeTasks, { from, to, closed = Infinity }: RunWindow): boolean {
+  const until = Math.min(to, closed);
+  // A watched end leaves its mark. In a run that goes on, a working PA has looked a few seconds ago.
+  return !ended && state !== "off" && until > from && until - Date.parse(lookedAt) > (closed <= to ? 0 : CLAUDE_OUTDATED_MS);
+}
+
 function readLog(run: RunWindow, budget: ActivityBudget, note: Note): CoverageReason[] {
   const path = getActivityLogPath(run.id, run.folder), reasons = new Set<CoverageReason>();
   try { if (writtenBefore(path, run.from)) return []; } catch (error) { return [gapReason(error)]; }
@@ -135,7 +144,7 @@ function readTasks(run: RunWindow, budget: ActivityBudget, note: Note): Coverage
       if (lstatSync(claudeTasksPath(run.folder), { throwIfNoEntry: false })) {
         const claude = claudeList(run.folder, run.id, readRecord(owner, 4096, budget), budget);
         if (claude) noteTimes(claude.snapshot.tasks);
-        return claude?.state === "unreadable" ? ["source-unreadable"] : [];
+        return claude && (claude.state === "unreadable" || stoppedEarly(claude, run)) ? ["source-unreadable"] : [];
       }
       const pointer = join(run.folder, "tasks-v2-current");
       const dirty = ["pending", "native"].some(key => lstatSync(join(run.folder, "tasks-v2-" + key), { throwIfNoEntry: false }));

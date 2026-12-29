@@ -37,6 +37,7 @@ export interface TodoDetails extends Record<string, unknown> {
   unverifiedSave?: true;
   waiting?: true;
   lost?: number[];
+  latest?: number;
   /** What counts once the session has ended. */
   settled?: TodoDetails;
 }
@@ -45,9 +46,9 @@ export function readPublishedTodo(path: string, id: string, runtime?: string, no
   return todoDetails(readTaskPublication(path, id, runtime, undefined, now));
 }
 
-function todoDetails({ snapshot, notice, frozenAt, unverifiedSave, waiting, lost, settled }: TaskPublication): TodoDetails {
+function todoDetails({ snapshot, notice, frozenAt, unverifiedSave, waiting, lost, latest, settled }: TaskPublication): TodoDetails {
   return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt, ...(unverifiedSave ? { unverifiedSave } : {}),
-    ...(waiting ? { waiting } : {}), ...(lost ? { lost } : {}), ...(settled ? { settled: todoDetails(settled) } : {}) };
+    ...(waiting ? { waiting } : {}), ...(lost ? { lost } : {}), ...(latest !== undefined ? { latest } : {}), ...(settled ? { settled: todoDetails(settled) } : {}) };
 }
 
 export class TodoStore {

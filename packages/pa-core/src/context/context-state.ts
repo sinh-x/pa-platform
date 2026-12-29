@@ -405,7 +405,7 @@ export function todoContext(saved: TodoDetails | undefined, ended = false): Todo
     completed: tasks.filter((task) => task.status === "completed").length,
     ...(details?.waiting ? { waiting: true as const } : {}),
     ...(details?.lost ? { lost: [...details.lost] } : {}),
-    active: details?.notice ? undefined : activeDeploymentTask(tasks, details?.lost),
+    active: details?.notice ? undefined : activeDeploymentTask(tasks, details?.lost, task => task.id === details?.latest ? 1 : undefined),
   };
 }
 

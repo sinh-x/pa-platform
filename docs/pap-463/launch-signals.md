@@ -59,7 +59,9 @@ warning therefore does not name it.
 When no look succeeds for five seconds, or a reported task is not in the list,
 displays say that PA cannot read the list and stop its clocks. Fifteen seconds
 after the last look they say that PA no longer updates it. They keep saying so
-after the session unless PA itself saw the end and saved the list then.
+after the session unless PA itself saw the end and saved the list then. In a narrow
+terminal the status line shortens these sentences to `Unreadable since 10:15 UTC`
+and `Not updated since 10:15 UTC`.
 
 In `CLAUDE_CODE_ENABLE_TODO_TOOLS` only `1`, `true`, `yes` and `on` switch the
 task tools on, in any letter case and with spaces around them. Without a value
@@ -108,8 +110,9 @@ stops by 350 ms from entry. Input and lookup stop by 400 ms, leaving at least
 100 ms for startup overhead, output and exit. An expired lookup cannot supply
 verified task data.
 
-Each list read hashes every saved revision again. A process remembers which
+For Pi and Codex each list read hashes every saved revision again. A process remembers which
 exact chains it has verified, so an unchanged long history does not repeat the
-full comparison. A changed byte always requires full verification.
+full comparison. A changed byte always requires full verification. Claude Code's
+list is one replaced file without a history, so its read checks only that file.
 The limits use elapsed time. A saturated computer can delay a new process long
 enough to show `PA unavailable` or `git ?`. PA never shows older task data instead.

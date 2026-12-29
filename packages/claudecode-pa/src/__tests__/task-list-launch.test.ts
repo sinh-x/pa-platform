@@ -1,7 +1,8 @@
 // PAP-470 V2: the real launcher with a stand-in Claude Code that writes a list
 // folder. No test supplies a native reader, as in every real launch.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { getDeploymentEvents, runTrackedSession } from "@pa-platform/pa-core";
 import { commandHost } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
@@ -109,9 +110,43 @@ test("a slow look changes nothing after the end, and a failed last look keeps th
     if (mode !== "slow") {
       assert.ok(Math.abs(Date.parse(saved.lookedAt) - last) < 50, "not the time of the last good look");
       assert.match(result.after, new RegExp(`Freshness: ${saved.lookedAt}[^]*▶ #1 Task 1 · interrupted · end unknown$`));
+      assert.match(result.after, /\nPA no longer updates this task list\. Last look \d\d:\d\d UTC\nSession tasks/);
     }
     assert.equal(getDeploymentEvents(result.id).at(-1)?.event, "completed");
   }
+});
+
+test("a display that a new look overtakes shows the list it has read", async t => {
+  const f = fixture(t), held = join(f.work, "held"), go = join(f.work, "go");
+  // A display asks PA twice, before and after its read. Hold the second question.
+  // PA knows a display by its command line, so the hold comes with the environment.
+  const hold = "--import=data:text/javascript," + encodeURIComponent(`import { Socket } from "node:net"; import { existsSync, writeFileSync } from "node:fs";
+    const end = Socket.prototype.end, wait = new Int32Array(new SharedArrayBuffer(4)); let asked = 0;
+    Socket.prototype.end = function (text, ...rest) {
+      if (typeof text === "string" && text.includes('"observe"') && ++asked === 2) {
+        writeFileSync(${JSON.stringify(held)}, "");
+        for (let i = 0; i < 3000 && !existsSync(${JSON.stringify(go)}); i++) Atomics.wait(wait, 0, 0, 10);
+      }
+      return end.call(this, text, ...rest);
+    };`);
+  await f.launch(async ({ env, list, onPid, shows }) => {
+    const host = commandHost(f.work, env);
+    onPid(host.pid);
+    try {
+      for (const [id, expected] of [[1, /\nWaiting for first task\s*$/], [2, /Tasks: 0\/1 completed\n▶ #1 Task 1/]] as const) {
+        for (const file of [held, go]) rmSync(file, { force: true });
+        const reading = host.run([built("cli.js"), "context"], "", { ...env, NODE_OPTIONS: hold });
+        const early = await Promise.race([reading, (async () => { while (!existsSync(held)) await pause(10); })()]);
+        assert.equal(early, undefined, JSON.stringify(early));
+        list.put(id, { status: "in_progress" });
+        await shows(new RegExp(`▶ #${id} `));
+        writeFileSync(go, "");
+        const reply = await reading;
+        assert.equal(reply.status, 0, reply.err);
+        assert.match(reply.out, expected);
+      }
+    } finally { host.kill(); }
+  });
 });
 
 test("the status line and /pa:context show the count and the active task of cpa status", async t => {

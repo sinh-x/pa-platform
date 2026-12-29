@@ -468,10 +468,11 @@ function terminal(task: DeploymentTask): boolean {
 
 export const isTerminalDeploymentTask = terminal;
 
-/** The task a status line names: the active one started last, or the higher number. */
-export function activeDeploymentTask<T extends DeploymentTask>(tasks: readonly T[], lost: readonly number[] = []): T | undefined {
+/** The task a status line names: the active one started last, or the higher number. `seen` knows more than the times. */
+export function activeDeploymentTask<T extends DeploymentTask>(tasks: readonly T[], lost: readonly number[] = [],
+  seen: (task: T) => number | undefined = () => undefined): T | undefined {
   return tasks.filter(task => task.status === "in_progress" && !lost.includes(task.id))
-    .sort((a, b) => (Date.parse(b.startedAt ?? "") || 0) - (Date.parse(a.startedAt ?? "") || 0) || b.id - a.id)[0];
+    .sort((a, b) => (seen(b) ?? 0) - (seen(a) ?? 0) || (Date.parse(b.startedAt ?? "") || 0) - (Date.parse(a.startedAt ?? "") || 0) || b.id - a.id)[0];
 }
 
 /** Only call for a proven event. Reading or restoring a list supplies no such evidence. */
@@ -610,6 +611,8 @@ export interface TaskPublication {
   waiting?: true;
   /** Open tasks of a Claude Code list that vanished unseen. */
   lost?: number[];
+  /** The task a status line names, when PA knows more than the start times. */
+  latest?: number;
   /** The notice is about reading the list itself and stands above it. */
   unread?: true;
   /** What counts instead once the session has ended: the list as PA left it, or that PA stopped before the end. */
@@ -619,7 +622,7 @@ export interface TaskPublication {
 }
 
 /** A working watcher renews its save every five seconds. */
-const OUTDATED_MS = 15_000;
+export const CLAUDE_OUTDATED_MS = 15_000;
 /** A look from the future: the clock was set back. */
 const FUTURE_MS = 5_000;
 const clockTime = (iso: string) => iso.slice(11, 16) + " UTC";
@@ -627,18 +630,24 @@ const clockTime = (iso: string) => iso.slice(11, 16) + " UTC";
 export const claudeUnreadableNotice = (since?: string) => since
   ? `PA cannot read Claude Code’s task list since ${clockTime(since)}. See the session` : "PA cannot read Claude Code’s task list. See the session";
 export const claudeOutdatedNotice = (lookedAt: string) => `PA no longer updates this task list. Last look ${clockTime(lookedAt)}`;
+/** The same two sentences where a narrow status line has no room for them. The time stays. */
+export function shortClaudeNotice(notice: string): string | undefined {
+  const [, unreadable, time] = /^PA (?:(cannot read)|no longer updates) .*?(?: (?:since|Last look) (\d\d:\d\d UTC)|$)/.exec(notice) ?? [];
+  if (time) return `${unreadable ? "Unreadable" : "Not updated"} since ${time}`;
+  return unreadable && "PA cannot read tasks";
+}
 
-function claudePublication({ state, lookedAt, snapshot, lost, since, ended }: SavedClaudeTasks, now: Date): TaskPublication {
+function claudePublication({ state, lookedAt, snapshot, lost, latest, since, ended }: SavedClaudeTasks, now: Date): TaskPublication {
   if (state === "off") return { notice: NO_TASK_TOOLS };
   const known = snapshot.tasks.length > 0;
   /** The last list with its clocks stopped, or the sentence alone when PA never read one. */
   const stopped = (at: string, notice: string): TaskPublication => ({ notice, unread: true,
     ...(known ? { snapshot: { ...snapshot, updatedAt: at }, frozenAt: at, ...(lost.length ? { lost } : {}) } : {}) });
   const saved: TaskPublication = state === "unreadable" ? stopped(since!, claudeUnreadableNotice(known ? since : undefined))
-    : state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true } : { snapshot, ...(lost.length ? { lost } : {}) };
+    : state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true } : { snapshot, ...(lost.length ? { lost } : {}), ...(latest !== undefined ? { latest } : {}) };
   const age = now.getTime() - Date.parse(lookedAt);
   const outdated = stopped(lookedAt, claudeOutdatedNotice(lookedAt));
-  if (age > OUTDATED_MS || age < -FUTURE_MS) return ended ? { ...outdated, settled: saved } : outdated;
+  if (age > CLAUDE_OUTDATED_MS || age < -FUTURE_MS) return ended ? { ...outdated, settled: saved } : outdated;
   return ended ? saved : { ...saved, settled: outdated };
 }
 

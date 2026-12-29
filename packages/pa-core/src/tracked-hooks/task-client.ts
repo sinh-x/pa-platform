@@ -39,6 +39,8 @@ export interface TaskDelivery {
   waiting?: boolean;
   /** The task owner did not answer. Only this launch's own saved Claude Code list may be shown. */
   saved?: true;
+  /** A copy of a list that PA does not own. Every save of it was true when PA looked. */
+  copy?: true;
 }
 
 export class TaskRefusalError extends Error {}
@@ -163,7 +165,8 @@ export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelive
     if (error instanceof NoAnswerError && ownSavedList(env)) return { saved: true, epoch: 0, view: { state: "unavailable" } };
     throw error;
   }
-  if (previous && (previous.waiting !== result.waiting || previous.view.state !== result.view.state ||
+  // The display read its copy between two answers of the same launch. A look in between makes it no less true.
+  if (previous && !result.copy && (previous.waiting !== result.waiting || previous.view.state !== result.view.state ||
       (previous.view.state !== "unavailable" && result.view.state !== "unavailable" &&
         previous.view.token !== result.view.token))) throw Error();
   return result;

@@ -140,7 +140,7 @@ function plan(t: TestContext, runtime: "claudecode" | "codex" | "pi") {
     state = mergeClaudeTasks(state, [row(1, "pending", 1.4, parent), row(2, "in_progress", 1.5, child)], at(2));
     const step = (done: boolean) => {
       if (done) state = mergeClaudeTasks(state, [row(1, "pending", 1.4, parent), row(2, "completed", 2.5, child)], at(3));
-      writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
+      writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state, undefined, done));
     };
     return { dir, step };
   }
@@ -374,6 +374,93 @@ test("a list that is gone after a pause cancels only a task whose deletion was r
   await w.tick(4);
   assert.deepEqual(w.saved().snapshot.tasks.map(task => [task.status, task.endedAt]), [["cancelled", undefined], ["in_progress", undefined]]);
   assert.deepEqual(w.saved().lost, [2]);
+});
+
+test("the status line names the task that started last, also when its start has no time", async t => {
+  const w = watched(t), active = () => todoContext(w.todo()).active?.id;
+  const rows = [row(1, "in_progress", 0.5), row(2), row(3)];
+  w.list(rows);
+  await w.tick(2);
+  assert.equal(active(), 1);
+  // Nine minutes without a good look: PA knows the order, but not when task 2 started.
+  w.answer(async () => ({ state: "unreadable" }));
+  await w.tick(540);
+  rows[1] = row(2, "in_progress", 300);
+  w.list(rows);
+  await w.tick(2);
+  assert.equal(w.saved().snapshot.tasks[1]!.startedAt, undefined);
+  assert.equal(active(), 2);
+  // An older number that starts later, with a known time.
+  rows[2] = row(3, "completed", 543);
+  rows[0] = row(1, "completed", 543);
+  w.list(rows);
+  await w.tick(2);
+  assert.equal(active(), 2);
+  // The clock is set back by an hour. The later start then has the earlier time.
+  w.clock(-3600);
+  rows.push(row(4, "in_progress", 546.5 - 3600));
+  w.list(rows);
+  await w.tick(6);
+  rows.push(row(5, "in_progress", 552.5 - 3600));
+  w.list(rows);
+  await w.tick(2);
+  w.clock(-7200);
+  await w.tick(6);
+  rows[3] = row(4, "in_progress", 546.5 - 3600);
+  rows.push(row(6, "in_progress", 560.5 - 7200));
+  w.list(rows);
+  await w.tick(2);
+  const { tasks } = w.saved().snapshot;
+  assert.ok(Date.parse(tasks[5]!.startedAt!) < Date.parse(tasks[4]!.startedAt!));
+  assert.equal(active(), 6);
+  const path = claudeTasksPath(w.dir), value = JSON.parse(readFileSync(path, "utf8"));
+  for (const latest of [1, 9, "6"]) {
+    writeFileSync(path, JSON.stringify({ ...value, latest }));
+    assert.throws(() => readClaudeTasks(w.dir, ID, LAUNCH));
+  }
+});
+
+test("a deletion says nothing about a later task with the same number", async t => {
+  for (const again of [false, true]) {
+    const w = watched(t);
+    w.list([row(1, "in_progress", 0.5)]);
+    await w.tick(2);
+    w.watcher.report(1, "deleted");
+    w.list([]);
+    await w.tick(4);
+    assert.equal(w.saved().snapshot.tasks[0]!.status, "cancelled");
+    w.list([row(1, "in_progress", 6.5)]);
+    await w.tick(2);
+    assert.equal(w.saved().snapshot.tasks[0]!.status, "in_progress");
+    w.answer(async () => ({ state: "unreadable" }));
+    await w.tick(12);
+    if (again) w.watcher.report(1, "deleted");
+    w.list([]);
+    await w.tick(4);
+    const { snapshot, lost } = w.saved();
+    assert.deepEqual([snapshot.tasks[0]!.status, lost], again ? ["cancelled", []] : ["in_progress", [1]]);
+    w.watcher.close();
+    t.mock.timers.reset();
+  }
+});
+
+test("a failed last look leaves no word about the end, and the daily view reports the gap", async t => {
+  for (const [name, last, gap] of [["good", "list", []], ["failed", "unreadable", ["source-unreadable"]]] as const) {
+    const w = watched(t);
+    w.list([row(1, "completed", 0.5), row(2, "in_progress", 0.5)]);
+    await w.tick(2);
+    if (last === "unreadable") w.answer(async () => ({ state: "unreadable" }));
+    await w.watcher.finish();
+    const { notice, total } = todoContext(w.todo(), true);
+    assert.deepEqual([notice, total], [last === "list" ? undefined : "PA no longer updates this task list. Last look 01:00 UTC", 2], name);
+    const read = (from: number, to: number, closed?: number) => readProgress({ id: ID, folder: w.dir, runtime: "claudecode", from: BASE + from * 1000, to: BASE + to * 1000, closed: closed && BASE + closed * 1000 }, new ActivityBudget()).tasks;
+    // The run ended at second 3, or PA was killed and the run goes on.
+    assert.deepEqual(read(0, 3.001, 3), gap, name);
+    assert.deepEqual(read(0, 3600), gap, name);
+    // A working PA has looked just now, and a day after the end has no gap.
+    assert.deepEqual([read(0, 15), read(3600, 7200, 3)], [[], []], name);
+    t.mock.timers.reset();
+  }
 });
 
 test("an unreadable list has no rows when PA never read one, and keeps its sentence after the end", async t => {

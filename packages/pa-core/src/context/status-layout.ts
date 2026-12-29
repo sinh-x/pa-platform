@@ -7,7 +7,7 @@
  * and Git values are never changed or cut mid-field.
  */
 
-import { NO_TASK_TOOLS, deploymentTaskDurationMs, formatTaskSeconds, sanitizeDeploymentTaskText } from "../deploy/task-snapshot.js";
+import { NO_TASK_TOOLS, deploymentTaskDurationMs, formatTaskSeconds, sanitizeDeploymentTaskText, shortClaudeNotice } from "../deploy/task-snapshot.js";
 import type { GitDisplaySummary } from "./git-summary.js";
 import type { PaContextSnapshot } from "./context-state.js";
 import { contextClock, taskSegment } from "./render.js";
@@ -267,7 +267,10 @@ function taskGroups(tasks: StatusTasks, detail: Detail): StatusGroup[] {
     case "waiting": return [[f(tasks.text, "progress")]];
     case "notice": {
       const count = tasks.total !== undefined ? [[f(`${tasks.completed ?? 0}/${tasks.total}`, "progress")]] : [];
-      const text = cleanStatusText(tasks.text, detail.taskText ? 72 : 24) ?? "Tasks unavailable";
+      const short = shortClaudeNotice(tasks.text);
+      const text = (!detail.taskText && short) || cleanStatusText(tasks.text, detail.taskText ? 72 : 24) || "Tasks unavailable";
+      // This count is not current, so it never stands without the sentence.
+      if (short && count.length) return [[...count[0]!, f(" · ", "separator"), f(text, "warning")]];
       return [...count, [f(text, "warning")]];
     }
     case "ok": {

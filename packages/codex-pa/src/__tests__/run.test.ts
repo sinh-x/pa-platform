@@ -579,6 +579,11 @@ test("Codex waits only for clean history under the task owner lock", async t => 
           }
         }
         assert.deepEqual(readFileSync(pointer), saved);
+        // A planned task that is deleted again was still added.
+        assert.equal((await host.run([built("cli.js"), "task", "delete", "1"])).status, 0);
+        const emptied = await footer();
+        assert.match(emptied, /No session tasks/);
+        assert.doesNotMatch(emptied, /Waiting for first task|No task added yet/);
       } finally { host.kill(); }
       return { exitCode: 0 };
     } });

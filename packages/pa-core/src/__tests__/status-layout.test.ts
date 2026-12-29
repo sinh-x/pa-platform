@@ -149,6 +149,23 @@ test("wide glyphs count two cells", () => {
   assert.equal(cellWidth("é"), 1);
 });
 
+test("a narrow line keeps the time of a Claude Code list that is not current, and never its count alone", () => {
+  const since = "10:15 UTC";
+  const input = (text: string, count = true): StatusDisplayInput => ({ ...active, identity: { state: "ok", team: "builder", mode: "manager", deployment: "d-182da6", ticket: { state: "ok", id: "PAP-470" } },
+    tasks: { state: "notice", text, ...(count ? { completed: 3, total: 6 } : {}) } });
+  const outdated = "PA no longer updates this task list. Last look " + since, unreadable = `PA cannot read Claude Code’s task list since ${since}. See the session`;
+  for (const [text, short] of [[outdated, "Not updated since " + since], [unreadable, "Unreadable since " + since]] as const) {
+    assert.ok(lines(input(text), 160).text.at(-1)!.includes("3/6 · " + text));
+    for (let width = 30; width <= 160; width++) {
+      const shown = lines(input(text), width).text.join("\n");
+      for (const line of shown.split("\n")) assert.ok(cellWidth(line) <= width, line);
+      assert.equal(shown.includes("3/6"), shown.includes(text) || shown.includes("3/6 · " + short), `${width}\n${shown}`);
+      if (width >= 72) assert.ok(shown.includes(since), `${width}\n${shown}`);
+    }
+  }
+  assert.match(lines(input("PA cannot read Claude Code’s task list. See the session", false), 80).text.at(-1)!, /PAP-470 · PA cannot read tasks$/);
+});
+
 test("snapshot mapping keeps empty, unavailable and verified-none distinct", () => {
   const env = { PA_DEPLOYMENT_ID: "d-abc123", PA_TEAM: "builder", PA_MODE: "manager" };
   const snapshot = initialContextSnapshot({ cwd: "/tmp" }, { env });

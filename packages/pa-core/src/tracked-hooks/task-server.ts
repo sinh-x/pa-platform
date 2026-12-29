@@ -116,7 +116,7 @@ export async function serveTasks(launch: Launch, list?: NativeTaskList | "off") 
       const view = publication.state === "absent" || publication.state === "unconfirmed"
         ? { state: "unavailable" } : publication;
       if (!tasks.valid() || (!read && command.action !== "invalidate" && view.state !== "current")) throw Error();
-      socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view, waiting } }));
+      socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view, waiting, ...(watcher ? { copy: true } : {}) } }));
     }
   });
   function close() {

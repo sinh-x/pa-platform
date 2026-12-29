@@ -48,6 +48,8 @@ export function watchTasks(launch: { deploymentId: string; deployDir: string; ge
   function accept(look: NativeTaskLook, start: number): boolean {
     // Before the first task a missing folder is normal. Later it proves nothing about the tasks.
     if (look.state === "unreadable" || (look.state === "missing" && state.tasks.length)) return false;
+    // A number that comes back is another task. The deletion of the earlier one says nothing about it.
+    if (look.state === "list") for (const { id } of look.rows) if (state.tracks.get(id)?.gone) deleted.delete(id);
     state = mergeClaudeTasks(state, look.state === "list" ? look.rows : [], moment(start), deleted);
     const id = Math.max(state.nextId - 1, look.state === "list" ? look.highest ?? 0 : 0);
     if (id > highest.at(-1)!.id) highest.push({ steady: state.look.steady, id });
@@ -64,7 +66,9 @@ export function watchTasks(launch: { deploymentId: string; deployDir: string; ge
     const now = clock.steady();
     const report = reports.find(item => end || now - item.steady >= UNREADABLE_MS);
     const failed = now - state.look.steady >= UNREADABLE_MS || (end && !good && !state.tasks.length);
-    try { save(end, report?.since ?? (failed ? state.look.end : undefined), end); } catch { /* The earlier save stays, and the next look saves. */ }
+    const since = report?.since ?? (failed ? state.look.end : undefined);
+    // Without a good last look PA cannot say how the list ended.
+    try { save(end, since, end && (good || since !== undefined)); } catch { /* The earlier save stays, and the next look saves. */ }
   }
   /** True for a good look that nothing replaced meanwhile. */
   async function look(): Promise<boolean> {

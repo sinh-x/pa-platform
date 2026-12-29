@@ -1667,15 +1667,15 @@ test("status wait writes crashed terminal event when deployment pid is stale", a
 test("status wait leaves the outcome to a PA process that is still finishing", async () => {
   await withCliEnv(async () => {
     const launcher = 4242, runtime = 999999;
-    async function wait(id: string, alive: () => boolean, onSleep: (elapsed: number) => void = () => {}) {
+    async function wait(id: string, alive: () => boolean, onSleep: (elapsed: number) => void = () => {}, running = () => false) {
       appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", timestamp: "2026-04-26T00:00:00.000Z", runtime: "claudecode", pid: runtime });
       mkdirSync(getDeploymentDir(id), { recursive: true });
       writeFileSync(join(getDeploymentDir(id), "task-owner.json"), JSON.stringify({ deployment: id, runtime: "claudecode", generation: "g", path: "/x", pid: launcher }));
       const captured = capture();
       let elapsed = 0;
-      const code = await runCoreCommand(["status", id, "--wait"], { io: captured.io, clock: () => elapsed, processAlive: pid => pid === launcher && alive(),
+      const code = await runCoreCommand(["status", id, "--wait"], { io: captured.io, clock: () => elapsed, processAlive: pid => pid === launcher ? alive() : running(),
         sleep: async ms => { elapsed += ms; onSleep(elapsed); } });
-      return { code, elapsed, text: captured.stdout.join("\n"), ends: getDeploymentEvents(id).filter(event => event.event !== "started").map(event => event.event) };
+      return { code, elapsed, text: captured.stdout.join("\n"), errors: captured.stderr.join("\n"), ends: getDeploymentEvents(id).filter(event => event.event !== "started").map(event => event.event) };
     }
     // The last look at the task list takes its full second, and then PA records the outcome.
     let recorded = false;
@@ -1691,6 +1691,12 @@ test("status wait leaves the outcome to a PA process that is still finishing", a
     assert.deepEqual([hanging.code, hanging.elapsed, hanging.ends], [1, 30_000, ["crashed"]]);
     const dead = await wait("d-dead", () => false);
     assert.deepEqual([dead.code, dead.elapsed, dead.ends], [1, 0, ["crashed"]]);
+    // The runtime ends shortly before the caller's own limit. That limit still holds, and records nothing.
+    process.env["PA_STATUS_WAIT_TIMEOUT"] = "60";
+    let ended = false;
+    const late = await wait("d-late", () => true, elapsed => { ended = elapsed >= 55_000; }, () => !ended);
+    assert.deepEqual([late.code, late.elapsed, late.ends], [1, 60_000, []]);
+    assert.match(late.errors, /Timed out waiting for deployment d-late after 60s/);
   });
 });
 

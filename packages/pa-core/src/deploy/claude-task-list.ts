@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import {
-  atomicTaskWrite, createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, hasDeploymentTaskDependencyCycle,
+  activeDeploymentTask, atomicTaskWrite, createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, hasDeploymentTaskDependencyCycle,
   isTerminalDeploymentTask, MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, validateDeploymentTaskSnapshot,
   type DeploymentTask, type DeploymentTaskSnapshot,
 } from "./task-snapshot.js";
@@ -25,6 +25,8 @@ export interface LookTime { start: number; end: number; steady: number }
 interface Track {
   /** A start time is taken once, even when it had to stay empty. */
   wasActive: boolean;
+  /** The first good look that saw it active. A start without a time still has its place in the order. */
+  activeAt?: number;
   missing?: { steady: number; at?: string };
   /** Missing for two seconds or more. The same number would be a new task. */
   gone?: true;
@@ -85,7 +87,8 @@ export function mergeClaudeTasks(prior: ClaudeTaskState, rows: readonly NativeTa
     if (active && !wasActive) times.startedAt = dated(row.changedAt);
     if (row.status !== "completed") delete times.endedAt;
     else if (old?.status !== "completed") times.endedAt = dated(row.changedAt);
-    tracks.set(row.id, { wasActive: wasActive || active });
+    const activeAt = wasActive ? track?.activeAt : active ? look.steady : undefined;
+    tracks.set(row.id, { wasActive: wasActive || active, ...(activeAt !== undefined ? { activeAt } : {}) });
     const { changedAt: _, ...fields } = row;
     for (const key of ["createdAt", "startedAt", "endedAt"] as const) if (times[key] === undefined) delete times[key];
     tasks.push({ ...fields, ...times, order: 0 });
@@ -131,6 +134,8 @@ export interface SavedClaudeTasks {
   snapshot: DeploymentTaskSnapshot;
   /** Open tasks that vanished with their list. Their end is unknown. */
   lost: number[];
+  /** The active task that started last. A start time can be unknown, and the clock can be set back. */
+  latest?: number;
   /** Only when unreadable: the last good look at the right list. Clocks stop here. */
   since?: string;
   /** PA was there when the session ended. Without this mark tasks may have changed after the last look. */
@@ -146,9 +151,12 @@ export function claudeTasksToken({ state, snapshot, lost, since }: Pick<SavedCla
 
 export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, nextId, tracks, look }: ClaudeTaskState, unreadableSince?: number, ended = false): SavedClaudeTasks {
   const lookedAt = new Date(look.end).toISOString();
+  const lost = tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id);
+  // Between two starts that one look found together, their times decide.
+  const latest = activeDeploymentTask(tasks, lost, task => tracks.get(task.id)?.activeAt)?.id;
   return { launch, lookedAt, state: unreadableSince !== undefined ? "unreadable" : tasks.length ? "current" : "waiting",
     ...(unreadableSince !== undefined ? { since: new Date(unreadableSince).toISOString() } : {}),
-    lost: tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id), ...(ended ? { ended } : {}),
+    lost, ...(latest !== undefined ? { latest } : {}), ...(ended ? { ended } : {}),
     snapshot: createDeploymentTaskSnapshot({ deploymentId, updatedAt: lookedAt, tasks, nextId, severalActive: true }) };
 }
 
@@ -159,8 +167,8 @@ export function claudeTasksOff(deploymentId: string, launch: string): SavedClaud
 }
 
 export function writeClaudeTasks(deployDir: string, saved: SavedClaudeTasks): void {
-  const { launch, state, lookedAt, snapshot, lost, since, ended } = saved;
-  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, since, ended, lost, snapshot }) + "\n";
+  const { launch, state, lookedAt, snapshot, lost, latest, since, ended } = saved;
+  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, since, ended, lost, latest, snapshot }) + "\n";
   if (Buffer.byteLength(body) > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw Error("Task list is too large");
   atomicTaskWrite(claudeTasksPath(deployDir), body);
 }
@@ -181,11 +189,12 @@ export function readClaudeTasks(deployDir: string, deploymentId: string, launch:
     text = readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
   const value = JSON.parse(text);
-  const { state, lookedAt, lost, since, ended } = value;
+  const { state, lookedAt, lost, latest, since, ended } = value;
   const snapshot = validateDeploymentTaskSnapshot(value.snapshot, deploymentId, { severalActive: true });
   if (value.version !== 1 || value.deployment !== deploymentId || value.launch !== launch || lookedAt !== snapshot.updatedAt || (ended !== undefined && ended !== true) ||
       (state === "unreadable" ? typeof since !== "string" || new Date(since).toISOString() !== since
         : since !== undefined || (state !== (snapshot.tasks.length ? "current" : "waiting") && (state !== "off" || snapshot.tasks.length))) ||
-      !Array.isArray(lost) || !lost.every(id => snapshot.tasks.some(task => task.id === id))) throw Error();
-  return { launch, state, lookedAt, snapshot, lost, ...(since ? { since } : {}), ...(ended ? { ended } : {}) };
+      !Array.isArray(lost) || !lost.every(id => snapshot.tasks.some(task => task.id === id)) ||
+      (latest !== undefined && !snapshot.tasks.some(task => task.id === latest && task.status === "in_progress"))) throw Error();
+  return { launch, state, lookedAt, snapshot, lost, ...(latest !== undefined ? { latest } : {}), ...(since ? { since } : {}), ...(ended ? { ended } : {}) };
 }

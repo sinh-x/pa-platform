@@ -102,7 +102,8 @@ function tasksFor(dir: string, id: string, now: Date): StatusTasks {
 function fromTasks(snapshot: ReturnType<typeof readDeploymentTaskSnapshot>, now: Date): StatusTasks {
   if (noTaskYet(snapshot)) return { state: "waiting", text: WAITING_FOR_FIRST_TASK };
   const { tasks } = snapshot;
-  if (!tasks.length) return { state: "empty" };
+  // Its planned tasks were deleted again. `pa status` says the same.
+  if (!tasks.length) return { state: "waiting", text: "No session tasks" };
   const active = tasks.find(t => t.status === "in_progress");
   const elapsedMs = active ? deploymentTaskDurationMs(active, now.toISOString()) : undefined;
   return { state: "ok", completed: tasks.filter(t => t.status === "completed").length, total: tasks.length,
