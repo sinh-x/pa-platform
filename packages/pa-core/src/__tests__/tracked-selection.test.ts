@@ -138,6 +138,26 @@ test("the tracked entry preserves raw role intent and builds one counted startup
   } finally { f.cleanup(); }
 });
 
+test("tracked mode prose ending in a Markdown filename stays literal while absent objective files refuse", async () => {
+  const f = fixture();
+  try {
+    const path = "teams/rogue-one.yaml";
+    const team = JSON.parse(readFileSync(join(f.root, path), "utf8"));
+    const prose = "Follow the checklist in docs/guide.md";
+    for (const host of hosts) for (const owner of [undefined, f.owner]) {
+      const r = launches(f.repo, host);
+      const configure = (objective: string) => f.file(path, { ...team, deploy_modes: [{ ...team.deploy_modes[0], objective }] });
+      configure(prose);
+      assert.equal(await r.start(["--dry-run"], owner), 0, r.errors.join("\n"));
+      assert.equal(r.primers[0]!.split(prose).length, 2);
+      configure("docs/absent.md");
+      assert.equal(await r.start(["--dry-run"], owner), 1);
+      assert.equal(r.launches.length, 1);
+      assert.equal(r.runs(), 0);
+    }
+  } finally { f.cleanup(); }
+});
+
 test("equal model values retain the winning source through mode, explicit and native selection", async () => {
   const f = fixture();
   try {

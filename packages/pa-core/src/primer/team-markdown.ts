@@ -1,6 +1,11 @@
 import { lexer, type Token } from "marked";
 import { TeamCompositionError } from "./team-errors.js";
 
+/** A tracked objective can be prose that merely ends with a document name. */
+export function isTrackedObjectiveFile(value: string): boolean {
+  return value.endsWith(".md") && !/\s/.test(value);
+}
+
 const PLACEHOLDER_TOKEN_RE = /<[A-Za-z][A-Za-z0-9 _./-]*>/g;
 // MIN-B: also match headings with an EMBEDDED placeholder token (e.g.
 // `### C1: <Convention Title>`), not just headings that start with one. This

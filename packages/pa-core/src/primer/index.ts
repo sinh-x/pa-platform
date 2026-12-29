@@ -1,6 +1,6 @@
 import { TeamCompositionError } from "./team-errors.js";
 import { lexer } from "marked";
-import { teamSection, checkTeamBoundary, isPlaceholderTemplate, nestTeamHeadings } from "./team-markdown.js";
+import { teamSection, checkTeamBoundary, isPlaceholderTemplate, isTrackedObjectiveFile, nestTeamHeadings } from "./team-markdown.js";
 import { renderTrackedStartup, type TrackedPrimerProjection } from "./tracked-startup.js";
 import { captureTeamInstruction } from "../teams/team-instruction.js";
 import { existsSync, realpathSync, readFileSync } from "node:fs";
@@ -132,7 +132,7 @@ export function generatePrimer(options: GeneratePrimerOptions): string {
   const content = composeTeam(options, mode, repository?.repoKey, RUNTIME_ADAPTER[options.runtime], {
     instructionVars: launchVars,
     objective(text) {
-      if (options.tracked && (!text.trim() || (mode?.objective?.endsWith(".md") && text === mode.objective))) throw new TeamCompositionError("role");
+      if (options.tracked && !text.trim()) throw new TeamCompositionError("role");
       return demoteAuthoritativeAdditionalInstructionsHeading(adaptContentForRuntime(text, options.runtime));
     },
     description: demoteAuthoritativeAdditionalInstructionsHeading,
@@ -482,7 +482,7 @@ function composeTeam(input: TeamInput, mode: DeployMode | undefined, repoKey: st
   const skills = collectSkills(team, mode);
   if (identity) {
     const source = mode?.objective ?? team.objective;
-    if ((source.endsWith(".md") && duplicate(source))
+    if (((input.tracked ? isTrackedObjectiveFile(source) : source.endsWith(".md")) && duplicate(source))
       || skills.some(skill => skill["inject-as"] !== "reference" && duplicate(resolve(input.skillsDir ?? (root ? resolve(root, "skills/global") : getSkillsDir()), skill.name, "SKILL.md")))
       || (input.rogueOneConfig && agents.some(agent => agent.skill && duplicate(agentSkillResource(agent.skill)))))
       throw new TeamCompositionError("conflict");
@@ -538,7 +538,7 @@ export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, team
     ? resolveRepoExecutionPath(undefined, cwd, { allowLinkedWorktreeCwd: true }).repoKey : undefined;
   const content = composeTeam({ tracked: runtime === "codex", teamConfig, templateVars, teamInstruction, trackedProjection }, mode, repoKey, "pa", {
     objective(text) {
-      if (!text.trim() || (mode?.objective?.endsWith(".md") && text === mode.objective)) throw new Error("Missing objective");
+      if (!text.trim() || (runtime === "agy" && mode?.objective?.endsWith(".md") && text === mode.objective)) throw new Error("Missing objective");
       return adapt(text);
     },
     description: adapt,
@@ -580,13 +580,16 @@ export function appendTrackedTeam(runtime: "codex" | "agy", prefix: string, team
 
 function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamConfig" | "templateVars" | "resolveFile" | "modeResources" | "rogueOneConfig" | "trackedProjection" | "tracked">, mode: DeployMode | undefined): string {
   const rawObjective = mode?.objective ?? options.teamConfig.objective;
-  if (options.trackedProjection) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.trackedProjection.role(rawObjective) : rawObjective, options.templateVars ?? {});
+  if (options.trackedProjection) return applyTemplateVars(isTrackedObjectiveFile(rawObjective) ? options.trackedProjection.role(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.rogueOneConfig) return applyTemplateVars(!rawObjective.includes("\n") && rawObjective.endsWith(".md") ? options.rogueOneConfig.read(rawObjective) : rawObjective, options.templateVars ?? {});
   if (options.modeResources) return applyTemplateVars(options.modeResources.read(rawObjective), options.templateVars ?? {});
+  if (options.tracked && rawObjective.endsWith(".md") && !isTrackedObjectiveFile(rawObjective)) {
+    return applyTemplateVars(rawObjective, options.templateVars ?? {});
+  }
   if (!mode?.objective) {
     // Only an inherited configuration reference can supply this file.
     // Operator text is rendered separately in Additional Instructions.
-    if (options.tracked && rawObjective.endsWith(".md") && !/\s/.test(rawObjective)) {
+    if (options.tracked && isTrackedObjectiveFile(rawObjective)) {
       const role = captureTeamInstruction({ ...options.teamConfig, instruction: rawObjective });
       if (!role || isPlaceholderTemplate(role.body)) throw new TeamCompositionError("role");
       return applyTemplateVars(role.body, options.templateVars ?? {});
@@ -595,7 +598,10 @@ function resolveConfiguredObjective(options: Pick<GeneratePrimerOptions, "teamCo
   }
 
   const resolved = options.resolveFile?.(mode.objective) ?? resolve(getPlatformHomeDir(), mode.objective);
-  if (!existsSync(resolved)) return applyTemplateVars(rawObjective, options.templateVars ?? {});
+  if (!existsSync(resolved)) {
+    if (options.tracked && isTrackedObjectiveFile(rawObjective)) throw new TeamCompositionError("role");
+    return applyTemplateVars(rawObjective, options.templateVars ?? {});
+  }
   const body = readFileSync(resolved, "utf-8");
   if (options.tracked && isPlaceholderTemplate(body)) throw new TeamCompositionError("role");
   return applyTemplateVars(body, options.templateVars ?? {});

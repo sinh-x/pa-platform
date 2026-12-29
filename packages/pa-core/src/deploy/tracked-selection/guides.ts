@@ -1,5 +1,5 @@
 import type { DeployMode, TeamConfig, TrackedRuntimeName } from "../../types.js";
-import { isPlaceholderTemplate } from "../../primer/team-markdown.js";
+import { isPlaceholderTemplate, isTrackedObjectiveFile } from "../../primer/team-markdown.js";
 import { choice, fields, hex, id, immutable, list, locator, object, oneOf, optional, own, parse, requireSelection, sha, text, type SourceReader } from "./source.js";
 
 export const hosts = ["pi", "claudecode", "codex"] as const;
@@ -77,7 +77,7 @@ function captureGuides(read: SourceReader, team: TeamConfig, mode: DeployMode, s
   const embedded = new Set([...(team.instruction ? [team.instruction] : []), ...team.agents
     .filter(agent => !mode.agents || mode.agents.includes(agent.name)).flatMap(agent => agent.instruction ? [agent.instruction] : [])]);
   const objective = mode.objective ?? team.objective;
-  if (!objective.includes("\n") && objective.endsWith(".md")) embedded.add(objective);
+  if (isTrackedObjectiveFile(objective)) embedded.add(objective);
   const paths = [...new Set([...embedded, ...guides, ...groupPaths, ...(typeof page === "string" ? [pages[page] as string] : [])])];
   requireSelection(paths.every(path => !blockedGuidePaths.has(path)), "conflict");
   const references = paths.map(path => {
