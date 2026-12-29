@@ -597,8 +597,9 @@ function localDate(timestamp: string): string {
 async function formatDeploymentTaskEvidence(deployId: string, asOf: string | undefined, runtime: string | undefined, now: Date): Promise<string> {
   const path = deploymentTaskSnapshotPath(getDeploymentDir(deployId));
   try {
-    const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost } = await humanTaskPublication(path, deployId, runtime, !!asOf, now);
-    return snapshot ? formatDeploymentTaskSection(snapshot, notice, {
+    const saved = await humanTaskPublication(path, deployId, runtime, !!asOf, now);
+    const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost, unread } = !asOf && saved.settled ? saved.settled : saved;
+    return snapshot ? (unread ? notice + "\n" : "") + formatDeploymentTaskSection(snapshot, unread ? undefined : notice, {
       asOf: asOf && (frozenAt ?? asOf), interrupted: !asOf, frozen: !!frozenAt, saved: !!unverifiedSave, lost,
     }) : waiting && !asOf ? NO_TASKS_IN_SESSION : notice!;
   } catch (error) {

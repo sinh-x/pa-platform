@@ -11,13 +11,15 @@ import { claudeTasksPath, claudeTasksToken, emptyClaudeTasks, mergeClaudeTasks, 
 import { taskJournal } from "../deploy/task-journal.js";
 import { activeDeploymentTask, createDeploymentTaskSnapshot, deploymentTaskSnapshotPath, formatDeploymentTaskSection, readTaskPublication, TASK_TIMING_UNAVAILABLE } from "../deploy/task-snapshot.js";
 import { readPublishedTodo } from "../deploy/task-store.js";
-import { initialContextSnapshot } from "../context/context-state.js";
+import { initialContextSnapshot, todoContext } from "../context/context-state.js";
 import { formatContextLines } from "../context/render.js";
 import { statusTasksFromSnapshot } from "../context/status-layout.js";
 import { watchTasks } from "../tracked-hooks/task-watcher.js";
 
 const ID = "d-abc123", LAUNCH = "launch-1", BASE = Date.parse("2026-12-20T01:00:00.000Z");
 const at = (seconds: number): LookTime => ({ start: BASE + seconds * 1000, end: BASE + seconds * 1000, steady: seconds * 1000 });
+/** The displays read soon after the last look. */
+const NOW = new Date(BASE + 3000);
 const iso = (seconds: number) => new Date(BASE + seconds * 1000).toISOString();
 const row = (id: number, status: NativeTaskRow["status"] = "pending", changed = 0, fields: Partial<NativeTaskRow> = {}): NativeTaskRow =>
   ({ id, text: "Task " + id, status, dependencies: [], changedAt: BASE + changed * 1000, ...fields });
@@ -32,24 +34,24 @@ function folder(t: TestContext, runtime = "claudecode") {
 test("the saved list is one private file that readers trust only as a whole", t => {
   const dir = folder(t), path = claudeTasksPath(dir), plain = deploymentTaskSnapshotPath(dir);
   // A run from the time of the fault has the owner record and no list.
-  assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: TASK_TIMING_UNAVAILABLE });
+  assert.deepEqual(readTaskPublication(plain, ID, "claudecode", undefined, NOW), { notice: TASK_TIMING_UNAVAILABLE });
   let state = emptyClaudeTasks(at(0));
   writeClaudeTasks(dir, savedClaudeTasks(ID, LAUNCH, state));
-  assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: "Waiting for first task", waiting: true });
+  assert.deepEqual(readTaskPublication(plain, ID, "claudecode", undefined, NOW), { notice: "Waiting for first task", waiting: true });
   state = mergeClaudeTasks(state, [row(1, "in_progress", 0.5), row(2, "in_progress", 0.7), row(3, "in_progress", 0.7)], at(1));
   const saved = savedClaudeTasks(ID, LAUNCH, state);
   writeClaudeTasks(dir, saved);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(dir).sort(), ["deployment-tasks.json.claude", "task-owner.json"]);
   assert.deepEqual(readClaudeTasks(dir, ID, LAUNCH), saved);
-  const todo = readPublishedTodo(plain, ID, "claudecode");
+  const todo = readPublishedTodo(plain, ID, "claudecode", NOW);
   // The one started last, and the higher number when two started together.
   assert.equal(activeDeploymentTask(todo.tasks)?.id, 3);
   // Every other saved list still allows one active task only.
   assert.throws(() => createDeploymentTaskSnapshot({ deploymentId: ID, tasks: saved.snapshot.tasks, nextId: 4 }), /only one task/);
 
   const good = readFileSync(path, "utf8"), value = JSON.parse(good);
-  const refused = () => assert.deepEqual(readTaskPublication(plain, ID, "claudecode"), { notice: TASK_TIMING_UNAVAILABLE });
+  const refused = () => assert.deepEqual(readTaskPublication(plain, ID, "claudecode", undefined, NOW), { notice: TASK_TIMING_UNAVAILABLE });
   for (const change of [{ launch: "other" }, { deployment: "d-other1" }, { version: 2 }, { state: "waiting" }, { lost: [9] }, { lookedAt: iso(9) }, { snapshot: {} }]) {
     writeFileSync(path, JSON.stringify({ ...value, ...change }));
     refused();
@@ -60,7 +62,7 @@ test("the saved list is one private file that readers trust only as a whole", t 
   chmodSync(path, 0o644);
   refused();
   chmodSync(path, 0o600);
-  assert.equal(readTaskPublication(plain, ID, "claudecode").notice, undefined);
+  assert.equal(readTaskPublication(plain, ID, "claudecode", undefined, NOW).notice, undefined);
   renameSync(path, join(dir, "away"));
   symlinkSync(join(dir, "away"), path);
   refused();
@@ -156,8 +158,8 @@ test("the same plan gives the same rows for Claude Code, Codex and Pi in every d
     const views = [false, true].flatMap(done => {
       step(done);
       // Pi names the time of its save; that note is known and not compared here.
-      const { snapshot } = readTaskPublication(path, ID, runtime);
-      const todo = readPublishedTodo(path, ID, runtime);
+      const { snapshot } = readTaskPublication(path, ID, runtime, undefined, NOW);
+      const todo = readPublishedTodo(path, ID, runtime, NOW);
       if (runtime === "pi") { delete todo.notice; delete todo.frozenAt; delete todo.unverifiedSave; }
       const context = initialContextSnapshot({ cwd: dir, todo }, { env: {} });
       const tasks = statusTasksFromSnapshot(context);
@@ -202,4 +204,161 @@ test("the daily view counts the days on which a task started or ended, not the r
   writeFileSync(claudeTasksPath(dir), "{");
   assert.deepEqual(read(0).tasks, ["source-unreadable"]);
   assert.equal(wroteSince(ID, dir, BASE + 3 * day * 1000), true);
+});
+
+/** A watcher with a controlled clock. `clock` moves only the time that somebody can set. */
+function watched(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const dir = folder(t), path = deploymentTaskSnapshotPath(dir);
+  let time = 0, set = 0, answer: () => Promise<NativeTaskLook> = async () => ({ state: "missing" });
+  const watcher = watchTasks({ deployDir: dir, deploymentId: ID, generation: LAUNCH }, () => answer(), { now: () => BASE + time + set, steady: () => time });
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const todo = () => readPublishedTodo(path, ID, "claudecode", new Date(BASE + time + set));
+  return {
+    dir, watcher, settle, todo,
+    list(rows: NativeTaskRow[], highest?: number) { answer = async () => ({ state: "list", rows, ...(highest ? { highest } : {}) }); },
+    answer(value: typeof answer) { answer = value; },
+    clock(seconds: number) { set = seconds * 1000; },
+    async tick(seconds = 1, each?: () => void) { for (let i = 0; i < seconds; i++) { time += 1000; t.mock.timers.tick(1000); await settle(); each?.(); } },
+    /** The first words of the sentence, or nothing for a current list. */
+    says: () => todo().notice?.split(" ").slice(0, 3).join(" "),
+    saved: () => readClaudeTasks(dir, ID, LAUNCH)!,
+  };
+}
+
+test("a list in which nothing happens for ten minutes stays current all the time", async t => {
+  const w = watched(t);
+  w.list([row(1, "in_progress", 0.5)]);
+  await w.tick();
+  await w.tick(600, () => assert.equal(w.todo().notice, undefined));
+  assert.equal(w.saved().lookedAt, iso(601));
+  // The near miss: without looks the same list is old after 15 seconds.
+  const old = (seconds: number) => readPublishedTodo(deploymentTaskSnapshotPath(w.dir), ID, "claudecode", new Date(BASE + seconds * 1000));
+  assert.equal(old(601 + 15).notice, undefined);
+  assert.equal(old(601 + 15.1).notice, "PA no longer updates this task list. Last look 01:10 UTC");
+  assert.equal(old(601 + 15.1).frozenAt, iso(601));
+  assert.equal(old(601 - 5).notice, undefined);
+  assert.match(old(601 - 5.1).notice!, /^PA no longer/);
+  // After the end the list is history and its age means nothing.
+  const context = initialContextSnapshot({ cwd: w.dir, todo: old(9999) }, { env: { PA_DEPLOYMENT_ID: ID } });
+  assert.match(formatContextLines(context).join("\n"), /PA no longer[^]*0\/1 completed/);
+  assert.equal(todoContext(old(9999), true).notice, undefined);
+});
+
+test("a clock that is set back or forward is corrected by the next renewal", async t => {
+  const w = watched(t);
+  w.list([row(1, "in_progress", 0.5)]);
+  await w.tick(2);
+  for (const seconds of [-3600, 3600]) {
+    w.clock(seconds);
+    assert.equal(w.says(), "PA no longer");
+    await w.tick(6);
+    assert.equal(w.says(), undefined);
+  }
+});
+
+test("the two reasons for an unreadable list end separately", async t => {
+  const w = watched(t);
+  const rows = [row(1, "completed", 0.5), row(2, "completed", 0.5), row(3, "in_progress", 0.6)];
+  w.list(rows);
+  await w.tick(11);
+  assert.equal(w.saved().lookedAt, iso(11));
+  // First reason alone: a good look ends it.
+  w.answer(async () => ({ state: "unreadable" }));
+  await w.tick(4);
+  assert.equal(w.says(), undefined);
+  await w.tick();
+  assert.equal(w.says(), "PA cannot read");
+  assert.equal(w.todo().frozenAt, iso(11));
+  // Without any good look for 15 seconds PA knows nothing newer at all.
+  await w.tick(11);
+  assert.equal(w.says(), "PA no longer");
+  w.list(rows);
+  await w.tick();
+  assert.equal(w.says(), undefined);
+  // Both together: the good look leaves the second.
+  w.watcher.report(4, "new");
+  w.answer(async () => { throw Error("disk"); });
+  await w.tick(6);
+  assert.equal(w.says(), "PA cannot read");
+  w.list(rows);
+  await w.tick(20);
+  assert.equal(w.says(), "PA cannot read");
+  assert.equal(w.todo().frozenAt, iso(28));
+  assert.equal(w.watcher.view().state, "current");
+  // A found task shows that this is the right list. A report after it stands for itself.
+  w.watcher.report(5, "new");
+  w.watcher.report(6, "new");
+  w.list([...rows, row(5)]);
+  await w.tick();
+  assert.equal(w.says(), undefined);
+  await w.tick(5);
+  assert.equal(w.says(), "PA cannot read");
+  w.list([...rows, row(5)], 6);
+  await w.tick();
+  assert.equal(w.says(), undefined);
+});
+
+test("a reported number that PA knew five seconds before belongs to another list", async t => {
+  for (const [wait, notice] of [[4, undefined], [5, "PA cannot read"]] as const) {
+    const w = watched(t);
+    w.list([row(1), row(2)]);
+    await w.tick(1 + wait);
+    w.watcher.report(2, "new");
+    await w.tick(6);
+    assert.equal(w.says(), notice, `known for ${wait} seconds`);
+    w.watcher.close();
+    t.mock.timers.reset();
+  }
+});
+
+test("a message during a look asks for exactly one more look", async t => {
+  const w = watched(t);
+  let looks = 0, release = (_: NativeTaskLook) => {};
+  w.answer(() => { looks++; return new Promise(resolve => { release = resolve; }); });
+  await w.tick();
+  for (const id of [1, 2, 3]) w.watcher.report(id, "changed");
+  await w.settle();
+  assert.equal(looks, 1);
+  release({ state: "list", rows: [row(1)] });
+  await w.settle();
+  assert.equal(looks, 2);
+  release({ state: "list", rows: [row(1)] });
+  await w.settle();
+  assert.equal(looks, 2);
+});
+
+test("a list that is gone after a pause cancels only a task whose deletion was reported", async t => {
+  const w = watched(t);
+  w.list([row(1, "in_progress", 0.5), row(2, "in_progress", 0.5)]);
+  await w.tick(2);
+  w.answer(async () => ({ state: "unreadable" }));
+  await w.tick(5);
+  w.watcher.report(1, "deleted");
+  await w.settle();
+  w.list([]);
+  await w.tick(4);
+  assert.deepEqual(w.saved().snapshot.tasks.map(task => [task.status, task.endedAt]), [["cancelled", undefined], ["in_progress", undefined]]);
+  assert.deepEqual(w.saved().lost, [2]);
+});
+
+test("an unreadable list has no rows when PA never read one, and keeps its sentence after the end", async t => {
+  const w = watched(t);
+  w.answer(async () => ({ state: "unreadable" }));
+  await w.tick(6);
+  const todo = w.todo();
+  assert.deepEqual([todo.notice, todo.waiting, todo.frozenAt, todo.tasks], ["PA cannot read Claude Code’s task list. See the session", undefined, undefined, []]);
+  assert.deepEqual(w.watcher.view(), { state: "unavailable" });
+  await w.watcher.finish();
+  await w.tick(60);
+  assert.equal(w.says(), "PA no longer");
+  assert.equal(w.todo().settled?.notice, todo.notice);
+  const daily = readProgress({ id: ID, folder: w.dir, runtime: "claudecode", from: BASE, to: BASE + 60_000 }, new ActivityBudget());
+  assert.deepEqual(daily.tasks, ["source-unreadable"]);
+  // The file is trusted only as a whole.
+  const path = claudeTasksPath(w.dir), value = JSON.parse(readFileSync(path, "utf8"));
+  for (const change of [{ since: undefined }, { since: "soon" }, { state: "waiting" }, { state: "current" }]) {
+    writeFileSync(path, JSON.stringify({ ...value, ...change }));
+    assert.throws(() => readClaudeTasks(w.dir, ID, LAUNCH));
+  }
 });

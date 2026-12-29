@@ -1,4 +1,4 @@
-import { inLaunchDirectory, taskCall, type NativeEvent } from "@pa-platform/pa-core/task-client";
+import { inLaunchDirectory, taskCall, type NativeEvent, type TaskNews } from "@pa-platform/pa-core/task-client";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -297,6 +297,18 @@ export function recoverClaudePublication(dir: string, deploymentId: string, sess
       throw error;
     }
   });
+}
+
+/** Tell PA that a task is new, changed or deleted, so that it looks at the list now. Every conversation of the launch counts. */
+export async function reportTask(payload: TaskPayload, env: NodeJS.ProcessEnv, timeout = 250) {
+  const list = env.CLAUDE_CODE_TASK_LIST_ID;
+  const create = payload.tool_name === "TaskCreate";
+  if (!list || (!create && payload.tool_name !== "TaskUpdate")) return;
+  const response = record(payload.tool_response);
+  if (response["success"] === false) return;
+  const task = taskId(create ? record(response["task"])["id"] : record(payload.tool_input)["taskId"]);
+  const change: TaskNews["change"] = create ? "new" : payload.tool_input!["status"] === "deleted" ? "deleted" : "changed";
+  await taskCall(env, { action: "look", list, task, change }, { timeout });
 }
 
 // The native response supplies correlation only. Independent state and

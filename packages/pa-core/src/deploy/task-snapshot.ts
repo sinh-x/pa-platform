@@ -1,5 +1,5 @@
 import { taskJournal } from "./task-journal.js";
-import { readClaudeTasks } from "./claude-task-list.js";
+import { readClaudeTasks, type SavedClaudeTasks } from "./claude-task-list.js";
 import { existsSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -609,8 +609,33 @@ export interface TaskPublication {
   waiting?: true;
   /** Open tasks of a Claude Code list that vanished unseen. */
   lost?: number[];
+  /** The notice is about reading the list itself and stands above it. */
+  unread?: true;
+  /** PA no longer updates the list. After the end of the session this is what counts instead. */
+  settled?: TaskPublication;
   /** Internal revision binding for the Pi display challenge. */
   journalToken?: string;
+}
+
+/** A working watcher renews its save every five seconds. */
+const OUTDATED_MS = 15_000;
+/** A look from the future: the clock was set back. */
+const FUTURE_MS = 5_000;
+const clockTime = (iso: string) => iso.slice(11, 16) + " UTC";
+
+export const claudeUnreadableNotice = (since?: string) => since
+  ? `PA cannot read Claude Code’s task list since ${clockTime(since)}. See the session` : "PA cannot read Claude Code’s task list. See the session";
+export const claudeOutdatedNotice = (lookedAt: string) => `PA no longer updates this task list. Last look ${clockTime(lookedAt)}`;
+
+function claudePublication({ state, lookedAt, snapshot, lost, since }: SavedClaudeTasks, now: Date): TaskPublication {
+  const known = snapshot.tasks.length > 0;
+  /** The last list with its clocks stopped, or the sentence alone when PA never read one. */
+  const stopped = (at: string, notice: string): TaskPublication => ({ notice, unread: true,
+    ...(known ? { snapshot: { ...snapshot, updatedAt: at }, frozenAt: at, ...(lost.length ? { lost } : {}) } : {}) });
+  const saved: TaskPublication = state === "unreadable" ? stopped(since!, claudeUnreadableNotice(known ? since : undefined))
+    : state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true } : { snapshot, ...(lost.length ? { lost } : {}) };
+  const age = now.getTime() - Date.parse(lookedAt);
+  return age > OUTDATED_MS || age < -FUTURE_MS ? { ...stopped(lookedAt, claudeOutdatedNotice(lookedAt)), settled: saved } : saved;
 }
 
 /**
@@ -636,8 +661,7 @@ export function readTaskPublication(path: string, id: string, runtime?: string,
       const record = JSON.parse(readFileSync(owner, "utf8"));
       if (record.deployment !== id || (runtime && record.runtime !== runtime) || !record.generation) throw Error();
       const claude = record.runtime === "claudecode" ? readClaudeTasks(dir, id, record.generation) : undefined;
-      if (claude) return claude.state === "waiting" ? { notice: WAITING_FOR_FIRST_TASK, waiting: true }
-        : { snapshot: claude.snapshot, ...(claude.lost.length ? { lost: claude.lost } : {}) };
+      if (claude) return claudePublication(claude, now);
       const view = taskJournal(dir, id, record.generation, () => {}).readState();
       if (view.state === "unconfirmed") return { notice: record.runtime === "claudecode"
         ? "Task progress unconfirmed. Check the original operation with the session owner before retrying."

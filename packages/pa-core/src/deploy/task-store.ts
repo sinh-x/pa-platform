@@ -8,7 +8,7 @@
 
 import {
   readTaskPublication, recordDeploymentTaskEvent, transitionDeploymentTask, OpenTaskChildrenError,
-  hasDeploymentTaskDependencyCycle, type DeploymentTask, type DeploymentTaskStatus,
+  hasDeploymentTaskDependencyCycle, type DeploymentTask, type DeploymentTaskStatus, type TaskPublication,
 } from "./task-snapshot.js";
 
 export const TODO_ACTIONS = ["list", "add", "update", "start", "complete", "cancel", "reorder"] as const;
@@ -37,12 +37,17 @@ export interface TodoDetails extends Record<string, unknown> {
   unverifiedSave?: true;
   waiting?: true;
   lost?: number[];
+  /** What counts once the session has ended. */
+  settled?: TodoDetails;
 }
 
 export function readPublishedTodo(path: string, id: string, runtime?: string, now?: Date): TodoDetails {
-  const { snapshot, notice, frozenAt, unverifiedSave, waiting, lost } = readTaskPublication(path, id, runtime, undefined, now);
+  return todoDetails(readTaskPublication(path, id, runtime, undefined, now));
+}
+
+function todoDetails({ snapshot, notice, frozenAt, unverifiedSave, waiting, lost, settled }: TaskPublication): TodoDetails {
   return { action: "list", ...(snapshot ?? { tasks: [], nextId: 1 }), notice, frozenAt, ...(unverifiedSave ? { unverifiedSave } : {}),
-    ...(waiting ? { waiting } : {}), ...(lost ? { lost } : {}) };
+    ...(waiting ? { waiting } : {}), ...(lost ? { lost } : {}), ...(settled ? { settled: todoDetails(settled) } : {}) };
 }
 
 export class TodoStore {

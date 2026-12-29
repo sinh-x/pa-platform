@@ -1,6 +1,6 @@
 import { NO_TASKS_IN_SESSION, deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
 import type { ContextReadFailure, ContextReadStage } from "./context-reader.js";
-import type { PaContextSnapshot } from "./context-state.js";
+import { sessionEnded, type PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
 import { contextText } from "./context-text.js";
 
@@ -11,8 +11,8 @@ export function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot)
   // Ordinary Pi sessions have a branch-local list and no registry projection.
   const local = !deployment.available && !deployment.id;
   const verified = deployment.projectionAvailable && !deployment.stale;
-  if (verified && deployment.status && deployment.status !== "running") return { interrupted: true };
-  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}) };
+  if (sessionEnded(deployment)) return { interrupted: true };
+  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}), ...(todo.lost ? { lost: todo.lost } : {}) };
   if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString(), ...(todo.lost ? { lost: todo.lost } : {}) };
   return {};
 }

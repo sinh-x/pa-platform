@@ -115,7 +115,7 @@ export function cleanStatusText(value: unknown, max = MAX_FIELD): string | undef
 // Constructing a segmenter takes tens of milliseconds, a large share of the
 // Claude status budget. Build it only for text that needs it. Printable ASCII
 // and the layout's own separators never combine and take one cell each.
-const simple = /^[ -~·…↑↓]*$/;
+const simple = /^[ -~·…↑↓’]*$/;
 let segmenter: Intl.Segmenter | undefined;
 const graphemes = (text: string) => (segmenter ??= new Intl.Segmenter("en", { granularity: "grapheme" })).segment(text);
 

@@ -15,6 +15,8 @@ const LOOKUP_MS = 400;
 const RENDER_RESERVE_MS = 90;
 /** Reserved, within the lookup budget, for the owner's closing recheck. */
 const RECHECK_RESERVE_MS = 45;
+/** The owner answers within a few milliseconds. Its saved list is read when it does not. */
+const OWNER_MS = 100;
 /** Claude Code cuts a line with an ellipsis unless it is this much narrower than COLUMNS. */
 const CLAUDE_WIDTH_MARGIN = 4;
 const INPUT_LIMIT = 32 * 1024;
@@ -106,7 +108,7 @@ export async function renderClaudeStatusLine(stdin: Readable, { explicitId, env 
   // its synchronous evaluation uses most of the separately limited Git window.
   const repositories = import("../repos.js").catch(() => undefined);
   try {
-    if (!explicitId && id && (env.PA_TASK_SOCKET || hasTaskOwner(getDeploymentDir(id)))) proof = await observeTasks(env, undefined, Math.min(150, remainingMs()));
+    if (!explicitId && id && (env.PA_TASK_SOCKET || hasTaskOwner(getDeploymentDir(id)))) proof = await observeTasks(env, undefined, Math.min(env.PA_CPA_SESSION_ID ? OWNER_MS : 150, remainingMs()));
   } catch { return unavailableStatusLine(); }
   let payload: StatusInput = {};
   let record: DisplayCacheRecord | undefined;

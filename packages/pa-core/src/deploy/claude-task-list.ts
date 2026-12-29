@@ -13,7 +13,8 @@ import {
 export interface NativeTaskRow extends Pick<DeploymentTask, "id" | "text" | "status" | "dependencies" | "parentId" | "estimateSeconds"> {
   changedAt: number;
 }
-export type NativeTaskLook = { state: "list"; rows: NativeTaskRow[] } | { state: "missing" } | { state: "unreadable" };
+/** `highest` is Claude Code's own note of the highest number it used, when there is one. */
+export type NativeTaskLook = { state: "list"; rows: NativeTaskRow[]; highest?: number } | { state: "missing" } | { state: "unreadable" };
 /** Supplied by the runtime adapter for the list of one launch. Reads only. */
 export type NativeTaskList = () => Promise<NativeTaskLook>;
 
@@ -46,8 +47,9 @@ export function emptyClaudeTasks(look: LookTime): ClaudeTaskState {
   return { tasks: [], nextId: 1, tracks: new Map(), look };
 }
 
-/** Merge one good look with the last one. Never changes its arguments. */
-export function mergeClaudeTasks(prior: ClaudeTaskState, rows: readonly NativeTaskRow[], look: LookTime): ClaudeTaskState {
+/** Merge one good look with the last one. Never changes its arguments. `deleted` are the tasks whose deletion was reported. */
+export function mergeClaudeTasks(prior: ClaudeTaskState, rows: readonly NativeTaskRow[], look: LookTime,
+  deleted: ReadonlySet<number> = new Set()): ClaudeTaskState {
   const gap = look.steady - prior.look.steady > LONGEST_GAP_MS;
   const dated = (changedAt?: number): string | undefined => {
     if (gap) return;
@@ -68,6 +70,7 @@ export function mergeClaudeTasks(prior: ClaudeTaskState, rows: readonly NativeTa
     if (look.steady - missing.steady >= GONE_MS) next.gone = true;
     const open = !isTerminalDeploymentTask(task);
     if (open && cleared) next.lost = true;
+    if (deleted.has(task.id)) delete next.lost;
     tracks.set(task.id, next);
     tasks.push(open && next.gone && !next.lost
       ? { ...task, status: "cancelled", ...(missing.at ? { endedAt: missing.at } : {}) } : { ...task });
@@ -121,31 +124,34 @@ function dropBadLinks(tasks: DeploymentTask[]): void {
 
 export interface SavedClaudeTasks {
   launch: string;
-  state: "waiting" | "current";
+  state: "waiting" | "current" | "unreadable";
   /** The last good look. It is renewed while nothing changes. */
   lookedAt: string;
   snapshot: DeploymentTaskSnapshot;
   /** Open tasks that vanished with their list. Their end is unknown. */
   lost: number[];
+  /** Only when unreadable: the last good look at the right list. Clocks stop here. */
+  since?: string;
 }
 
 export const claudeTasksPath = (deployDir: string) => deploymentTaskSnapshotPath(deployDir) + ".claude";
 
 /** Names the list and its state, not the time of the last look. */
-export function claudeTasksToken({ state, snapshot, lost }: Pick<SavedClaudeTasks, "state" | "snapshot" | "lost">): string {
-  return createHash("sha256").update(JSON.stringify([state, snapshot.tasks, snapshot.nextId, lost])).digest("hex");
+export function claudeTasksToken({ state, snapshot, lost, since }: Pick<SavedClaudeTasks, "state" | "snapshot" | "lost" | "since">): string {
+  return createHash("sha256").update(JSON.stringify([state, snapshot.tasks, snapshot.nextId, lost, since])).digest("hex");
 }
 
-export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, nextId, tracks, look }: ClaudeTaskState): SavedClaudeTasks {
+export function savedClaudeTasks(deploymentId: string, launch: string, { tasks, nextId, tracks, look }: ClaudeTaskState, unreadableSince?: number): SavedClaudeTasks {
   const lookedAt = new Date(look.end).toISOString();
-  return { launch, lookedAt, state: tasks.length ? "current" : "waiting",
+  return { launch, lookedAt, state: unreadableSince !== undefined ? "unreadable" : tasks.length ? "current" : "waiting",
+    ...(unreadableSince !== undefined ? { since: new Date(unreadableSince).toISOString() } : {}),
     lost: tasks.filter(task => tracks.get(task.id)?.lost).map(task => task.id),
     snapshot: createDeploymentTaskSnapshot({ deploymentId, updatedAt: lookedAt, tasks, nextId, severalActive: true }) };
 }
 
 export function writeClaudeTasks(deployDir: string, saved: SavedClaudeTasks): void {
-  const { launch, state, lookedAt, snapshot, lost } = saved;
-  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, lost, snapshot }) + "\n";
+  const { launch, state, lookedAt, snapshot, lost, since } = saved;
+  const body = JSON.stringify({ version: 1, deployment: snapshot.deploymentId, launch, state, lookedAt, since, lost, snapshot }) + "\n";
   if (Buffer.byteLength(body) > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) throw Error("Task list is too large");
   atomicTaskWrite(claudeTasksPath(deployDir), body);
 }
@@ -166,10 +172,11 @@ export function readClaudeTasks(deployDir: string, deploymentId: string, launch:
     text = readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
   const value = JSON.parse(text);
-  const { state, lookedAt, lost } = value;
+  const { state, lookedAt, lost, since } = value;
   const snapshot = validateDeploymentTaskSnapshot(value.snapshot, deploymentId, { severalActive: true });
   if (value.version !== 1 || value.deployment !== deploymentId || value.launch !== launch || lookedAt !== snapshot.updatedAt ||
-      state !== (snapshot.tasks.length ? "current" : "waiting") ||
+      (state === "unreadable" ? typeof since !== "string" || new Date(since).toISOString() !== since
+        : since !== undefined || state !== (snapshot.tasks.length ? "current" : "waiting")) ||
       !Array.isArray(lost) || !lost.every(id => snapshot.tasks.some(task => task.id === id))) throw Error();
-  return { launch, state, lookedAt, snapshot, lost };
+  return { launch, state, lookedAt, snapshot, lost, ...(since ? { since } : {}) };
 }

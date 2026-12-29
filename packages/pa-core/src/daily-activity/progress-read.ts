@@ -135,7 +135,7 @@ function readTasks(run: RunWindow, budget: ActivityBudget, note: Note): Coverage
       if (lstatSync(claudeTasksPath(run.folder), { throwIfNoEntry: false })) {
         const claude = claudeList(run.folder, run.id, readRecord(owner, 4096, budget), budget);
         if (claude) noteTimes(claude.snapshot.tasks);
-        return [];
+        return claude?.state === "unreadable" ? ["source-unreadable"] : [];
       }
       const pointer = join(run.folder, "tasks-v2-current");
       const dirty = ["pending", "native"].some(key => lstatSync(join(run.folder, "tasks-v2-" + key), { throwIfNoEntry: false }));

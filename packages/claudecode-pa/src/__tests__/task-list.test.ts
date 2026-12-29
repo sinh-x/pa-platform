@@ -1,12 +1,13 @@
 // PAP-470 V1: the list reader and the merge rules, with real files and a controlled clock.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { emptyClaudeTasks, mergeClaudeTasks, savedClaudeTasks } from "../../../pa-core/src/deploy/claude-task-list.js";
 import { deploymentTaskDurationMs, formatDeploymentTaskSection } from "../../../pa-core/src/deploy/task-snapshot.js";
-import { claudeTaskFolder, claudeTaskList } from "../task-list.js";
+import { claudeTaskFolder, claudeTaskList, readTaskFolder } from "../task-list.js";
 
 const LAUNCH = Date.parse("2026-12-29T01:00:00.000Z");
 const iso = (seconds: number) => new Date(LAUNCH + seconds * 1000).toISOString();
@@ -24,7 +25,7 @@ function folder(t: TestContext) {
     utimesSync(path, time, time);
   };
   return {
-    root, dir, write, read: claudeTaskList(dir),
+    root, dir, write, read: () => readTaskFolder(dir),
     /** Change a task `seconds` after the launch. */
     put(seconds: number, id: number, fields: object = {}) {
       const row = { id: String(id), subject: "Task " + id, status: "pending", blocks: [], blockedBy: [], ...rows.get(id), ...fields };
@@ -89,7 +90,9 @@ test("a list that changes while it is read is never shown in a state it did not 
     }
   })();
   let good = 0, moved = 0;
-  for (let i = 0; i < 300; i++) {
+  // Enough good looks, however slow the computer is. The limit only ends a reader that never succeeds.
+  const limit = performance.now() + 120_000;
+  while (good < 40 && performance.now() < limit) {
     const look = await f.read();
     if (look.state !== "list") { moved++; continue; }
     good++;
@@ -98,7 +101,7 @@ test("a list that changes while it is read is never shown in a state it did not 
   }
   stop = true;
   await writer;
-  assert.ok(good > 20, `${good} good looks, ${moved} without equal marks`);
+  assert.equal(good, 40, `${good} good looks, ${moved} without equal marks`);
   t.diagnostic(`${good} good looks, ${moved} without equal marks`);
 });
 
@@ -298,7 +301,7 @@ test("a clock that is set back gives no negative duration and cancels nothing", 
 test("the reader follows no link, reads no large file and tells a missing folder from an unreadable one", async t => {
   const f = folder(t);
   assert.deepEqual(await f.read(), { state: "list", rows: [] });
-  assert.deepEqual(await claudeTaskList(join(f.root, "none"))(), { state: "missing" });
+  assert.deepEqual(await readTaskFolder(join(f.root, "none")), { state: "missing" });
   f.put(1, 1);
   writeFileSync(join(f.dir, ".lock"), "");
   writeFileSync(join(f.dir, "notes.json"), "{");
@@ -316,8 +319,32 @@ test("the reader follows no link, reads no large file and tells a missing folder
   }
   rmSync(join(f.dir, "2.json"));
   symlinkSync(f.dir, join(f.root, "linked"));
-  assert.deepEqual(await claudeTaskList(join(f.root, "linked"))(), { state: "unreadable" });
+  assert.deepEqual(await readTaskFolder(join(f.root, "linked")), { state: "unreadable" });
   assert.equal((await f.read()).state, "list");
+});
+
+test("Claude Code's own highest number is read when it is sound, and never spoils the list", async t => {
+  const f = folder(t), path = join(f.dir, ".highwatermark");
+  f.put(1, 1);
+  const highest = async () => { const look = await f.read(); assert.equal(look.state, "list"); return look.state === "list" ? look.highest : undefined; };
+  assert.equal(await highest(), undefined);
+  for (const [body, value] of [["7", 7], ["12\n", 12], ["", undefined], ["x", undefined], ["-1", undefined], ["1".repeat(30), undefined]] as const) {
+    writeFileSync(path, body);
+    assert.equal(await highest(), value);
+  }
+  rmSync(path);
+  writeFileSync(join(f.root, "outside"), "9");
+  symlinkSync(join(f.root, "outside"), path);
+  assert.equal(await highest(), undefined);
+  rmSync(path);
+  mkdirSync(path);
+  assert.equal(await highest(), undefined);
+});
+
+test("the reading process starts with the session, before the first look", t => {
+  const { dir } = folder(t);
+  claudeTaskList(dir);
+  assert.ok(spawnSync("ps", ["--ppid", String(process.pid), "-o", "args="], { encoding: "utf8" }).stdout.includes(dir));
 });
 
 test("the folder follows the environment of the session", () => {

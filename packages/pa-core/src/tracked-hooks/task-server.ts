@@ -9,7 +9,7 @@ import { launchTasks, type TaskRequest, type TaskChange } from "./tasks.js";
 import { verifyStart, type LaunchReceipt } from "./start.js";
 import { watchTasks } from "./task-watcher.js";
 import type { NativeTaskList } from "../deploy/claude-task-list.js";
-import { inLaunchDirectory, type NativeEvent, type TaskCommand } from "./task-client.js";
+import { inLaunchDirectory, type NativeEvent, type TaskCommand, type TaskNews } from "./task-client.js";
 
 type Launch = LaunchReceipt & { duties: string[] };
 function parent(pid: number) {
@@ -30,8 +30,10 @@ function identify(launch: Launch, pid: number, runtime: number) {
     if (host === "codex" && entry("codex-pa/dist/statusline") && launch.duties.includes("codex.context-view")) return "display";
     if (host === "codex" && entry("codex-pa/dist/bridge/status-start") && launch.duties.includes("codex.startup-observation")) return "startup";
     if (host === "claudecode" && entry("claudecode-pa/dist/bridge/statusline") && launch.duties.includes("claudecode.context-view")) return "display";
-    if (host === "claudecode" && entry("claudecode-pa/dist/bridge/hook") && flag === "--track-only" &&
-        launch.duties.includes("claudecode.accepted-task-events")) return "native";
+    if (host === "claudecode" && entry("claudecode-pa/dist/bridge/hook") && flag === "--track-only") {
+      if (launch.duties.includes("claudecode.accepted-task-events")) return "native";
+      if (launch.duties.includes("claudecode.launch-tracking")) return "news";
+    }
   }
   if (action === "context" && readFileSync(`/proc/${ancestor}/cmdline`, "utf8").split("\0")[1] ===
       fileURLToPath(new URL("../cli/launcher.js", import.meta.url))) ancestor = parent(ancestor);
@@ -44,6 +46,15 @@ function identify(launch: Launch, pid: number, runtime: number) {
   if (entry("codex-pa/dist/cli") && host === "codex") return action === "task" ? "codex" : action === "report" ? "display" : undefined;
   if (entry("claudecode-pa/dist/cli") && host === "claudecode" && action === "task" && flag === "cancel" &&
       launch.duties.includes("claudecode.accepted-task-events")) return "cancel";
+}
+
+/** The number of one task and what happened to it. Any other field refuses the whole message. */
+function taskNews(message: Record<string, unknown>, list: string): TaskNews {
+  const command = message.command as TaskNews;
+  if (command.action !== "look" || Object.keys(message).some(key => !["id", "deployment", "command", "operation"].includes(key)) ||
+      Object.keys(command).sort().join() !== "action,change,list,task" || command.list !== list ||
+      !Number.isSafeInteger(command.task) || command.task <= 0 || !["new", "changed", "deleted"].includes(command.change)) throw Error();
+  return command;
 }
 
 export async function serveTasks(launch: Launch, reader?: NativeReader, list?: NativeTaskList) {
@@ -93,6 +104,14 @@ export async function serveTasks(launch: Launch, reader?: NativeReader, list?: N
       if (!tasks) throw Error();
       socket.once("close", tasks.dispose);
       const role = roles.get(socket);
+      if (role === "news" || command.action === "look") {
+        if (role !== "news" || !watcher) throw Error();
+        const { task, change } = taskNews(message, launch.generation);
+        // Answer first. The look that follows may take its time.
+        socket.end(JSON.stringify({ id: message.id, delivery: { epoch, view: { state: "unavailable" } } }));
+        watcher.report(task, change);
+        return;
+      }
       verifyStart(launch);
       if (command.action === "native") {
         if (role !== "native") throw Error();
@@ -167,8 +186,9 @@ export async function serveTasks(launch: Launch, reader?: NativeReader, list?: N
         const birth = readProcessFingerprint(peer.pid);
         const role = identify(launch, peer.pid, pid);
         if (!birth || !role || (roles.has(channel) && roles.get(channel) !== role) ||
-            !inLaunchDirectory(launch.cwd, `/proc/${pid}/cwd`) ||
-            !inLaunchDirectory(launch.cwd, `/proc/${peer.pid}/cwd`)) return;
+            // The news names no path, and Claude Code may work in another folder by now.
+            (role !== "news" && (!inLaunchDirectory(launch.cwd, `/proc/${pid}/cwd`) ||
+              !inLaunchDirectory(launch.cwd, `/proc/${peer.pid}/cwd`)))) return;
         roles.set(channel, role);
         return { channel, generation: launch.generation, runtime, role: readers.has(channel) || role === "display" ? "display" : "tasks",
           process: birth, checkout: launch.cwd };

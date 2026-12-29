@@ -207,7 +207,7 @@ export async function collectContext(
     ...(displayModel ? { displayModel } : {}),
     repository: repo,
     git,
-    todo: input.todo ? todoContext(input.todo) : previous.todo,
+    todo: input.todo ? todoContext(input.todo, sessionEnded(deployment)) : previous.todo,
     updatedAt,
     stale: git.stale || deployment.stale,
   };
@@ -390,7 +390,13 @@ function repositoryContext(cwd: string, env: NodeJS.ProcessEnv): RepositoryConte
   };
 }
 
-export function todoContext(details: TodoDetails | undefined): TodoContext {
+/** Only a verified record proves the end. */
+export function sessionEnded({ projectionAvailable, stale, status }: DeploymentContext): boolean {
+  return projectionAvailable && !stale && !!status && status !== "running";
+}
+
+export function todoContext(saved: TodoDetails | undefined, ended = false): TodoContext {
+  const details = ended && saved?.settled ? saved.settled : saved;
   const tasks = details?.tasks.map((task) => ({ ...task, dependencies: [...task.dependencies] })) ?? [];
   return {
     tasks,
