@@ -523,10 +523,16 @@ test("PAP-493 delivers the skip once in both modes and leaves every other run or
   // Overlap in both orders. The option never leaves its own run.
   const release = join(f.dir, "release");
   f.fake(`if (args.includes("-p")) { const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) clearInterval(poll); }, 20); setTimeout(() => process.exit(9), 60000).unref(); }`);
-  const plainRun = async (...args: string[]) => {
+  // A background start returns once the PID is saved. Wait for the native call before the log is reused.
+  const logged = async (...args: string[]) => {
     writeFileSync(f.calls, "");
-    const result = await f.run("--objective", objective, ...args);
+    const result = await f.run(...args);
     assert.equal(result.status, 0, result.stderr);
+    await f.until(() => f.native()[0], "native call");
+    return result;
+  };
+  const plainRun = async (...args: string[]) => {
+    const result = await logged("--objective", objective, ...args);
     assert.deepEqual(f.log().map(call => call.args[0]), ["models", "--model"]);
     const [native] = f.native();
     assert.deepEqual(native.args.slice(0, 3), ["--model", "gemini-4-neon-medium", args.length ? "-p" : "-i"]);
@@ -535,10 +541,10 @@ test("PAP-493 delivers the skip once in both modes and leaves every other run or
     assert.doesNotMatch(result.stderr, /auto-approved|dedicated helper/);
     return result.id;
   };
-  const open = [(await f.run(skip, "--headless", "--objective", "x")).id];
+  const open = [(await logged(skip, "--headless", "--objective", "x")).id];
   await plainRun();
   open.push(await plainRun("--headless"));
-  open.push((await f.run("--headless", skip, "--objective", "x")).id);
+  open.push((await logged("--headless", skip, "--objective", "x")).id);
   for (const id of open) assert.equal(queryDeploymentStatus(id)?.status, "running", id);
   writeFileSync(release, "");
   for (const id of open) assert.equal((await f.settled(id)).status, "partial");
@@ -728,9 +734,10 @@ test("PAP-493 calls the state uncertain when the start acknowledgement is lost",
   for (const { id } of refused) {
     await f.settled(id);
     assert.deepEqual(f.names(id), ["started", "crashed"]);
-    assert.equal(getDeploymentEvents(id)[1].error, "PA could not confirm the native process record.");
+    // Exit code 137 is the end PA observed after it killed the native process.
+    const { error, exit_code } = getDeploymentEvents(id)[1];
+    assert.deepEqual([error, exit_code], ["PA could not confirm the native process record.", 137]);
   }
-  for (const { pid } of f.native()) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 test("PAP-493 settles an interrupted run by what the launcher observed", { timeout: 180_000 }, async t => {
