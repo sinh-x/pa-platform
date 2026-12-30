@@ -7,7 +7,7 @@ import { getAiUsageDir, getTicketsDir } from "../paths.js";
 import { readCompactRegistry } from "../registry/daily-facts-read.js";
 import { screenDashboardTicketProse } from "../registry/session-objectives.js";
 import { loadSensitivePatterns } from "../sensitive-patterns.js";
-import { withCompactTicketSnapshot } from "../tickets/daily-facts-lock.js";
+import { CompactTicketSnapshotError, withCompactTicketSnapshot } from "../tickets/daily-facts-lock.js";
 import { compactAssociations } from "./compact-collection.js";
 import type { CompactCoverage, CompactDeployment, CompactTicket } from "./compact-model.js";
 import { compactStart, compactUnstartedExit } from "./compact-origin.js";
@@ -52,7 +52,8 @@ export async function readVisibleCompactFacts(date: string, now: number) {
       for (const id of ids) resolved.set(id, source.resolve(id));
       if (!source.tickets().length && source.reasons.size) coverage.tickets = "unavailable";
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof CompactTicketSnapshotError && error.reason === "busy") throw error;
     resolved.clear();
     coverage.tickets = "unavailable";
   }
@@ -61,7 +62,9 @@ export async function readVisibleCompactFacts(date: string, now: number) {
   const represented = new Map<string, string>();
   for (const row of facts.tickets) {
     const current = resolved.get(row.id);
-    if (!current || current.project !== row.project) {
+    // A different ID is returned only after validating each move against
+    // the audit and current admission. Do not reroute an unchanged ID.
+    if (!current || (current.id === row.id && current.project !== row.project)) {
       if (coverage.tickets === "complete") coverage.tickets = "partial";
       continue;
     }
@@ -74,7 +77,7 @@ export async function readVisibleCompactFacts(date: string, now: number) {
       if (coverage.tickets === "complete") coverage.tickets = "partial";
       continue;
     }
-    tickets.set(current.id, { ...row, id: current.id, title });
+    tickets.set(current.id, { ...row, id: current.id, project: current.project, title });
     represented.set(row.id, current.id);
   }
 

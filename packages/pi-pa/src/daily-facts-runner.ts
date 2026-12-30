@@ -29,7 +29,7 @@ export function collectionResult(input: Buffer, exit: number | null, request: Se
     if (exit === 1 && row.saved === false && row.reason === row.outcome &&
         exact(row, "date,outcome,reason,saved,version")) {
       if (row.reason === "conflict") return { state: "conflict" };
-      if (["busy", "invalid", "unsafe", "unsupported"].includes(String(row.reason))) return { state: "failed" };
+      if (["busy", "invalid", "unsafe", "unsupported", "unavailable"].includes(String(row.reason))) return { state: "failed" };
       return unknown;
     }
     const observedAt = row.observedAt;

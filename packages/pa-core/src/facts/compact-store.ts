@@ -22,7 +22,7 @@ const directoryNames = ["statistics", "daily-facts", "dashboard"];
 const require = createRequire(import.meta.url);
 const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-type StoreFailure = "unsupported" | "unsafe" | "busy" | "conflict" | "invalid" | "unconfirmed";
+type StoreFailure = "unavailable" | "unsupported" | "unsafe" | "busy" | "conflict" | "invalid" | "unconfirmed";
 export class CompactStoreError extends Error {
   constructor(readonly reason: StoreFailure, options?: ErrorOptions) {
     super(reason, options);
@@ -355,7 +355,7 @@ export function readCompactDay(root: () => string, date: string, now: number) {
 type CompactWriter = Pick<CompactRoot, "read" | "reconcile" | "publish">;
 
 export async function withCompactWriter<T>(
-  root: () => string, work: (writer: CompactWriter) => T | Promise<T>, waitMs = 1500,
+  root: () => string, work: (writer: CompactWriter) => T | Promise<T>, waitMs = 6_000,
 ): Promise<T> {
   const opened = new CompactRoot(root(), root);
   try {

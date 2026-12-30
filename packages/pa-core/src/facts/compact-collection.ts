@@ -101,7 +101,10 @@ function observeRun(candidate: CompactRegistryCandidate, start: CompactRegistryE
     observation: { startedAt: iso(started), endedAt: null, result: "unknown",
       ...(point !== undefined ? { lastKnownAt: iso(point) } : {}) } as const,
   };
-  if (ends.some(closure => closure.end.kind === "administrative" && closure.at <= day.start)) return {};
+  // A prior record closure suppresses only the one-day warning. Without
+  // a verified exit it never supplies a duration, result or carryover.
+  if (ends.some(closure => started <= closure.at && closure.at <= day.start &&
+      (closure.end.kind === "administrative" || closure.at === sourceTime(candidate.run.completed_at)))) return {};
   return { gap: branch.gap || started >= day.start - dayMs || branch.preceding !== undefined,
     needPreceding: started < day.start - dayMs && branch.preceding === undefined };
 }
@@ -175,7 +178,11 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
           resolved.clear();
           created.clear();
         }
-        ticketSourceComplete = false;
+        // An isolated bad row may remain a gap across observations. The
+        // comparisons below still require proof of every earlier flag and
+        // link. A truncated or unstable source cannot support that proof.
+        ticketSourceComplete = ticketsCoverage !== "unavailable" && [...source.reasons].every(reason =>
+          reason === "ticket-record-missing" || reason === "records-malformed" || reason === "event-time-missing");
       }
       return observedDay;
     });

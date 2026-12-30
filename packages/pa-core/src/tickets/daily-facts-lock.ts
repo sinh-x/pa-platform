@@ -28,9 +28,23 @@ function assertEmpty(root: string) {
   }
 }
 
-/** Existing-only, nonblocking acquisition. Readers take one bounded snapshot, then
+/** Existing-only, bounded acquisition. Readers take one bounded snapshot, then
  * release before projection and publication. Never create or chmod the writer's lock. */
 export async function withCompactTicketSnapshot<T>(root: string, read: (empty: boolean, deadline: number) => T): Promise<T> {
+  const until = performance.now() + 2_500;
+  for (;;) {
+    try { return await snapshotOnce(root, read); }
+    catch (error) {
+      // Retry only before taking the observation cutoff and reading data.
+      if (!(error instanceof CompactTicketSnapshotError) || error.reason !== "busy") throw error;
+      const remaining = until - performance.now();
+      if (remaining <= 0) throw error;
+      await delay(Math.min(50, remaining));
+    }
+  }
+}
+
+async function snapshotOnce<T>(root: string, read: (empty: boolean, deadline: number) => T): Promise<T> {
   if (resolve(root) !== root || realpathSync(root) !== root) throw Error("ticket-root-unsafe");
   const before = lstatSync(root, { bigint: true });
   if (!before.isDirectory() || Number(before.uid) !== process.getuid?.() || (before.mode & 0o022n))
@@ -47,8 +61,16 @@ export async function withCompactTicketSnapshot<T>(root: string, read: (empty: b
   };
   const gate = openSync(root, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
   let acquired = false;
+  function acquire(lockNow: () => void) {
+    try { lockNow(); }
+    catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.errno === os.errno.EWOULDBLOCK)
+        throw new CompactTicketSnapshotError("busy", { cause });
+      throw cause;
+    }
+  }
   try {
-    lock.lockDirectory(gate, true);
+    acquire(() => lock.lockDirectory(gate, true));
     if (identity(fstatSync(gate, { bigint: true })) !== identity(checkRoot())) throw Error("ticket-root-changed");
     if (!lstatSync(path, { throwIfNoEntry: false })) {
       assertEmpty(root);
@@ -67,7 +89,7 @@ export async function withCompactTicketSnapshot<T>(root: string, read: (empty: b
         if (identity(lstatSync(path, { bigint: true })) !== expected) throw Error("ticket-mutex-changed");
       };
       check();
-      lock.lockTicketReader(fd);
+      acquire(() => lock.lockTicketReader(fd));
       acquired = true;
       const deadline = performance.now() + sharedLimitMs;
       check();
@@ -90,8 +112,7 @@ export async function withCompactTicketSnapshot<T>(root: string, read: (empty: b
     }
   } catch (cause) {
     if (cause instanceof CompactTicketSnapshotError) throw cause;
-    const errno = (cause as NodeJS.ErrnoException | undefined)?.errno;
-    throw new CompactTicketSnapshotError(errno === os.errno.EWOULDBLOCK ? "busy" : "conflict", { cause });
+    throw new CompactTicketSnapshotError("conflict", { cause });
   } finally {
     if (acquired) await delay(writerOpportunityMs);
     closeSync(gate);

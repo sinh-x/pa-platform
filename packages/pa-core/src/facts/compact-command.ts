@@ -67,15 +67,17 @@ function visitInstant(selection: Selection, now: number) {
 const reasons = {
   invalid: "The date, options or selection could not be verified",
   unsupported: "This installation could not verify the required Linux storage operations",
-  unsafe: "PA could not verify the configured folder, permissions or saved summary",
+  unsafe: "PA could not complete the required data checks or storage operations",
+  unavailable: "Neither ticket nor deployment activity could be read for this date",
   busy: "Another PA operation holds a required Daily Facts or ticket-store lock",
   conflict: "The file, date, access or earlier source evidence changed before publication",
-  unconfirmed: "PA could not verify the saved file and directory entries after publication",
+  unconfirmed: "The file may have changed, but PA could not confirm a durable save and its acknowledgement",
 } as const;
 
 export async function runCompactFactsCommand(
   command: "status" | "ensure", args: string[], io: UsageIo, clock: () => number, input: AsyncIterable<Uint8Array | string> = process.stdin,
 ): Promise<number> {
+  let publishedHere = false;
   let date: string | undefined;
   let json = false, reconcileOnly = false, selectionInput = false, invalid = false;
   const version = command === "status" ? "pa-facts-status/v1" : "pa-facts-ensure/v1";
@@ -150,7 +152,10 @@ export async function runCompactFactsCommand(
         return cutoff;
       }, reconciled.state === "observed" ? reconciled.facts : undefined);
       if (!gathered.priorPreserved || !gathered.precedingUnchanged()) throw new CompactStoreError("conflict");
+      if (gathered.facts.coverage.tickets === "unavailable" && gathered.facts.coverage.deployments === "unavailable")
+        throw new CompactStoreError("unavailable");
       const published = writer.publish(selectedDate, clock(), expected, gathered.facts, checkSupervisor);
+      publishedHere = true;
       const outcome = operation === "create" ? "created" : "refreshed";
       return {
         outcome, saved: true, observedAt: published.facts.observedAt,
@@ -165,6 +170,7 @@ export async function runCompactFactsCommand(
       if (error instanceof CompactStoreError && Object.hasOwn(reasons, error.reason)) reason = error.reason;
       else if (error instanceof Error && error.name === "ReviewContractError") reason = "invalid";
     } catch { /* hostile diagnostics do not enter either stream */ }
+    if (publishedHere) reason = "unconfirmed";
     const uncertain = reason === "unconfirmed";
     const condition = uncertain ? "PA could not confirm the Daily Facts save" :
       command === "status" ? "PA could not verify the Daily Facts status" : "PA could not complete the Daily Facts operation";
