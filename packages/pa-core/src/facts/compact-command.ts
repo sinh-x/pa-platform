@@ -179,16 +179,17 @@ export async function runCompactFactsCommand(
     const condition = uncertain ? "PA could not confirm the Daily Facts save" :
       command === "status" ? "PA could not verify the Daily Facts status" : "PA could not complete the Daily Facts operation";
     const check = date
-      ? `An operator with existing read access can run pa facts status --date ${date} --json to inspect current storage (read-only, no new approval)`
+      ? `Operators with read access can run pa facts status --date ${date} --json (read-only, no new approval)`
       : "See pa facts --help for date and option requirements";
     const recovery = date && uncertain
-      ? `. Once the prior writer exits, an operator with existing write access can run pa facts ensure --date ${date} --json --reconcile-only to check current durability (storage sync only, no new approval with that access). Without write access, ask the PA owner. Leave the file in place if the writer may still be active or the check fails`
+      ? `. Once the prior writer exits, an operator with write access can run pa facts ensure --date ${date} --json --reconcile-only (sync only, no new approval)`
       : "";
     io.stderr(formatBoundedFiveFieldDiagnostic({
       condition, source: "PA Daily Facts", reason: reasons[reason],
       correction: check + recovery,
-      resumeAction: uncertain ? "Keep the earlier save unconfirmed. Only consider a new collection after verifying process exit and current storage" :
-        "Inspect the date and storage before retrying",
+      resumeAction: uncertain
+        ? "Without write access, ask the PA owner. Leave the file in place if the writer may still be active or the check fails. Keep the earlier save unconfirmed. Retry only after confirming writer exit and current storage"
+        : "Inspect the date and storage before retrying",
     }));
     reply(command === "status" ? { state: reason, reason } : { outcome: reason, saved: false, reason });
     return 1;

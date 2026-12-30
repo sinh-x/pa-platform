@@ -303,6 +303,7 @@ test("a malformed native return or an opaque exception after rename keeps the sa
       assert.equal(stderr.length, 1);
       assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker/);
       assert.match(stderr[0]!, /read-only, no new approval/);
+      assert.doesNotMatch(stderr[0]!, /\.{3}/);
       assert.match(stderr[0]!, /ask the PA owner/);
       assert.match(stderr[0]!, /Leave the file in place/);
       assert.ok(stderr[0]!.length <= 2000);
