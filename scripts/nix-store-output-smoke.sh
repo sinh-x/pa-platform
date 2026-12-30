@@ -231,7 +231,8 @@ if (args[0] === "models") {
     "\nAvailable subcommands:\n  models  List available models\n");
 }
 FAKE_AGY
-    chmod 700 "$agy_bin/agy"
+    printf '#!/bin/sh\n[ ! -e "%s/change" ] || echo >> "%s/agy"\nexit 128\n' "$agy_bin" "$agy_bin" > "$agy_bin/git"
+    chmod 700 "$agy_bin/agy" "$agy_bin/git"
     export PA_PLATFORM_CONFIG="$smoke_root/config"
     export PA_PLATFORM_HOME="$smoke_root"
     export PATH="$smoke_root/empty-bin"
@@ -287,6 +288,16 @@ FAKE_AGY
       : > "$agy_bin/calls"
       "$store_output/bin/pa-agy" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"
       [[ $(< "$agy_bin/calls") == $'models\n--model gemini-4-neon-medium -i' && $(< "$smoke_root/agy.err") != *"$warning"* ]]
+      # Preparation calls git between the support check and the start. Change agy at that moment.
+      : > "$agy_bin/change"
+      for agy_wrapper in "pa-agy" "pa run agy --headless"; do
+        : > "$agy_bin/calls"
+        agy_code=0
+        # shellcheck disable=SC2086
+        "$store_output/bin/"$agy_wrapper "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err" || agy_code=$?
+        [[ $agy_code == 127 && ! -s "$smoke_root/agy.out" && $(< "$agy_bin/calls") == $'models\n--help' ]]
+        [[ $(< "$smoke_root/agy.err") == *"agy session did not start."*"did not start a native session for d-"*"executable changed after PA checked it"* ]]
+      done
       : > "$agy_bin/old"
       if "$store_output/bin/pa-agy" "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then exit 1; fi
       [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"does not list --no-server"* ]]

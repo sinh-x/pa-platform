@@ -397,7 +397,7 @@
     "packages/pa-core/src/worktree-return/run.ts": "361bf68df17717971bbd951970134afad13be041d5a5e03017990885cd94099f",
     "packages/pa-core/src/cli/commands/worktree.ts": "1390981e928bd81a3711730c41c76949e4ccd1085dce7cac179c4c66f6197fc9",
     "packages/pa-core/src/worktree-return/interactive.ts": "d40bf7d1613a39a01114631c5b06d37471cf318b245be5054f85aa9e6f2adff4",
-    "packages/pa-core/src/deploy/agy-run.ts": "88227891761deb29834ea141f5f67de13e10f1cb8c1bfa337704542ab78679de",
+    "packages/pa-core/src/deploy/agy-run.ts": "eb6600617202b6e0a53e1a391c63e5d335c0e3b0b16c2bc0cb60b2e738ba5d7d",
     "packages/pa-core/src/deploy/agy-options.ts": "5ed39fbb6c4406cbbc6407975b7697b1fe5d8c7884f07dbf95e10cf6f7e8eda0",
     "packages/pa-core/src/deploy/agy-tracking.ts": "04a73bd360a651b91a9be82080041261a54f00c474b378076fa0d1c893d4ac05",
     "packages/pa-core/src/deploy/agy-inventory.ts": "58d850f573bd1d0230e1ba2a8b1986fe9d63d856661aaeaa3a720d1443c01808",

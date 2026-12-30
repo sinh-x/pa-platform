@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCoreCommand } from "../cli/core-command.js";
-import { closeDb } from "../registry/db.js";
+import { closeDb, getDb } from "../registry/db.js";
 import { getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
@@ -26,6 +26,8 @@ const rows = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
       .map(level => `gemini-${family}-${level}`))];
 const listing = rows.map(id => id + "\tDisplay name\n").join("");
 const plain = { local: {}, external: {} };
+// The tests below replace PATH, so resolve this tool first.
+const mkfifo = (process.env.PATH ?? "").split(":").map(dir => join(dir, "mkfifo")).find(file => existsSync(file)) ?? "mkfifo";
 const teamYaml = "name: analyst\ndescription: Demo\nobjective: Demo\nagents: []\nreasoning_effort: xhigh\n";
 const builder = teamYaml.replace("analyst", "builder").replace("xhigh", "medium") + `default_mode: implement
 deploy_modes:
@@ -449,7 +451,7 @@ else { process.stderr.write("PRIVATE native stderr\\n"); ${body} }
   };
   const log = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   const native = () => log().filter(call => call.args[0] === "--model");
-  const until = async <T>(read: () => T | undefined | false, what: string): Promise<T> => {
+  const until = async <T>(read: () => T | undefined | null | false, what: string): Promise<T> => {
     for (const end = Date.now() + 20_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 25))) {
       const value = read();
       if (value) return value;
@@ -461,6 +463,25 @@ else { process.stderr.write("PRIVATE native stderr\\n"); ${body} }
   return { dir, usage, settings, calls, fake, run: (...args: string[]) => start(...args).done, start, log, native, until, settled, names, survivors };
 }
 const live = { ordinary: "Ordinary native permissions apply.", once: (text: string, part: string) => assert.equal(text.split(part).length, 2, text) };
+
+/** Registered launches for the in-process routes, and the messages they print. */
+function launches(t: TestContext, f: ReturnType<typeof skipFixture>) {
+  const errors: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  let next = 0x100000;
+  const register = (change: Record<string, unknown> = {}, primer = true) => {
+    const id = "d-" + (next++).toString(16), dir = join(f.usage, "deployments", id);
+    mkdirSync(dir, { recursive: true });
+    if (primer) writeFileSync(join(dir, "primer.md"), "PRIVATE prompt");
+    emitTrackedStart({ deploymentId: id, team: "unassigned", runtime: "agy", binary: "agy", primer: join(dir, "primer.md"),
+      models: { agy: "M" }, repo: process.cwd(), mode: "tracking-only", agents: [] });
+    const launch = { id, executable: bindTrackedExecutable("agy", "/", process.env, true)!, model: "M", team: "unassigned",
+      mode: "tracking-only", hasTeam: false, skipPermissions: true, ...change } as Launch;
+    return { id, dir, launch };
+  };
+  const message = () => { const text = errors.join(""); errors.length = 0; return text; };
+  return { register, message };
+}
 
 test("PAP-493 delivers the skip once in both modes and leaves every other run ordinary", { timeout: 180_000 }, async t => {
   const f = skipFixture(t);
@@ -540,22 +561,9 @@ test("PAP-493 delivers the skip once in both modes and leaves every other run or
 
 test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched", { timeout: 180_000 }, async t => {
   const f = skipFixture(t);
-  const errors: string[] = [];
-  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
-  let next = 0x100000;
-  const register = (change: Record<string, unknown> = {}, primer = true) => {
-    const id = "d-" + (next++).toString(16), dir = join(f.usage, "deployments", id);
-    mkdirSync(dir, { recursive: true });
-    if (primer) writeFileSync(join(dir, "primer.md"), "PRIVATE prompt");
-    emitTrackedStart({ deploymentId: id, team: "unassigned", runtime: "agy", binary: "agy", primer: join(dir, "primer.md"),
-      models: { agy: "M" }, repo: process.cwd(), mode: "tracking-only", agents: [] });
-    const launch = { id, executable: bindTrackedExecutable("agy", "/", process.env, true)!, model: "M", team: "unassigned",
-      mode: "tracking-only", hasTeam: false, skipPermissions: true, ...change } as Launch;
-    return { id, dir, launch };
-  };
+  const { register, message } = launches(t, f);
   const routes = [["foreground", (launch: Launch) => runForeground(launch)],
     ["headless", (launch: Launch) => detach(launch, "/private/headless.log")]] as const;
-  const message = () => { const text = errors.join(""); errors.length = 0; return text; };
   const envelope = (text: string, id: string) => {
     assert.ok(text.length <= 2000 && text.includes(id) && !/PRIVATE|Started agy/.test(text), text);
     for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) live.once(text, label + ": ");
@@ -654,6 +662,75 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
   process.env.PA_REGISTRY_DB = registry;
   assert.deepEqual(f.names(lost.id), ["started", "pid"]);
   assert.equal(f.native().length, 3);
+});
+
+test("PAP-493 stops when agy changes between the support check and the start", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  for (const mode of [[], ["--headless"]]) {
+    f.fake();
+    writeFileSync(f.calls, "");
+    // Preparation asks git about the checkout after the help check and before the start.
+    writeFileSync(join(f.dir, "git"), `#!/bin/sh\necho >> "${join(f.dir, "agy")}"\nexit 128\n`, { mode: 0o700 });
+    const result = await f.run(skip, ...mode, "--objective", "PRIVATE");
+    assert.deepEqual([result.status, result.stdout], [127, ""], result.stderr);
+    assert.deepEqual(f.log().map(call => call.args), [["models"], ["--help"]]);
+    assert.ok(result.stderr.indexOf(warning) < result.stderr.indexOf("agy session did not start."));
+    assert.match(result.stderr, /The agy executable changed after PA checked it\. PA recorded the failure/);
+    assert.doesNotMatch(result.stderr, /PRIVATE|Started agy/);
+    const id = /for (d-[a-f0-9]{6})/.exec(result.stderr)![1];
+    assert.deepEqual(f.names(id), ["started", "crashed"]);
+  }
+});
+
+test("PAP-493 calls the state uncertain when the start acknowledgement is lost", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  f.fake('process.on("SIGTERM", () => {}); setTimeout(() => process.exit(9), 60000);');
+  const { register, message } = launches(t, f);
+  const uncertain = (text: string, id: string) => {
+    assert.match(text, new RegExp(`^agy tracking state is uncertain\\.\\n[\\s\\S]*${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.doesNotMatch(text, /did not start\.|Started agy|PRIVATE/);
+  };
+
+  // The worker holds the run but never answers. It either dies or outlasts the caller.
+  const silent = () => {
+    const launch = register({}, false);
+    assert.equal(spawnSync(mkfifo, [join(launch.dir, "primer.md")]).status, 0);
+    return launch;
+  };
+  const workerOf = async (dir: string) => {
+    await f.until(() => existsSync(join(dir, "agy-spawning")), "claimed run");
+    const workers = () => readFileSync(`/proc/self/task/${process.pid}/children`, "utf8").trim().split(" ").filter(Boolean).map(Number)
+      .filter(pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("agy-tracking"); } catch { return false; } });
+    return f.until(() => workers()[0], "worker");
+  };
+  for (const dies of [true, false]) {
+    const { id, dir, launch } = silent();
+    const answer = detach(launch, "/private/headless.log");
+    const worker = await workerOf(dir);
+    f.survivors.add(worker);
+    if (dies) process.kill(worker, "SIGKILL");
+    assert.equal(await answer, 1);
+    uncertain(message(), id);
+    assert.deepEqual(f.names(id), ["started"]);
+    if (!dies) process.kill(worker, "SIGKILL");
+  }
+  assert.deepEqual(f.native(), []);
+
+  // The native process exists, but its PID cannot be saved. PA stops it and never says that it did not start.
+  const refused = [register(), register()];
+  getDb().exec("CREATE TRIGGER refuse_pid BEFORE INSERT ON registry_events WHEN NEW.event = 'pid' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+  assert.equal(await runForeground(refused[0].launch), 137);
+  const text = message();
+  assert.match(text, new RegExp(`^PA recorded an agy process failure for ${refused[0].id}\\.`));
+  assert.doesNotMatch(text, /did not start|Started agy/);
+  assert.equal(await detach(refused[1].launch, "/private/headless.log"), 1);
+  uncertain(message(), refused[1].id);
+  for (const { id } of refused) {
+    await f.settled(id);
+    assert.deepEqual(f.names(id), ["started", "crashed"]);
+    assert.equal(getDeploymentEvents(id)[1].error, "PA could not confirm the native process record.");
+  }
+  for (const { pid } of f.native()) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 test("PAP-493 settles an interrupted run by what the launcher observed", { timeout: 180_000 }, async t => {

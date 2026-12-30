@@ -20,9 +20,10 @@ const help = `Run a tracked Antigravity session in the current directory.
   --dangerously-skip-permissions
                        For this run only, ask agy to approve every tool permission request
                        without prompting. Works interactive and headless. Tools can then change
-                       or expose anything agy can reach. PA also requests a dedicated helper,
-                       which is not a sandbox. Use only in an environment you have isolated.
-                       PA does not check isolation. It checks that agy lists both options.
+                       or expose anything agy can reach. PA adds --no-server to request a
+                       dedicated helper, which is not a sandbox. Use only in an environment
+                       you have isolated. PA does not check isolation. PA starts nothing
+                       unless agy lists both options.
 
 PA hooks are absent. Ordinary native permissions apply unless you choose to skip them.
 Use pa status with the deployment ID.
