@@ -17,8 +17,15 @@ const help = `Run a tracked Antigravity session in the current directory.
   --model NAME         neon (default), carbon, hydrogen, helium or an exact listed variant.
   --effort LEVEL       low, medium (default), high, xhigh or max. A family may use a lower level.
   --tracking-only      Optional compatibility flag for a live session.
+  --dangerously-skip-permissions
+                       For this run only, ask agy to approve every tool permission request
+                       without prompting. Works interactive and headless. Tools can then change
+                       or expose anything agy can reach. PA also requests a dedicated helper,
+                       which is not a sandbox. Use only in an environment you have isolated.
+                       PA does not check isolation. It checks that agy lists both options.
 
-PA hooks are absent. Ordinary native permissions apply. Use pa status with the deployment ID.
+PA hooks are absent. Ordinary native permissions apply unless you choose to skip them.
+Use pa status with the deployment ID.
 Headless output goes to a private headless.log.
 ${undeclared}
 
@@ -27,13 +34,6 @@ Only available in preview:
   --ticket-worktree    Propose a checkout for an explicit --ticket.
   --result answer-only Expect only an answer.
   --result-ref REF     Require a verified declaration. Live references are unavailable.
-  --dangerously-skip-permissions
-                       Propose an interactive or headless run that asks agy to approve every
-                       tool permission request without prompting. Tools could then change or
-                       expose anything agy can reach. Without this option nothing changes: ordinary
-                       native permissions apply. PA also requests a dedicated helper for the run.
-                       The helper is not a sandbox. Use only in an environment you have isolated.
-                       PA does not check isolation. The preview checks that agy lists both options.
 Choose at most one result option. Native argument passthrough is unavailable.`;
 
 const problems = {
@@ -48,7 +48,6 @@ const problems = {
   model: ["Model settings", "PA could not read a valid model and effort pair. An explicit effort must agree with an exact variant", "Check selected settings and explicit effort against the listed variant"],
   inventory: ["Model inventory", "PA could not verify a complete listing from the same agy executable within 60 seconds", "Run agy models to check availability and response time"],
   selection: ["Model availability", "The exact variant is absent or the family has no supported level at or below the request", "Check the requested variant or family and level against the current inventory"],
-  live: ["Permission option check", "Skipping permission requests is only available in preview. No live session can use it", "Use --dry-run without --tracking-only to preview the request"],
 } as const;
 
 function blocked(problem: keyof typeof problems, notice?: string) {
@@ -110,7 +109,6 @@ function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: D
   try { intent = agyIntent(options, team, mode); } catch { return blocked("model"); }
   if (!intent) return blocked("model");
   const skip = !!options["dangerously-skip-permissions"];
-  if (skip && action === "launch") return blocked("live", notice);
   let ids;
   try { ids = currentInventory(); } catch { return blocked("inventory"); }
   if (!ids) return blocked("inventory");
@@ -141,7 +139,7 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
     ...(selected.level === intent.level ? [] : ["The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it."]),
     "Proposed command: " + argv.join(" "),
     "Review the selection. Applied effort is unverified. " +
-      (skip ? skipWarning + " A live run with this option is not available yet." : "A live run uses native permissions without PA hooks."),
+      (skip ? skipWarning : "A live run uses native permissions without PA hooks."),
   ].join("\n") };
 }
 
@@ -155,10 +153,10 @@ export async function runAgy(args: readonly string[]): Promise<number> {
   }
   const plan = prepareAgy(options, "launch");
   if ("error" in plan) { process.stderr.write(plan.error + "\n"); return 1; }
-  const { team, mode, intent, selected, executable, notice } = plan;
+  const { team, mode, intent, selected, executable, notice, skip } = plan;
   const { runAgyTracking } = await import("./agy-tracking.js");
   return runAgyTracking(options, executable, selected.model, [
-    "PA tracking only. PA hooks and protection are absent. Ordinary native permissions apply.",
+    "PA tracking only. " + (skip ? skipWarning : "PA hooks and protection are absent. Ordinary native permissions apply."),
     "PA records deployment activity and headless output. Managed workflows are unavailable.",
     notice,
     `Requested: ${intent.requested}, effort ${intent.level}. Selected: ${selected.model}, effort ${selected.level}.`,
