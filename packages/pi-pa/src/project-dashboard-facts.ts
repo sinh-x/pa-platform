@@ -200,6 +200,8 @@ function preserveControls(sameDay){
  return ()=>{
   if(sameDay){
    if(expanded.size)for(const n of results.querySelectorAll('summary'))if(expanded.has(controlKey(n)))n.parentElement.open=true;
+   // View and filter buttons survive a render. Only replace lost focus.
+   if(!open&&focus===document.activeElement&&!focus?.disabled)return;
    if(key){
     const next=[...results.querySelectorAll('summary,a,button[data-run]')].find(n=>controlKey(n)===key);
     if(next){next.focus({preventScroll:true});if(open)next.click();return;}
@@ -408,7 +410,9 @@ async function visit(date){
  picker.value=date??picker.max;
  el('next').disabled=picker.value>=picker.max;
  status.textContent=date===null?'Checking today’s ICT date…':'Checking '+picker.value+'…';
- if(date!==null&&date!==chosen){display();filter=-1;}
+ // Today uses the last known maximum until the server confirms the date.
+ // Never keep another day's rows actionable under that provisional date.
+ if(picker.value!==chosen){display();filter=-1;}
  if(date!==null&&(!date||picker.value!==date)){display();warning('Choose a valid ICT date no later than today.');return;}
  try{
   const clock=await request('clock');

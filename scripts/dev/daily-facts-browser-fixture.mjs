@@ -9,6 +9,7 @@ const [playwright, executablePath, shots] = process.argv.slice(2);
 const { chromium } = await import(playwright);
 const { startSessionDashboard } = await import("../../packages/pi-pa/dist/session-dashboard-server.js");
 const { readVisibleCompactFacts } = await import("../../packages/pa-core/dist/index.js");
+const { validateCompactFacts } = await import("../../packages/pa-core/dist/facts/compact-model.js");
 const sample = JSON.parse(readFileSync(new URL("./daily-facts-sample.json", import.meta.url)));
 let now = Date.parse(sample.observedAt);
 // Exercise the packaged reader's worker boundary against an empty private
@@ -23,13 +24,16 @@ try {
    read: async date => {
     if(delayNext){const hold=delayNext;delayNext=undefined;await hold();}
     if(unsafe)throw Error("unsafe");
-    return saved.get(date) ?? { state: "absent" };
+    const entry=saved.get(date);
+    if(entry)validateCompactFacts(entry.facts,date,now);
+    return entry ?? { state: "absent" };
    },
    collect: async request => {
     calls++;
     if (gate) await gate;
     if (failure) return typeof failure==="object"?failure:{ state: failure===true?"failed":failure };
     const facts = request.date === sample.date ? override ?? sample : { ...sample, date: request.date, tickets: [], deployments: [] };
+    validateCompactFacts(facts,request.date,now);
     const version = String(calls).padStart(64, "0");
     saved.set(facts.date, { state: "observed", facts, version });
     return { state: "saved", observedAt: facts.observedAt, version };
@@ -102,6 +106,7 @@ try {
    // Hold the response beyond the unused-selection lifetime. A status lookup
    // must follow the claimed request, never turn into another collection.
    const page = await browser.newPage();
+   await page.clock.install();
    const morning=Date.parse("2026-12-27T02:00:00Z");
    now=morning;
    saved.clear();
@@ -116,8 +121,23 @@ try {
    gate=new Promise(resolve=>resume=resolve);
    await page.click("#refresh");
    await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
-   await page.waitForResponse(r=>r.url().includes("/status?date="));
-   now+=70_000;
+   // Advance both clocks, requiring real status requests after each step.
+   // Waiting for the response also prevents a single early poll from passing.
+   const advancePending=async (seconds,state="running",stride=10)=>{
+    const started=await page.evaluate(()=>performance.now());
+    for(let left=seconds;left>0;left-=stride){
+     const step=Math.min(stride,left)*1000;
+     now+=step;
+     await page.clock.fastForward(step);
+     const poll=await page.waitForResponse(r=>r.url().includes("/status?date="),{timeout:8000});
+     assert.equal((await poll.json()).state,state);
+    }
+    assert.ok(await page.evaluate(()=>performance.now())-started>=seconds*1000);
+   };
+   await advancePending(60);
+   assert.match(await page.locator("#observed").innerText(),/09:00/);
+   assert.equal(await page.locator("tbody tr").count(),0);
+   await advancePending(10);
    assert.match(await page.locator("#observed").innerText(),/09:00/);
    assert.equal(calls,initial+1);
    resume();
@@ -125,6 +145,7 @@ try {
    assert.match(await page.locator("#observed").innerText(),/15:00/);
    assert.match(await page.locator("tbody").innerText(),/<img src=x> Noon change/);
    assert.equal(await page.locator("tbody img").count(),0);
+   assert.equal(await page.locator("tbody tr").count(),1);
    assert.equal(calls,initial+1);
    // Delay two selection replies and return to the original date. Neither
    // stale reply may post, even when its calendar date matches again.
@@ -151,6 +172,61 @@ try {
    assert.equal(await page.locator("#date").inputValue(),sample.date);
    assert.equal(calls,initial+2);
    assert.match(await page.locator("tbody").innerText(),/Noon change/);
+   // A late failure may retain admitted rows, but access loss must hide them.
+   const holdRefresh=async()=>{
+    gate=new Promise(resolve=>resume=resolve);
+    await page.click("#refresh");
+    await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
+    return resume;
+   };
+   for(const revoked of [false,true]){
+    const before=calls;
+    const release=await holdRefresh();
+    await advancePending(70,"running",35);
+    failure=true;
+    unsafe=revoked;
+    release();
+    if(revoked){
+     await page.getByText(/check the summary and its permissions/).waitFor();
+     assert.equal(await page.locator("#results").isVisible(),false);
+    }else{
+     await page.getByText(/Refresh failed/).waitFor();
+     assert.match(await page.locator("tbody").innerText(),/Noon change/);
+    }
+    assert.equal(calls,before+1);
+    failure=false;
+    unsafe=false;
+   }
+   // Leave the first job running, read a completed day, and return after
+   // its cutoff. Only the second job can settle the new visit.
+   const beforeQueue=calls;
+   saved.set("2026-12-26",{state:"observed",version:"e".repeat(64),facts:{
+    ...override,date:"2026-12-26",tickets:[],deployments:[]
+   }});
+   const releaseFirst=await holdRefresh();
+   await advancePending(70,"running",35);
+   await page.click("#previous");
+   await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+   assert.equal(await page.locator("tbody tr").count(),0);
+   await page.click("#today");
+   await page.getByText(/Waiting to gather/).waitFor();
+   await advancePending(70,"queued",35);
+   assert.equal(calls,beforeQueue+1);
+   gate=new Promise(resolve=>resume=resolve);
+   override={...override,observedAt:new Date(now).toISOString(),tickets:[]};
+   releaseFirst();
+   await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
+   assert.equal(calls,beforeQueue+2);
+   override={...override,tickets:[{...sample.tickets[0],work:"comment",title:"Later observation"}]};
+   await advancePending(599,"running",200);
+   assert.match(await page.locator("tbody").innerText(),/Noon change/);
+   resume();
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.match(await page.locator("tbody").innerText(),/Later observation/);
+   assert.equal(calls,beforeQueue+2);
+   gate=undefined;
+   console.log("Verified browser polls through delayed work, failure, access loss and queued return",activity);
+   now=Date.parse(sample.observedAt);
    const refresh=async data=>{
     override={...sample,...data};
     await page.click("#refresh");
@@ -170,7 +246,7 @@ try {
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    const unknown={...sample.deployments[2],startedAt:null,endedAt:"2026-12-27T00:30:00.000Z"};
    await refresh({coverage:{tickets:"complete",deployments:"partial"},
-    tickets:[sample.tickets[0],sample.tickets[1],sample.tickets[3]],
+    tickets:[sample.tickets[0],sample.tickets[1],{...sample.tickets[3],work:"change"}],
     deployments:[unknown,{...sample.deployments[0],startedAt:"2026-12-27T01:00:00.000Z"}]});
    assert.match(await page.locator("#coverage").innerText(),/across midnight/);
    assert.deepEqual(await page.locator("article.lane .identity a").allTextContents(),["OPS-09","PA-39","APP-19"]);
@@ -251,6 +327,33 @@ try {
    await page.setViewportSize({width:1440,height:900});
    await page.getByText("Daily Review",{exact:true}).click();
    await refresh(sample);
+   const timeline=page.getByText("Timeline",{exact:true});
+   const done=page.locator("#filters button").last();
+   for(const button of [timeline,done]){
+    const before=calls;
+    gate=new Promise(resolve=>resume=resolve);
+    await page.click("#refresh");
+    await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
+    await button.focus();
+    resume();
+    await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+    assert.equal(await button.evaluate(n=>n===document.activeElement),true);
+    await page.keyboard.press("Space");
+    assert.equal(await button.getAttribute("aria-pressed"),"true");
+    assert.equal(calls,before+1);
+   }
+   await done.click();
+   gate=new Promise(resolve=>resume=resolve);
+   override={...sample,coverage:{tickets:"unavailable",deployments:"complete"},tickets:[],deployments:[]};
+   await page.click("#refresh");
+   await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
+   await done.focus();
+   resume();
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.ok(await done.isDisabled());
+   assert.equal(await page.evaluate(()=>document.activeElement.id),"status");
+   await page.getByText("Daily Review",{exact:true}).click();
+   await refresh(sample);
    const summary=page.locator("tbody summary").first();
    for(const retain of [true,false]){
     gate=new Promise(resolve=>resume=resolve);
@@ -323,7 +426,6 @@ try {
    await page.keyboard.press("Escape");
    assert.equal(await bar.evaluate(n=>n===document.activeElement),true);
    assert.equal(await page.locator("article.lane .identity a").getAttribute("href"),"/#/ops/tickets/OPS-09");
-   const done=page.locator("#filters button").last();
    await done.click();
    await page.click("#refresh");await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
    await show("Needs Attention");
@@ -331,7 +433,29 @@ try {
    assert.equal(await page.locator(".groups article").count(),0);
    assert.equal(await page.locator(".groups section").count(),3);
    override={...sample,tickets:[ticket],deployments:[nextDay]};
-   await page.click("#today");await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   const beforeToday=calls;
+   for(const fail of [true,false]){
+    blocked.length=0;
+    await page.route("**/v2/daily-facts/clock",async route=>{
+     await new Promise(resolve=>blocked.push(resolve));
+     await (fail?route.abort():route.continue());
+    },{times:1});
+    await page.click("#today");await waitForHeld(1);
+    assert.equal(await page.locator("#date").inputValue(),sample.date);
+    assert.equal(await page.locator("#results").isVisible(),false);
+    assert.equal(await page.locator("[data-ticket]").count(),0);
+    assert.equal(calls,beforeToday);
+    blocked[0]();
+    if(fail){
+     await page.getByText(/Could not verify the date/).waitFor();
+     assert.equal(await page.locator("#results").isVisible(),false);
+     await page.click("#previous");
+     await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+     await done.click();
+    }
+   }
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.equal(calls,beforeToday+1);
    assert.equal(await done.getAttribute("aria-pressed"),"false");
    assert.match(await page.locator(".groups section").last().innerText(),/Other activity · 1/);
    await show("Timeline");
