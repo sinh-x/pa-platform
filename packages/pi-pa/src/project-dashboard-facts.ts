@@ -48,20 +48,22 @@ const ict=t=>stamp(Date.parse(t)).slice(0,23).replace('T',' ').replace(/\.000$/,
 let facts,filter=-1,view=0,from,to,rows=[],sequence=0,chosen='',started=false,attempt;
 let requestedDate=history.state?.date??null;
 let dialogOrigin;
-const carry=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
-const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running'):
+const earlier=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
+const carry=r=>earlier(r)&&!!(r.endedAt||r.result==='running');
+const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running at '+stamp(to).slice(11,16)+' ICT'):
  r.result[0].toUpperCase()+r.result.slice(1);
 const first=r=>r.startedAt?Date.parse(r.startedAt):Number.MAX_SAFE_INTEGER;
 const byStart=(a,b)=>first(a)-first(b)||a.id.localeCompare(b.id);
 const noRuns=()=>facts.coverage.deployments==='unavailable';
 const noTickets=()=>facts.coverage.tickets==='unavailable';
 function describe(r){
- return (carry(r)?'Overnight · ':'')+(r.startedAt?ict(r.startedAt):'Start unknown')+' → '+
+ return (carry(r)?'Overnight · ':earlier(r)?'Started earlier · ':'')+(r.startedAt?ict(r.startedAt):'Start unknown')+' → '+
    (r.endedAt?ict(r.endedAt):r.result==='running'?name(r):'End unknown')+
    (r.lastKnownAt?' · Last verified '+ict(r.lastKnownAt):'')+(r.result==='running'?'':' · '+name(r));
 }
 function runLink(r){
- const a=link(r.id,'#'+r.id);
+ const a=node('button',r.id,'id run-button');
+ a.type='button';a.dataset.run=r.id;a.setAttribute('aria-haspopup','dialog');
  a.onclick=event=>{
   event.preventDefault();
   dialogOrigin=a;
@@ -76,6 +78,7 @@ function runLink(r){
 el('close').onclick=()=>el('detail').close();
 function details(runs,caption,comment=false){
  if(noRuns())return node('span','Deployment information unavailable','small');
+ if(!runs.length&&!caption&&facts.coverage.deployments!=='complete')return node('span','No verified deployment','small');
  if(!runs.length&&!caption)return node('span',comment?'Comment only · No deployment':'No deployment','small');
  const d=node('details'),summary=node('summary',caption);
  if(!caption)for(const type of outcomes){
@@ -90,17 +93,18 @@ function details(runs,caption,comment=false){
  return d;
 }
 function identity(t){
- if(t.unlinked)return node('strong','Without a ticket');
+ if(t.group)return node('strong',t.group);
  const n=node('div',undefined,'identity');
  n.append(link(t.id,'/#/'+encodeURIComponent(t.project)+'/tickets/'+encodeURIComponent(t.id)),node('span',t.title??'Title unavailable'));
  return n;
 }
 function badges(t){
  const n=node('div',undefined,'cluster');
- if(t.unlinked)return n;
+ if(t.group)return n;
  if(t.created)n.append(node('span','Created','token'));
  n.append(node('span',t.done?'Done':'Worked on',t.done?'pill is-success':'token'));
  if(t.runs.some(carry))n.append(node('span','Overnight','pill is-running'));
+ if(t.runs.some(r=>earlier(r)&&!carry(r)))n.append(node('span','Started earlier','token'));
  return n;
 }
 function daily(list,out){
@@ -118,7 +122,7 @@ function daily(list,out){
 function attention(list,out){
  const groups=node('div',undefined,'groups');
  const bucket=t=>t.runs.some(r=>['partial','failed','unknown'].includes(r.result))?0:t.runs.some(r=>r.result==='running')?1:2;
- ['Review outcomes',to===from+86400000?'Running at midnight':'Recorded running','Other activity'].forEach((label,i)=>{
+ ['Review outcomes',name({result:'running'}),'Other activity'].forEach((label,i)=>{
   const group=node('section',undefined,'panel'),items=list.filter(t=>bucket(t)===i);
   group.append(node('h2',label+' · '+(noTickets()||noRuns()?'Unavailable':items.length)));
   if(noTickets()||noRuns()){groups.append(group);return;}
@@ -143,11 +147,13 @@ function timeline(list,out){
  axis.append(node('strong','Ticket'),scale);panel.append(axis);
  const earliest=t=>t.runs.length?first(t.runs[0]):Infinity;
  const lanes=list.slice().sort((a,b)=>earliest(a)-earliest(b)||a.id.localeCompare(b.id));
- const unlinked=facts.deployments.filter(r=>!r.links.length&&!r.linkGaps).sort(byStart);
- if(unlinked.length)lanes.push({unlinked:true,runs:unlinked});
+ const detached=facts.deployments.filter(r=>!r.links.length).sort(byStart);
+ const gaps=detached.filter(r=>r.linkGaps),unlinked=detached.filter(r=>!r.linkGaps);
+ if(gaps.length)lanes.push({group:'Withheld or unknown links',runs:gaps});
+ if(unlinked.length)lanes.push({group:'Without a ticket',runs:unlinked});
  for(const t of lanes){
-  const lane=node(t.unlinked?'section':'article',undefined,'lane'),title=node('div'),tracks=node('div');
-  lane.dataset.ticket=t.unlinked?'unlinked':t.id;
+  const lane=node(t.group?'section':'article',undefined,'lane'),title=node('div'),tracks=node('div');
+  lane.dataset.ticket=t.group||t.id;
   title.append(identity(t),badges(t));
   for(const r of t.runs){
    const track=node('div',undefined,'track'),bar=runLink(r);
@@ -183,7 +189,7 @@ filters.forEach((button,i)=>button.onclick=()=>{filter=filter===i?-1:i;render();
 function controlKey(n){
  const ticket=n.closest('[data-ticket]')?.dataset.ticket;
  const area=ticket??(n.closest('details')?.dataset.group||'');
- return JSON.stringify([area,n.tagName,n.classList.contains('segment'),n.getAttribute('href')]);
+ return JSON.stringify([area,n.tagName,n.classList.contains('segment'),n.dataset.run||n.getAttribute('href')]);
 }
 function preserveControls(sameDay){
  const dialog=el('detail'),open=dialog.open;
@@ -195,7 +201,7 @@ function preserveControls(sameDay){
   if(sameDay){
    if(expanded.size)for(const n of results.querySelectorAll('summary'))if(expanded.has(controlKey(n)))n.parentElement.open=true;
    if(key){
-    const next=[...results.querySelectorAll('summary,a')].find(n=>controlKey(n)===key);
+    const next=[...results.querySelectorAll('summary,a,button[data-run]')].find(n=>controlKey(n)===key);
     if(next){next.focus({preventScroll:true});if(open)next.click();return;}
    }
   }
@@ -234,7 +240,8 @@ function display(data){
   render();restore();return;
  }
  const overnight=runs.filter(carry).length,missing=runs.filter(r=>!r.startedAt).length;
- head.append(node('h2',runs.length+' active deployments'),node('p',(runs.length-overnight-missing)+' starts · '+overnight+' carried over · '+unlinked.length+' unlinked'+(missing?' · '+missing+' start unknown':''),'muted'));
+ const uncertainStart=runs.filter(r=>earlier(r)&&!carry(r)).length;
+ head.append(node('h2',runs.length+' active deployments'),node('p',(runs.length-overnight-missing-uncertainStart)+' starts · '+overnight+' carried over · '+unlinked.length+' unlinked'+(missing?' · '+missing+' start unknown':'')+(uncertainStart?' · '+uncertainStart+' started earlier, overlap unknown':''),'muted'));
  for(const type of outcomes){
   const count=runs.filter(r=>r.result===type).length;
   if(count){const part=node('span',undefined,color(type));part.style.flexGrow=String(count);strip.append(part);}
@@ -464,8 +471,9 @@ td{vertical-align:top}td:first-child{width:34%}td:last-child{width:37%}
 .groups section{border-top:4px solid var(--green)}.groups section:first-child{border-top-color:var(--red)}.groups section:nth-child(2){border-top-color:var(--blue)}
 article .cluster{margin:7px 0}.lane{display:grid;grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:16px;align-items:center}
 .track{position:relative;height:12px;margin:8px 6px;background:var(--bg);border-radius:4px}
-.segment{display:block;position:absolute;top:0;background:var(--fill);height:100%;min-width:3px;border-radius:4px;font-size:0}
-.point{width:12px;border-radius:50%;transform:translateX(-50%)}.segment:hover{outline:2px solid var(--ink)}
+.run-button{background:none;color:var(--teal);padding:0;border:0;min-height:24px;text-decoration:underline}
+.track .segment{display:block;position:absolute;top:0;background:var(--fill);height:100%;min-width:3px;min-height:0;border:0;padding:0;border-radius:4px;font-size:0}
+.track .point{width:12px;border-radius:50%;transform:translateX(-50%)}.segment:hover{outline:2px solid var(--ink)}
 dialog{max-width:min(90vw,480px);border:1px solid var(--line);padding:22px;border-radius:12px;background:var(--panel);color:var(--ink)}
 dialog p{margin:12px 0}dialog::backdrop{background:#102b3c66}
 @media(max-width:960px){.groups{grid-template-columns:1fr}.lane{grid-template-columns:1fr;gap:3px}.lane:first-child strong{display:none}}

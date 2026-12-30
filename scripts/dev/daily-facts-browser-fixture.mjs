@@ -59,17 +59,17 @@ try {
     assert.equal(await page.locator("aside a[href='/activity']").count(),Number(activity));
     assert.deepEqual(await page.locator("#filters strong").allTextContents(),["2","7","4"]);
     assert.equal(await page.locator("tbody tr").count(),7);
-    assert.deepEqual(await page.locator("#totals .pill").allTextContents(),["8 Successful","1 Partial","1 Failed","1 Recorded running","1 Unknown"]);
+    assert.deepEqual(await page.locator("#totals .pill").allTextContents(),["8 Successful","1 Partial","1 Failed","1 Recorded running at 16:00 ICT","1 Unknown"]);
     const totals = await page.locator("#totals").textContent();
     assert.match(totals,/12 active deployments.*11 starts · 1 carried over · 2 unlinked/);
     await check("review");
     const summary = page.locator("tbody summary").first();
     await summary.focus();await page.keyboard.press("Enter");
-    await page.locator("tbody .run a").first().click();
+    await page.locator("tbody .run button").first().click();
     assert.ok(await page.locator("dialog").isVisible());
     await page.keyboard.press("Escape");
     await page.getByText("Needs Attention",{exact:true}).click();
-    assert.deepEqual(await page.locator(".groups h2").allTextContents(),["Review outcomes · 2","Recorded running · 1","Other activity · 4"]);
+    assert.deepEqual(await page.locator(".groups h2").allTextContents(),["Review outcomes · 2","Recorded running at 16:00 ICT · 1","Other activity · 4"]);
     await check("attention");
     await page.locator("#filters button").first().click();
     assert.equal(await page.locator(".groups article").count(),2);
@@ -259,7 +259,7 @@ try {
     if(!await page.locator("tbody details").first().evaluate(d=>d.open)){
      await summary.focus();await page.keyboard.press("Enter");
     }
-    await page.locator("tbody .run a").first().focus();
+    await page.locator("tbody .run button").first().focus();
     await page.keyboard.press("Enter");
     await page.waitForSelector("dialog[open]");
     override=retain?{...sample,deployments:sample.deployments.map((r,i)=>i?r:{...r,result:"successful",endedAt:"2026-12-27T03:11:00.000Z"})}
@@ -299,6 +299,75 @@ try {
    assert.equal(selections,2);
    assert.equal(calls,countBefore+3);
    await page.unrouteAll({behavior:"wait"});
+   const [ticket]=sample.tickets;
+   const show=async label=>page.getByText(label,{exact:true}).click();
+   const prior="2026-12-26";
+   const start="2026-12-26T16:30:00.000Z";
+   const firstDay={...sample.deployments[0],startedAt:start};
+   const nextDay={...firstDay,result:"successful",endedAt:"2026-12-26T17:15:00.000Z"};
+   saved.set(prior,{state:"observed",version:"d".repeat(64),facts:{
+    ...sample,date:prior,tickets:[ticket],deployments:[firstDay]
+   }});
+   await page.click("#previous");
+   await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+   await show("Needs Attention");
+   assert.match(await page.locator(".groups").innerText(),/Running at midnight · 1/);
+   await page.locator(".groups summary").click();
+   assert.match(await page.locator(".groups .run").innerText(),/23:30.*Running at midnight/);
+   assert.doesNotMatch(await page.locator(".groups .run").innerText(),/00:15|Successful/);
+   await show("Timeline");
+   const bar=page.locator(".segment").first();
+   assert.equal(await bar.getAttribute("href"),null);
+   await bar.focus();await page.keyboard.press("Enter");
+   assert.match(await page.locator("#run-time").innerText(),/Running at midnight/);
+   await page.keyboard.press("Escape");
+   assert.equal(await bar.evaluate(n=>n===document.activeElement),true);
+   assert.equal(await page.locator("article.lane .identity a").getAttribute("href"),"/#/ops/tickets/OPS-09");
+   const done=page.locator("#filters button").last();
+   await done.click();
+   await page.click("#refresh");await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+   await show("Needs Attention");
+   assert.equal(await done.getAttribute("aria-pressed"),"true");
+   assert.equal(await page.locator(".groups article").count(),0);
+   assert.equal(await page.locator(".groups section").count(),3);
+   override={...sample,tickets:[ticket],deployments:[nextDay]};
+   await page.click("#today");await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.equal(await done.getAttribute("aria-pressed"),"false");
+   assert.match(await page.locator(".groups section").last().innerText(),/Other activity · 1/);
+   await show("Timeline");
+   assert.match(await bar.getAttribute("aria-label"),/Overnight.*23:30.*00:15.*Successful/);
+   assert.equal(await bar.evaluate(n=>n.style.left),"0%");
+   const earlier={...sample.deployments.at(-1),startedAt:start,links:firstDay.links};
+   await refresh({tickets:[ticket],deployments:[earlier]});
+   assert.match(await bar.getAttribute("aria-label"),/Started earlier.*End unknown/);
+   assert.doesNotMatch(await page.locator("#display").innerText(),/Overnight/);
+   assert.match(await page.locator("#totals").innerText(),/0 starts · 0 carried over.*1 started earlier/);
+   await show("Needs Attention");
+   const review=page.locator(".groups section").first();
+   assert.match(await review.innerText(),/OPS-09/);
+   for(const extra of [earlier,{...sample.deployments[2],links:firstDay.links}]){
+    await refresh({tickets:[ticket],deployments:[extra,firstDay]});
+    assert.match(await review.innerText(),/OPS-09/);
+    assert.equal(await page.locator(".groups article").count(),1);
+   }
+   const comment={...ticket,work:"comment"},changed={...sample.tickets[3],work:"change"};
+   for(const deployments of ["complete","partial"]){
+    await refresh({tickets:[comment,changed],deployments:[],coverage:{tickets:"complete",deployments}});
+    for(const label of ["Daily Review","Needs Attention","Timeline"]){
+     await show(label);
+     const row=page.locator('[data-ticket="OPS-09"]');
+     assert.match(await row.innerText(),deployments==="complete"?/Comment only · No deployment/:/No verified deployment/);
+     assert.doesNotMatch(await page.locator('[data-ticket="APP-19"]').innerText(),/Comment only|In progress/);
+    }
+   }
+   const withheld={...nextDay,links:[],linkGaps:{launch:"withheld",current:"withheld"}};
+   const unknownLink={...unknown,links:[],linkGaps:{launch:"unknown"}};
+   await refresh({tickets:[],deployments:[withheld,unknownLink,sample.deployments.at(-1)],
+    coverage:{tickets:"unavailable",deployments:"partial"}});
+   assert.equal(await page.locator(".segment").count(),3);
+   assert.equal(await page.locator('section.lane[data-ticket="Withheld or unknown links"] .segment').count(),2);
+   assert.match(await page.locator("#totals").innerText(),/1 unlinked/);
+   assert.equal(await page.locator('section.lane[data-ticket="Without a ticket"] .segment').count(),1);
    await page.close();
    now=Date.parse(sample.observedAt);
   } finally { server.close(); }
