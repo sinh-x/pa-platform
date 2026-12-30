@@ -51,17 +51,18 @@ function trackingEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("PA_") || dataKeys.has(name)));
 }
 
-function trackingProblem(id: string, reason: string, state: "unconfirmed" | "not-started" | "exited" = "unconfirmed", settled = false): void {
+function trackingProblem(id: string, reason: string, state: "unconfirmed" | "not-started" | "unsettled" = "unconfirmed", settled = false,
+    write: (text: string) => unknown = text => process.stderr.write(text)): void {
   const context = state === "unconfirmed" ? ["agy tracking state is uncertain.", "PA could not confirm the launch"]
     : state === "not-started" ? ["agy session did not start.", "PA did not start a native session"]
-    : ["agy exited. The final record is uncertain.", "PA could not confirm the terminal record"];
-  process.stderr.write(context[0] + "\n" + formatBoundedFiveFieldDiagnostic({
+    : ["agy tracking state is uncertain.", "PA could not confirm the final record"];
+  write(context[0] + "\n" + formatBoundedFiveFieldDiagnostic({
     condition: `${context[1]} for ${id}`,
     source: "agy tracking lifecycle",
     reason,
     correction: `Inspect pa status ${id}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
     // A settled no-start leaves only its cause to fix.
-    resumeAction: settled ? "Fix the cause, then start a new run. PA will not repeat this one"
+    resumeAction: settled ? "Fix the cause, then start a new run. PA checks a new run again and does not repeat this one"
       : "Follow the original deployment and reconcile its state before requesting a new launch",
   }) + "\n");
 }
@@ -85,6 +86,16 @@ function settle({ id, team }: Launch, outcome: Outcome): boolean {
   } catch { return false; }
 }
 
+/** Each registered intent can be consumed once, even if its acknowledgement is lost. Throws unless this caller now owns it. */
+function claim({ id, team, mode, ticket, model }: Launch): void {
+  const record = queryDeploymentStatus(id);
+  if (record?.runtime !== "agy" || record.status !== "running" || record.team !== team || record.mode !== mode ||
+      record.repo !== process.cwd() || record.ticket_id !== ticket || record.models?.agy !== model) {
+    throw new Error("registration unavailable");
+  }
+  writeFileSync(resolve(getDeploymentDir(id), "agy-spawning"), "", { flag: "wx", mode: 0o600 });
+}
+
 async function runNative(launch: Launch, headless: boolean, started: () => void): Promise<Outcome> {
   const { id, executable, model, ticket, team, mode, hasTeam } = launch;
   const dir = getDeploymentDir(id);
@@ -93,13 +104,7 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
   let claimed = false;
   let child: ChildProcess | undefined;
   try {
-    const record = queryDeploymentStatus(id);
-    if (record?.runtime !== "agy" || record.status !== "running" || record.team !== team || record.mode !== mode ||
-        record.repo !== cwd || record.ticket_id !== ticket || record.models?.agy !== model) {
-      throw new Error("registration unavailable");
-    }
-    // Each registered intent can be consumed once, even if its acknowledgement is lost.
-    writeFileSync(resolve(dir, "agy-spawning"), "", { flag: "wx", mode: 0o600 });
+    claim(launch);
     claimed = true;
     if (typeof launch.skipPermissions !== "boolean") return notStarted("permission");
     const primer = resolve(dir, "primer.md");
@@ -167,8 +172,22 @@ function reportNoStart(id: string, cause: NoStart): void {
   trackingProblem(id, noStart[cause] + ". PA recorded the failure", "not-started", true);
 }
 
+/** The caller has left. Keep the notice in the private log and, separately, in the activity record. */
+function reportUnsettled(id: string): void {
+  trackingProblem(id, "The registry did not confirm the outcome that the background launcher observed", "unsettled", false, text => {
+    try {
+      writeFileSync(resolve(getDeploymentDir(id), HEADLESS_LOG_FILE), "\n" + text, { flag: "a", mode: 0o600 });
+    } catch { /* The activity record may still accept it. */ }
+    try { activity(id, text, true); } catch { /* The run stays visible as running. */ }
+  });
+}
+
 function supervisorStartFailed(launch: Launch): number {
   const { id } = launch;
+  try { claim(launch); } catch {
+    trackingProblem(id, "The agy supervisor did not start, and another launcher may own this run");
+    return 1;
+  }
   if (settle(launch, { code: 127, reason: "PA could not start the agy supervisor." })) {
     trackingProblem(id, "PA recorded a supervisor startup failure", "not-started", true);
     return 127;
@@ -210,7 +229,7 @@ export async function detach(launch: Launch, logPath: string): Promise<number> {
   }
   if (Object.hasOwn(noStart, result)) {
     reportNoStart(id, result as NoStart);
-    return 127;
+    return 1; // The record holds 127. A background start keeps its established exit code.
   }
   trackingProblem(id, result === "failed" ? "PA recorded a failure before confirming the start" : "The detached supervisor did not confirm the start");
   return 1;
@@ -299,6 +318,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     };
     const result = await runAndSettle(launch, true, () => { acknowledged = true; send("started"); });
     if (!acknowledged) send(result ? result.noStart ?? "failed" : "unconfirmed");
+    else if (!result) reportUnsettled(launch.id);
     process.exitCode = result?.code ?? 1;
   });
 }

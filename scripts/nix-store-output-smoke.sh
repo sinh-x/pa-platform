@@ -295,7 +295,7 @@ FAKE_AGY
         agy_code=0
         # shellcheck disable=SC2086
         "$store_output/bin/"$agy_wrapper "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err" || agy_code=$?
-        [[ $agy_code == 127 && ! -s "$smoke_root/agy.out" && $(< "$agy_bin/calls") == $'models\n--help' ]]
+        [[ $agy_code == $([[ $agy_wrapper == pa-agy ]] && echo 127 || echo 1) && ! -s "$smoke_root/agy.out" && $(< "$agy_bin/calls") == $'models\n--help' ]]
         [[ $(< "$smoke_root/agy.err") == *"agy session did not start."*"did not start a native session for d-"*"executable changed after PA checked it"* ]]
       done
       : > "$agy_bin/old"
