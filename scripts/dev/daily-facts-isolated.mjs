@@ -82,7 +82,8 @@ export function runDailyFactsChild(child, { poison = false } = {}) {
     const tsx = realpathSync(join(workspace, 'packages/pa-core/node_modules/tsx/dist/loader.mjs'));
     const entry = realpathSync(fileURLToPath(child));
     const fixtureDirectory = join(workspace, 'packages/pa-core/src/__tests__/fixtures');
-    if (!entry.startsWith(fixtureDirectory + '/daily-facts') || !entry.endsWith('.mts')) {
+    const restart = join(workspace, 'packages/pi-pa/src/__tests__/fixtures/daily-facts-restart.mts');
+    if (entry !== restart && (!entry.startsWith(fixtureDirectory + '/daily-facts') || !entry.endsWith('.mts'))) {
       throw new Error('Invalid Daily Facts child fixture');
     }
     const binding = process.env.DAILY_FACTS_TEST_SQLITE;

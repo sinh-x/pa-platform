@@ -25,9 +25,20 @@ save a fresh summary for today in Vietnam (UTC+07), even after an empty result.
 PA gathers missing dates and finalizes early observations on the first visit
 after midnight. Completed past days are reused. Tabs and ticket filters use the
 same observation. Only the CLI writes to `statistics/daily-facts/dashboard/`
-under the configured AI usage directory. On failure, check the displayed time
-and use `pa facts status --date YYYY-MM-DD --json` before retrying.
-The previously saved observation remains visible while refreshing when access permits. A job may continue after the page closes. Legacy `#daily` links open the new page.
+under the configured AI usage directory.
+
+The dashboard can show the previous observation while PA holds the writer
+lock, provided access still permits it. Check the observation time. A missing
+day can be collected again on the next visit. If finalizing a past day fails
+and its early summary is unchanged, reopening it on the same listener shows
+**Retry**. Choose that button to try finalization again.
+
+If a save is uncertain, use **Check status** or run
+`pa facts status --date YYYY-MM-DD --json` as the dashboard account. This
+only reads the current state. Ask the PA operator to confirm that the earlier
+process ended before trying another save.
+
+A job may continue after the page closes. Legacy `#daily` links open the new page.
 
 ## Contract and capability map (PAP-286)
 

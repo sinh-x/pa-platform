@@ -327,7 +327,7 @@
     "packages/codex-pa/src/run.ts": "42cafa24265416fb242e7f09a5a4c8fe9e2dc5bfa582d71a4d5485c5f7e0457a",
     "packages/codex-pa/src/bridge/hook.ts": "309d986a24c6b03a693861d85eba6f28fa8529fdc88d1208fbdab76b8dadabc2",
     "packages/pa-core/src/facts/dashboard-read.ts": "c206cc461698bf12c8eb2f65a5e4db07aefd8a7f241ffa9ef6a0b7df4f39cc75",
-    "packages/pi-pa/src/project-dashboard-facts.ts": "4809235bc3697042a2f2d7a16fa9464addcf4f0b81580079c25f4aa634f78750",
+    "packages/pi-pa/src/project-dashboard-facts.ts": "e8419fb28b6a2e549ce77d3d915b4e1ee4d29f1ae4f4164d7b70a0dbbfb9ba7f",
     "packages/codex-pa/src/statusline.ts": "5f41aeaae8b0687a49e2bc650d28a8e92026eca7b977f15afbcc4538f5849955",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",

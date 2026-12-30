@@ -46,6 +46,7 @@ const color=r=>'is-'+(r==='successful'?'success':r);
 const stamp=ms=>new Date(ms+7*3600000).toISOString();
 const ict=t=>stamp(Date.parse(t)).slice(0,23).replace('T',' ').replace(/\.000$/,'')+' ICT';
 let facts,filter=-1,view=0,from,to,rows=[],sequence=0,chosen='',started=false,attempt;
+let requestedDate=history.state?.date??null;
 const carry=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
 const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running'):
  r.result[0].toUpperCase()+r.result.slice(1);
@@ -250,7 +251,28 @@ async function lookup(action,ctx,id){
 function warning(message,action){
  status.textContent=message+(facts?' Showing the previous observation.':'');
  retry.hidden=false;retry.textContent=action?'Retry':'Refresh';
- retry.onclick=action||(()=>visit(picker.value||null));
+ retry.onclick=action||refresh;
+}
+function refresh(){
+ // A pending clock reply has not committed its date to history yet.
+ // An empty or invalid picker is never permission to gather today.
+ const intent=requestedDate===null&&picker.value===picker.max?null:picker.value;
+ void visit(intent);
+}
+function showResult(snapshot,ctx,id){
+ if(['queued','running'].includes(snapshot.state))return false;
+ display(snapshot.facts);
+ if(snapshot.state==='ready')status.textContent='Daily Facts updated.';
+ else if(snapshot.state==='unconfirmed')uncertain(ctx,id);
+ else if(snapshot.state==='unresolved')ownershipProblem();
+ else if(snapshot.state==='conflict')warning('PA could not save newer work. The day, access or earlier evidence changed. Check the date before refreshing.');
+ else warning('Refresh failed. Open the date again to retry.');
+ return true;
+}
+function statusProblem(error){
+ if(error.message==='changed'){display();warning('The saved day or your access changed. Refresh to check again.');return true;}
+ if(error.message==='unavailable'){readProblem();return true;}
+ return false;
 }
 function uncertain(ctx,id){
  warning('Could not confirm the save. Check pa facts status --date '+ctx.date+' --json before retrying.',async()=>{
@@ -259,9 +281,8 @@ function uncertain(ctx,id){
   try{
    const snapshot=await lookup('status',ctx,id);
    if(!current(id))return;
-   if(snapshot.state==='ready'){display(snapshot.facts);status.textContent='Daily Facts updated.';return;}
-   if(!['queued','running'].includes(snapshot.state))display(snapshot.facts);
-  }catch{if(!current(id))return;display();}
+   if(showResult(snapshot,ctx,id))return;
+  }catch(e){if(!current(id)||statusProblem(e))return;display();}
   uncertain(ctx,id);
  });
  retry.textContent='Check status';
@@ -293,18 +314,10 @@ async function submit(ctx,id,token){
    progress=await lookup('status',ctx,id);
    if(!current(id))return;
    losses=0;
-   if(['queued','running'].includes(progress.state))continue;
-   display(progress.facts);
-   if(progress.state==='ready')status.textContent='Daily Facts updated.';
-   else if(progress.state==='unconfirmed')uncertain(ctx,id);
-   else if(progress.state==='unresolved')ownershipProblem();
-   else if(progress.state==='conflict')warning('PA could not save newer work. The day, access or earlier evidence changed. Check the date before refreshing.');
-   else warning('Refresh failed. Open the date again to retry.');
-   return;
+   if(showResult(progress,ctx,id))return;
   }catch(e){
    if(!current(id))return;
-   if(e.message==='changed'){display();warning('The saved day or your access changed. Refresh to check again.');return;}
-   if(e.message==='unavailable'){readProblem();return;}
+   if(statusProblem(e))return;
    if(++losses>=5)break;
   }
  }
@@ -320,12 +333,14 @@ function readProblem(){
 }
 async function visit(date){
  const id=++sequence;
+ requestedDate=date;
  if(!visible()){attempt=date;return;}
  started=true;attempt=undefined;retry.hidden=true;
  picker.value=date??picker.max;
  el('next').disabled=picker.value>=picker.max;
  status.textContent=date===null?'Checking today’s ICT date…':'Checking '+picker.value+'…';
- if(date&&date!==chosen){display();filter=-1;}
+ if(date!==null&&date!==chosen){display();filter=-1;}
+ if(date!==null&&(!date||picker.value!==date)){display();warning('Choose a valid ICT date no later than today.');return;}
  try{
   const clock=await request('clock');
   if(!current(id))return;
@@ -363,7 +378,7 @@ function shiftDay(days){
 el('previous').onclick=()=>shiftDay(-1);
 el('next').onclick=()=>shiftDay(1);
 el('today').onclick=()=>visit(null);
-el('refresh').onclick=()=>visit(history.state?.date??null);
+el('refresh').onclick=refresh;
 addEventListener('pagehide',()=>{sequence++;started=false;});
 addEventListener('pageshow',activate);
 document.addEventListener('prerenderingchange',activate);

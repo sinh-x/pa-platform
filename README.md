@@ -119,10 +119,12 @@ with an explicit existing unprivileged `user` to start the packaged server at bo
 The service stays on `127.0.0.1`; importing it alone does not enable anything or
 open firewall ports. See [configuration, prerequisites and recovery](docs/nixos-pa-server.md).
 
-For the separate read-only session dashboard, import
+For the separate session dashboard, import
 `pa-platform.nixosModules.ppa-session-dashboard` and set
 `services.ppa-session-dashboard.enable = true` with the existing account that
-owns the PA evidence. It defaults to `http://127.0.0.1:8787/`; use
+owns the PA evidence. Session inventory only reads evidence. Opening or refreshing
+Worktrees can update pool metadata. Visiting Daily Facts can ask PA to save a
+summary as the service account. The dashboard defaults to `http://127.0.0.1:8787/`. Use
 `services.ppa-session-dashboard.port` to override it. Installing the package or
 enabling only the API does not start the dashboard. Follow the [dashboard service
 setup and recovery guide](docs/nixos-session-dashboard.md); do not proxy, forward

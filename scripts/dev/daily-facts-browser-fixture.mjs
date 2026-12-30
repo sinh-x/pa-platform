@@ -193,10 +193,52 @@ try {
    await page.click("#previous");await waitForHeld(2);
    assert.equal(await page.locator("#date").inputValue(),"2026-12-25");
    assert.match(await page.locator("#status").innerText(),/2026-12-25/);
+   const posts=[];
+   page.on("request",req=>{if(req.method()==="POST")posts.push(new URL(req.url()).search);});
+   await page.click("#refresh");await waitForHeld(3);
    for(const release of blocked)release();
    await page.unrouteAll({behavior:"wait"});
    await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
    assert.equal(await page.locator("#date").inputValue(),"2026-12-25");
+   assert.deepEqual(posts,["?date=2026-12-25"]);
+   await page.route("**/v2/daily-facts/clock",r=>r.abort(),{times:1});
+   await page.click("#previous");
+   await page.getByText(/Could not verify the date/).waitFor();
+   await page.click("#refresh");
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.deepEqual(posts,["?date=2026-12-25","?date=2026-12-24"]);
+   await page.fill("#date","");
+   await page.click("#refresh");
+   await page.getByText(/Choose a valid ICT date/).waitFor();
+   assert.equal(posts.length,2);
+   // Recover the status of the same visit without authorizing a second POST.
+   // First show an uncertain reply, then return each terminal result.
+   override=sample;
+   for(const [state,expected] of [
+    ["ready",/Daily Facts updated/],["failed",/Refresh failed/],["conflict",/could not save/],
+    ["unresolved",/earlier process ended/],["changed",/access changed/],["unavailable",/check the summary/],
+    ["unconfirmed",/Could not confirm the save/]
+   ]){
+    const prior=posts.length;
+    let reads=0;
+    await page.route("**/v2/daily-facts/status?*",async route=>{
+     const response=await route.fetch();
+     const snapshot=await response.json();
+     const outcome=++reads===1?"unconfirmed":state;
+     if(["changed","unavailable"].includes(outcome))
+      await route.fulfill({status:outcome==="changed"?409:503,json:{error:outcome}});
+     else await route.fulfill({response,json:{...snapshot,state:outcome}});
+    });
+    await page.click("#today");
+    await page.getByText("Check status",{exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector("#retry").hidden||
+      !document.querySelector("#status").textContent.includes("Could not confirm"));
+    await page.locator("#status").filter({hasText:expected}).waitFor();
+    assert.equal(reads,2);
+    assert.equal(posts.length,prior+1);
+    if(["changed","unavailable"].includes(state))assert.equal(await page.locator("#results").isVisible(),false);
+    await page.unrouteAll({behavior:"wait"});
+   }
    await page.close();
    now=Date.parse(sample.observedAt);
   } finally { server.close(); }

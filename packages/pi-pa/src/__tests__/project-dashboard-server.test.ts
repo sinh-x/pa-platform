@@ -10,6 +10,7 @@ import { readDashboardProjects, readProjectDashboardTicket, readProjectDashboard
 import { DISPLAY_MARKUP } from "./fixtures/dashboard-display.js";
 import { startSessionDashboard } from "../session-dashboard-server.js";
 import { worktreesReader } from "../project-dashboard-worktrees.js";
+import { runDailyFactsChild } from "../../../../scripts/dev/daily-facts-isolated.mjs";
 
 test("the sole project dashboard serves exact details, attention and revision-bound pages", async t => {
   const dir = mkdtempSync(join(tmpdir(), "dashboard-transport-"));
@@ -533,6 +534,13 @@ test("PA supervisor uses only the selected binary, private input and allowlisted
   assert.equal((await supervisePa(command,selection,signal,500,100)).state,"unconfirmed");
   assert.throws(()=>process.kill(-Number(readFileSync(pid,"utf8")),0),{code:"ESRCH"});
   assert.equal(process.kill(process.pid,0),true);
+});
+
+test("a fresh listener respects the previous writer lock and reconciles before dispatch", () => {
+  const result=runDailyFactsChild(new URL("./fixtures/daily-facts-restart.mts",import.meta.url));
+  assert.ifError(result.error);
+  assert.equal(result.status,0,result.stderr||result.stdout);
+  assert.match(result.stdout,/# pass 2\b/);
 });
 
 test("a killed listener cannot transfer its selection to a new listener", async t => {
