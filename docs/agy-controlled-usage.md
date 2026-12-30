@@ -149,9 +149,10 @@ again. Check that on the isolated host before you rely on it.
    cannot match the process, isolate the whole environment and ask its owner.
 
 Write down the stop time, the deployment ID, the action and what remained,
-separately from the PA record. An interrupted Antigravity can exit normally, and
-PA then records a partial outcome although the work was stopped. Keep the private
-files and compare the real effects before you repeat anything.
+separately from the PA record. If you stop the PA launcher, PA records a crash,
+even when Antigravity then exits normally. If you stop only Antigravity and it
+exits normally, PA cannot see the stop and records a partial outcome. Keep the
+private files and compare the real effects before you repeat anything.
 
 ## Read authorized saved usage
 

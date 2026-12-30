@@ -29,9 +29,12 @@ export function readDeclarations(stdout: string, stderr: string): SkipSupport {
   const lines = text.split("\n");
   const end = lines.indexOf("");
   const options = lines.slice(1, end);
+  // One unbroken block of rows whose descriptions share a column. A free note does not fit in.
+  const commands = lines.slice(end + 2, lines.at(-1) ? undefined : -1);
+  const columns = new Set(commands.map(line => /^  [a-z][\w-]* {2,}(?=\S)/.exec(line)?.[0].length));
   if (lines[0] !== "Usage of agy:" || end < 2 || lines[end + 1] !== "Available subcommands:" ||
       !options.every(line => /^  --?[A-Za-z][\w-]* {2,}\S/.test(line)) ||
-      !lines.slice(end + 2).every(line => !line || /^  [a-z][\w-]* {2,}\S/.test(line))) return "layout";
+      columns.size !== 1 || columns.has(undefined)) return "layout";
   const missing: string[] = [];
   for (const [name, row] of Object.entries(declarations)) {
     // Count every mention, including notes in other rows and spellings without dashes.

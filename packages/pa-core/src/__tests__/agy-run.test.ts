@@ -226,7 +226,10 @@ test("PAP-493 accepts only the complete verified agy help layout", () => {
   assert.equal(readDeclarations("", captured), "supported");
   assert.equal(readDeclarations(captured, ""), "supported");
   const note = "  Note: all options above are ignored in this build\n";
-  for (const help of [captured + note, captured.trimEnd() + "\n" + note, captured.replace("  acp ", note + "  acp ")]) {
+  const command = "  all  options above are ignored in this build\n";
+  for (const help of [note, command].flatMap(text => [captured + text, captured + "\n" + text, captured.replace("  acp ", text + "  acp ")])
+    .concat(captured + "\n" + command.replace("all  ", "all             "), captured.replace("  models ", "\n  models "), captured + "\n",
+      captured.slice(0, captured.indexOf("  acp ")))) {
     assert.equal(readDeclarations("", help), "layout");
     assert.equal(readDeclarations(help, ""), "layout");
   }
@@ -265,11 +268,11 @@ test("PAP-493 bounds the help query and rechecks the executable", t => {
     writeFileSync(binary, `#!${process.execPath}\nconst fs = require("node:fs");\nconst help = ${JSON.stringify(nativeHelp)};\n${body}`, { mode: 0o700 });
     return checkSkipSupport(bindTrackedExecutable("agy", "/", process.env, true)!);
   };
-  const pad = (total: number) => `fs.writeSync(2, help + "  x  " + "y".repeat(${total} - help.length - 6) + "\\n");`;
+  const pad = (total: number) => `fs.writeSync(2, help + "  x               " + "y".repeat(${total} - help.length - 19) + "\\n");`;
   // The limit also holds for an agy that ignores a stop request and leaves its output open in another process.
   const from = Date.now();
   assert.equal(check(`process.on("SIGTERM", () => {});
-    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" }); setInterval(() => {}, 1000);`), "timeout");
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" }); setTimeout(() => {}, 20000);`), "timeout");
   const waited = Date.now() - from;
   assert.ok(waited >= 5_000 && waited < 10_000, `waited ${waited} ms`);
   assert.equal(check(pad(65_536)), "supported");
@@ -877,6 +880,48 @@ test("PAP-493 calls the state uncertain when the start acknowledgement is lost",
     // Exit code 137 is the end PA observed after it killed the native process.
     const { error, exit_code } = getDeploymentEvents(id)[1];
     assert.deepEqual([error, exit_code], ["PA could not confirm the native process record.", 137]);
+  }
+});
+
+test("PAP-493 starts nothing after someone else has ended or changed the run", { timeout: 60_000 }, async t => {
+  const f = skipFixture(t);
+  f.fake();
+  const { register, message } = launches(t, f);
+  const end = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: "other owner" });
+  const check = (id: string, ended = true) => {
+    assert.match(message(), new RegExp(`^agy tracking state is uncertain\\.\\nCondition: PA could not confirm the launch for ${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.deepEqual(f.names(id), ended ? ["started", "crashed"] : ["started"]);
+    if (ended) assert.equal(getDeploymentEvents(id)[1].error, "other owner");
+    assert.deepEqual(f.native(), []);
+  };
+  for (const skipPermissions of [true, false]) {
+    // PA reads the permission choice after it has claimed the run. The other end arrives at that moment.
+    const { id, launch } = register();
+    Object.defineProperty(launch, "skipPermissions", { get: () => {
+      if (f.names(id).length === 1) appendRegistryEvent(end(id));
+      return skipPermissions;
+    } });
+    assert.equal(await runForeground(launch), 1);
+    check(id);
+
+    // The run still counts as running but no longer matches this launch. PA neither starts nor ends it.
+    const moved = register();
+    Object.defineProperty(moved.launch, "skipPermissions", { get: () => {
+      getDb().prepare("UPDATE deployments SET ticket_id = 'OTHER-1' WHERE deployment_id = ?").run(moved.id);
+      return skipPermissions;
+    } });
+    assert.equal(await runForeground(moved.launch), 1);
+    check(moved.id, false);
+
+    // The worker waits for its primer while the other end arrives.
+    const late = register({ skipPermissions }, false);
+    assert.equal(spawnSync(mkfifo, [join(late.dir, "primer.md")]).status, 0);
+    const answer = detach(late.launch, "/private/headless.log");
+    await f.until(() => existsSync(join(late.dir, "agy-spawning")), "claimed run");
+    appendRegistryEvent(end(late.id));
+    writeFileSync(join(late.dir, "primer.md"), "PRIVATE late prompt");
+    assert.equal(await answer, 1);
+    check(late.id);
   }
 });
 

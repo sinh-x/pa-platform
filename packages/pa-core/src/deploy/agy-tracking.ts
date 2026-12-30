@@ -87,14 +87,18 @@ function settle({ id, team }: Launch, outcome: Outcome): boolean {
   } catch { return false; }
 }
 
-/** Each registered intent can be consumed once, even if its acknowledgement is lost. Throws unless this caller now owns it. */
-function claim({ id, team, mode, ticket, model }: Launch): void {
+function requireRunning({ id, team, mode, ticket, model }: Launch): void {
   const record = queryDeploymentStatus(id);
   if (record?.runtime !== "agy" || record.status !== "running" || record.team !== team || record.mode !== mode ||
       record.repo !== process.cwd() || record.ticket_id !== ticket || record.models?.agy !== model) {
     throw new Error("registration unavailable");
   }
-  writeFileSync(resolve(getDeploymentDir(id), "agy-spawning"), "", { flag: "wx", mode: 0o600 });
+}
+
+/** Each registered intent can be consumed once, even if its acknowledgement is lost. Throws unless this caller now owns it. */
+function claim(launch: Launch): void {
+  requireRunning(launch);
+  writeFileSync(resolve(getDeploymentDir(launch.id), "agy-spawning"), "", { flag: "wx", mode: 0o600 });
 }
 
 async function runNative(launch: Launch, headless: boolean, started: () => void): Promise<Outcome> {
@@ -102,11 +106,11 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
   const dir = getDeploymentDir(id);
   const cwd = process.cwd();
   let fd: number | undefined;
-  let claimed = false;
+  let owned = false;
   let child: ChildProcess | undefined;
   try {
     claim(launch);
-    claimed = true;
+    owned = true;
     if (typeof launch.skipPermissions !== "boolean") return notStarted("permission");
     const primer = resolve(dir, "primer.md");
     // Team resources may exceed native argv limits. Keep their contents private.
@@ -122,7 +126,12 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
       ...trackingEnv(), PA_DEPLOYMENT_ID: id, ...(ticket ? { PA_TICKET_ID: ticket } : {}),
       ...(hasTeam ? { PA_TEAM: team, PA_MODE: mode ?? "", PA_MODEL: model, PA_DEPLOYMENT_DIR: dir, PA_TRACK_ONLY: "1" } : {}),
     };
-    const native = child = spawn(executable.path, agyArgv(model, headless, launch.skipPermissions, prompt), {
+    const argv = agyArgv(model, headless, launch.skipPermissions, prompt);
+    // Someone may have ended this run while PA prepared it. Then nothing starts, and their record stays.
+    owned = false;
+    requireRunning(launch);
+    owned = true;
+    const native = child = spawn(executable.path, argv, {
       cwd, env, shell: false, stdio: fd === undefined ? "inherit" : ["ignore", fd, fd],
     });
     return await new Promise((done) => {
@@ -156,7 +165,7 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
       });
     });
   } catch {
-    if (!claimed) throw new Error("launch ownership unavailable");
+    if (!owned) throw new Error("launch ownership unavailable");
     return child ? { code: 127, reason: "PA lost track of the native agy process." } : notStarted("prepare");
   } finally { if (fd !== undefined) closeSync(fd); }
 }
