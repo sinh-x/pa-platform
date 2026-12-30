@@ -133,6 +133,21 @@ export PA_PLATFORM_CONFIG="$smoke_root/config" PA_PLATFORM_DATA="$smoke_root/dat
 export PI_OFFLINE=1 PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 NO_COLOR=1
 mkdir "$HOME" "$PI_CODING_AGENT_DIR" "$PA_PLATFORM_CONFIG" "$PA_PLATFORM_DATA"
 mkdir "$smoke_root/empty-bin" "$smoke_root/conflicting-bin"
+# Tracked runs without --team load Rogue-One, which this package does not contain.
+export PA_PLATFORM_TEAMS="$smoke_root/teams"
+mkdir "$PA_PLATFORM_TEAMS"
+cat > "$PA_PLATFORM_TEAMS/rogue-one.yaml" <<'SMOKE_TEAM'
+name: rogue-one
+description: Smoke fixture
+objective: Test.
+agents:
+  - name: test
+    role: Test
+default_mode: test
+deploy_modes:
+  - id: test
+    label: Test
+SMOKE_TEAM
 selected_output=${outputs[both]}
 actual_pi=$(command -v pi) || { echo "The runtime smoke needs pi on PATH." >&2; exit 1; }
 expected_pi_version=$("$actual_pi" --version)
@@ -244,8 +259,9 @@ FAKE_AGY
     done
     (
       # A caller from another PA build exports a SQLite addon that this output may not load.
-      unset PA_SQLITE_NATIVE_BINDING
-      export PATH="$agy_bin"
+      unset PA_SQLITE_NATIVE_BINDING PA_TICKET_ID
+      # These runs are real records. Later checks need an empty shared registry.
+      export PATH="$agy_bin" PA_REGISTRY_DB="$agy_bin/registry.db" PA_AI_USAGE_HOME="$agy_bin/ai-usage"
       skip=--dangerously-skip-permissions
       skip_argv="--model gemini-4-neon-medium $skip --no-server"
       warning="All tool permission requests will be auto-approved if agy honors this flag."
