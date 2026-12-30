@@ -1,3 +1,4 @@
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ const repoKey = "fixture", ticket = "TST-001", branch = "feature/TST-001-work";
 function fixture(t: TestContext) {
   const pool = createTreehousePoolFixture();
   const saved = process.env;
-  process.env = { ...pool.env, PA_PLATFORM_CONFIG: pool.dir, PA_AI_USAGE_HOME: pool.dir,
+  process.env = { ...pool.env, PA_PLATFORM_TEAMS: writeRogueOne(pool.dir), PA_PLATFORM_CONFIG: pool.dir, PA_AI_USAGE_HOME: pool.dir,
     PA_PLATFORM_DATA: join(pool.dir, "data"), PA_REGISTRY_DB: join(pool.dir, "registry.db") };
   t.after(() => { closeDb(); process.env = saved; pool.cleanup(); });
   writeFileSync(join(pool.dir, "repos.yaml"), `repos:\n  fixture:\n    path: ${pool.repo}\n    prefix: TST\n    develop_branch: develop\n    feature_branch_pattern: "feature/<ticket>-<topic>"\n`);

@@ -1,3 +1,4 @@
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import { checkSelection, damagePrimer, writeMarkers } from "./team-instruction-fixture.js";
 import { runRegistryCommand } from "../cli/commands/registry.js";
 import { spawn } from "node:child_process";
@@ -607,6 +608,140 @@ test("a changed primer invalidates a detached start before child entry", async (
   } finally { f.cleanup(); }
 });
 
+test("PAP-466 validates raw inputs first and requires a complete tracked role before dispatch", async () => {
+  const f = builderFixture();
+  const home = join(f.dir, "home");
+  try {
+    for (const runtime of ["pi", "claudecode", "codex"] as const) {
+      const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "fixture", sessionFileName: "id", command: assert.fail };
+      const errors: string[] = [];
+      const refuse = async (args: string[], reason: RegExp) => {
+        errors.length = 0;
+        assert.equal(await runTrackedSession(args, adapter, { cwd: f.repo, env: { NO_COLOR: "1" },
+          run: assert.fail, detach: assert.fail, io: { stdout: assert.fail, stderr: s => errors.push(s) } }), 1);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0]!, reason);
+        assert.ok(errors[0]!.length <= 2000);
+        assert.doesNotMatch(errors[0]!, /basic primer|PRIVATE|\x1b/);
+        for (const field of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(errors[0]!.split(field + ":").length, 2);
+      };
+      rmSync(join(home, "teams/rogue-one.yaml"));
+      await refuse(["--mode", "rogue-one"], /--mode needs --team/);
+      await refuse(["--headless"], /--headless needs/);
+      await refuse(["--headless", "--objective", "   "], /needs a value/);
+      await refuse([], /default team rogue-one/);
+      writeRogueOne(home);
+      await refuse(["--team", "rogue-one", "--mode", "bad"], runtime === "codex"
+        ? /the selected mode is unavailable/
+        : /team rogue-one has no mode bad.*fixture deploy rogue-one --list-modes/s);
+      for (const flags of [[], ["--team", "rogue-one"]]) {
+        writeRogueOne(home, { agents: [{ name: "lead", role: "Lead", instruction: "PRIVATE.md" }] });
+        await refuse(flags, /primer composition|team instructions/);
+        writeRogueOne(home, { global_docs: ["PRIVATE.md"] });
+        const guide = join(home, "PRIVATE.md");
+        await refuse(flags, /Required workflow guide #1/);
+        writeFileSync(guide, "# <Title>\n<Section>\n<Body>");
+        await refuse(flags, /Required workflow guide #1 is empty or contains only a template/);
+        rmSync(guide);
+        const path = "docs/role.md";
+        mkdirSync(join(home, "docs"), { recursive: true });
+        for (const role of [{ instruction: path }, { deploy_modes: [{ id: "rogue-one", objective: path }] }, { objective: path }]) {
+          writeRogueOne(home, role);
+          if (role.objective) {
+            rmSync(join(home, path), { force: true });
+            await refuse(flags, /primer composition|team instructions/);
+            writeFileSync(join(home, path), "  \n");
+            await refuse(flags, /primer composition|team instructions/);
+          }
+          const body = "# Template: <Role>\n\n<Duty> <Rule>";
+          writeFileSync(join(home, path), body);
+          await refuse(flags, /primer composition|team instructions/);
+          writeFileSync(join(home, path), "<!-- pa: keep-content -->\n" + body);
+          let prepared = false;
+          assert.equal(await runTrackedSession([...flags, "--dry-run"], {
+            ...adapter, command(launch) {
+              assert.equal(readFileSync(launch.primerPath, "utf8").split("<Duty> <Rule>").length, 2);
+              prepared = true;
+              return { binary: "fixture", args: [] };
+            },
+          }, { cwd: f.repo, env: { NO_COLOR: "1" }, run: assert.fail, detach: assert.fail,
+            io: { stdout() {}, stderr: s => errors.push(s) } }), 0, errors.join("\n"));
+          assert.ok(prepared);
+        }
+        writeRogueOne(home, { objective: "docs/absent.md", deploy_modes: [{ id: "rogue-one", objective: "Use literal prose." }] });
+        let override = false;
+        assert.equal(await runTrackedSession([...flags, "--dry-run", "--objective", "docs/operator.md"], {
+          ...adapter, command(launch) {
+            const primer = readFileSync(launch.primerPath, "utf8");
+            assert.match(primer, /Use literal prose\./);
+            assert.doesNotMatch(primer, /absent\.md/);
+            override = true;
+            return { binary: "fixture", args: [] };
+          },
+        }, { cwd: f.repo, env: { NO_COLOR: "1" }, run: assert.fail, detach: assert.fail,
+          io: { stdout() {}, stderr: s => errors.push(s) } }), 0, errors.join("\n"));
+        assert.ok(override);
+      }
+      assert.equal(existsSync(process.env.PA_REGISTRY_DB!), false);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("PAP-466 independent requests beside legacy general use distinct bindings and the resolved PAP-438 input", async () => {
+  const f = builderFixture();
+  try {
+    const adapter: TrackedRuntime = { runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "fixture",
+      sessionFileName: "id", command: () => ({ binary: "pi", args: [] }) };
+    const prior: DeploymentStatus[] = [
+      { deploy_id: "d-aaaaaa", status: "running", team: "general", repo: f.repo, started_at: new Date().toISOString() },
+      { deploy_id: "d-bbbbbb", status: "running", team: "rogue-one", mode: "rogue-one", repo: f.dir, started_at: new Date().toISOString() },
+    ];
+    const before = structuredClone(prior);
+    const ids = new Set<string>();
+    const errors: string[] = [];
+    const explicit = ["--team", "rogue-one"];
+    for (const first of [[], explicit]) for (const second of [[], explicit]) {
+      const args = ["--headless", "--objective", "same", ...first];
+      let activeId = "";
+      assert.equal(await runTrackedSession(args, adapter, {
+        cwd: f.repo, runningSessions: () => prior, run: assert.fail, io: { stdout() {}, stderr: s => errors.push(s) },
+        detach: async ({ deploymentId, env }) => {
+          ids.add(deploymentId);
+          activeId = deploymentId;
+          assert.deepEqual({ team: env.PA_TEAM, mode: env.PA_MODE }, { team: "rogue-one", mode: "rogue-one" });
+          assert.equal(env.PA_DEPLOYMENT_ID, deploymentId);
+          return true;
+        },
+      }), 0, errors.join("\n"));
+      const active = queryDeploymentStatus(activeId);
+      assert.ok(active);
+      assert.equal(active.status, "running");
+      const original = structuredClone(active);
+      // Characterize the existing owner until PAP-438 replaces this gate.
+      // At integration each second request must instead get a distinct ID.
+      assert.equal(await runTrackedSession(["--headless", "--objective", "same", ...second], adapter, {
+        cwd: f.repo, runningSessions: () => [active], detach: assert.fail, run: assert.fail,
+        io: { stdout: assert.fail, stderr: s => errors.push(s) },
+      }), 1);
+      assert.ok(errors.at(-1)?.includes(active.deploy_id));
+      assert.deepEqual(queryDeploymentStatus(active.deploy_id), original);
+    }
+    assert.equal(ids.size, 4);
+    assert.deepEqual(prior, before);
+    // Until PAP-438 lands the existing owner still blocks a live matching pair.
+    for (const team of ["rogue-one", "other"]) {
+      if (team === "other") writeFileSync(join(f.dir, "home/teams/other.yaml"), JSON.stringify({
+        name: team, objective: "Other", agents: [], default_mode: "rogue-one", deploy_modes: [{ id: "rogue-one" }],
+      }));
+      assert.equal(await runTrackedSession(["--headless", "--team", team], adapter, {
+        cwd: f.repo, runningSessions: () => [{ ...prior[1]!, repo: f.repo, team }], detach: assert.fail, run: assert.fail,
+        io: { stdout: assert.fail, stderr: s => errors.push(s) },
+      }), 1);
+      assert.match(errors.at(-1)!, /d-bbbbbb/);
+    }
+  } finally { f.cleanup(); }
+});
+
 /** Operator text that every primer copy must keep, including a heading that PA also uses. */
 const literalObjectives = {
   "command text": [
@@ -670,12 +805,12 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
             { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: assert.fail } }), 0);
           const path = /^Primer: (.+)$/m.exec(output.join("\n"))![1]!;
           const text = readFileSync(path, "utf8");
-          const composed = team && runtime !== "codex";
+          const composed = runtime !== "codex";
           const expected = objective.trim();
           assertCopy(text, composed ? "\n## Additional Instructions\n\n" : "\n## Objective\n", expected,
             "\n\n<deployment-context>\n", "first copy " + JSON.stringify(eol));
           const id = /(d-[0-9a-f]{6})\/primer\.md$/.exec(path)![1]!;
-          const fields = `\n<deployment-context>\ndeployment_id: ${id}\nteam_name: ${team ?? "general"}\nmode: ${team ? "a" : "default"}\nticket_id: PAP-248\ncwd: ${f.repo}\nrepo: ${f.repo}\nobjective:`;
+          const fields = `\n<deployment-context>\ndeployment_id: ${id}\nteam_name: ${team ?? "rogue-one"}\nmode: a\nticket_id: PAP-248\ncwd: ${f.repo}\nrepo: ${f.repo}\nobjective:`;
           assertCopy(text, fields, expected, "\n</deployment-context>\n", "context copy " + JSON.stringify(eol));
         }
       } finally { f.cleanup(); }
@@ -684,7 +819,7 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"], ["codex", "p
 }
 
 for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"]] as const) {
-  test(`PAP-248 ${runtime} keeps both objective copies when an optional team primer cannot be built`, async () => {
+  test(`PAP-248 ${runtime} withholds an incomplete primer and preserves both objective copies after repair`, async () => {
     const f = builderFixture();
     try {
       const home = join(f.dir, "home");
@@ -694,11 +829,17 @@ for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"]] as const) {
       const adapter: TrackedRuntime = { runtime, cli, label: cli, defaultModel: "fixture", sessionFileName: "id",
         command: () => ({ binary: "fake", args: [] }) };
       const objective = literalObjectives["command text"].join("\n"), output: string[] = [], errors: string[] = [];
-      assert.equal(await runTrackedSession(["--dry-run", "--team", "markers", "--objective", objective], adapter,
-        { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: line => errors.push(line) } }), 0);
-      assert.match(errors.join("\n"), /starts with the basic primer/);
+      const preview = () => runTrackedSession(["--dry-run", "--team", "markers", "--objective", objective], adapter,
+        { cwd: f.repo, env: {}, run: assert.fail, io: { stdout: line => output.push(line), stderr: line => errors.push(line) } });
+      assert.equal(await preview(), 1);
+      assert.match(errors.join("\n"), /primer composition/);
+      assert.deepEqual(output, []);
+      rmSync(join(home, "docs/guide.md"), { recursive: true });
+      writeFileSync(join(home, "docs/guide.md"), "GUIDE-469");
+      errors.length = 0;
+      assert.equal(await preview(), 0, errors.join("\n"));
       const text = readFileSync(/^Primer: (.+)$/m.exec(output.join("\n"))![1]!, "utf8");
-      assertCopy(text, "\n## Objective\n", objective, "\n\n<deployment-context>\n", "first copy");
+      assertCopy(text, "\n## Additional Instructions\n\n", objective, "\n\n<deployment-context>\n", "first copy");
       assertCopy(text, `\nrepo: ${f.repo}\nobjective:`, objective, "\n</deployment-context>\n", "context copy");
     } finally { f.cleanup(); }
   });

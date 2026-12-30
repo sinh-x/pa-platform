@@ -1,0 +1,7 @@
+{
+  "reader": "Read the fixture acceptance criteria before rendering an outcome. Use <runtime-adapter> for the fixture ticket reference.",
+  "analysis-objective": "Check the fixture analysis against its stated requirements.",
+  "analysis": "Record the known fixture gap before returning analysis findings.",
+  "development-objective": "Check the fixture development candidate against its stated requirements.",
+  "development": "Record the fixture check and its result before returning development findings."
+}

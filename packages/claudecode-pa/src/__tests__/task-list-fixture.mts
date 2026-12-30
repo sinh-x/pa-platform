@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { closeDb, runCoreCommand } from "@pa-platform/pa-core";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import type { ClaudeRunner } from "../adapter.js";
 import { runTrackedClaude, type ClaudeRunDependencies } from "../run.js";
 
@@ -52,6 +53,7 @@ export function fixture(t: TestContext) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "cpa-tasks-"));
   const work = join(root, "work");
   for (const name of ["work", "ai-usage/tickets", "config", "teams", "skills", "home", "claude"]) mkdirSync(join(root, name), { recursive: true });
+  writeRogueOne(root);
   writeFileSync(join(root, "config/config.yaml"), `repos:\n  registered:\n    path: ${work}\n    prefix: TST\n`);
   for (const key of Object.keys(process.env)) if (/^(PA_|GIT_|CLAUDE)/.test(key)) delete process.env[key];
   Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: join(root, "teams"), PA_PLATFORM_SKILLS: join(root, "skills"),

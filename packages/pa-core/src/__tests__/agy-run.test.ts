@@ -270,13 +270,18 @@ deploy_modes:
   writeFileSync(join(teams, "desk.yaml"), builder.replace("builder", "desk")
     .replace("id: implement", "id: triage").replace("default_mode: implement", "default_mode: triage")
     .replace("label: Manager", "label: Manager\n    objective: Review {{TICKET_ID}}"));
-  writeFileSync(join(teams, "analyst.yaml"), teamYaml);
+  const prose = "Compare Array<string>, Promise<number> and Set<boolean>.";
+  mkdirSync(join(home, "docs"), { recursive: true });
+  writeFileSync(join(home, "docs/guide.md"), prose);
+  writeFileSync(join(home, "docs/empty.md"), "  \n");
+  writeFileSync(join(teams, "analyst.yaml"), teamYaml + "global_docs: [docs/guide.md]\n");
+  writeFileSync(join(teams, "empty.yaml"), teamYaml.replace("analyst", "empty") + "global_docs: [docs/empty.md]\n");
   writeFileSync(join(teams, "missing.yaml"), teamYaml.replace("analyst", "missing") + "instruction: docs/missing.md\n");
   fake();
   delete process.env.PA_TICKET_ID;
   for (const args of [
     ["--team", "desk"], ["--team", "desk", "--mode", "protected"], ["--mode", "manager"],
-    ["--team", "missing"], ["--team", "unknown"], ["--team", "rogue-one", "--mode", "unknown"],
+    ["--team", "missing"], ["--team", "empty"], ["--team", "unknown"], ["--team", "rogue-one", "--mode", "unknown"],
     ["--result", "answer-only"], ["--ticket-worktree", "--ticket", "PAP-464"],
     ["--headless"], ["--objective", "--tracking-only"], ["--objective=--tracking-only"],
     ["--tracking-only=1"], ["--tracking-only", "--tracking-only"], ["--tracking-only", "--headless"],
@@ -393,6 +398,7 @@ deploy_modes:
     assert.ok(instructions.includes("team_name: " + team));
     assert.ok(instructions.includes("mode: " + (mode ?? "none")));
     if (team === "rogue-one") assert.ok(instructions.includes("Handle the request for " + teamId));
+    if (team === "analyst") assert.ok(instructions.includes(prose));
     assert.ok(entry.args[3].includes(path));
     assert.ok(!entry.args[3].includes(text));
     assert.equal(entry.pa.PA_DEPLOYMENT_ID, teamId);

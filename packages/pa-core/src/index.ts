@@ -83,6 +83,7 @@ export * from "./tickets/package-publication.js";
 export * from "./primer/index.js";
 export * from "./deploy/tracked-run.js";
 export type { NativeTaskList, NativeTaskLook, NativeTaskRow } from "./deploy/claude-task-list.js";
+export type { TrackedDelivery, TrackedDeliveryCapabilities, TrackedDeliveryOwner } from "./deploy/tracked-delivery.js";
 export { installedRelease } from "./tracked-hooks/installation.js";
 export { bindTrackedExecutable, isReasoningEffort, TRACKED_EFFORT_HELP,
   type ReasoningEffort, type TrackedEffortContext, type TrackedEffortEvidenceReader } from "./deploy/tracked-effort.js";

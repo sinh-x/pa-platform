@@ -1,6 +1,7 @@
 // Shared fixture for the PAP-406 bare Builder tests: one registered Git
 // repository with a detached linked worktree as its Treehouse ticket checkout,
 // isolated PA state directories, and a recording fake Treehouse.
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -68,6 +69,7 @@ export function builderFixture(): BuilderFixture {
   process.env["PA_PLATFORM_DATA"] = join(dir, "data");
   process.env["PA_AI_USAGE_HOME"] = join(dir, "ai-usage");
   process.env["PA_REGISTRY_DB"] = join(dir, "data", "registry.db");
+  writeRogueOne(join(dir, "home"));
   const treehouseCalls: string[][] = [];
   return {
     dir, repo, checkout, treehouseCalls, treehouse: fakeTreehouse(checkout, treehouseCalls),

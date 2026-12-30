@@ -12,8 +12,10 @@ const reasons = {
 
 export class TeamCompositionError extends Error {
   readonly #reason: string;
-  constructor(kind: keyof typeof reasons | number) {
-    const reason = typeof kind === "number" ? `Required workflow guide #${kind} could not be read` : reasons[kind];
+  constructor(kind: keyof typeof reasons | number, invalidContent = false) {
+    const reason = typeof kind === "number"
+      ? `Required workflow guide #${kind} ${invalidContent ? "is empty or contains only a template" : "could not be read"}`
+      : reasons[kind];
     super(reason);
     this.#reason = reason;
   }

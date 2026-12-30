@@ -1,3 +1,4 @@
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -145,7 +146,7 @@ test("both runtime launches use the selected checkout and record canonical and e
   const f = fixture(t);
   f.state.entries = [{ ...f.allocation, status: "leased" }];
   const saved = process.env;
-  process.env = { ...env, PA_AI_USAGE_HOME: join(f.root, "usage"), PA_REGISTRY_DB: join(f.root, "registry.db"), PA_TICKET_ID: ticket };
+  process.env = { ...env, PA_PLATFORM_TEAMS: writeRogueOne(f.root), PA_AI_USAGE_HOME: join(f.root, "usage"), PA_REGISTRY_DB: join(f.root, "registry.db"), PA_TICKET_ID: ticket };
   t.after(() => { closeDb(); process.env = saved; });
   const deployments = join(process.env.PA_AI_USAGE_HOME!, "deployments");
   for (const [runtime, cli] of [["pi", "ppa"], ["claudecode", "cpa"]] as const) {
@@ -198,7 +199,7 @@ test("a busy retained checkout is checked before switching the ticket branch acr
   const f = fixture(t);
   f.state.entries = [{ ...f.allocation, status: "leased" }];
   const saved = process.env;
-  process.env = { ...env, PA_AI_USAGE_HOME: join(f.root, "usage"), PA_REGISTRY_DB: join(f.root, "registry.db") };
+  process.env = { ...env, PA_PLATFORM_TEAMS: writeRogueOne(f.root), PA_AI_USAGE_HOME: join(f.root, "usage"), PA_REGISTRY_DB: join(f.root, "registry.db") };
   t.after(() => { closeDb(); process.env = saved; });
   const before = git(f.worktree, "rev-parse", "HEAD");
   for (const runtime of ["pi", "claudecode", "codex"] as const) {
@@ -207,7 +208,7 @@ test("a busy retained checkout is checked before switching the ticket branch acr
     const output: string[] = [];
     const code = await runTrackedSession(["--headless", "--objective", "work", "--ticket", ticket, "--ticket-worktree"], adapter,
       { cwd: f.other, worktree: f.deps, io: { stdout: assert.fail, stderr: line => output.push(line) }, detach: assert.fail,
-        runningSessions: () => [{ deploy_id: "d-aaaaaa", status: "running", team: "general", repo: f.worktree,
+        runningSessions: () => [{ deploy_id: "d-aaaaaa", status: "running", team: "rogue-one", mode: "rogue-one", repo: f.worktree,
           runtime: runtime === "codex" ? "pi" : "codex", pid: 99999999, started_at: new Date().toISOString() }] });
     assert.equal(code, 1);
     assert.match(output.join(" "), /d-aaaaaa/);
@@ -323,7 +324,7 @@ function launchFixture(t: TestContext, mode = "leased") {
   const f = busy(t, mode);
   const saved = process.env;
   closeDb();
-  process.env = { ...env, NO_COLOR: "1", PA_PLATFORM_CONFIG: f.root, PA_AI_USAGE_HOME: f.root,
+  process.env = { ...env, PA_PLATFORM_TEAMS: writeRogueOne(f.root), NO_COLOR: "1", PA_PLATFORM_CONFIG: f.root, PA_AI_USAGE_HOME: f.root,
     PA_PLATFORM_DATA: join(f.root, "data"), PA_REGISTRY_DB: join(f.root, "registry.db") };
   t.after(() => { closeDb(); process.env = saved; });
   writeFileSync(join(f.root, "repos.yaml"), `repos:
@@ -535,7 +536,7 @@ for (const [runtime, fault, reason] of [
   if (fault === "reservation") writeFileSync(deployments, "occupied");
   else mkdirSync(deployments, { recursive: true });
   if (fault === "legacy") {
-    const key = createHash("sha256").update(JSON.stringify([cwd, "general", undefined])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([cwd, "rogue-one", "rogue-one"])).digest("hex");
     writeFileSync(join(deployments, ".start-" + key), "d-bbbbbb");
   }
   const output: string[] = [];
@@ -546,7 +547,7 @@ for (const [runtime, fault, reason] of [
     io: { stdout: assert.fail, stderr: line => output.push(line) }, detach: assert.fail,
     runningSessions: () => {
       if (fault === "unreadable") throw new Error("PRIVATE");
-      return [{ deploy_id: "d-aaaaaa", status: "running", team: "general", repo: cwd,
+      return [{ deploy_id: "d-aaaaaa", status: "running", team: "rogue-one", mode: "rogue-one", repo: cwd,
         runtime: "codex", started_at: new Date().toISOString() }];
     },
   });

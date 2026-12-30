@@ -1,3 +1,4 @@
+import { writeRogueOne } from "./tracked-launch-fixture.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -184,5 +185,34 @@ test("executable binding uses the launch cwd or a path stable across worktrees",
     assert.deepEqual(bindTrackedExecutable(first!.path, f.checkout, {}, true), first);
     symlinkSync(join(f.checkout, "bin"), join(f.repo, "linked"));
     assert.deepEqual(bindTrackedExecutable(`${f.repo}/linked/../bin/fixture`, f.repo, {}, true), second);
+  } finally { f.cleanup(); }
+});
+
+test("PAP-466 omitted and explicit team resolve the same model and effort before overrides", async () => {
+  const f = builderFixture();
+  try {
+    for (const [runtime, expected] of [["pi", "gpt-6.3-astra"], ["claudecode", "claude-opus-5-6"], ["codex", "codex-fixture"]] as const) {
+      const seen: unknown[] = [];
+      const adapter: TrackedRuntime = { runtime, cli: "fixture", label: runtime, defaultModel: "unused",
+        effort: { binary: process.execPath }, sessionFileName: "id", command(launch) {
+          seen.push([launch.request.model, launch.effort?.level, launch.effort?.source]);
+          return { binary: process.execPath, args: [] };
+        } };
+      for (const modeLevel of [undefined, "high"]) {
+        writeRogueOne(join(f.dir, "home"), { reasoning_effort: "medium", deploy_modes: [
+          { id: "rogue-one", pi_model: "openai-codex/gpt-6.3-astra", claudecode_model: "claude-opus-5-6",
+            codex_model: "codex-fixture", reasoning_effort: modeLevel },
+        ] });
+        for (const selection of [[], ["--team", "rogue-one"]]) {
+          for (const override of [[], ["--model", "chosen", "--effort", "low"]]) {
+            assert.equal(await runTrackedSession(["--dry-run", ...selection, ...override], adapter, {
+              cwd: f.repo, io: { stdout() {}, stderr: assert.fail }, run: assert.fail,
+            }), 0);
+            assert.deepEqual(seen.pop(), override.length ? ["chosen", "low", "launch override"]
+              : [expected, modeLevel ?? "medium", modeLevel ? "mode" : "team"]);
+          }
+        }
+      }
+    }
   } finally { f.cleanup(); }
 });

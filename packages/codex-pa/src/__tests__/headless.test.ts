@@ -1,3 +1,4 @@
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +18,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
   try {
     process.env = { PATH: original.PATH, HOME: root, PA_PLATFORM_HOME: root, PA_PLATFORM_CONFIG: root,
       PA_AI_USAGE_HOME: root, PA_REGISTRY_DB: join(root, "registry.db"), PA_CXPA_CODEX_BIN: binary };
+    writeRogueOne(root);
     writeFileSync(binary, '#!/bin/sh\nprintf "%s\\n" --approve-for-me --json\n', { mode: 0o700 });
     const args = ["--headless", "--model", "fixture", "--ticket", "PAP-1", "--objective", "private"];
     assert.equal(await runTrackedCodex([...args, "--dry-run"], { cwd: root, io, run: assert.fail }), 0);
@@ -24,7 +26,7 @@ test("Codex supervisor verifies the handoff, consumes it once and reconciles con
     assert.equal(await runTrackedCodex([], { cwd: root, io, env: { ...process.env, PA_RUN_HEADLESS_SUPERVISOR: "private-marker" }, run: assert.fail }), 1);
     assert.doesNotMatch(log.at(-1)!, /private-marker/);
     assert.match(log.at(-1)!, /pa status --running/);
-    const key = createHash("sha256").update(JSON.stringify([root, "general", null])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([root, "rogue-one", "rogue-one"])).digest("hex");
     const claim = join(root, "deployments", ".start-" + key);
     for (const content of ["d-123abc", "private-marker", "d-1234\n!"]) {
       writeFileSync(claim, content);
