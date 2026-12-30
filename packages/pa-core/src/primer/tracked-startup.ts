@@ -25,11 +25,11 @@ export function renderTrackedStartup(projection: TrackedPrimerProjection, adapt:
     "```json", JSON.stringify(refs), "```"].join("\n\n");
 }
 
-export function measureTrackedStartup(delivered: readonly { id: string; text: string }[], originalPayload?: string, excludeFrom?: number) {
+export function measureTrackedStartup(delivered: readonly { id: string; text: string }[], originalPayload?: string, excludeFrom?: number, offset = 0) {
   const originalBytes = Buffer.byteLength(originalPayload ?? "");
   const occurrences = delivered.map(({ id, text }, index) => {
     const bytes = Buffer.byteLength(text);
-    const excluded = index === excludeFrom && originalPayload && text.includes(originalPayload) ? originalBytes : 0;
+    const excluded = index === excludeFrom && originalPayload && offset >= 0 && text.startsWith(originalPayload, offset) ? originalBytes : 0;
     return { id, bytes, excluded, counted: bytes - excluded };
   });
   const bytes = occurrences.reduce((n, item) => n + item.counted, 0);

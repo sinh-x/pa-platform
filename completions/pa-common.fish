@@ -399,7 +399,11 @@ end
 function __pa_complete_common --argument-names binary
     complete -c "$binary" -f
 
-    complete -c "$binary" -n __fish_use_subcommand -a run -d 'Start a tracked session (default team: rogue-one)'
+    set -l run_description 'Start a tracked session (default team: rogue-one)'
+    if test "$binary" = pa
+        set run_description 'Start a tracked session (Pi, Claude Code and Codex default to rogue-one)'
+    end
+    complete -c "$binary" -n __fish_use_subcommand -a run -d "$run_description"
     complete -c "$binary" -n __pa_run_legacy -l team -x -a '(__pa_teams)' -d 'Select a team (default: rogue-one)'
     complete -c "$binary" -n __pa_run_legacy -l mode -x -a '(__pa_run_modes)' -d 'Team mode (needs --team)'
     complete -c "$binary" -n __pa_run_legacy -l ticket -x -a '(__pa_ticket_ids)' -d 'Link the session to a ticket'

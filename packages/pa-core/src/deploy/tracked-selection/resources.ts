@@ -191,7 +191,9 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
   }
   const selectedKeys = new Set(selected.map(({ key }) => key));
   for (const key of done) if (selectedKeys.has(key) && !excluded.has(key)) {
-    const cause = parsed.get(key)!.dependencies.find(dep => !selectedKeys.has(dep) || excluded.has(dep));
+    const resource = parsed.get(key)!;
+    const cause = resource.dependencies.find(dep => !selectedKeys.has(dep) || excluded.has(dep) ||
+      (resource.kind === "instruction" && parsed.get(dep)!.kind === "workflow"));
     if (cause) excluded.set(key, `dependency:${cause}`);
   }
   const entries = selected.flatMap(({ key, origin }) => {
@@ -214,7 +216,25 @@ export function readResources(read: SourceReader, pin: string, team: TeamConfig,
   const h = choice(host, hosts);
   return {
     entries, dispositions, blockedGuidePaths, skills: [...skills.values()].map(skill => skill.entry), policyPin: entries.find(e => e.kind === "policy")!.sha256,
-    inline: entries.flatMap(r => r.kind === "instruction" ? [{ path: r.path, ...paragraphs.get(r.id)! }] : []),
+    inline: entries.flatMap(r => r.kind === "instruction" ? [{ id: r.id, path: r.path, ...paragraphs.get(r.id)! }] : []),
+    bindDependencies(protectedLaunch: boolean) {
+      // A workflow is a reference. Its reader checks protection on use.
+      // Instructions, however, are delivered before that reader can run.
+      const unavailable = new Set<string>();
+      const omissions: typeof dispositions = [];
+      for (const key of done) {
+        if (!retained.has(key)) continue;
+        const r = parsed.get(key)!;
+        if (r.kind === "policy" && !protectedLaunch) unavailable.add(key);
+        if (r.kind !== "instruction") continue;
+        const cause = r.dependencies.find(dep => unavailable.has(dep));
+        if (!cause) continue;
+        requireSelection(!r.required, "owner");
+        unavailable.add(key);
+        omissions.push({ id: key, origin: entries.find(entry => entry.id === key)!.origin, reason: `dependency:${cause}` });
+      }
+      return { omissions, unavailable };
+    },
     workflow: entries.filter(r => r.kind === "workflow").map(r => ({ ...r, firstUse: "explicit-ticket-guidance" as const, section: ticketHeadings[h] })),
     readWorkflow(path: string, pin: string) {
       const body = text(read(path, pin));

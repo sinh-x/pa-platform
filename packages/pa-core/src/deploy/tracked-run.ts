@@ -706,7 +706,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     try {
       const host = runtime.runtime;
       compactSelection = compactPlan.bind(release, raw => renderTrackedGuide(raw, host, templateVars));
-      trackedProjection = { root: compactPlan.root, role: compactPlan.role, opening: compactPlan.opening, inline: compactPlan.inline, index: compactSelection.record.index };
+      trackedProjection = { root: compactPlan.root, role: compactPlan.role, opening: compactPlan.opening, inline: compactSelection.inline, index: compactSelection.record.index };
     } catch (error) { return denySelection(error); }
   }
   const helpers = runtime.runtime === "pi" && !hooks.selected.has("pi.utilities")
@@ -757,7 +757,12 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     : kickoff ? initializeOnly ? "Apply the Rogue-One role and wait for the user's first request." : TRACKED_KICKOFF_PROMPT : undefined;
   let compact: TrackedLaunch["compact"];
   if (compactSelection) {
-    const startup = measureTrackedStartup([{ id: "primer", text: primer }, ...(prompt ? [{ id: "initial-turn", text: prompt }] : [])], parsed.objective, 0);
+    // Only the first operator field is exempt. The context copy remains charged.
+    const payload = codex ? parsed.objective : parsed.objective?.trim();
+    const heading = codex ? "\n## Objective\n" : "\n## Additional Instructions\n\n";
+    const start = primer.indexOf(heading);
+    const startup = measureTrackedStartup([{ id: "primer", text: primer }, ...(prompt ? [{ id: "initial-turn", text: prompt }] : [])],
+      payload, 0, start < 0 ? -1 : start + heading.length);
     try { enforceTrackedStartup(startup); }
     catch (error) { return denySelection(error); }
     // A budget pass cannot qualify new cycle framing. Until a paired verifier
@@ -928,7 +933,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const childEnv = buildChildEnv();
   if (parsed.headless && delivery && deliveryOwner) {
     const transport = delivery;
-    return await startHeadless(session, runtime, io, childEnv, async (options, markHandoff) => {
+    return await startHeadless(session, runtime, io, childEnv, async (options, markHandoff, markConfirmed) => {
       verifyCompact(session, compact!.selection, options.env);
       if (deliveryOwner.handoff) {
         if (deliveryOwner.retain) {
@@ -943,7 +948,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       claimCompactDispatch(session);
       markHandoff();
       try {
-        const started = await deliveryOwner.detach!({ ...transport, ...options, binary: command.binary, args: Object.freeze([...command.args]) });
+        const started = await deliveryOwner.detach!({ ...transport, ...options,
+          confirmRole() { transport.confirmRole(); markConfirmed(); },
+          binary: command.binary, args: Object.freeze([...command.args]) });
         if (started && transport.roleReady()) return true;
       } catch { /* A direct owner cannot retain access after its start fails. */ }
       transport.failRole();
@@ -1105,12 +1112,13 @@ export const detachHeadlessSupervisor: HeadlessDetacher = ({ deploymentId, cwd, 
 });
 
 async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv,
-    detach: (options: Parameters<HeadlessDetacher>[0], markHandoff: () => void) => Promise<boolean>,
+    detach: (options: Parameters<HeadlessDetacher>[0], markHandoff: () => void, markConfirmed: () => void) => Promise<boolean>,
     cancel: () => void, inert: boolean | "offered" = false): Promise<number> {
   const { deploymentId, deployDir, team, cwd } = session;
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
   let handedOff = false;
+  let confirmed = false;
   try {
     const serialized = JSON.stringify(session);
     // Old Pi and Claude supervisors read the legacy file before claiming.
@@ -1122,13 +1130,14 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
     }
     try { verifyStart(session); }
     catch { cancel(); io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
-    started = await detach({ deploymentId, cwd, env, logPath }, () => { handedOff = true; });
+    started = await detach({ deploymentId, cwd, env, logPath }, () => { handedOff = true; }, () => { confirmed = true; });
   } catch {
     if (handedOff) {
       io.stderr(runtime.label + " background start is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA retained the start record for ${deploymentId}`, source: "Detached supervisor handoff",
         reason: inert === "offered" ? "PA could not confirm the handoff. The supervisor may have received it and work may have started"
-          : inert ? "PA could not confirm the inert startup and role delivery; dependent work remains withheld" : "PA did not receive a reliable start response",
+          : confirmed ? "Role setup was confirmed. PA stopped further access, but work may have completed before the background launch failed"
+          : inert ? "PA could not confirm role delivery. Further dependent work remains withheld" : "PA did not receive a reliable start response",
         correction: `Inspect pa status ${deploymentId}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
         resumeAction: "Follow the original deployment and reconcile its state before another launch",
       }));

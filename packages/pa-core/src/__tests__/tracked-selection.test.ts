@@ -373,6 +373,37 @@ test("budget counts actual UTF-8 and excludes one original occurrence, not repea
   } finally { oversized.cleanup(); }
 });
 
+test("padded objectives exclude only the delivered original at the startup limits", async () => {
+  const f = fixture();
+  try {
+    for (const host of hosts) {
+      const r = launches(f.repo, host);
+      const launch = (payload: string) => r.start(["--objective", payload], f.owner);
+      // Keep the primer size signal's character count at five digits.
+      const sample = "x".repeat(6000);
+      assert.equal(await launch(sample), 0);
+      const overhead = Buffer.byteLength(r.primers[0]!) + Buffer.byteLength(r.launches[0]!.prompt ?? "") - 2 * sample.length;
+      for (const size of [16384, 16385, 32768, 32769]) {
+        const count = size - overhead;
+        const text = "é".repeat(Math.floor(count / 2)) + "x".repeat(count % 2);
+        for (const payload of [text, "\t" + text + "\t"]) {
+          const before = r.launches.length;
+          assert.equal(await launch(payload), size <= 32768 ? 0 : 1, host);
+          if (size > 32768) {
+            assert.equal(r.launches.length, before);
+            assert.match(r.errors.at(-1)!, /32769 bytes measured/);
+          } else {
+            const ledger = r.launches.at(-1)!.compact!.startup;
+            assert.equal(ledger.bytes, size, host);
+            assert.equal(ledger.originalBytes, Buffer.byteLength(host === "codex" ? payload : text));
+            assert.equal(ledger.excess, Math.max(0, size - 16384));
+          }
+        }
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
 test("present staged files and dry-run do not select compact behavior", async () => {
   const f = fixture();
   try {
@@ -657,6 +688,51 @@ test("real adapters distinguish catalog loss from evaluator loss without fallbac
       } }, bound);
       assert.equal(await r.start([]), 0, r.errors.join("\n"));
       assert.equal(deliveries, 1);
+    }
+  } finally { f.cleanup(); }
+});
+
+test("startup instructions require their actual policy dependencies, including indirect ones", async () => {
+  const f = fixture();
+  try {
+    const { a, b, instruction } = f.declaration.resources;
+    const dependents = { ...f.declaration.resources, a: { ...a, dependsOn: ["policy"] }, b: { ...b, dependsOn: ["a"] } };
+    const declare = (resources: object) => f.file("launch-selection.yaml", { ...f.declaration, resources,
+      defaults: { resources: ["instruction", "policy", "workflow", "b", "a"] } });
+    const healthy = inertRelease(join(f.root, "healthy"));
+    const lost = inertRelease(join(f.root, "lost"), new Set(["shared.tool-check"]));
+    for (const host of hosts) {
+      declare(dependents);
+      const r = launches(f.repo, host);
+      for (const release of [undefined, lost, healthy]) {
+        assert.equal(await r.start([], f.owner, release), 0, r.errors.join("\n"));
+        const body = r.primers.at(-1)!;
+        assert.match(body, /ROLE-MARKER/);
+        assert.match(body, /SHARED-DUTY/);
+        if (release === healthy) {
+          assert.match(body, /OPTIONAL-A/);
+          assert.match(body, /OPTIONAL-B/);
+        } else {
+          assert.doesNotMatch(body, /OPTIONAL-[AB]/);
+          const record = r.launches.at(-1)!.compact!.selection.record;
+          assert.deepEqual(record.dispositions.map(d => [d.id, d.reason]).sort(), [["a", "dependency:policy"], ["b", "dependency:a"]]);
+          assert.ok(!record.resources.some(x => x.id === "a" || x.id === "b"));
+        }
+      }
+      declare({ ...dependents, instruction: { ...instruction, dependsOn: ["policy"] } });
+      assert.equal(await r.start([], f.owner, lost), 1);
+      assert.equal(await r.start([], f.owner, healthy), 0);
+      assert.equal(r.runs(), 4);
+    }
+    for (const path of ["docs/role.md", "docs/start.md", "docs/later.md"] as const) {
+      const sha256 = f.file(path, "## Duty\n\nOPTIONAL-A\n");
+      f.guidePairs.sources[path].sha256 = sha256;
+      f.file("launch-guide-pairs.yaml", f.guidePairs);
+      declare({ ...dependents, a: { ...dependents.a, path, sha256 } });
+      const r = launches(f.repo, "pi");
+      assert.equal(await r.start([], f.owner, lost), 1);
+      assert.match(r.errors.at(-1)!, /duties conflict/);
+      assert.equal(r.launches.length, 0);
     }
   } finally { f.cleanup(); }
 });
@@ -1095,21 +1171,34 @@ test("direct detach failure permanently withholds role confirmation, resume and 
     const backend = fixtureProvider(f.dir);
     const store = initializeTrackedOperationStore(join(f.dir, "detach.sqlite"), backend.provider.identity);
     const operations = trackedOperationOwner(store, backend.provider, { now: backend.now });
-    for (const outcome of ["unconfirmed", "false", "throw", "confirmed-then-false"] as const) {
+    for (const outcome of ["unconfirmed", "false", "throw", "confirmed-then-false", "confirmed-then-throw"] as const) {
+      const confirmed = outcome.startsWith("confirmed-");
+      const before = backend.events().length;
       let retained: TrackedDelivery | undefined;
       const r = realBuilder(f, "pi", {
         operations, run: assert.fail,
         async detach(host) {
           host.readPrimer();
-          if (outcome === "confirmed-then-false") host.confirmRole();
+          if (confirmed) {
+            host.confirmRole();
+            const adapter = host.registrations.find(a => a.duties.some(d => d.id === "pi.tool-check"))!.adapter;
+            assert.equal(await host.operations!.register(adapter), true);
+            assert.equal((await host.operations!.lookup(request(String(42 + before)))).status, "performed");
+          }
           retained = host;
-          if (outcome === "throw") throw Error("private owner error");
+          if (outcome.endsWith("throw")) throw Error("private owner error");
           return outcome === "unconfirmed";
         },
       }, inertRelease(join(f.root, "release")));
       assert.equal(await r.start(["--headless", "--objective", "inert"]), 1);
       assert.ok(retained);
-      assert.match(r.errors.join("\n"), /dependent work remains withheld/);
+      const message = r.errors.at(-1)!;
+      assert.match(message, confirmed ? /role setup was confirmed.*work may have completed/i : /dependent work remains withheld/);
+      if (confirmed) assert.doesNotMatch(message, /remains withheld/);
+      assert.ok(message.length <= 2000);
+      assert.doesNotMatch(message, /\x1b/);
+      assert.ok(message.includes("pa status " + retained.deploymentId));
+      for (const field of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(field + ":").length, 2);
       assert.doesNotMatch(r.errors.join("\n"), /private owner error/);
       assert.throws(() => retained!.confirmRole(), /delivery/);
       assert.equal(retained.roleReady(), false);
@@ -1118,8 +1207,8 @@ test("direct detach failure permanently withholds role confirmation, resume and 
       const adapter = retained.registrations.find(a => a.duties.some(d => d.id === "pi.tool-check"))!.adapter;
       assert.equal(await retained.operations!.register(adapter), false);
       assert.equal((await retained.operations!.lookup(request("42"))).status, "denied");
-      assert.deepEqual(backend.registrations(), []);
-      assert.deepEqual(backend.events(), []);
+      assert.equal(backend.registrations().length, before + Number(confirmed));
+      assert.equal(backend.events().length, before + Number(confirmed));
     }
   } finally { f.cleanup(); }
 });

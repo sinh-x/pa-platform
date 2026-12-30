@@ -87,8 +87,6 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
         intent, generation, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined,
         role: (path: string) => projectInline(path, guides.readRole(path), "startup"), root,
         opening: openingRefs.map(ref => ({ path: ref.path, body: projectInline(ref.path, guides.readGuide(ref.path, ref.firstUse), "startup") })),
-        inline: resources.inline.filter(r => !openingRefs.some(ref => ref.path === r.path) && !guides.index.some(ref => ref.embedded && ref.path === r.path))
-          .map(({ path, adapted }) => ({ path, body: adapted })),
         bind(release: ReturnType<typeof bindHooks>, renderGuide: (raw: string) => string) {
           const installed = release.binding;
           // Do not read the staged catalog as a release or bind it again. A
@@ -103,7 +101,16 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
           // Denying a layer is not sufficient to retain it: the prior selection
           // needs an independently bound, still eligible mandatory evaluator.
           // This does not attest a native callback or authorize a tool operation.
-          if (retained) requireSelection(protection(), "override-policy");
+          const protectedLaunch = protection();
+          if (retained) requireSelection(protectedLaunch, "override-policy");
+          const { omissions, unavailable } = resources.bindDependencies(protectedLaunch);
+          const entries = resources.entries.filter(entry => entry.kind !== "instruction" || !unavailable.has(entry.id));
+          for (const item of resources.inline) {
+            // A full document would reintroduce an omitted instruction.
+            if (unavailable.has(item.id)) requireSelection(!guides.index.some(ref => ref.path === item.path), "conflict");
+          }
+          const inline = resources.inline.filter(r => !unavailable.has(r.id) && !openingRefs.some(ref => ref.path === r.path) &&
+            !guides.index.some(ref => ref.embedded && ref.path === r.path)).map(({ path, adapted }) => ({ path, body: adapted }));
           const duties = [...release.hooks.selected.keys()];
           const registrations = [...new Set([...release.hooks.selected.values()].map(duty => duty.adapter))].map(adapter => ({
             adapter, duties: [...release.hooks.selected].flatMap(([id, duty]) => duty.adapter === adapter
@@ -122,13 +129,14 @@ export function openTrackedSelection(owner: TrackedSelectionOwner) {
           ]);
           const record = immutable({ generation, rootIdentity, intent, gate: route.gate, idleRole: bareCodex ? delivery.idleRole : undefined, index,
             selectionSha256: pin("launch-selection.yaml"), guidePairsSha256: pin("launch-guide-pairs.yaml"), teamSha256: pin(`teams/${team.name}.yaml`),
-            resources: resources.entries, dispositions: resources.dispositions,
+            resources: entries, dispositions: [...resources.dispositions, ...omissions],
             release: { generation: installed?.generation ?? null, closure: installed ? bindingDigest(installed) : null, duties, registrations, lost: [...release.hooks.lost], omissions: [...release.hooks.causes], nativeEffectsVerified: false as const },
           });
           return Object.freeze({
-            record,
+            record, inline: immutable(inline),
             verify() {
               requireSelection(owner.admit(route.gate, intent) && (!installed || release.lease?.eligible()), "owner");
+              if (protectedLaunch) requireSelection(protection(), "owner");
               if (installed && duties.includes(`${input.host}.tool-check`)) {
                 try { checkedContext(installed); }
                 catch { throw new TrackedSelectionError("drift"); }

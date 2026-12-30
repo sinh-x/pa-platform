@@ -16,7 +16,7 @@ const reviewerPairs = ['pi', 'claudecode'].flatMap(host => ['analysis', 'develop
 const budgets = [16384, 16385, 32768, 32769];
 const deliveryMetrics = runtimes.flatMap(host => ['idle', 'request', 'populated'].map(mode => `delivery-${host}-${mode}`));
 const groups = [
-  { name: 'Selection, delivery and recovery', files: [[`${core}/tracked-selection.test.ts`, 40], [`${core}/pap-466-p1.test.ts`, 8], [`${core}/tracked-hooks-fixtures.test.ts`, 7]] as const, metrics: [...deliveryMetrics, ...budgets.map(n => `budget-${n}`)] },
+  { name: 'Selection, delivery and recovery', files: [[`${core}/tracked-selection.test.ts`, 42], [`${core}/pap-466-p1.test.ts`, 8], [`${core}/tracked-hooks-fixtures.test.ts`, 7]] as const, metrics: [...deliveryMetrics, ...budgets.map(n => `budget-${n}`)] },
   { name: 'Reviewer preview layout', files: [[`${core}/pap-466-reviewer-layout.test.ts`, 4]] as const, metrics: reviewerPairs.map(pair => `reviewer-${pair}`) },
   { name: 'Standalone adapter startup', files: runtimes.map(host => [`packages/${host}-pa/src/__tests__/run.test.ts`, 1] as const), names: adapterCases, filter: '^PAP-466 ', metrics: [] },
   { name: 'Tracked admission and launch identity', files: [[`${core}/tracked-run.test.ts`, 2]] as const, filter: '^PAP-466 ', metrics: [] },
