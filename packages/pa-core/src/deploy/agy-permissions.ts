@@ -31,7 +31,7 @@ export function readDeclarations(stdout: string, stderr: string): SkipSupport {
   const options = lines.slice(1, end);
   if (lines[0] !== "Usage of agy:" || end < 2 || lines[end + 1] !== "Available subcommands:" ||
       !options.every(line => /^  --?[A-Za-z][\w-]* {2,}\S/.test(line)) ||
-      !lines.slice(end + 2).every(line => !line.trim() || /^ {2,}\S/.test(line))) return "layout";
+      !lines.slice(end + 2).every(line => !line || /^  [a-z][\w-]* {2,}\S/.test(line))) return "layout";
   const missing: string[] = [];
   for (const [name, row] of Object.entries(declarations)) {
     // Count every mention, including notes in other rows and spellings without dashes.

@@ -128,9 +128,9 @@ records one crash and prints "agy session did not start" with the original ID.
 Fix the reported cause before you start a new run. If PA cannot confirm the
 start or the final record, it says that the state is uncertain. For a background
 run that has already started, PA adds this notice to the private `headless.log`
-and to `pa status <id> --activity`. If both writes fail, the run only stays
-`running` in `pa status` after its process has ended. Do not repeat the work until
-the original run is reconciled.
+and to `pa status <id> --activity`. Both writes can fail. `pa status` then still
+shows `running`, or an end that someone else recorded, and neither proves what
+happened. Do not repeat the work until the original run is reconciled.
 
 Antigravity can resume a conversation outside PA with its own options. Nobody
 has verified yet whether a conversation from such a run then asks for permission

@@ -8,7 +8,7 @@ import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentDir, getDeploymentsDir } from "../paths.js";
 import { appendTrackedTeam } from "../primer/index.js";
 import type { DeployMode, RegistryEvent, TeamConfig } from "../types.js";
-import { queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import { getDeploymentEvents, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { nowUtc } from "../time.js";
 import type { AgyOptions } from "./agy-options.js";
@@ -77,10 +77,11 @@ function settle({ id, team }: Launch, outcome: Outcome): boolean {
   const event: RegistryEvent = outcome.reason ? { ...base, event: "crashed", error: summary }
     : { ...base, event: "completed", status: "partial", summary };
   try {
-    const { event: recorded, retainedExisting } = reconcileTerminalRegistryEventIfAbsent(event);
-    // Another writer may have settled first. Keep its record and confirm only an identical outcome.
-    if (retainedExisting) return (["event", "team", "exit_code", "status", "error", "summary"] as const)
-      .every(key => (recorded[key] ?? null) === (event[key] ?? null));
+    const { retainedExisting } = reconcileTerminalRegistryEventIfAbsent(event);
+    // Others may have settled first. Keep their records and confirm only if every one holds this outcome.
+    if (retainedExisting) return getDeploymentEvents(id).filter(({ event: name }) => name === "completed" || name === "crashed")
+      .every(recorded => (["event", "team", "exit_code", "status", "error", "summary"] as const)
+        .every(key => (recorded[key] ?? null) === (event[key] ?? null)));
     try { activity(id, summary, !!outcome.reason); } catch { /* Registry owns terminal status. */ }
     return true;
   } catch { return false; }
@@ -178,7 +179,7 @@ function reportUnsettled(id: string): void {
     try {
       writeFileSync(resolve(getDeploymentDir(id), HEADLESS_LOG_FILE), "\n" + text, { flag: "a", mode: 0o600 });
     } catch { /* The activity record may still accept it. */ }
-    try { activity(id, text, true); } catch { /* The run stays visible as running. */ }
+    try { activity(id, text, true); } catch { /* pa status still shows what the registry holds. */ }
   });
 }
 
@@ -237,11 +238,14 @@ export async function detach(launch: Launch, logPath: string): Promise<number> {
 
 export async function runForeground(launch: Launch): Promise<number> {
   const { id } = launch;
+  let started = false;
   const result = await runAndSettle(launch, false, () => {
+    started = true;
     process.stderr.write(`Started agy tracking for ${id}. Follow it with pa status ${id}.\n`);
   });
   if (!result) {
-    trackingProblem(id, "The launcher could not confirm ownership or settlement");
+    if (started) trackingProblem(id, "The registry did not confirm the outcome that the launcher observed", "unsettled");
+    else trackingProblem(id, "The launcher could not confirm ownership or settlement");
     return 1;
   }
   if (result.noStart) reportNoStart(id, result.noStart);

@@ -7,7 +7,8 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCoreCommand } from "../cli/core-command.js";
 import { closeDb, getDb } from "../registry/db.js";
-import { getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import { appendRegistryEvent, getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import type { RegistryEvent } from "../types.js";
 import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
 import { agyIntent, selectAgyModel } from "../deploy/agy-model.js";
@@ -220,6 +221,15 @@ test("PAP-493 accepts only the complete verified agy help layout", () => {
   assert.equal(readDeclarations(nativeHelp, ""), "supported");
   assert.equal(readDeclarations("", nativeHelp), "supported");
   assert.equal(readDeclarations(" \n", nativeHelp), "supported");
+  // The unchanged output of agy 1.6.3, captured from stderr on 2026-12-30.
+  const captured = readFileSync(new URL("./fixtures/agy-1.6.3-help.txt", import.meta.url), "utf8");
+  assert.equal(readDeclarations("", captured), "supported");
+  assert.equal(readDeclarations(captured, ""), "supported");
+  const note = "  Note: all options above are ignored in this build\n";
+  for (const help of [captured + note, captured.trimEnd() + "\n" + note, captured.replace("  acp ", note + "  acp ")]) {
+    assert.equal(readDeclarations("", help), "layout");
+    assert.equal(readDeclarations(help, ""), "layout");
+  }
   const [options, commands] = nativeHelp.split("\n\n");
   for (const [name, stdout, stderr] of [
     ["empty", "", ""], ["both streams", nativeHelp, nativeHelp], ["split block", options + "\n", "\n" + commands],
@@ -255,7 +265,13 @@ test("PAP-493 bounds the help query and rechecks the executable", t => {
     writeFileSync(binary, `#!${process.execPath}\nconst fs = require("node:fs");\nconst help = ${JSON.stringify(nativeHelp)};\n${body}`, { mode: 0o700 });
     return checkSkipSupport(bindTrackedExecutable("agy", "/", process.env, true)!);
   };
-  const pad = (total: number) => `fs.writeSync(2, help + "  x " + "y".repeat(${total} - help.length - 5) + "\\n");`;
+  const pad = (total: number) => `fs.writeSync(2, help + "  x  " + "y".repeat(${total} - help.length - 6) + "\\n");`;
+  // The limit also holds for an agy that ignores a stop request and leaves its output open in another process.
+  const from = Date.now();
+  assert.equal(check(`process.on("SIGTERM", () => {});
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" }); setInterval(() => {}, 1000);`), "timeout");
+  const waited = Date.now() - from;
+  assert.ok(waited >= 5_000 && waited < 10_000, `waited ${waited} ms`);
   assert.equal(check(pad(65_536)), "supported");
   assert.equal(check(pad(65_537)), "failed");
   // Each stream is within the limit. Together they are not.
@@ -363,6 +379,7 @@ if (process.argv[2] === "models") process.stdout.write(${JSON.stringify(listing)
     ["setInterval(() => {}, 1000);", /within five seconds/],
     ['console.error("PRIVATE"); process.exit(3);', /query failed/],
     [say("PRIVATE\n" + nativeHelp), /does not recognise the layout/],
+    [say(nativeHelp + "  Note: all options above are ignored in this build\n"), /does not recognise the layout/],
     [say(nativeHelp.replace("--no-server ", "--no-server-cache ")), /does not list --no-server in the form/],
     [say(nativeHelp.replace(skipRow, "")), /does not list --dangerously-skip-permissions in the form/],
     [say(nativeHelp.replace(skipRow + serverRow, "")), /does not list --dangerously-skip-permissions or --no-server in the form/],
@@ -381,7 +398,7 @@ if (process.argv[2] === "models") process.stdout.write(${JSON.stringify(listing)
   // Each case owns its directory, so cases can overlap.
   const pending = cases.values();
   await Promise.all(Array.from({ length: 4 }, async () => { for (const next of pending) await next(); }));
-  assert.equal(reasons.size, faults.length);
+  assert.equal(reasons.size, faults.length - 1, "two faults share the layout reason");
 });
 
 test("PAP-493 leaves ordinary argv and controlled assignments without the skip", t => {
@@ -652,7 +669,7 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
       assert.equal(await launchRun(launch), 1);
       const text = message();
       assert.ok(text.startsWith("agy tracking state is uncertain.\n"), text);
-      assert.match(text, /reconcile its state before requesting a new launch/);
+      assert.match(text, /Condition: PA could not confirm the launch for [\s\S]*reconcile its state before requesting a new launch/);
       envelope(text, id);
       assert.deepEqual(f.names(id), ["started"]);
     }
@@ -714,10 +731,29 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
   writeFileSync(release, "");
   assert.equal(await racing, 1);
   let text = message();
-  assert.match(text, /^agy tracking state is uncertain\./);
+  const unsettled = /^agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for /;
+  assert.match(text, unsettled);
   assert.doesNotMatch(text, /partial outcome/);
   assert.deepEqual(f.names(race.id), ["started", "pid", "crashed"]);
   assert.equal(getDeploymentEvents(race.id)[2].error, "other owner");
+
+  // Every record of an end has to match. PA confirms nothing from the first one alone.
+  const same = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "completed", timestamp: new Date().toISOString(), exit_code: 0,
+    status: "partial", summary: "agy exited normally. PA recorded a partial outcome because the result is unverified." });
+  const other = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: "other owner" });
+  for (const [ends, code] of [[[same], 0], [[same, same], 0], [[same, other], 1], [[other, same], 1]] as const) {
+    rmSync(release);
+    const { id, launch } = register(), running = runForeground(launch);
+    await f.until(() => f.names(id).includes("pid"), "native PID");
+    for (const end of ends) appendRegistryEvent(end(id));
+    const kept = getDeploymentEvents(id);
+    message();
+    writeFileSync(release, "");
+    assert.equal(await running, code);
+    text = message();
+    if (code) { assert.match(text, unsettled); envelope(text, id); } else assert.match(text, /^agy exited normally\. PA recorded a partial outcome/);
+    assert.deepEqual(getDeploymentEvents(id), kept);
+  }
 
   rmSync(release);
   const lost = register();
@@ -730,22 +766,22 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
   writeFileSync(release, "");
   assert.equal(await losing, 1);
   text = message();
-  assert.match(text, /^agy tracking state is uncertain\./);
+  assert.match(text, unsettled);
   envelope(text, lost.id);
   closeDb();
   process.env.PA_REGISTRY_DB = registry;
   assert.deepEqual(f.names(lost.id), ["started", "pid"]);
-  assert.equal(f.native().length, 3);
+  assert.equal(f.native().length, 7);
 
-  // The same two cases after an acknowledged background start. Nobody listens any more, so PA leaves a private notice.
+  // The same cases after an acknowledged background start. Nobody listens any more, so PA leaves a private notice.
   const notice = /^PRIVATE native stderr\n\n(agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for [\s\S]+)$/;
-  for (const outcome of ["refused", "other owner"]) {
+  for (const outcome of ["refused", "other owner", "two records"]) {
     rmSync(release);
     const { id, dir, launch } = register(), log = join(dir, "headless.log");
     assert.equal(await detach(launch, log), 0);
     message();
     if (outcome === "refused") getDb().exec("CREATE TRIGGER refuse_end BEFORE INSERT ON registry_events WHEN NEW.event = 'completed' BEGIN SELECT RAISE(ABORT, 'refused'); END");
-    else reconcileTerminalRegistryEventIfAbsent({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: outcome });
+    else for (const end of outcome === "two records" ? [same, other] : [other]) appendRegistryEvent(end(id));
     const kept = getDeploymentEvents(id);
     writeFileSync(release, "");
     text = await f.until(() => notice.exec(readFileSync(log, "utf8"))?.[1], "notice of an unconfirmed end");
@@ -757,7 +793,7 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
     assert.deepEqual(getDeploymentEvents(id), kept);
     getDb().exec("DROP TRIGGER IF EXISTS refuse_end");
   }
-  assert.equal(f.native().length, 5);
+  assert.equal(f.native().length, 10);
 });
 
 test("PAP-493 stops when agy changes between the support check and the start", { timeout: 180_000 }, async t => {
