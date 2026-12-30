@@ -143,3 +143,36 @@ if (role==="writer") {
     }
   });
 }
+
+if (!role) test("the worker reports busy across a ticket lock and a concurrent replacement", async () => {
+  const { createRequire }=await import("node:module");
+  const { withCompactWriter }=await import("../../../../pa-core/dist/facts/compact-store.js");
+  const { readVisibleCompactFacts }=await import("@pa-platform/pa-core");
+  const native=createRequire(import.meta.url)("../../../../pa-core/dist/daily-facts.node");
+  const tickets=join(root(),"tickets"), date="2026-12-29", now=clock(date);
+  fs.writeFileSync(join(tickets,"APP-18.json"),JSON.stringify({id:"APP-18",project:"app",title:"Event",status:"implementing"}));
+  const save=(expected:string|null,title:string)=>withCompactWriter(root,writer=>writer.publish(date,now,expected,{
+    version:1,date,timezone:"Asia/Ho_Chi_Minh",observedAt:new Date(now).toISOString(),
+    coverage:{tickets:"complete",deployments:"complete"},deployments:[],
+    tickets:[{id:"APP-18",project:"app",title,created:false,done:false,work:"comment"}],
+  }));
+  const prior=await save(null,"Before");
+  const gate=fs.openSync(tickets,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY);
+  let pending,after;
+  try {
+    native.lockDirectory(gate,true);
+    await assert.rejects(readVisibleCompactFacts(date,now),{message:"busy"});
+    pending=readVisibleCompactFacts(date,now).catch(error=>{
+      assert.equal(error.message,"busy");
+      return null;
+    });
+    await delay(900);
+    after=await save(prior.version,"After");
+  } finally { fs.closeSync(gate); }
+  const result=await pending;
+  if(result)assert.equal(result.version,after.version);
+  const current=await readVisibleCompactFacts(date,now);
+  assert.equal(current.state,"observed");
+  assert.equal(current.version,after.version);
+  assert.equal(current.facts.tickets[0].title,"After");
+});

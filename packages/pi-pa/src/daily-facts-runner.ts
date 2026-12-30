@@ -12,10 +12,13 @@ export interface Selection {
   expectedVersion: string | null;
   requestId: string;
 }
+const reasons = ["busy", "invalid", "unsafe", "unsupported", "unavailable"] as const;
+export type FailureReason = typeof reasons[number];
 export type CollectionResult =
   | { state: "saved"; version: string; observedAt: string }
   | { state: "reused"; observedAt: string }
-  | { state: "failed" | "conflict" | "unconfirmed" | "unresolved" };
+  | { state: "failed"; reason?: FailureReason }
+  | { state: "conflict" | "unconfirmed" | "unresolved" };
 export type Collector = (request: Selection, signal: AbortSignal) => Promise<CollectionResult>;
 
 const unknown = { state: "unconfirmed" } as const;
@@ -29,7 +32,8 @@ export function collectionResult(input: Buffer, exit: number | null, request: Se
     if (exit === 1 && row.saved === false && row.reason === row.outcome &&
         exact(row, "date,outcome,reason,saved,version")) {
       if (row.reason === "conflict") return { state: "conflict" };
-      if (["busy", "invalid", "unsafe", "unsupported", "unavailable"].includes(String(row.reason))) return { state: "failed" };
+      const reason = reasons.find(value => value === row.reason);
+      if (reason) return { state: "failed", reason };
       return unknown;
     }
     const observedAt = row.observedAt;
@@ -63,7 +67,7 @@ function installedCommand() {
 
 export const collectWithPa: Collector = async (request, signal) => {
   let command: string;
-  try { command = installedCommand(); } catch { return { state: "failed" }; }
+  try { command = installedCommand(); } catch { return { state: "failed", reason: "unsupported" }; }
   return supervisePa(command, request, signal);
 };
 

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { dashboardDate, dashboardDayStart, readVisibleCompactFacts, validDashboardDay,
   type CompactFacts } from "@pa-platform/pa-core";
-import { collectWithPa, type Collector, type Operation, type CollectionResult } from "./daily-facts-runner.js";
+import { collectWithPa, type Collector, type Operation, type CollectionResult, type FailureReason } from "./daily-facts-runner.js";
 
 export interface DailyFactsOptions {
   now?: () => number;
@@ -16,6 +16,7 @@ interface Visit {
   at: number;
   date?: string;
   status?: Status;
+  reason?: FailureReason;
   operation?: Operation;
   expected?: string | null;
   retry?: string;
@@ -166,7 +167,10 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
         failedFinalizations.set(date, leader.expected);
       }
       if (state === "ready") failedFinalizations.delete(date);
-      for (const v of group) finish(v, state);
+      for (const v of group) {
+        if (state === "failed" && outcome.state === "failed") v.reason = outcome.reason;
+        finish(v, state);
+      }
       active = undefined;
       void drain();
     }
@@ -251,7 +255,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
       const facts = saved.state === "observed" ? page(v, saved.facts, saved.version, cursor) : undefined;
       if (cursor && !facts) return problem(409, "changed");
       if (v.status === "ready" && (!facts || v.confirmed !== version(saved))) return problem(409, "changed");
-      return reply(200, { date, state: v.status, facts, retry: v.retry });
+      return reply(200, { date, state: v.status, facts, retry: v.retry, reason: v.reason });
     } catch (error) {
       return error instanceof Error && error.message === "busy"
         ? problem(503, "busy") : problem(503, "unavailable");

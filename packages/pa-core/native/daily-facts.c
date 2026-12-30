@@ -102,6 +102,13 @@ static napi_value publish_child(napi_env env, napi_callback_info info) {
     renameat2(fd, staging, fd, target, RENAME_NOREPLACE));
 }
 
+static napi_value close_child(napi_env env, napi_callback_info info) {
+  napi_value values[1];
+  int fd;
+  if (!args(env, info, values, 1) || !fd_arg(env, values[0], &fd)) return fail(env, EINVAL);
+  return result(env, close(fd));
+}
+
 static napi_value lock_directory(napi_env env, napi_callback_info info) {
   napi_value values[2];
   int fd;
@@ -128,6 +135,7 @@ static napi_value lock_ticket_reader(napi_env env, napi_callback_info info) {
 NAPI_MODULE_INIT() {
   const napi_property_descriptor functions[] = {
     { .utf8name = "openChild", .method = open_child },
+    { .utf8name = "closeChild", .method = close_child },
     { .utf8name = "mkdirChild", .method = mkdir_child },
     { .utf8name = "unlinkChild", .method = unlink_child },
     { .utf8name = "publishChild", .method = publish_child },

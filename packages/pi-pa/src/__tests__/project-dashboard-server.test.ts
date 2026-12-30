@@ -504,7 +504,7 @@ test("PA supervisor uses only the selected binary, private input and allowlisted
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const command = join(dir,"pa with spaces");
   const signal = new AbortController().signal;
-  assert.equal((await collectWithPa(selection,signal)).state,"failed"); // no installed command in a source checkout
+  assert.deepEqual(await collectWithPa(selection,signal),{state:"failed",reason:"unsupported"});
   assert.equal((await supervisePa(command,selection,signal)).state,"unconfirmed");
   const script = (body:string) => writeFileSync(command, "#!"+process.execPath+"\n"+
     'const fs=require("node:fs"), input=JSON.parse(fs.readFileSync(0,"utf8"));\n'+body,{mode:0o700});
@@ -540,7 +540,8 @@ test("a fresh listener respects the previous writer lock and reconciles before d
   const result=runDailyFactsChild(new URL("./fixtures/daily-facts-restart.mts",import.meta.url));
   assert.ifError(result.error);
   assert.equal(result.status,0,result.stderr||result.stdout);
-  assert.match(result.stdout,/# pass 2\b/);
+  assert.match(result.stdout,/# pass 3\b/);
+  assert.doesNotMatch(result.stdout,/not opened in unmanaged mode/);
 });
 
 test("a killed listener cannot transfer its selection to a new listener", async t => {
@@ -571,4 +572,18 @@ test("a killed listener cannot transfer its selection to a new listener", async 
   assert.equal((await fresh.handle("collect","date="+day,selection.requestId)).status,409);
   await waitForFile(finished);
   fresh.close();
+});
+
+test("only known PA failure categories reach the dated browser status",async()=>{
+  for (const reason of ["busy","unsafe","unsupported","invalid","unavailable","private-text"]) {
+    const f=fixture(async request=>collectionResult(Buffer.from(JSON.stringify({
+      version:"pa-facts-ensure/v1",date:day,saved:false,outcome:reason,reason
+    })),1,request));
+    const v=await f.select();
+    await f.get("collect",v.visit);
+    await tick();
+    const status=(await f.get("status",v.visit)).body;
+    assert.deepEqual(JSON.parse(JSON.stringify(status)),reason==="private-text"
+      ? {date:day,state:"unconfirmed"} : {date:day,state:"failed",reason});
+  }
 });

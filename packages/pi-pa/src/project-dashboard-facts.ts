@@ -12,7 +12,7 @@ ${sideRail({ nav: `<a href="/" data-icon="grid">Overview · All projects</a><a h
 <button id="next" aria-label="Next day" data-icon="right" disabled></button>
 <button id="today">Today</button><button id="refresh" data-icon="refresh">Refresh</button></div></div>
 <noscript>This page requires JavaScript.</noscript>
-<div class="bar observation"><div><p role="status" id="status">Checking ${today}…</p><p class="small" id="observed"></p></div><button id="retry" hidden>Retry</button></div>
+<div class="bar observation"><div><p role="status" id="status" tabindex="-1">Checking ${today}…</p><p class="small" id="observed"></p></div><button id="retry" hidden>Retry</button></div>
 <p id="coverage" class="warning" hidden></p>
 <div id="results" hidden>
 <div class="views cluster" role="group" aria-label="Report view"><button aria-pressed="true">Daily Review</button><button aria-pressed="false">Needs Attention</button><button aria-pressed="false">Timeline</button></div>
@@ -47,6 +47,7 @@ const stamp=ms=>new Date(ms+7*3600000).toISOString();
 const ict=t=>stamp(Date.parse(t)).slice(0,23).replace('T',' ').replace(/\.000$/,'')+' ICT';
 let facts,filter=-1,view=0,from,to,rows=[],sequence=0,chosen='',started=false,attempt;
 let requestedDate=history.state?.date??null;
+let dialogOrigin;
 const carry=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
 const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running'):
  r.result[0].toUpperCase()+r.result.slice(1);
@@ -63,6 +64,7 @@ function runLink(r){
  const a=link(r.id,'#'+r.id);
  a.onclick=event=>{
   event.preventDefault();
+  dialogOrigin=a;
   el('run-title').textContent=r.id+' · '+facts.date;
   el('run-time').textContent=describe(r);
   el('run-links').textContent=[...r.links.map(l=>l.ticketId+' ('+l.role+')'),
@@ -108,6 +110,7 @@ function daily(list,out){
  const body=table.createTBody();
  for(const t of list){
   const row=body.insertRow();
+  row.dataset.ticket=t.id;
   for(const part of [identity(t),badges(t),noRuns()?'Unavailable':String(t.runs.length),details(t.runs,null,t.work==='comment')])row.insertCell().append(part);
  }
  panel.append(table);out.append(panel);
@@ -121,6 +124,7 @@ function attention(list,out){
   if(noTickets()||noRuns()){groups.append(group);return;}
   for(const t of items){
    const article=node('article');
+   article.dataset.ticket=t.id;
    article.append(identity(t),badges(t),details(t.runs,null,t.work==='comment'));group.append(article);
   }
   if(!items.length)group.append(node('p','No matching tickets','muted'));
@@ -143,6 +147,7 @@ function timeline(list,out){
  if(unlinked.length)lanes.push({unlinked:true,runs:unlinked});
  for(const t of lanes){
   const lane=node(t.unlinked?'section':'article',undefined,'lane'),title=node('div'),tracks=node('div');
+  lane.dataset.ticket=t.unlinked?'unlinked':t.id;
   title.append(identity(t),badges(t));
   for(const r of t.runs){
    const track=node('div',undefined,'track'),bar=runLink(r);
@@ -173,12 +178,36 @@ function render(){
 }
 views.forEach((button,i)=>button.onclick=()=>{view=i;render();});
 filters.forEach((button,i)=>button.onclick=()=>{filter=filter===i?-1:i;render();});
+// Retain only stable control identities, never text or detached rows from
+// an earlier permission check. Use the new links to reopen current details.
+function controlKey(n){
+ const ticket=n.closest('[data-ticket]')?.dataset.ticket;
+ const area=ticket??(n.closest('details')?.dataset.group||'');
+ return JSON.stringify([area,n.tagName,n.classList.contains('segment'),n.getAttribute('href')]);
+}
+function preserveControls(sameDay){
+ const dialog=el('detail'),open=dialog.open;
+ const focus=open?dialogOrigin:document.activeElement;
+ const key=focus&&results.contains(focus)?controlKey(focus):null;
+ const expanded=new Set(sameDay?[...results.querySelectorAll('details[open] summary')].map(controlKey):[]);
+ dialog.close();dialogOrigin=undefined;
+ return ()=>{
+  if(sameDay){
+   if(expanded.size)for(const n of results.querySelectorAll('summary'))if(expanded.has(controlKey(n)))n.parentElement.open=true;
+   if(key){
+    const next=[...results.querySelectorAll('summary,a')].find(n=>controlKey(n)===key);
+    if(next){next.focus({preventScroll:true});if(open)next.click();return;}
+   }
+  }
+  if(key||open)status.focus({preventScroll:true});
+ };
+}
 function display(data){
+ const restore=preserveControls(!!data&&facts?.date===data.date);
  facts=data;
- el('detail').close();
  el('run-title').textContent='';el('run-time').textContent='';el('run-links').textContent='';
  results.hidden=!data;el('coverage').hidden=true;el('observed').textContent='';
- if(!data){rows=[];el('display').replaceChildren();el('totals').replaceChildren();return;}
+ if(!data){rows=[];el('display').replaceChildren();el('totals').replaceChildren();restore();return;}
  from=Date.parse(data.date+'T00:00:00+07:00');to=Math.min(from+86400000,Date.parse(data.observedAt));
  el('observed').textContent='Observed '+ict(data.observedAt);
  const gaps=Object.entries(data.coverage).filter(([,v])=>v!=='complete');
@@ -202,7 +231,7 @@ function display(data){
  const totals=el('totals'),head=node('div',undefined,'bar'),strip=node('div',undefined,'strip'),legend=node('div',undefined,'cluster');
  if(noRuns()){
   totals.replaceChildren(node('h2','Deployment totals unavailable'),node('p','Starts, overnight runs, outcomes and unlinked deployments are unavailable.'));
-  render();return;
+  render();restore();return;
  }
  const overnight=runs.filter(carry).length,missing=runs.filter(r=>!r.startedAt).length;
  head.append(node('h2',runs.length+' active deployments'),node('p',(runs.length-overnight-missing)+' starts · '+overnight+' carried over · '+unlinked.length+' unlinked'+(missing?' · '+missing+' start unknown':''),'muted'));
@@ -211,9 +240,14 @@ function display(data){
   if(count){const part=node('span',undefined,color(type));part.style.flexGrow=String(count);strip.append(part);}
   legend.append(node('span',count+' '+name({result:type}),'pill '+color(type)));
  }
- totals.replaceChildren(head,strip,legend,details(unlinked,'Deployments without a ticket ('+unlinked.length+')'));
- if(other.length)totals.append(details(other,'Withheld or unknown links ('+other.length+')'));
- render();
+ const without=details(unlinked,'Deployments without a ticket ('+unlinked.length+')');
+ without.dataset.group='without';
+ totals.replaceChildren(head,strip,legend,without);
+ if(other.length){
+  const withheld=details(other,'Withheld or unknown links ('+other.length+')');
+  withheld.dataset.group='withheld';totals.append(withheld);
+ }
+ render();restore();
 }
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const visible=()=>!document.prerendering&&document.visibilityState==='visible';
@@ -230,17 +264,32 @@ async function request(action,context={},extra={}){
 async function readPage(action,ctx,id,headers){
  for(let n=0;;n++){
   try{return await request(action,ctx,headers);}
-  catch(e){if(e.message!=='busy'||n>=5||!current(id))throw e;await sleep(200*(n+1));}
+  catch(e){if(e.message!=='busy'||n>=8||!current(id))throw e;await sleep(200*(n+1));}
+  if(!current(id))throw Error('superseded');
  }
 }
 async function lookup(action,ctx,id){
+ for(let n=0;;n++){
+  try{return await readAll(action,ctx,id);}
+  catch(e){
+   if(e.message!=='mixed'||!current(id))throw e;
+   display();
+   if(n>=2)throw Error('changed');
+   await sleep(200*(n+1));
+   if(!current(id))throw Error('superseded');
+  }
+ }
+}
+async function readAll(action,ctx,id){
  const data=await readPage(action,ctx,id);
  const all=data.facts;
  if(!all)return data;
  let cursor=all.next;
  while(cursor&&current(id)){
-  const part=(await readPage('status',ctx,id,{'X-PA-Page':cursor})).facts;
-  if(!part||part.observedAt!==all.observedAt)throw Error('changed');
+  let part;
+  try{part=(await readPage('status',ctx,id,{'X-PA-Page':cursor})).facts;}
+  catch(e){if(e.message==='changed')throw Error('mixed');throw e;}
+  if(!part||part.observedAt!==all.observedAt)throw Error('mixed');
   for(const row of part.tickets)all.tickets.push(row);
   for(const row of part.deployments)all.deployments.push(row);
   cursor=part.next;
@@ -259,6 +308,16 @@ function refresh(){
  const intent=requestedDate===null&&picker.value===picker.max?null:picker.value;
  void visit(intent);
 }
+function hideRetry(){
+ if(document.activeElement===retry)status.focus({preventScroll:true});
+ retry.hidden=true;
+}
+const ownerAdvice=new Map([
+ ['unsupported','Ask the installation owner to check the packaged PA launcher and filesystem helper.'],
+ ['unsafe','Ask the PA owner to check the storage location and permissions.'],
+ ['invalid','Ask the PA owner to check the selected day and saved summary format.'],
+ ['unavailable','Ask the PA owner to check the ticket and deployment sources.']
+]);
 function showResult(snapshot,ctx,id){
  if(['queued','running'].includes(snapshot.state))return false;
  display(snapshot.facts);
@@ -266,7 +325,10 @@ function showResult(snapshot,ctx,id){
  else if(snapshot.state==='unconfirmed')uncertain(ctx,id);
  else if(snapshot.state==='unresolved')ownershipProblem();
  else if(snapshot.state==='conflict')warning('PA could not save newer work. The day, access or earlier evidence changed. Check the date before refreshing.');
- else warning('Refresh failed. Open the date again to retry.');
+ else if(ownerAdvice.has(snapshot.reason)){
+  hideRetry();
+  status.textContent='Refresh failed. '+ownerAdvice.get(snapshot.reason)+(facts?' Showing the previous observation.':'');
+ }else warning(snapshot.reason==='busy'?'PA is busy. Try again shortly.':'Refresh failed. Open the date again to retry.');
  return true;
 }
 function statusProblem(error){
@@ -277,7 +339,7 @@ function statusProblem(error){
 function uncertain(ctx,id){
  warning('Could not confirm the save. Check pa facts status --date '+ctx.date+' --json before retrying.',async()=>{
   if(!current(id))return;
-  retry.hidden=true;
+  hideRetry();
   try{
    const snapshot=await lookup('status',ctx,id);
    if(!current(id))return;
@@ -290,7 +352,7 @@ function uncertain(ctx,id){
 async function submit(ctx,id,token){
  if(!current(id))return;
  if(!visible()){attempt=ctx.date;return;}
- retry.hidden=true;
+ hideRetry();
  const gathering=(facts?'Refreshing ':'Gathering Daily Facts for ')+ctx.date+'…';
  status.textContent=gathering;
  let progress;
@@ -324,18 +386,18 @@ async function submit(ctx,id,token){
  if(current(id)){display();uncertain(ctx,id);}
 }
 function ownershipProblem(){
- retry.hidden=true;
+ hideRetry();
  status.textContent='PA cannot confirm the earlier process ended. Ask the PA operator to check it before collecting again.';
 }
 function readProblem(){
- display();retry.hidden=true;
+ display();hideRetry();
  status.textContent='PA could not verify the saved day or access. Ask the PA operator to check the summary and its permissions before refreshing.';
 }
 async function visit(date){
  const id=++sequence;
  requestedDate=date;
  if(!visible()){attempt=date;return;}
- started=true;attempt=undefined;retry.hidden=true;
+ started=true;attempt=undefined;hideRetry();
  picker.value=date??picker.max;
  el('next').disabled=picker.value>=picker.max;
  status.textContent=date===null?'Checking today’s ICT date…':'Checking '+picker.value+'…';

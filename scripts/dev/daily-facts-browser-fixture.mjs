@@ -17,17 +17,18 @@ assert.equal((await readVisibleCompactFacts(sample.date, now)).state, "absent");
 const browser = await chromium.launch({ executablePath });
 try {
  for (const activity of [false, true]) {
-  let calls = 0, failure = false, saved = new Map(), gate, override, unsafe=false;
+  let calls = 0, failure = false, saved = new Map(), gate, override, unsafe=false, delayNext;
   const dailyFacts = {
    now: () => now,
    read: async date => {
+    if(delayNext){const hold=delayNext;delayNext=undefined;await hold();}
     if(unsafe)throw Error("unsafe");
     return saved.get(date) ?? { state: "absent" };
    },
    collect: async request => {
     calls++;
     if (gate) await gate;
-    if (failure) return { state: failure===true?"failed":failure };
+    if (failure) return typeof failure==="object"?failure:{ state: failure===true?"failed":failure };
     const facts = request.date === sample.date ? override ?? sample : { ...sample, date: request.date, tickets: [], deployments: [] };
     const version = String(calls).padStart(64, "0");
     saved.set(facts.date, { state: "observed", facts, version });
@@ -239,6 +240,65 @@ try {
     if(["changed","unavailable"].includes(state))assert.equal(await page.locator("#results").isVisible(),false);
     await page.unrouteAll({behavior:"wait"});
    }
+   for(const [reason,text] of [["unsupported",/installation owner/],["unsafe",/storage location/],
+      ["invalid",/summary format/],["unavailable",/ticket and deployment sources/],["busy",/PA is busy/]]){
+    failure={state:"failed",reason};
+    await page.click("#today");
+    await page.locator("#status").filter({hasText:text}).waitFor();
+    assert.equal(await page.locator("#retry").isVisible(),reason==="busy");
+   }
+   failure=false;
+   await page.setViewportSize({width:1440,height:900});
+   await page.getByText("Daily Review",{exact:true}).click();
+   await refresh(sample);
+   const summary=page.locator("tbody summary").first();
+   for(const retain of [true,false]){
+    gate=new Promise(resolve=>resume=resolve);
+    await page.click("#refresh");
+    await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
+    if(!await page.locator("tbody details").first().evaluate(d=>d.open)){
+     await summary.focus();await page.keyboard.press("Enter");
+    }
+    await page.locator("tbody .run a").first().focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("dialog[open]");
+    override=retain?{...sample,deployments:sample.deployments.map((r,i)=>i?r:{...r,result:"successful",endedAt:"2026-12-27T03:11:00.000Z"})}
+      :{...sample,tickets:[],deployments:[]};
+    resume();
+    await page.waitForFunction(()=>document.querySelector("#status").textContent==="Daily Facts updated.");
+    assert.equal(await page.locator("dialog").isVisible(),retain);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),retain?"close":"status");
+    if(retain){
+     assert.match(await page.locator("#run-time").innerText(),/10:11/);
+     await page.keyboard.press("Escape");
+     assert.ok(await page.locator("tbody details").first().evaluate(d=>d.open));
+    }
+   }
+   gate=undefined;
+   override=sample;
+   const second=await browser.newPage();
+   let reading;
+   const started=new Promise(resolve=>reading=resolve);
+   delayNext=async()=>{reading();await new Promise(resolve=>setTimeout(resolve,4000));};
+   const countBefore=calls;
+   await page.click("#today");await started;
+   await second.goto(origin+"/daily-facts");
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   await second.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.equal(calls,countBefore+2);
+   await second.close();
+   // Discard the entire partial result when a continuation changes.
+   let selections=0;
+   await page.route("**/v2/daily-facts/selection?*",async route=>{
+    const response=await route.fetch(),snapshot=await response.json();
+    if(++selections===1)snapshot.facts.next="11111111-1111-1111-1111-111111111111";
+    await route.fulfill({response,json:snapshot});
+   });
+   await page.click("#refresh");
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.equal(selections,2);
+   assert.equal(calls,countBefore+3);
+   await page.unrouteAll({behavior:"wait"});
    await page.close();
    now=Date.parse(sample.observedAt);
   } finally { server.close(); }

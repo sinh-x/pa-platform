@@ -11,7 +11,7 @@ import { CompactTicketSnapshotError, withCompactTicketSnapshot } from "../ticket
 import { compactAssociations } from "./compact-collection.js";
 import type { CompactCoverage, CompactDeployment, CompactTicket } from "./compact-model.js";
 import { compactStart, compactUnstartedExit } from "./compact-origin.js";
-import { readCompactDay } from "./compact-store.js";
+import { CompactStoreError, readCompactDay } from "./compact-store.js";
 import { dayMs, dayStart, timezone } from "./model.js";
 
 /** Read the saved observation and independently apply today's data admission.
@@ -140,11 +140,16 @@ async function readInWorker() {
   const result = await readVisibleCompactFacts(date, now);
   if (result.state === "observed") {
     const current = readCompactDay(getAiUsageDir, date, Date.now());
-    if (current.state !== "observed" || current.version !== result.version) throw Error("Observation changed");
+    if (current.state !== "observed" || current.version !== result.version) throw Error("busy");
   }
   parentPort!.postMessage(result);
 }
-if (parentPort && workerData?.compactDashboard === true) void readInWorker();
+if (parentPort && workerData?.compactDashboard === true) void readInWorker().catch(error => {
+  // A concurrent atomic replacement can also interrupt the store's own
+  // double read. Return no bytes and let the same visit retry its read.
+  if (error instanceof CompactStoreError && error.reason === "conflict") throw Error("busy");
+  throw error;
+});
 
 export const compactDashboardWorker: typeof readVisibleCompactFacts = (date, now) =>
   new Promise((resolve, reject) => {

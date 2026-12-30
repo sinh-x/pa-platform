@@ -12,6 +12,7 @@ import { dayStart, validDay } from "./model.js";
 
 interface DailyFactsBinding {
   openChild(parent: number, name: string, kind: 0 | 1 | 2): number;
+  closeChild(fd: number): void;
   mkdirChild(parent: number, name: string): void;
   unlinkChild(parent: number, name: string): void;
   publishChild(parent: number, staging: string, dateFile: string, replace: boolean): number;
@@ -96,7 +97,9 @@ function readFile(fd: number): { bytes: Buffer; identity: string; key: string } 
 }
 
 function closeChain(chain: DirectoryChain) {
-  for (const directory of chain.slice(1).reverse()) closeSync(directory.fd);
+  // Node's worker descriptor tracker owns the root opened by openSync.
+  // The native helper owns each child opened via openat.
+  for (const directory of chain.slice(1).reverse()) binding().closeChild(directory.fd);
 }
 
 class CompactRoot {
@@ -151,7 +154,7 @@ class CompactRoot {
     try {
       return { fd, identity: verifyDirectory(fstatSync(fd, { bigint: true }), index === directoryNames.length - 1) };
     } catch (error) {
-      closeSync(fd);
+      this.native.closeChild(fd);
       throw error;
     }
   }
@@ -191,7 +194,7 @@ class CompactRoot {
       throw new CompactStoreError("unsafe", { cause: error });
     }
     try { return readFile(fd); }
-    finally { closeSync(fd); }
+    finally { this.native.closeChild(fd); }
   }
 
   private observe(chain: DirectoryChain, date: string, now: number): CompactObservation {
@@ -242,7 +245,7 @@ class CompactRoot {
           this.checkChain(chain);
           fsyncSync(fd);
         } finally {
-          closeSync(fd);
+          this.native.closeChild(fd);
         }
       }
       this.syncChain(chain);
@@ -328,7 +331,7 @@ class CompactRoot {
     try { fd = this.native.openChild(directory.fd, staging, 1); }
     catch { return false; }
     try { return fileKey(fstatSync(fd, { bigint: true })) === key; }
-    finally { closeSync(fd); }
+    finally { this.native.closeChild(fd); }
   }
 
   private versionFor(chain: DirectoryChain, target: { identity: string; bytes: Buffer }): string {
