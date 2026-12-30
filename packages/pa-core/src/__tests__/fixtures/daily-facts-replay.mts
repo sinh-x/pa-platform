@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, chmodSync, linkSync, statSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, linkSync, readlinkSync, statSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -350,4 +350,149 @@ test("a queued ticket writer progresses while more saved-day readers arrive",asy
   const followers=[0,10,20,30].map(async ms=>{await delay(ms);return shown(date,time);});
   assert.equal((await first)[0],0);
   for(const snapshot of await Promise.all(followers))assert.equal(snapshot.tickets.length,1);
+});
+
+test("unrelated old ticket failures do not suppress current work or poison the next refresh", async () => {
+  const date="2027-01-12", now=Date.parse(date+"T02:00:00Z");
+  start("d-200001","2027-01-02T02:00:00Z","APP-48");
+  closeDb();
+  ticket("APP-49");
+  record("APP-49",date+"T01:00:00Z");
+  const file=join(tickets,"APP-48.json");
+  for(const [n,condition] of ["missing","oversized","linked","denied","malformed"].entries()){
+    if (condition!=="missing") ticket("APP-48");
+    if (condition==="oversized") writeFileSync(file,"x".repeat(1024*1024+1));
+    if (condition==="linked") linkSync(file,file+".link");
+    if (condition==="denied") chmodSync(file,0);
+    if (condition==="malformed") writeFileSync(file,"{");
+    try {
+      const at=now+n*60000;
+      const attempt=await ensure(date,at);
+      assert.equal(attempt.code,0,attempt.error);
+      const visible=await shown(date,at);
+      assert.equal(visible.observedAt,new Date(at).toISOString());
+      assert.equal(visible.coverage.tickets,"complete",condition);
+      assert.deepEqual(visible.tickets.map(t=>t.id),["APP-49"]);
+    } finally {
+      if(condition==="linked")unlinkSync(file+".link");
+      if(condition!=="missing")unlinkSync(file);
+    }
+  }
+});
+
+test("real PA private creation, refresh and finalization receipts match the parser and fresh file", async()=>{
+  const { Readable }=await import("node:stream");
+  const { collectionResult }=await import("../../../../pi-pa/src/daily-facts-runner.js");
+  const date="2027-01-15", now=Date.parse(date+"T02:00:00Z");
+  let expectedVersion:string|null=null;
+  for(const [operation,time] of [["create",now],["refresh-today",now+3600000],["finalize-past",now+86400000]] as const){
+    const request={version:"pa-facts-selection/v1" as const,date,operation,visitAt:new Date(time).toISOString(),
+      requestId:"private-"+operation,expectedVersion};
+    const stdout:string[]=[],stderr:string[]=[];
+    const exit=await runCompactFactsCommand("ensure",["--date",date,"--json","--selection-stdin"],
+      {stdout:x=>stdout.push(x),stderr:x=>stderr.push(x)},()=>time,Readable.from([JSON.stringify(request)]));
+    assert.equal(exit,0,stderr.join("\n"));
+    assert.equal(stdout.length,1);
+    const receipt=collectionResult(Buffer.from(stdout[0]!),exit,request);
+    const saved=readCompactDay(()=>root,date,time);
+    assert.equal(saved.state,"observed");
+    assert.equal(JSON.parse(stdout[0]!).publication.requestId,request.requestId);
+    assert.deepEqual(receipt,{state:"saved",observedAt:saved.facts.observedAt,version:saved.version});
+    assert.equal(collectionResult(Buffer.from(stdout[0]!.replace("requestId","otherId")),exit,request).state,"unconfirmed");
+    expectedVersion=saved.version;
+  }
+});
+
+test("a preceding link gap warns without blocking proven new work on the current day",async()=>{
+  const date="2027-01-20", now=Date.parse(date+"T02:00:00Z"), previous="2027-01-19";
+  const id="d-200002", startedAt="2027-01-17T04:00:00.000Z";
+  start(id,startedAt,"APP-55");
+  closeDb();
+  await withCompactWriter(()=>root,writer=>writer.publish(previous,now,null,{
+    date:previous,version:1,observedAt:"2027-01-19T08:00:00.000Z",timezone:"Asia/Ho_Chi_Minh",
+    coverage:{tickets:"partial",deployments:"partial"},tickets:[],deployments:[{
+      id,links:[],linkGaps:{launch:"withheld",current:"withheld"},startedAt,endedAt:null,result:"running",
+    }],
+  }));
+  const initial=await save(date,now);
+  assert.equal(initial.coverage.deployments,"partial");
+  ticket("APP-56");
+  record("APP-56",date+"T05:00:00Z");
+  const later=now+6*3600000;
+  const refreshed=await ensure(date,later);
+  assert.equal(refreshed.code,0,refreshed.error);
+  const updated=await shown(date,later);
+  assert.equal(updated.coverage.deployments,"partial");
+  assert.equal(updated.deployments.length,0);
+  assert.deepEqual(updated.tickets.map(t=>t.id),["APP-56"]);
+});
+
+test("a project or privacy change during publication leaves the prior bytes alone", async()=>{
+  const date="2027-01-22", now=Date.parse(date+"T02:00:00Z");
+  const rules=join(process.env.PA_PLATFORM_CONFIG!,"sensitive-patterns.yaml");
+  verifyFixturePaths({rules});
+  ticket("APP-57");
+  record("APP-57",date+"T01:00:00Z");
+  await save(date,now);
+  const before=readCompactDay(()=>root,date,now);
+  for (const change of ["registration","patterns"]){
+    // Interpose on the final staging fsync, after the initial policy read.
+    const {createRequire,syncBuiltinESMExports}=await import("node:module");
+    const fs=createRequire(import.meta.url)("node:fs");
+    const original=fs.fsyncSync;
+    let triggered=false;
+    fs.fsyncSync=(fd:number)=>{
+      original(fd);
+      if(!triggered&&readlinkSync("/proc/self/fd/"+fd).endsWith(".tmp")){
+        triggered=true;
+        if(change==="registration")writeFileSync(config,JSON.stringify({repos:{ops:repos.ops}}));
+        else writeFileSync(rules,"contents: [Sample]\n");
+      }
+    };
+    syncBuiltinESMExports();
+    try {
+      const result=await ensure(date,now+60000);
+      assert.equal(triggered,true);
+      assert.equal(result.result.outcome,"conflict",change);
+      assert.deepEqual(readCompactDay(()=>root,date,now+60000),before);
+    } finally {
+      fs.fsyncSync=original;
+      syncBuiltinESMExports();
+      writeFileSync(config,JSON.stringify({repos}));
+      if(change==="patterns"&&triggered)unlinkSync(rules);
+    }
+  }
+});
+
+test("a three-day interval includes the silent middle while bookkeeping never proves activity",async()=>{
+  const { associateDeploymentTicket }=await import("../../registry/index.js");
+  const date="2027-01-25", now=Date.parse("2027-01-28T01:00:00Z");
+  start("d-200003","2027-01-24T00:00:00Z");
+  finish("d-200003","2027-01-26T05:00:00Z");
+  const team="rogue-one",id="d-200004";
+  appendRegistryEvent({team,deployment_id:id,event:"started",mode:"default",runtime:"codex",binary:"cxpa",
+    timestamp:"2027-01-23T01:00:00Z",repo:app,repo_root:app,ticket_id:"APP-56"});
+  appendRegistryEvent({team,deployment_id:id,event:"pid",pid:12345,timestamp:date+"T02:00:00Z"});
+  appendRegistryEvent({team,deployment_id:id,event:"amended",timestamp:date+"T03:00:00Z",summary:"fixture"});
+  associateDeploymentTicket({deploymentId:id,ticketId:"APP-57",expectedTicketId:"APP-56",
+    actor:"fixture",reason:"Amended ticket",timestamp:date+"T04:00:00Z"});
+  closeDb();
+  const {facts}=await gatherCompactFacts(date,()=>now);
+  assert.deepEqual(facts.deployments,[{id:"d-200003",startedAt:"2027-01-24T00:00:00.000Z",endedAt:null,result:"running",links:[]}]);
+  assert.equal(facts.tickets.length,0);
+});
+
+test("two first creators racing from an empty tree publish just one complete day",async()=>{
+  const fresh=join(root,"empty-source");
+  verifyFixturePaths({fresh});
+  mkdirSync(fresh);
+  const date="2027-01-29",time=Date.parse("2027-01-30T01:00:00Z");
+  process.env.PA_AI_USAGE_HOME=fresh;
+  try {
+    const results=await Promise.all([ensure(date,time),ensure(date,time+10)]);
+    assert.deepEqual(results.map(r=>r.result.outcome).sort(),["created","reused"]);
+    assert.equal(results.filter(r=>r.result.saved).length,1);
+    assert.equal(readCompactDay(()=>fresh,date,time+10).state,"observed");
+    assert.equal(statSync(join(fresh,"statistics/daily-facts/dashboard")).mode&0o777,0o700);
+  } finally {process.env.PA_AI_USAGE_HOME=root;}
 });

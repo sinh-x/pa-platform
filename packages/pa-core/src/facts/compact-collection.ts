@@ -109,12 +109,23 @@ function observeRun(candidate: CompactRegistryCandidate, start: CompactRegistryE
     needPreceding: started < day.start - dayMs && branch.preceding === undefined };
 }
 
-type Gathered = { facts: CompactFacts; priorPreserved: boolean; precedingUnchanged(): boolean };
+type Gathered = {
+  facts: CompactFacts;
+  priorPreserved: boolean;
+  precedingUnchanged(): boolean;
+  accessUnchanged(): boolean;
+};
+
+function accessIdentity(admission: ReturnType<typeof admitRepositories>, rules: ReturnType<typeof loadSensitivePatterns>) {
+  return JSON.stringify([admission.reasons, [...admission.projects].sort(), [...admission.paths].sort(),
+    rules.configPath, rules.patterns.map(p => [p.inputClass, p.source, p.regex.source, p.regex.flags])]);
+}
 
 export async function gatherCompactFacts(date: string, clock: () => number, previous?: CompactFacts): Promise<Gathered> {
   const budget = new ActivityBudget();
   const admission = admitRepositories(budget.share(ACTIVITY_SHARES.admission));
   const patterns = loadSensitivePatterns();
+  const initialAccess = accessIdentity(admission, patterns);
   const priorRuns = new Map(previous?.deployments.map(run => [run.id, run]));
   let deploymentsCoverage: CompactCoverage = admission.reasons.length ? "partial" : "complete";
   let ticketsCoverage: CompactCoverage = admission.reasons.length ? "partial" : "complete";
@@ -140,6 +151,7 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
   }
   const resolved = new Map<string, ReturnType<TicketRead["resolve"]>>();
   const denied = new Set<string>();
+  let recordGaps: ReadonlySet<string> | undefined;
   const tickets = new Map<string, CompactTicket>();
   const earlierFlags = new Map<string, NonNullable<CompactTicketActivity["earlier"]>>();
   const created = new Set<string>();
@@ -151,6 +163,7 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
       if (empty) return observedDay;
       const ticketBudget = budget.share({ ...ACTIVITY_SHARES.tickets, collectionMs: deadline - performance.now() });
       const source = readTickets(observedDay, wanted, { admission, patterns }, ticketBudget, "compact", earlier);
+      recordGaps = source.recordGaps;
       for (const id of wanted) {
         resolved.set(id, source.resolve(id));
         if (source.denied(id)) denied.add(id);
@@ -238,8 +251,11 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
         precedingTickets?.get(link.ticketId)?.project === project &&
         resolved.get(link.ticketId)?.id && resolved.get(link.ticketId)?.id === resolved.get(raw)?.id);
     };
-    if (!project || sourceTime(start.timestamp) !== sourceTime(row.startedAt) || !roles || row.linkGaps ||
-        !admitsRole("launch") || !admitsRole("current")) precedingFailed = true;
+    // A withheld role in a safely identified observation is enough for
+    // partial coverage, never for a count. Refuse an unverified identity.
+    if (!project || sourceTime(start.timestamp) !== sourceTime(row.startedAt) || !roles ||
+        (!row.linkGaps?.launch && !admitsRole("launch")) ||
+        (!row.linkGaps?.current && !admitsRole("current"))) precedingFailed = true;
     return true;
   }
 
@@ -282,6 +298,7 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
     function role(name: "launch" | "current", raw: string | null | undefined, ticket: ReturnType<TicketRead["resolve"]>) {
       if (raw === null) return;
       if (!ticket || ticket.project !== project) {
+        if (raw && recordGaps?.has(raw) && ticketsCoverage === "complete") ticketsCoverage = "partial";
         const state: AssociationGap = raw && (ticket || denied.has(raw)) ? "withheld" : "unknown";
         linkGaps[name] = state;
         deploymentsCoverage = "partial";
@@ -358,6 +375,12 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
       deployments: deployments.sort((a, b) => a.id.localeCompare(b.id)),
     },
     priorPreserved: priorPreserved && !(previous && precedingFailed),
+    accessUnchanged() {
+      try {
+        const current = admitRepositories(budget.share(ACTIVITY_SHARES.admission));
+        return initialAccess === accessIdentity(current, loadSensitivePatterns());
+      } catch { return false; }
+    },
     precedingUnchanged() {
       if (!preceding) return true;
       try { return getVersion(readCompactDay(getAiUsageDir, precedingDate, cutoff)) === getVersion(preceding); }

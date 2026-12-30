@@ -302,6 +302,10 @@ test("a malformed native return or an opaque exception after rename keeps the sa
         outcome: "unconfirmed", saved: false, reason: "unconfirmed" }]);
       assert.equal(stderr.length, 1);
       assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker/);
+      assert.match(stderr[0]!, /read-only, no new approval/);
+      assert.match(stderr[0]!, /ask the PA owner/);
+      assert.match(stderr[0]!, /Leave the file in place/);
+      assert.ok(stderr[0]!.length <= 2000);
       assert.match(stderr[0]!, /Once the prior writer exits.*pa facts ensure --date 2026-12-26 --json --reconcile-only/);
       assert.equal(readCompactDay(() => usage, date, now).state, "observed");
     }

@@ -154,7 +154,11 @@ export async function runCompactFactsCommand(
       if (!gathered.priorPreserved || !gathered.precedingUnchanged()) throw new CompactStoreError("conflict");
       if (gathered.facts.coverage.tickets === "unavailable" && gathered.facts.coverage.deployments === "unavailable")
         throw new CompactStoreError("unavailable");
-      const published = writer.publish(selectedDate, clock(), expected, gathered.facts, checkSupervisor);
+      const published = writer.publish(selectedDate, clock(), expected, gathered.facts, () => {
+        if (!gathered.accessUnchanged() || !gathered.precedingUnchanged() || clock() < Date.parse(gathered.facts.observedAt))
+          throw new CompactStoreError("conflict");
+        checkSupervisor();
+      });
       publishedHere = true;
       const outcome = operation === "create" ? "created" : "refreshed";
       return {
@@ -174,9 +178,11 @@ export async function runCompactFactsCommand(
     const uncertain = reason === "unconfirmed";
     const condition = uncertain ? "PA could not confirm the Daily Facts save" :
       command === "status" ? "PA could not verify the Daily Facts status" : "PA could not complete the Daily Facts operation";
-    const check = date ? `Run pa facts status --date ${date} --json to inspect current storage` : "See pa facts --help for date and option requirements";
+    const check = date
+      ? `An operator with existing read access can run pa facts status --date ${date} --json to inspect current storage (read-only, no new approval)`
+      : "See pa facts --help for date and option requirements";
     const recovery = date && uncertain
-      ? `. Once the prior writer exits, an operator with existing write access can run pa facts ensure --date ${date} --json --reconcile-only to check current durability`
+      ? `. Once the prior writer exits, an operator with existing write access can run pa facts ensure --date ${date} --json --reconcile-only to check current durability (storage sync only, no new approval with that access). Without write access, ask the PA owner. Leave the file in place if the writer may still be active or the check fails`
       : "";
     io.stderr(formatBoundedFiveFieldDiagnostic({
       condition, source: "PA Daily Facts", reason: reasons[reason],

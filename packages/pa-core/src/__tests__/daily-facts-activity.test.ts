@@ -14,5 +14,5 @@ test("Daily Facts replays saved evidence across gaps, moves, locks and terminal 
   const result = runDailyFactsChild(new URL("./fixtures/daily-facts-replay.mts", import.meta.url));
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /# pass 12\b/);
+  assert.match(result.stdout, /# pass 18\b/);
 });

@@ -291,8 +291,8 @@ class CompactRoot {
       } finally {
         closeSync(fd);
       }
-      checkExpected(this.observe(chain, date, now), expected);
       checkLive();
+      checkExpected(this.observe(chain, date, now), expected);
       let reply: number;
       try { reply = this.native.publishChild(directory.fd, staging, date + ".json", expected !== null); }
       catch (error) {

@@ -33,6 +33,9 @@ export interface TicketRead {
   links: TicketLinks;
   events: ActivityEventRecord[];
   compactActivity?: CompactTicketActivity[];
+  /** A failed ticket file is not a failed audit. Candidates from other
+   * days must not change the coverage of this day merely by being read. */
+  recordGaps?: ReadonlySet<string>;
   reasons: Set<CoverageReason>;
   /** The admitted ticket that an ID leads to now. A moved ticket has a new ID.
    * A later caller brings its own budget, because time went on for this one. */
@@ -113,7 +116,13 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
   };
   const follow = (id: string | null) => id === null ? null : resolve(id)?.id ?? (registered(id) && !foreign.has(id) ? id : null);
   const denied = (id: string) => foreign.has(id) || (isCanonicalTicketId(id) && !registered(id));
+  const recordGaps = new Set<string>();
   const load = (asked: string, source: ActivityBudget): ActivityTicketRecord | undefined => {
+    const gap = (reason: CoverageReason) => {
+      if (mode === "compact" && !reason.startsWith("budget-")) recordGaps.add(asked);
+      else reasons.add(reason);
+      return undefined;
+    };
     let id = asked;
     try {
       let row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
@@ -123,22 +132,20 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
         // A move into a project that is not registered leaves nothing to show.
         if (typeof next !== "string" || !registered(next)) { foreign.add(asked); return undefined; }
         if (compact && (visited.has(next) || !moveVerified(id, next, source))) {
-          reasons.add("records-malformed");
-          return undefined;
+          return gap("records-malformed");
         }
         visited.add(id);
         id = next;
         row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
       }
-      if (row["_alias"] === true || row["id"] !== id || typeof row["project"] !== "string") { reasons.add("records-malformed"); return undefined; }
+      if (row["_alias"] === true || row["id"] !== id || typeof row["project"] !== "string") return gap("records-malformed");
       const project = admitTicket(access.admission, { id, project: row["project"] });
       if (project === undefined) { foreign.add(asked); return undefined; }
       const fields = admitFields("ticket", row, { ...access, project });
       return { id, project, title: fields.title, status: textOf(fields.status), statusObservedAt: new Date(day.cutoff).toISOString() };
     } catch (error) {
       const reason = gapReason(error);
-      reasons.add(reason === "source-missing" ? "ticket-record-missing" : reason);
-      return undefined;
+      return gap(reason === "source-missing" ? "ticket-record-missing" : reason);
     }
   };
 
@@ -184,7 +191,10 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
       const activity = move ? { created: false, comment: false, change: true, done: false } : compactWork(line, write, access.admission, reasons);
       if (!activity) return [];
       const ticket = resolve(line.ticket);
-      if (!ticket) return [];
+      if (!ticket) {
+        if (recordGaps.has(line.ticket)) reasons.add("ticket-record-missing");
+        return [];
+      }
       const previous = compactActivity.get(ticket.id);
       const merged = {
         id: ticket.id, ...mergeCompactFlags(activity, previous),
@@ -208,7 +218,7 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
   for (const id of wanted) resolve(id);
   if (compact) {
     return { tickets, links: { branches: [], commits: [], complete: false }, events, reasons, resolve, follow, denied,
-      compactActivity: [...compactActivity.values()] };
+      recordGaps, compactActivity: [...compactActivity.values()] };
   }
   return { tickets, links: readLinks(root, registered, access.admission, budget, reasons, dated ? begun : undefined),
     events, reasons, resolve, follow, denied };

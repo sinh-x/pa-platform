@@ -402,12 +402,12 @@
     "packages/pa-core/src/deploy/agy-tracking.ts": "5824279b8611b430130c321da133be37dd55c2c038cc6a40526195daa14b790c",
     "packages/pa-core/src/deploy/agy-inventory.ts": "93885bf2ea713188341db770dc504d18675bdceb19081c7efbb2b2b32ac30c30",
     "packages/pa-core/src/deploy/agy-model.ts": "6da0a2759025676a7f37dad0fd448cad1bfb053bc6f9329915a7061eac0d2b46",
-    "packages/pa-core/src/facts/compact-command.ts": "ddfd8ec4c890056470ee511d610e49c5b09796fc1314940a159e578d07038f63",
+    "packages/pa-core/src/facts/compact-command.ts": "bd2d18465b892ee66697956083b210909e35790fc6db95cd306b126a4a93aabd",
     "packages/pa-core/src/facts/compact-branch.ts": "a360b2e3751009441afaf10d6d1913ed0c7a79a9311e7557a0ff28cd10a93507",
-    "packages/pa-core/src/facts/compact-collection.ts": "924917b1a11e59a2f10869953f0f18d052ea970724eaf7ccf78eb121b061019a",
+    "packages/pa-core/src/facts/compact-collection.ts": "221819fcce2641b4964b613cd8028f105f8c13c5a7be7db904e0b4c885c86da5",
     "packages/pa-core/src/facts/compact-origin.ts": "5f338d4973dc5dec820d83f7a33dfb3e5711ce9f384f50b510b74a374ed52f79",
     "packages/pa-core/src/facts/compact-model.ts": "5c571d7224cac30a31b55409ffee96df7ecc5745f32f1969968deea81d4d1bf9",
-    "packages/pa-core/src/facts/compact-store.ts": "e6c8e42ab6933c81e57aeba647e871ce7f578512af8df1be6dcbe25b5d9cc075",
+    "packages/pa-core/src/facts/compact-store.ts": "27e0dda0368ec446606f60ecbf2943fb95e6487abeb69c6987fd74d5f4c928e6",
     "packages/pa-core/src/registry/daily-facts-read.ts": "f6be8b9555e5219e1b840c7c69ce0ed97755fa082ff34f8e6f6eb1bf6419dab9",
     "packages/pa-core/src/registry/process-identity.ts": "103639ac317b9a72cfd513c5487c15d806b57063d7146ceb35bb34d2b0ed8528",
     "packages/pa-core/src/tickets/daily-facts-lock.ts": "916a191b1ca0b4e78b2542cf7a36335671ae3b08c500615c1d3049b96e1d5592",
@@ -415,6 +415,7 @@
     "packages/pa-core/src/facts/compact-read.ts": "6e574467774afa2a26b8ddc6801127cf3c4ff300ad8d95bba246f51a792f30d7",
     "packages/pi-pa/src/activity-dashboard-page.ts": "6333050e3b1fc3a1042f782a1d1ec36343d879786d5f804d288c5c33f705a3b0",
     "packages/pi-pa/src/daily-facts-controller.ts": "aed5e060feb4cb659acda8024776b1fe4625dbf8cb624d945b1bad0791e463dd",
-    "packages/pi-pa/src/daily-facts-runner.ts": "9405116c0329d20cd5b907a39369d0a359cfca0c0a4e6067a52fa4eb7f7f8021"
+    "packages/pi-pa/src/daily-facts-runner.ts": "9405116c0329d20cd5b907a39369d0a359cfca0c0a4e6067a52fa4eb7f7f8021",
+    "packages/pa-core/src/daily-activity/ticket-records.ts": "9c61c42600ac9b626a0df91e60503b1d057355c45f12d72f160fa4cf4e12cc40"
   }
 }
