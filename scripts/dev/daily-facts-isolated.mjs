@@ -104,8 +104,10 @@ export function runDailyFactsChild(child, { poison = false } = {}) {
     const args = [
       '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
       '--die-with-parent', '--new-session', '--ro-bind', '/nix/store', '/nix/store',
-      '--ro-bind', workspace, workspace, '--dev', '/dev', '--proc', '/proc',
-      '--tmpfs', '/tmp', '--bind', root, root, '--ro-bind', shell, '/bin/sh',
+      // A disposable checkout can itself be under /tmp. Hide the host's
+      // temporary files first, then expose only the source and fixture.
+      '--tmpfs', '/tmp', '--ro-bind', workspace, workspace, '--dev', '/dev', '--proc', '/proc',
+      '--bind', root, root, '--ro-bind', shell, '/bin/sh',
       '--ro-bind', realpathSync(flock), '/bin/flock',
       '--chdir', workspace, '--clearenv',
     ];
