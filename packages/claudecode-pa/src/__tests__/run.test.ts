@@ -1,7 +1,6 @@
 import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
-import { commandHost, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
-  type Change, type Row, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
+import { commandHost, isolationMatrix, savedTasks, throughNested, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
 import { fixtureOwner } from "../../../pa-core/src/__tests__/tracked-hooks-owner.js";
 import { checkFieldFailures, checkSavedPrimer, writeMarkers } from "../../../pa-core/src/__tests__/team-instruction-fixture.js";
 import assert from "node:assert/strict";
@@ -16,6 +15,7 @@ import test from "node:test";
 import { PA_TRACK_ONLY_ENV, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runCoreCommand, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import { CLAUDE_SESSION_FILE, type ClaudeRunner } from "../adapter.js";
 import { handle, trackedPreTool } from "../bridge/hook.js";
+import { built, nativeList, pause } from "./task-list-fixture.mjs";
 import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime, runTrackedClaude } from "../run.js";
 
 const hookSource = resolve(dirname(fileURLToPath(import.meta.url)), "../bridge/hook.ts");
@@ -31,7 +31,7 @@ interface Settings {
 }
 
 async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
-  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$)/.test(key)));
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(PA_|GIT_|HOME$|CLAUDE_CONFIG_DIR$)/.test(key)));
   const root = mkdtempSync(join(realpathSync(tmpdir()), "cpa-run-"));
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
@@ -41,11 +41,11 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
   writeFileSync(join(config, "config.yaml"), "repos: {}\n");
   for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
-  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home });
+  Object.assign(process.env, { PA_PLATFORM_HOME: root, PA_PLATFORM_TEAMS: teams, PA_PLATFORM_SKILLS: skills, PA_PLATFORM_CONFIG: config, PA_AI_USAGE_HOME: aiUsage, PA_REGISTRY_DB: join(root, "registry.db"), HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") });
   try { await run({ root, work }); }
   finally {
     closeDb();
-    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_)/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(PA_|GIT_|CLAUDE_CONFIG_DIR$)/.test(key)) delete process.env[key];
     Object.assign(process.env, saved);
     rmSync(root, { recursive: true, force: true });
   }
@@ -133,16 +133,8 @@ test("cpa run supplies verified context and the configured Claude status callbac
     const ticket = "TST-1";
     const h = harness(f);
     let line = "";
-    type Reader = NonNullable<NonNullable<Parameters<typeof runTrackedClaude>[1]>["nativeReader"]>;
-    let frame: ReturnType<Reader["read"]>;
-    let mixed = false, scans = 0;
-    const reader: Reader = { source: "fixture-owner", read() {
-      if (mixed && frame && ++scans === 3) return { ...frame, rows: [] };
-      return frame;
-    } };
     const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
     const deps: Parameters<typeof runTrackedClaude>[1] = { ...h.deps, hookScriptPath: join(dist, "bridge/hook.js"),
-      nativeReader: reader,
       run: async (binary, args, opts) => {
         const launch = { binary, args, cwd: opts.cwd, env: opts.env };
         h.launches.push(launch);
@@ -175,103 +167,52 @@ test("cpa run supplies verified context and the configured Claude status callbac
             effort: { level: "high" }, context_window: { used_percentage: 20 } });
           line = status.stdout;
           assert.ok(status.elapsed < 500, "status took " + status.elapsed + " ms");
-          const add = { session_id: "new-chat", tool_name: "TaskCreate", tool_use_id: "create-1",
-            tool_input: { subject: "Fresh" }, tool_response: { task: { id: "1", subject: "Fresh" } } };
-          const list = opts.env.CLAUDE_CODE_TASK_LIST_ID!;
-          const rows: NonNullable<typeof frame>["rows"] = [];
-          const publish = (sequence: number, operation: string, id: number, restored = false) => {
-            frame = { version: 1, source: reader.source, list, generation: list, sequence, session: "new-chat",
-              clean: true, result: { operation, id, success: true, restored }, rows: structuredClone(rows) };
-          };
-          const post = (payload: object) => call([hook, "PostToolUse", "--track-only"], payload);
-          const cli = join(dist, "cli.js");
-          assert.match((await call([cli, "task", "--help"], {})).stdout, /native task remains unchanged/);
-          const stale = async () => assert.match((await call([cli, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /Native tasks differ/);
-          rows.push({ id: 1, text: "Fresh", status: "pending", dependencies: [] });
-          publish(1, "create-1", 1);
-          const good = frame!;
-          for (const bad of [{ clean: false }, { source: "foreign" }, { session: "wrong" }, { generation: "old" },
-            { list: "other" }, { sequence: 2 }, { result: undefined }, { result: { ...good.result!, id: 2 } }]) {
-            frame = { ...good, ...bad };
-            await post(add);
-            await stale();
-          }
-          frame = good;
-          mixed = true;
-          await post(add);
-          await stale();
-          mixed = false;
-          for (let i = 0; i < 2; i++) assert.equal((await post(add)).stdout, "");
-          const cancelled = await call([join(dist, "cli.js"), "task", "cancel", "1"], {});
-          assert.match(cancelled.stdout, /PA cancelled task #1/);
-          const bad = await call([cli, "task", "cancel", "private-marker"], {}, false);
-          assert.ok(bad.stderr.length <= 2000);
-          for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"])
-            assert.equal(bad.stderr.split(label + ":").length, 2);
+          const cli = join(dist, "cli.js"), list = nativeList(opts.env);
           const context = async () => JSON.parse((await call([cli, "context", "--json"], {})).stdout);
-          const current = await context();
-          assert.equal(current.todo.tasks[0].status, "cancelled");
+          /** Another conversation of the same launch changes a task, and its hook tells PA. */
+          const news = (tool_name: string, id: number, tool_input: object) => call([hook, "PostToolUse", "--track-only"], {
+            session_id: "new-chat", tool_name, tool_input: { taskId: String(id), ...tool_input },
+            tool_response: tool_name === "TaskCreate" ? { task: { id: String(id), subject: "Fresh" } } : { taskId: String(id), success: true } });
+          const until = async (good: (todo: { tasks: Array<{ status: string; text: string }>; completed: number }) => boolean) => {
+            for (const end = performance.now() + 20_000;;) {
+              const current = await context();
+              if (good(current.todo)) return current;
+              assert.ok(performance.now() < end, JSON.stringify(current.todo));
+              await pause(50);
+            }
+          };
+          list.put(1, { subject: "Fresh" });
+          assert.equal((await news("TaskCreate", 1, { subject: "Fresh" })).stdout, "");
+          const current = await until(todo => todo.tasks.length === 1);
           assert.doesNotMatch(JSON.stringify(current.todo), /generation|token|createdAt|startedAt/);
           const nested = ["-e", 'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1)); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode = r.status', cli];
           await call([...nested, "context", "--json"], {}, false);
-          await call([...nested, "task", "cancel", "1"], {}, false);
           const denied = await call([...nested.slice(0, -1), join(dist, "bridge/statusline.js")], {});
           assert.match(denied.stdout, /PA unavailable/);
           assert.doesNotMatch(denied.stdout, /Fresh|TST-1/);
-          assert.match((await call([...nested, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /cancelled/i);
+          assert.match((await call([...nested, "status", opts.env.PA_DEPLOYMENT_ID!], {})).stdout, /#1 Fresh/);
           const named = await call([...nested, "context", "--deployment", opts.env.PA_DEPLOYMENT_ID!, "--json"], {});
           assert.deepEqual(JSON.parse(named.stdout).todo, current.todo);
           await call([...nested, "context", "--deployment", "d-622fff", "--json"], {}, false);
-          const change = (operation: string, id: string, input: object) => call([hook, "PostToolUse", "--track-only"], {
-            session_id: "new-chat", tool_use_id: operation, tool_name: "TaskUpdate",
-            tool_input: { taskId: id, ...input }, tool_response: { taskId: id, success: true },
-          });
-          publish(2, "delete-1", 1);
-          frame!.rows = [];
-          await change("delete-1", "1", { status: "deleted" });
-          await stale();
-          publish(2, "delete-1", 1, true);
-          await change("delete-1", "1", { status: "deleted" });
-          rows.push({ ...rows[0]!, id: 2 });
-          publish(3, "create-2", 2);
-          await call([hook, "PostToolUse", "--track-only"], { ...add, tool_use_id: "create-2",
-            tool_response: { task: { id: "2", subject: "Fresh" } } });
-          rows[1]!.text = "Revised";
-          publish(4, "edit-2", 2);
-          await change("edit-2", "2", { subject: "Revised" });
-          assert.equal((await context()).todo.tasks[1].text, "Revised");
-          rows.pop();
-          publish(5, "delete-2", 2);
-          await change("delete-2", "2", { status: "deleted" });
-          assert.deepEqual((await context()).todo, current.todo);
-          let sequence = 5;
-          for (let id = 3; id <= 9; id++) {
-            rows.push({ ...rows[0]!, id });
-            publish(++sequence, "create-" + id, id);
-            await post({ ...add, tool_use_id: "create-" + id, tool_response: { task: { id: String(id), subject: "Fresh" } } });
-          }
-          const transition = async (id: number, status: "in_progress" | "completed") => {
-            rows.find(row => row.id === id)!.status = status;
-            publish(++sequence, status + id, id);
-            await change(status + id, String(id), { status });
-          };
-          for (const id of [3, 4, 5]) {
-            await transition(id, "in_progress");
-            await transition(id, "completed");
-          }
-          await transition(7, "in_progress");
-          const progress = async (done: number) => {
-            const { tasks } = (await context()).todo;
-            assert.equal(tasks.length, 8);
-            assert.equal(tasks.filter((row: { status: string }) => row.status === "completed").length, done);
-          };
+          list.put(2, { subject: "Fresh" });
+          await news("TaskCreate", 2, { subject: "Fresh" });
+          list.put(2, { subject: "Revised" });
+          await news("TaskUpdate", 2, { subject: "Revised" });
+          await until(todo => todo.tasks[1]?.text === "Revised");
+          rmSync(join(list.dir, "2.json"));
+          await news("TaskUpdate", 2, { status: "deleted" });
+          await until(todo => todo.tasks[1]?.status === "cancelled");
+          for (let id = 3; id <= 9; id++) list.put(id, { subject: "Fresh" });
+          for (const id of [3, 4, 5]) list.put(id, { status: "completed" });
+          list.put(7, { status: "in_progress" });
+          const progress = (done: number) => until(({ tasks, completed }) => tasks.length === 9 && completed === done);
           await progress(3);
           for (const source of ["resume", "fork", "resume"]) {
             await call([hook, "SessionStart", "--track-only"], { source, session_id: "new-chat" });
-            await progress(3);
+            assert.equal((await context()).todo.completed, 3);
           }
-          await transition(7, "completed");
-          await change("completed7", "7", { status: "completed" });
+          list.put(7, { status: "completed" });
+          for (let i = 0; i < 2; i++) await news("TaskUpdate", 7, { status: "completed" });
           await progress(4);
           for (let i = 0; i < 2; i++) {
             const timed = await call([join(dist, "bridge/statusline.js")], {});
@@ -307,8 +248,9 @@ test("cpa run supplies verified context and the configured Claude status callbac
     const plain = (text: string) => text.replace(/\u001b\[\d+m/g, "").trimEnd();
     const [first, identity] = plain(line).split("\n");
     assert.match(first!, /^Claude Test high · .* · develop · .*ctx 20%$/);
-    assert.match(identity!, new RegExp(`^builder/implement · ${id} · ${ticket} · No task added yet`));
-    assert.equal(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1], "PA unavailable");
+    assert.match(identity!, new RegExp(`^builder/implement · ${id} · ${ticket} · Waiting for first task`));
+    // PA has ended. Only this launch's own saved list is shown.
+    assert.match(plain(runCallback(launch, statusLine.command, "not JSON")).split("\n")[1]!, new RegExp(`^builder/implement · ${id} · ${ticket} · 4/9`));
 
     // The wrong origin exists but its root is not registered. An explicit read
     // must not fall back to the current session's valid context.
@@ -398,8 +340,7 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
     assert.deepEqual(rows.map(row => row.event), ["started", "pid", "completed"]);
     assert.equal(rows.at(-1)!.status, "success");
     assert.match(retained.stdout.join("\n"), /recorded as success/);
-    assert.equal(retained.stderr.length, 1);
-    assert.match(retained.stderr[0]!, /Unavailable for this launch: accepted task updates\./);
+    assert.deepEqual(retained.stderr, []);
   });
 });
 
@@ -596,6 +537,7 @@ test("cpa run turns on Claude Code's Task tools unless the operator already chos
       const off = harness(f);
       assert.equal(await runTrackedClaude([], { ...off.deps, env }), 0);
       assert.equal(off.launches[0]!.env[CLAUDE_TASK_TOOLS_ENV], chosen);
+      assert.deepEqual(off.stderr, []);
     }
   });
 });
@@ -667,7 +609,7 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         const owner = h.deps.releaseOwner;
         if (state === "missing-check") rmSync(join(owner().root, "hooks/shared/tool-check/rules.mjs"));
         const missing = state === "absent";
-        const warnings = 1; // The packaged dependencies have no ordered task reader.
+        const warnings = missing || state === "missing-check" ? 1 : 0;
         const deps = { ...h.deps, env, releaseOwner: missing ? undefined : owner };
         let handoff: NodeJS.ProcessEnv | undefined;
         const args = headless ? ["--headless", "--objective", "Check the fixture"] : [];
@@ -681,10 +623,13 @@ test("Claude catalog settings, omissions and restoration precede both kinds of h
         assert.equal(h.stderr.length, warnings);
         assert.doesNotMatch(h.stdout.join(" "), /PA tool protection is unavailable/);
         const [launch] = h.launches;
-        assert.match(h.stderr[0]!, /accepted task updates/);
-        assert.ok(!launch!.env.PA_HOOK_DUTIES?.includes("accepted-task-events"));
+        // PA reads Claude Code's own list also without the package, and Claude Code gets its task tools.
+        assert.doesNotMatch(h.stderr.join(" "), /task updates|task list|task tool/i);
+        if (warnings) assert.match(h.stderr[0]!, /^PA will continue with native permissions\. Unavailable for this launch: .*the tool check/);
+        if (missing) assert.equal(/the context view/.test(h.stderr[0]!), !headless);
+        assert.equal(launch!.env.PA_HOOK_DUTIES?.includes("claudecode.accepted-task-events"), !missing);
         const settings = readSettings(launch!);
-        assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? (missing ? undefined : "1"));
+        assert.equal(launch!.env[CLAUDE_TASK_TOOLS_ENV], value ?? "1");
         assert.equal(launch!.env.PA_CPA_SESSION_ID, launch!.env.CLAUDE_CODE_TASK_LIST_ID);
         const plugin = launch!.args[launch!.args.indexOf("--plugin-dir") + 1]!;
         assert.equal(existsSync(join(plugin, "commands/context.md")), !missing);
@@ -794,7 +739,7 @@ test("Claude settles a rejected release handoff and admits the next launch", asy
   });
 });
 
-test("overlapping Claude checks each run once and omitted task updates never reserve", async () => {
+test("overlapping Claude checks each run once and a task call saves nothing", async () => {
   await withFixture(async f => {
     const h = harness(f);
     const lease = h.deps.releaseOwner();
@@ -828,7 +773,7 @@ test("overlapping Claude checks each run once and omitted task updates never res
         assert.equal(await invoke(add), "");
         await invoke({ ...add, tool_response: { task: { id: "1", subject: "Plan" } } }, "PostToolUse");
         assert.equal(await invoke({ ...add, tool_use_id: "two" }), "");
-        assert.equal(existsSync(join(env.PA_DEPLOYMENT_DIR!, "tasks-v2-native")), false);
+        assert.equal(savedTasks(env.PA_DEPLOYMENT_DIR!).pointer, undefined);
         const [hung, healthy] = await Promise.all([read("hung"), read("c")]);
         assert.match(hung, /could not evaluate its security rules/);
         assert.equal(healthy, "");
@@ -836,11 +781,11 @@ test("overlapping Claude checks each run once and omitted task updates never res
         return { exitCode: 0 };
       } finally { host.kill(); }
     } }), 0, h.stderr.join("\n"));
-    assert.match(h.stderr[0]!, /accepted task updates/);
+    assert.deepEqual(h.stderr, []);
   });
 });
 
-test("headless Claude denies before reservation and withholds unconfirmed native changes", async () => {
+test("headless Claude denies a protected task call and shows only what its own list has", async () => {
   await withFixture(async f => {
     const h = harness(f);
     const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
@@ -855,19 +800,12 @@ test("headless Claude denies before reservation and withholds unconfirmed native
     lease.pins[entry] = createHash("sha256").update(code).digest("hex");
     let handoff: NodeJS.ProcessEnv | undefined;
     const hook = fileURLToPath(new URL("../../dist/bridge/hook.js", import.meta.url));
-    const deps = { ...h.deps, hookScriptPath: hook, nativeReader: { source: "fixture", read() { return undefined; } } };
+    const deps = { ...h.deps, hookScriptPath: hook };
     assert.equal(await runTrackedClaude(["--headless", "--objective", "Observe"], { ...deps, detach: async opts => {
       handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
       return true;
     } }), 0, h.stderr.join("\n"));
-    let ready = false;
     const result = await runTrackedClaude([], { ...deps, env: handoff,
-      nativeReader: { source: "fixture", read(list) {
-        if (!ready) return;
-        return { version: 1, generation: list, list, session: list, source: "fixture", sequence: 1, clean: true,
-          result: { operation: "accepted", id: 1, success: true, restored: false },
-          rows: [{ id: 1, text: "Plan", status: "pending", dependencies: [] }] };
-      } },
       run: async (_, __, opts) => {
         const host = spawn(process.execPath, ["-e", `
           process.on("message", ({ event, payload }) => {
@@ -894,68 +832,18 @@ test("headless Claude denies before reservation and withholds unconfirmed native
           const add = { cwd: sub, tool_use_id: "accepted", tool_name: "TaskCreate", tool_input: { subject: "Plan" } };
           const deny = await invoke("PreToolUse", { ...add, tool_use_id: "denied", tool_input: { ...add.tool_input, path: "protected" } });
           assert.equal(JSON.parse(deny).hookSpecificOutput.permissionDecision, "deny");
-          assert.equal(view().notice, undefined);
-          assert.equal(view().snapshot?.tasks.length, 0);
           assert.equal(await invoke("PreToolUse", add), "");
-          assert.match(view().notice!, /Native tasks differ/);
-          const response = { ...add, tool_response: { task: { id: "1", subject: "Plan" } } };
-          await invoke("PostToolUse", response);
-          assert.match(view().notice!, /Native tasks differ/);
-          ready = true;
-          await invoke("PostToolUse", response);
-          assert.equal(view().notice, undefined);
-          assert.equal(view().snapshot?.tasks[0]?.text, "Plan");
+          assert.equal(view().notice, "Waiting for first task");
+          nativeList(opts.env).put(1, { subject: "Plan" });
+          assert.equal(await invoke("PostToolUse", { ...add, tool_response: { task: { id: "1", subject: "Plan" } } }), "");
+          for (let i = 0; i < 40 && !view().snapshot; i++) await pause(50);
+          assert.deepEqual(view().snapshot?.tasks.map(task => task.text), ["Plan"]);
           return { exitCode: 0 };
         } finally { host.kill(); }
       } });
     assert.equal(result, 0, h.stderr.join("\n"));
   });
 });
-
-type NativeReader = NonNullable<NonNullable<Parameters<typeof runTrackedClaude>[1]>["nativeReader"]>;
-type NativeFrame = NonNullable<ReturnType<NativeReader["read"]>>;
-const built = (name: string) => fileURLToPath(new URL("../../dist/" + name, import.meta.url));
-
-/** Claude's own task store and the installation owner's trusted view of it. */
-function nativeStore() {
-  let frame: NativeFrame | undefined;
-  let rows: NativeFrame["rows"] = [], prior = rows;
-  let sequence = 0, next = 1;
-  const ids = new Map<string, number>();
-  const reader: NativeReader = { source: "fixture-owner", read: () => frame };
-  return {
-    reader,
-    /** Change the native list once per operation. */
-    accept(operation: string, change: Change) {
-      if (ids.has(operation)) return;
-      const id = change.action === "add" ? next++ : change.id;
-      ids.set(operation, id);
-      sequence++;
-      prior = structuredClone(rows);
-      if (change.action === "add") rows.push({ id, text: change.text, status: "pending", dependencies: [], ...(change.parentId ? { parentId: change.parentId } : {}) });
-      else if (change.action === "delete") rows = rows.filter(row => row.id !== id);
-      else {
-        const row = rows.find(item => item.id === id)!;
-        if (change.action === "update") row.text = change.text;
-        else row.status = change.action === "start" ? "in_progress" : "completed";
-      }
-    },
-    restore() { rows = structuredClone(prior); },
-    prove(list: string, operation: string, overrides: Partial<NativeFrame> = {}, restored = false) {
-      frame = { version: 1, source: reader.source, generation: list, list, session: list, sequence, clean: true,
-        result: { operation, id: ids.get(operation)!, success: true, restored }, rows: structuredClone(rows), ...overrides };
-    },
-    event(cwd: string, list: string, operation: string, change: Change) {
-      const id = ids.get(operation) ?? (change.action === "add" ? next : change.id);
-      return JSON.stringify({ cwd, session_id: list, tool_use_id: operation, ...(change.action === "add"
-        ? { tool_name: "TaskCreate", tool_input: { subject: change.text, ...(change.parentId ? { metadata: { parentId: change.parentId } } : {}) },
-          tool_response: { task: { id: String(id), subject: change.text } } }
-        : { tool_name: "TaskUpdate", tool_input: { taskId: String(id), ...(change.action === "update" ? { subject: change.text }
-          : { status: { start: "in_progress", complete: "completed", delete: "deleted", cancel: "cancelled" }[change.action] }) },
-          tool_response: { taskId: String(id), success: true } }) });
-    },
-  };
-}
 
 /** Allow ordinary calls and give context a registered repository. */
 function allowCalls(f: Fixture, h: ReturnType<typeof harness>) {
@@ -969,170 +857,131 @@ function allowCalls(f: Fixture, h: ReturnType<typeof harness>) {
   execFileSync("git", ["init", "-q", f.work]);
 }
 
-test("Claude reserves task changes without an evaluator and withholds history until the result", async () => {
+test("without the tool check Claude Code's task calls stay silent and the list is shown", async () => {
   await withFixture(async f => {
     const h = harness(f);
     allowCalls(f, h);
     rmSync(join(h.deps.releaseOwner().root, "hooks/shared/tool-check/rules.mjs"));
-    const store = nativeStore();
-    const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
-    assert.equal(await runTrackedClaude([], { ...h.deps, nativeReader: store.reader, hookScriptPath: built("bridge/hook.js"),
+    assert.equal(await runTrackedClaude([], { ...h.deps, hookScriptPath: built("bridge/hook.js"),
       run: async (binary, args, { env, onPid, cwd }) => {
         const settings = readSettings({ binary, args, env, cwd });
         assert.match(JSON.stringify(settings.hooks.PreToolUse), /--track-only --observe-only/);
         assert.equal(env.PA_HOOK_SOCKET, undefined);
         const host = commandHost(f.work, env);
         onPid!(host.pid);
-        const list = env.CLAUDE_CODE_TASK_LIST_ID!;
-        const view = () => readTaskPublication(deploymentTaskSnapshotPath(env.PA_DEPLOYMENT_DIR!), env.PA_DEPLOYMENT_ID!, "claudecode");
+        const payload = JSON.stringify({ cwd: f.work, session_id: env.PA_CPA_SESSION_ID, tool_use_id: "one", tool_name: "TaskCreate",
+          tool_input: { subject: "First" }, tool_response: { task: { id: "1", subject: "First" } } });
         try {
-          for (const operation of ["first", "second"]) {
-            const change = { action: "add", text: operation } as const;
-            const payload = store.event(f.work, list, operation, change);
-            assert.deepEqual(await host.run([built("bridge/hook.js"), "PreToolUse", "--track-only", "--observe-only"], payload),
-              { status: 0, out: "", err: "" });
-            store.accept(operation, change);
-            if (operation === "second") assert.match(view().notice!, /Native tasks differ/);
-            store.prove(list, operation);
-            assert.deepEqual(await host.run([built("bridge/hook.js"), "PostToolUse", "--track-only"], payload),
-              { status: 0, out: "", err: "" });
-            assert.equal(view().snapshot?.tasks.at(-1)?.text, operation);
-          }
+          assert.deepEqual(await host.run([built("bridge/hook.js"), "PreToolUse", "--track-only", "--observe-only"], payload), { status: 0, out: "", err: "" });
+          nativeList(env).put(1, { subject: "First" });
+          assert.deepEqual(await host.run([built("bridge/hook.js"), "PostToolUse", "--track-only"], payload), { status: 0, out: "", err: "" });
+          let shown = "";
+          for (let i = 0; i < 10 && !shown.includes("#1 First"); i++) shown = (await host.run([built("cli.js"), "status", env.PA_DEPLOYMENT_ID!])).out;
+          assert.match(shown, /Session tasks: 0\/1 completed[^]*#1 First/);
           return { exitCode: 0 };
         } finally { host.kill(); }
       } }), 0, h.stderr.join("\n"));
   });
 });
 
-test("two accepted Claude updates without an intermediate observation withhold the list in either order", async () => {
+test("only 1, true, yes and on switch the task tools on", () => {
+  const read = (value: string) => {
+    const env = { ...process.env, [CLAUDE_TASK_TOOLS_ENV]: value }, runtime = claudeTrackedRuntime({ env });
+    return { list: runtime.taskList!("list", env, process.cwd()), helpers: String(runtime.sessionHelpers) };
+  };
+  for (const value of ["1", "true", "YES", " On "]) {
+    const { list, helpers } = read(value);
+    assert.equal(typeof list, "function", value);
+    assert.match(helpers, /^TaskCreate accepts/, value);
+  }
+  for (const value of ["no", "maybe", "2", "y", "t", "enabled"]) {
+    const { list, helpers } = read(value);
+    assert.equal(list, "off", value);
+    assert.match(helpers, /^This session has no task tools/, value);
+  }
+});
+
+test("a session without task tools says so everywhere, starts no reader and keeps the caller's value", async () => {
   await withFixture(async f => {
-    const h = harness(f);
-    allowCalls(f, h);
-    const { readTaskPublication, deploymentTaskSnapshotPath } = await import("@pa-platform/pa-core/task-snapshot");
-    for (const order of [[1, 2], [2, 1]]) {
-      const store = nativeStore();
-      assert.equal(await runTrackedClaude([], { ...h.deps, nativeReader: store.reader, hookScriptPath: built("bridge/hook.js"),
-        run: async (_, __, { env, onPid }) => {
-          const host = commandHost(f.work, env);
-          onPid!(host.pid);
-          const list = env.CLAUDE_CODE_TASK_LIST_ID!;
-          const view = () => readTaskPublication(deploymentTaskSnapshotPath(env.PA_DEPLOYMENT_DIR!), env.PA_DEPLOYMENT_ID!, "claudecode");
-          const send = async (phase: string, operation: string, change: Change) => {
-            const payload = store.event(f.work, list, operation, change);
-            assert.deepEqual(await host.run([built("bridge/hook.js"), phase, "--track-only"], payload), { status: 0, out: "", err: "" });
-          };
-          try {
-            for (const id of [1, 2]) {
-              const change = { action: "add", text: "Row " + id } as const;
-              store.accept("add" + id, change);
-              store.prove(list, "add" + id);
-              await send("PostToolUse", "add" + id, change);
-            }
-            assert.equal(view().snapshot?.tasks.length, 2);
-            const edit = (id: number) => ({ action: "update", id, text: "Edited " + id } as const);
-            for (const id of [1, 2]) await send("PreToolUse", "edit" + id, edit(id));
-            for (const id of [1, 2]) store.accept("edit" + id, edit(id));
-            for (const id of order) {
-              store.prove(list, "edit" + id);
-              await send("PostToolUse", "edit" + id, edit(id));
-              assert.match(view().notice!, /Native tasks differ/);
-            }
-            return { exitCode: 0 };
-          } finally { host.kill(); }
-        } }), 0, h.stderr.join("\n"));
+    const sentence = "This session has no task tools";
+    allowCalls(f, harness(f));
+    for (const [index, value] of ["", "0", "false", "disabled", " OFF "].entries()) {
+      const h = harness(f), headless = index % 2 === 1;
+      let handoff: NodeJS.ProcessEnv | undefined, id = "";
+      const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js"), env: { ...process.env, [CLAUDE_TASK_TOOLS_ENV]: value } };
+      assert.equal(claudeTrackedRuntime(deps).taskList!("list", deps.env, f.work), "off");
+      if (headless) assert.equal(await runTrackedClaude(["--headless", "--objective", "Observe"], { ...deps, detach: async opts => {
+        handoff = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
+        return true;
+      } }), 0, h.stderr.join("\n"));
+      const show = async (argv: string[]) => {
+        const out = capture();
+        assert.equal(await runCoreCommand(argv, { binaryName: "cpa", io: out.io }), 0, out.stderr.join("\n"));
+        return out.stdout.join("\n");
+      };
+      assert.equal(await runTrackedClaude([], { ...deps, ...(headless ? { env: handoff } : {}), run: async (_, __, { env, onPid }) => {
+        id = env.PA_DEPLOYMENT_ID!;
+        assert.equal(env[CLAUDE_TASK_TOOLS_ENV], value);
+        const primer = readFileSync(join(env.PA_DEPLOYMENT_DIR!, "primer.md"), "utf8");
+        assert.match(primer, /PA helpers: This session has no task tools, because CLAUDE_CODE_ENABLE_TODO_TOOLS switches them off\./);
+        assert.doesNotMatch(primer, /TaskCreate accepts/);
+        const file = join(env.PA_DEPLOYMENT_DIR!, "deployment-tasks.json.claude"), bytes = readFileSync(file, "utf8");
+        // Even a list in Claude Code's folder is not read.
+        nativeList(env).put(1);
+        const host = commandHost(f.work, env);
+        onPid!(host.pid);
+        try {
+          await pause(index ? 0 : 2500);
+          assert.ok((await show(["status", id])).endsWith("\n\n" + sentence));
+          assert.ok((await host.run([built("cli.js"), "context"])).out.trimEnd().endsWith("\n" + sentence));
+          if (!headless) for (const columns of ["", "70"]) {
+            let line = "";
+            // A busy computer can reach the program's own time limit. Only then ask again.
+            for (const end = performance.now() + 30_000; !line.includes(sentence) && performance.now() < end;) line = (await host.run([built("bridge/statusline.js")], JSON.stringify({ cwd: f.work }), { ...env, COLUMNS: columns })).out;
+            assert.ok(line.includes(sentence), line);
+          }
+          assert.equal(readFileSync(file, "utf8"), bytes);
+        } finally { host.kill(); }
+        return { exitCode: 0 };
+      } }), 0, h.stderr.join("\n"));
+      assert.ok((await show(["status", id])).endsWith("\n\n" + sentence));
+      assert.ok((await show(["context", "--deployment", id])).includes(sentence));
+      assert.deepEqual(h.stderr, []);
     }
   });
 });
 
-test("F3 V3 Claude native events recover from each owner fault with independent evidence only", async t => {
+test("cpa task changes nothing in or outside a launch and names the way in Claude Code", async () => {
   await withFixture(async f => {
-    const faults = ownerFaults(t);
     const h = harness(f);
     allowCalls(f, h);
-    const store = nativeStore();
-    const result = await runTrackedClaude([], { ...h.deps, hookScriptPath: built("bridge/hook.js"), nativeReader: store.reader, run: async (_, __, opts) => {
-      const host = commandHost(f.work, opts.env);
-      opts.onPid!(host.pid);
-      const dir = opts.env.PA_DEPLOYMENT_DIR!, list = opts.env.CLAUDE_CODE_TASK_LIST_ID!;
-      const hook = async (event: string, payload: string) => {
-        // A failed observation stays silent and never becomes a native decision.
-        assert.deepEqual(await host.run([built("bridge/hook.js"), event, "--track-only"], payload), { status: 0, out: "", err: "" });
-      };
-      const send = (event: string, operation: string, change: Change) => hook(event, store.event(f.work, list, operation, change));
-      const saved = (operation: string) => {
-        const { native, pending, requests } = savedTasks(dir);
-        return !native && !pending && requests.some(row => row.operation === operation);
-      };
-      const apply = async (operation: string, change: Change) => {
-        store.accept(operation, change);
-        store.prove(list, operation);
-        await send("PostToolUse", operation, change);
-        return saved(operation);
-      };
-      const read = async (): Promise<Row[] | undefined> => {
-        const reply = await host.run([built("cli.js"), "context", "--json"]);
-        if (reply.status !== 0) return;
-        const { todo } = JSON.parse(reply.out);
-        return todo.notice ? undefined : todo.tasks;
-      };
-      const reserve = (operation: string, change: Change) => send("PreToolUse", operation, change);
-      const refuse = async (operation: string, change: Change) => {
-        const { requests } = savedTasks(dir);
-        assert.equal(await apply(operation, change), false);
-        // PA cannot undo Claude's own deletion. It withholds the list until the
-        // source owner proves the restored native row.
-        assert.equal(await read(), undefined);
-        assert.deepEqual(savedTasks(dir).requests, requests);
-        store.restore();
-        store.prove(list, operation, {}, true);
-        await send("PostToolUse", operation, change);
-        assert.ok(saved(operation));
-      };
+    const calls = [[], ["--help"], ["cancel"], ["cancel", "1"], ["cancel", "private-marker"], ["list"], ["add", "New"]];
+    const refused = ({ status, out, err }: { status: number | null; out: string; err: string }) => {
+      assert.equal(status, 1);
+      assert.equal(out, "");
+      assert.match(err, /^PA changed no task\. Close or delete the task in Claude Code\.\nCondition: /);
+      assert.ok(err.length <= 2000);
+      for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(err.split(label + ":").length, 2);
+      assert.doesNotMatch(err, /private-marker|\x1b|Usage/);
+    };
+    assert.equal(await runTrackedClaude([], { ...h.deps, hookScriptPath: built("bridge/hook.js"), run: async (_, __, { env, onPid }) => {
+      const host = commandHost(f.work, env), list = nativeList(env), dir = env.PA_DEPLOYMENT_DIR!;
+      onPid!(host.pid);
       try {
-        await hook("SessionStart", JSON.stringify({ cwd: f.work, session_id: list, source: "startup" }));
-        assert.deepEqual(await read(), []);
-        await faultCorpus(t, faults, { host: "claudecode", dir, replays: true, apply, read, refuse, prepare: reserve,
-          async unproven(operation, change) {
-            for (const bad of [{ clean: false }, { source: "foreign" }, { sequence: 999 }, { result: undefined }]) {
-              store.prove(list, operation, bad);
-              await send("PostToolUse", operation, change);
-              assert.equal(await read(), undefined, "unknown native state was shown");
-            }
-          } });
-        // A context read holding an older owner reply cannot return that frame.
-        const held = faults.delay();
-        const late = read();
-        await held.computed;
-        assert.ok(await apply("late", { action: "update", id: 6, text: "newest" }));
-        held.release();
-        assert.equal(await late, undefined);
-        assert.equal((await read())![5]!.text, "newest");
-        // Two overlapping preflights compete. Only one intent can be reserved.
-        for (const order of [["start", "delete"], ["delete", "start"]] as const) {
-          assert.ok(await apply("race-" + order[0], { action: "add", text: "Race" }));
-          const { id } = (await read())!.at(-1)!;
-          for (const reply of await Promise.all(order.map(action => host.run([built("bridge/hook.js"), "PreToolUse", "--track-only"],
-            store.event(f.work, list, action + id, { action, id }))))) {
-            // An overlapping check can also reach its decision deadline. PA then
-            // blocks that call before it starts, so it cannot become an effect.
-            assert.equal(reply.status, 0);
-            assert.equal(reply.err, "");
-            if (reply.out) assert.match(reply.out, /could not evaluate its security rules/);
-          }
-          const winner = JSON.parse(readFileSync(join(dir, "tasks-v2-native"), "utf8")).request.operation as string;
-          const action = winner.startsWith("start") ? "start" : "delete";
-          assert.ok(await apply(winner, { action, id }));
-          assert.equal((await read())!.find(row => row.id === id)?.status, action === "start" ? "in_progress" : undefined);
-          if (action === "start") {
-            await refuse("protected-" + id, { action: "delete", id });
-            assert.equal((await read())!.find(row => row.id === id)?.status, "in_progress");
-            assert.ok(await apply("end-" + id, { action: "complete", id }));
-          }
-        }
-        return { exitCode: 0 };
+        list.put(1);
+        for (let i = 0; i < 80 && savedTasks(dir).copy?.tasks.length !== 1; i++) await pause(50);
+        const before = savedTasks(dir), native = readFileSync(join(list.dir, "1.json"), "utf8");
+        assert.equal(before.copy?.tasks[0]?.status, "pending");
+        for (const reply of await Promise.all(calls.map(args => host.run([built("cli.js"), "task", ...args])))) refused(reply);
+        assert.deepEqual(savedTasks(dir), before);
+        assert.equal(readFileSync(join(list.dir, "1.json"), "utf8"), native);
       } finally { host.kill(); }
-    } });
-    assert.equal(result, 0, h.stderr.join("\n"));
+      return { exitCode: 0 };
+    } }), 0, h.stderr.join("\n"));
+    for (const args of [["cancel", "1"], []]) {
+      const { status, stdout, stderr } = spawnSync(process.execPath, [built("cli.js"), "task", ...args], { cwd: f.work, encoding: "utf8" });
+      refused({ status, out: stdout, err: stderr });
+    }
   });
 });
 
@@ -1141,25 +990,24 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
     const h = harness(f);
     allowCalls(f, h);
     for (const headless of [false, true]) {
-      const start = async (ticket: string, inherited: NodeJS.ProcessEnv, nativeReader: NativeReader,
+      const start = async (ticket: string, inherited: NodeJS.ProcessEnv,
         run: (env: NodeJS.ProcessEnv, host: ReturnType<typeof commandHost>) => Promise<void>) => {
         let env = inherited;
-        const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js"), nativeReader };
+        const deps = { ...h.deps, hookScriptPath: built("bridge/hook.js") };
         const args = ["--ticket", ticket, ...(headless ? ["--headless", "--objective", "Observe"] : [])];
         if (headless) assert.equal(await runTrackedClaude(args, { ...deps, env, run: assert.fail, detach: async opts => {
           env = { ...opts.env, PA_RUN_HEADLESS_SUPERVISOR: opts.deploymentId };
           return true;
         } }), 0, h.stderr.join("\n"));
-        assert.equal(await runTrackedClaude(headless ? [] : args, { ...deps, env, nativeReader, run: async (_, __, opts) => {
+        assert.equal(await runTrackedClaude(headless ? [] : args, { ...deps, env, run: async (_, __, opts) => {
           const host = commandHost(f.work, opts.env);
           opts.onPid!(host.pid);
           try { await run(opts.env, host); } finally { host.kill(); }
           return { exitCode: 0 };
         } }), 0, h.stderr.join("\n"));
       };
-      const stores = { L: nativeStore(), M: nativeStore() };
-      await start("TST-1", process.env, stores.L.reader, async (L, outer) => {
-        await start("TST-2", L, stores.M.reader, async (M, inner) => {
+      await start("TST-1", process.env, async (L, outer) => {
+        await start("TST-2", L, async (M, inner) => {
           assert.notEqual(M.PA_DEPLOYMENT_ID, L.PA_DEPLOYMENT_ID);
           assert.notEqual(M.CLAUDE_CODE_TASK_LIST_ID, L.CLAUDE_CODE_TASK_LIST_ID);
           const from = {
@@ -1174,52 +1022,24 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
             return { ok: status === 0, text: out + err };
           };
           const dirs = [L.PA_DEPLOYMENT_DIR!, M.PA_DEPLOYMENT_DIR!] as const;
-          const side = (who: From) => who === "own" ? { env: M, store: stores.M, dir: dirs[1] } : { env: L, store: stores.L, dir: dirs[0] };
-          const startup = async (who: From) => {
-            const list = side(who).env.CLAUDE_CODE_TASK_LIST_ID!;
-            return call(who, [built("bridge/hook.js"), "SessionStart", "--track-only"], JSON.stringify({ cwd: f.work, session_id: list, source: "startup" }));
+          const theirs = { env: L, list: nativeList(L), dir: dirs[0], name: "L-private", count: 0 };
+          const mine = { env: M, list: nativeList(M), dir: dirs[1], name: "M-own", count: 0 };
+          const side = (who: From) => who === "own" ? mine : theirs;
+          const news = (who: From, id: number) => {
+            const { env, name } = side(who);
+            return call(who, [built("bridge/hook.js"), "PostToolUse", "--track-only"], JSON.stringify({ cwd: f.work, session_id: env.PA_CPA_SESSION_ID,
+              tool_use_id: "task-" + id, tool_name: "TaskCreate", tool_input: { subject: name }, tool_response: { task: { id: String(id), subject: name } } }));
           };
-          for (const who of ["nested", "copied"] as const) {
-            assert.deepEqual(await startup(who), { ok: true, text: "" });
-            for (const dir of dirs) assert.equal(savedTasks(dir).pointer, undefined);
-          }
-          for (const who of ["owner", "own"] as const) await startup(who);
-          for (const dir of dirs) assert.equal(savedTasks(dir).pointer?.revision, 1);
-          const serial = { L: 0, M: 0 };
-          // The trusted reader holds valid evidence for this exact operation.
-          // Only the owning runtime's direct callback may use it.
-          const native = async (who: From) => {
-            const { env, store, dir } = side(who);
-            const list = env.CLAUDE_CODE_TASK_LIST_ID!;
-            const launch = who === "own" ? "M" : "L";
-            const operation = "native-" + serial[launch];
-            const change: Change = { action: "add", text: who === "own" ? "M-own" : "L-private" };
-            store.accept(operation, change);
-            store.prove(list, operation);
-            const input = store.event(f.work, list, operation, change);
-            let text = "";
-            for (const event of ["PreToolUse", "PostToolUse"]) {
-              const reply = await call(who, [built("bridge/hook.js"), event, "--track-only"], input);
-              assert.ok(reply.ok);
-              text += reply.text;
-            }
-            const ok = savedTasks(dir).requests.some(row => row.operation === operation);
-            if (ok) {
-              serial[launch]++;
-              assert.equal(text, "");
-            }
-            return { ok, text };
+          const add = async (who: "owner" | "own", tell: boolean) => {
+            const at = side(who), id = ++at.count;
+            at.list.put(id, { subject: at.name, status: id === 1 ? "in_progress" : "pending" });
+            const reply = tell ? await news(who, id) : { ok: true, text: "" };
+            for (let i = 0; i < 80 && savedTasks(at.dir).copy?.tasks.length !== id; i++) await pause(50);
+            assert.equal(savedTasks(at.dir).copy?.tasks.length, id);
+            return reply;
           };
-          for (let i = 0; i < 3; i++) for (const who of ["owner", "own"] as const) assert.ok((await native(who)).ok);
-          for (const who of ["owner", "own"] as const) {
-            const { env, store } = side(who);
-            const change: Change = { action: "start", id: 1 };
-            store.accept("begin", change);
-            store.prove(env.CLAUDE_CODE_TASK_LIST_ID!, "begin");
-            await call(who, [built("bridge/hook.js"), "PostToolUse", "--track-only"], store.event(f.work, env.CLAUDE_CODE_TASK_LIST_ID!, "begin", change));
-          }
+          for (const who of ["owner", "own"] as const) for (let i = 0; i < 3; i++) await add(who, false);
           const seen = /L-private|M-own/;
-          const cancelled = { owner: 1, own: 1 };
           const status = async (who: From) => {
             // A busy machine may exhaust the 500 ms budget. That view must
             // still be the safe one, and a healthy owner call must follow.
@@ -1235,13 +1055,11 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
           await isolationMatrix(t, headless ? "claudecode headless" : "claudecode interactive", dirs[0], dirs[1], [
             command("context text", ["context"]),
             command("context JSON", ["context", "--json"]),
-            { name: "startup callback", silent: true, run: startup },
-            { name: "native task callback", silent: true, run: async who => {
-              const reply = await native(who);
-              if (who === "nested" || who === "copied") assert.equal(reply.ok, false);
-              return reply;
-            } },
-            { name: "task cancel", run: who => call(who, [built("cli.js"), "task", "cancel", String(who === "own" ? ++cancelled.own : who === "owner" ? ++cancelled.owner : 3)]) },
+            { name: "startup callback", silent: true, run: who => call(who, [built("bridge/hook.js"), "SessionStart", "--track-only"],
+              JSON.stringify({ cwd: f.work, session_id: side(who).env.PA_CPA_SESSION_ID, source: "startup" })) },
+            // A foreign sender names a task that the list does not have. If PA
+            // accepted that, it would call the list unreadable below.
+            { name: "task news", silent: true, run: who => who === "owner" || who === "own" ? add(who, true) : news(who, 99) },
             ...(headless ? [] : [{ name: "status line", shows: seen, run: status }]),
           ], new RegExp("L-private|TST-1|" + L.PA_DEPLOYMENT_ID), /M-own/);
           const saved = savedTasks(dirs[0]);
@@ -1251,7 +1069,14 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
             assert.match(named.text, /L-private/);
           }
           assert.equal((await call("own", [built("cli.js"), "context", "--deployment", "d-000fff", "--json"])).ok, false);
+          await pause(6000);
           assert.deepEqual(savedTasks(dirs[0]), saved);
+          assert.equal(saved.copy?.state, "current");
+          // The same message from the owner is accepted, so the silence above was a refusal.
+          assert.ok((await news("owner", 99)).ok);
+          for (let i = 0; i < 160 && savedTasks(dirs[0]).copy?.state === "current"; i++) await pause(50);
+          assert.equal(savedTasks(dirs[0]).copy?.state, "unreadable");
+          assert.equal(savedTasks(dirs[1]).copy?.state, "current");
         });
         const after = await outer.run([built("cli.js"), "context", "--json"]);
         assert.match(after.out, /L-private/);

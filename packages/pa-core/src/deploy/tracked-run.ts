@@ -25,7 +25,7 @@ import { loadTeamConfig, TeamNotFoundError } from "../teams/index.js";
 import type { DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
-import type { NativeReader } from "../tracked-hooks/native-observation.js";
+import type { NativeTaskList } from "./claude-task-list.js";
 import { serveTasks } from "../tracked-hooks/task-server.js";
 import { serveChecks, type HeldRelease } from "../tracked-hooks/server.js";
 import { bindHooks, bindingDigest, type installationOwner, type ReleaseOwner } from "../tracked-hooks/release.js";
@@ -59,7 +59,6 @@ export type TrackedRunner = (binary: string, args: readonly string[], opts: { cw
 /** Starts the detached supervisor for a headless session; resolves false when it could not be started. */
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
-  nativeReader?: NativeReader;
   /** P2 offline seam; not wired to any installed launcher or profile. */
   selectionOwner?: TrackedSelectionOwner;
   /** Internal PA inert transport; absent on all installed entry points. */
@@ -128,6 +127,8 @@ export interface TrackedRuntime {
   /** Build the command line. May write runtime files into the deployment folder.
    * For legacy adapters only, PA puts `--print` in front of these arguments; the runtime must accept it. */
   command(launch: TrackedLaunch): { binary: string; args: string[]; env?: Record<string, string> };
+  /** The runtime's own task list for a launch, with the environment and directory of the session. Off: it has no task tools. */
+  taskList?(session: string, env: NodeJS.ProcessEnv, cwd: string): NativeTaskList | "off";
   /** Where the runtime left the conversation record, when known after exit. */
   transcript?(launch: TrackedLaunch): string | undefined;
 }
@@ -241,6 +242,13 @@ export const runTrackedChild: TrackedRunner = (binary, args, opts) => new Promis
   if (opts.onData) child.stdout!.on("data", opts.onData);
   child.once(opts.onData ? "close" : "exit", (code, signal) => done({ exitCode: code ?? (signal ? 1 : 0), signal }));
 });
+
+/** The runner gives up its handlers when the child ends. PA still has a last look and the outcome to save. */
+function holdSignals(): Disposable {
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const, ignore = (): void => undefined;
+  for (const signal of signals) process.on(signal, ignore);
+  return { [Symbol.dispose]() { for (const signal of signals) process.off(signal, ignore); } };
+}
 
 function codexBusyMessage(busy: string): string {
   const unreadable = busy === "unreadable";
@@ -386,7 +394,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (supervised !== undefined && deps.deliveryOwner) {
     return superviseCompact(supervised, runtime, io, env, deps.deliveryOwner, deps.worktree);
   }
-  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
+  if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.worktree);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
   const denyEffort = (issue: TrackedEffortIssue, level?: ReasoningEffort): number => {
@@ -694,10 +702,8 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const release = bindHooks(runtime.runtime, !!parsed.headless, env, parsed.dryRun, deps.releaseOwner);
   using retention = { [Symbol.dispose]() { release.lease?.dispose(); } };
   const { hooks } = release;
-  if (!deps.nativeReader && hooks.selected.delete("claudecode.accepted-task-events")) {
-    hooks.causes.add("adapter");
-    Object.assign(hooks, hooks.disposition());
-  }
+  // An inert delivery starts no task list, so it must not claim the news that would refresh one.
+  if (deliveryOwner && hooks.selected.delete("claudecode.accepted-task-events")) Object.assign(hooks, hooks.disposition());
   let compactSelection: CompactSelection | undefined;
   let trackedProjection: TrackedPrimerProjection | undefined;
   const templateVars = { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10),
@@ -973,7 +979,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
   const run = delivery && deliveryOwner ? compactRunner(session, compact!.selection, delivery, deliveryOwner) : deps.run ?? runTrackedChild;
-  const exitCode = await superviseChild(session, runtime, io, childEnv, run, release.binding ? release : undefined, deps.nativeReader, deps.worktree, false, !!delivery);
+  const exitCode = await superviseChild(session, runtime, io, childEnv, run, release.binding ? release : undefined, deps.worktree, false, !!delivery);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
   if (transcript) io.stdout(`Transcript: ${transcript}`);
@@ -1066,7 +1072,7 @@ async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, i
     const child = { ...env };
     delete child[PA_HEADLESS_SUPERVISOR_ENV];
     delete child.PA_HEADLESS_DIGEST;
-    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, undefined, worktree, true, true);
+    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, worktree, true, true);
   } catch {
     io.stderr("PA did not confirm this background supervisor.\n" + formatBoundedFiveFieldDiagnostic({
       condition: "The outcome of this supervisor attempt is not confirmed",
@@ -1183,7 +1189,7 @@ function launchDigest(serialized: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Detached side of `run --headless`: runs the recorded launch and records its outcome. */
-async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], observer?: NativeReader, worktree?: TrackedWorktreeDependencies): Promise<number> {
+async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, owner: TrackedRunDependencies["releaseOwner"], worktree?: TrackedWorktreeDependencies): Promise<number> {
   let session: SupervisedSession;
   let claimed: { deployDir: string; team: string } | undefined;
   let supervisor: ReturnType<typeof holdTrackedLock> | undefined;
@@ -1260,7 +1266,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     } catch { return failedBinding(session, io); }
   }
   using retention = { [Symbol.dispose]() { held?.lease.dispose(); } };
-  return await superviseChild(session, runtime, io, childEnv, run, held, observer, worktree, true);
+  return await superviseChild(session, runtime, io, childEnv, run, held, worktree, true);
 }
 
 // Only before handoff, or under the exclusive start claim before spawn.
@@ -1285,7 +1291,7 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies, claimed = false, inert = false): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, worktree?: TrackedWorktreeDependencies, claimed = false, inert = false): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();
@@ -1312,18 +1318,15 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   } catch { return failedBinding(session, io); }
   using channel = connection;
   let owner: Awaited<ReturnType<typeof serveTasks>> | undefined;
-  try {
-    if (!inert) {
-      if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
-      owner = await serveTasks(session, observer);
-    }
-  }
+  try { if (!inert) owner = await serveTasks(session, runtime.taskList?.(session.generation, env, cwd)); }
   catch { return failedBinding(session, io, "tasks"); }
   using taskChannel = owner;
   if (taskChannel) Object.assign(env, taskChannel.env);
   try { verifyStart(session); }
   catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
   if (channel) Object.assign(env, channel.env);
+  // Held from before the start, so that no moment stays open between the runner's handlers and these.
+  using signals = holdSignals();
   const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
     try { taskChannel?.attach(pid); } catch { /* No implicit access without proof. */ }
     try { channel?.attach(pid); } catch { /* A missing peer cannot authorize a check. */ }
@@ -1338,6 +1341,7 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     if (!stream) throw error;
     return { exitCode: 127, errorMessage: "Codex process startup failed" };
   });
+  await taskChannel?.finish();
 
   if (session.lease) {
     try { recordBinding(session.lease, "exit", env, worktree); }

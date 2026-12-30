@@ -41,14 +41,16 @@ file before changing trust and reports what it read back. `--yes` explicitly ski
 The check before replacement detects changes it observes, but Claude Code does not share a lock
 with this command. If another session later overwrites a trust flag, verify with `cpa trust --check`.
 
-Keep one task in progress, complete dependencies first, and finish or cancel the current task before
+Keep one task in progress, complete dependencies first, and finish or delete the current task before
 moving on except for a child transfer. Supply optional positive integers in
 `TaskCreate` metadata (`parentId` and `estimateSeconds`). Start the root, move
 it to pending with `TaskUpdate`, then start the child. Close the parent separately
 after resolving all children. Native metadata delivery needs host verification.
-An unverified publication withholds timing until the host can prove consistency.
-Deleted tasks remain visible as cancelled in PA status. Copying the native list is
-best-effort: a read or write failure preserves the last good snapshot and is recorded in activity.
+Deleted tasks remain visible as cancelled in PA status. In a managed `cpa deploy` session an
+unverified publication withholds timing until the host can prove consistency, and a failed copy keeps
+the last good list and is recorded in activity. In a `cpa run` session PA looks at Claude Code's own
+list, as described under [Tracked sessions](#tracked-sessions-cpa-run-pap-419). PA cannot change those
+tasks. Close or delete a task in Claude Code.
 
 ## Choosing the runtime and model
 
@@ -101,7 +103,7 @@ For plain `claude`, you can opt in by setting `statusLine` in your user settings
 }
 ```
 
-The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. A tracked launch shows its own task count when a snapshot is available. An empty published list shows `todo:0/0`. Unverified updates suppress live timing. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
+The status line shows the working directory, Git branch, model, and context-window usage. When PA can verify the deployment location, it also shows deployment context. Otherwise a tracked launch shows local information and marks PA context unavailable. A tracked launch shows its own tasks, or one sentence instead: waiting for the first task, no task tools in this session, or PA cannot read or no longer updates the list. `pa context --view git` also works from an ordinary shell; `--local` selects the current directory explicitly even inside a deployment. [Passive recording](passive-session-recording.md) does not install a status line.
 
 ## Tracked sessions: `cpa run` (PAP-419)
 
@@ -131,11 +133,11 @@ What it does:
 - Adds the selected team's instructions to the primer and shares the mode's skills as `pa:<skill>` in Claude Code and with `--skill` in Pi. Use `--team` to select another team.
 - Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through the tracking extension in Pi. Before execution, both check shell commands and declared path fields, not arbitrary prompt text. A denial records `tool_denied` without the command or path. If the call cannot be evaluated it is blocked; a logging failure does not reverse that decision. Neither adapter rewrites results.
 - Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
-- Saves the session's task list so that `cpa status <id>` shows it during and after the session (PAP-423). Pi saves each `todo` result. Claude Code saves each `TaskCreate` and `TaskUpdate` result. A failed save is recorded in the activity log and never fails the tool call.
+- Saves the session's task list so that `cpa status <id>` shows it during and after the session (PAP-423). Pi saves each `todo` result. For Claude Code, PA looks at Claude Code's own list every second and saves a copy. If PA cannot read the list, `cpa status` and the status line say so and the session continues. See [Claude Code's own list](pap-463/launch-signals.md#claude-codes-own-list).
 
 To measure the `PreToolUse` cost after a build, run `node packages/claudecode-pa/scripts/time-tracked-hook.mjs`. It times 30 fresh Node processes for each of an allowed and a denied call, including JSON transport and activity logging. For local regression review, investigate a p95 over 150 ms on an idle development host. This is a timing target, not a hook timeout or a reason to skip the check.
 
-Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, for example to `0`, `cpa run` keeps your value.
+Claude Code hides its Task tools on some models. `cpa run` therefore sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` for the launch. This is an internal Claude Code switch, observed in Claude Code 2.1.337; check that the Task tools still appear after a Claude Code upgrade. If you set the variable yourself, `cpa run` keeps your value. Only `1`, `true`, `yes` and `on` switch the Task tools on, in any letter case and with spaces around them. With any other value, also an empty one, the instructions and `cpa status` say that this session has no task tools.
 
 What it leaves out, compared with `cpa deploy` and `ppa deploy`:
 

@@ -1,4 +1,4 @@
-import { inLaunchDirectory, taskCall, type NativeEvent } from "@pa-platform/pa-core/task-client";
+import { taskCall, type TaskNews } from "@pa-platform/pa-core/task-client";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -17,12 +17,12 @@ interface TaskPayload {
 }
 type Observe = (kind: "text" | "error", body: string, partType: string) => void;
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected task object");
   return value as Record<string, unknown>;
 }
 
-function taskId(value: unknown): number {
+export function taskId(value: unknown): number {
   const id = typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
   if (!Number.isSafeInteger(id) || id >= Number.MAX_SAFE_INTEGER) throw new Error("Invalid task ID");
   return id;
@@ -255,82 +255,14 @@ export function handleTaskEvent(event: string, payload: TaskPayload, env: NodeJS
   }
 }
 
-/** The host must cover membership and every intervening write with a non-repeating
- * revision. A directory scan has no such guarantee. No installed provider yet. */
-export interface CoherentTaskSource {
-  revision(session: string): string;
-  read(session: string): DeploymentTask[];
-  confirmsIdentity(session: string, prior: DeploymentTask, current: DeploymentTask): boolean;
-}
-
-export function recoverClaudePublication(dir: string, deploymentId: string, session: string, host: CoherentTaskSource): void {
-  const path = deploymentTaskSnapshotPath(dir);
-  withSnapshotLock(path, () => {
-    if (!claudeTaskLaunch(path, deploymentId, session)) throw Error();
-    const before = readDeploymentTaskSnapshot(path, deploymentId);
-    const publish = beginClaudePublication(path, deploymentId);
-    try {
-      const revision = host.revision(session);
-      const rows = host.read(session);
-      const byId = new Map(rows.map(t => [t.id, t]));
-      for (const prior of before.tasks) {
-        const row = byId.get(prior.id);
-        if (!row || !host.confirmsIdentity(session, prior, row)) throw Error();
-        for (const key of ["startedAt", "createdAt", "endedAt", "parentId", "estimateSeconds"] as const) {
-          if (row[key] !== undefined && row[key] !== prior[key]) throw Error();
-        }
-      }
-      if (!revision || revision !== host.revision(session)) throw Error();
-      const list = reconcile(rows, before);
-      const snapshot = createDeploymentTaskSnapshot({ deploymentId, ...list });
-      for (const task of snapshot.tasks) {
-        if (task.parentId === undefined) continue;
-        const parent = byId.get(task.parentId)!;
-        if (task.status !== "cancelled" && task.status !== "pending" && !parent.startedAt) throw Error();
-        if ((parent.status === "completed" || parent.status === "cancelled") &&
-          (task.status === "in_progress" || task.status === "pending")) throw Error();
-      }
-      writeDeploymentTaskSnapshot(path, snapshot);
-      publish("current");
-    } catch (error) {
-      publish("conflict");
-      throw error;
-    }
-  });
-}
-
-// The native response supplies correlation only. Independent state and
-// sequence checks run under the owner lock, outside this callback process.
-export async function trackedTaskEvent(event: string, payload: TaskPayload & { tool_use_id?: string; cwd?: string },
-  env: NodeJS.ProcessEnv, timeout = 1000) {
-  const session = payload.session_id;
+/** Tell PA that a task is new, changed or deleted, so that it looks at the list now. Every conversation of the launch counts. */
+export async function reportTask(payload: TaskPayload, env: NodeJS.ProcessEnv, timeout = 250) {
   const list = env.CLAUDE_CODE_TASK_LIST_ID;
-  if (!session || !list || list !== env.PA_CPA_SESSION_ID || !inLaunchDirectory(env.PA_REPO, payload.cwd)) return;
-  if (event === "SessionStart" || event === "SessionEnd") {
-    await taskCall(env, { action: "invalidate" }, { timeout });
-    if (event === "SessionStart" && session === list) await taskCall(env, { action: "initialize" }, { timeout });
-    return;
-  }
-  const operation = payload.tool_use_id;
   const create = payload.tool_name === "TaskCreate";
-  if (!operation || (!create && payload.tool_name !== "TaskUpdate") ||
-      (event !== "PreToolUse" && event !== "PostToolUse")) return;
-  const input = record(payload.tool_input);
-  const change: NativeEvent["change"] = create ? { action: "add", text: subject(input["subject"]), ...metadata(input) }
-    : input["status"] === "deleted" ? { action: "delete", id: taskId(input["taskId"]) }
-    : { action: "external", ...update(input) };
-  let resultId;
-  if (event === "PostToolUse") {
-    const response = record(payload.tool_response);
-    if (create) {
-      const task = record(response["task"]);
-      if (response["success"] === false || task["subject"] !== input["subject"]) throw Error();
-      resultId = taskId(task["id"]);
-    } else {
-      resultId = taskId(response["taskId"]);
-      if (response["success"] !== true || resultId !== taskId(input["taskId"])) throw Error();
-    }
-  }
-  await taskCall(env, { action: "native", phase: event === "PreToolUse" ? "reserve" : "result",
-    session, list, change, resultId }, { operation, timeout });
+  if (!list || (!create && payload.tool_name !== "TaskUpdate")) return;
+  const response = record(payload.tool_response);
+  if (response["success"] === false) return;
+  const task = taskId(create ? record(response["task"])["id"] : record(payload.tool_input)["taskId"]);
+  const change: TaskNews["change"] = create ? "new" : payload.tool_input!["status"] === "deleted" ? "deleted" : "changed";
+  await taskCall(env, { action: "look", list, task, change }, { timeout });
 }

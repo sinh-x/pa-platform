@@ -14,7 +14,7 @@ import { decisionTime, freshCheck, recordActivity, type Check } from "@pa-platfo
 import { trackedToolDenial } from "@pa-platform/pa-core/tracked-tool-safety";
 import { trackedSessionStart } from "@pa-platform/pa-core/tracked-session-start";
 import { CPA_SELECTED_CHECKOUT_ENV, selectedFileWriteAllowed } from "./worktree-policy.js";
-import { handleTaskEvent, trackedTaskEvent } from "./tasks.js";
+import { handleTaskEvent, reportTask } from "./tasks.js";
 
 const MAX_BODY_CHARS = 2000;
 const SOURCE = "claudecode";
@@ -134,8 +134,8 @@ export function handle(event: string, payload: HookPayload, env: NodeJS.ProcessE
     activity(env, "text", "Claude Code session started", "session_start", { session_id: payload.session_id, start_source: payload.source });
   } else if (event === "UserPromptSubmit") activity(env, "text", bounded(payload.prompt ?? ""), "user_prompt");
   else if (event === "PostToolUse") {
-    // Also in a track-only session (PAP-423): task results are recorded for `status`, and nothing is denied.
-    if (!trackOnly || (!env.PA_TASK_SOCKET && (!duties || duties.includes("claudecode.accepted-task-events")))) handleTaskEvent(event, payload, env, observe);
+    // In a track-only session PA reads Claude Code's own list instead.
+    if (!trackOnly) handleTaskEvent(event, payload, env, observe);
     if (tracking) activity(env, "tool_result", bounded(payload.tool_response ?? ""), "tool_result", { tool: payload.tool_name });
   }
   else if (event === "Stop") activity(env, "text", bounded(payload.last_assistant_message ?? "turn finished"), "turn_end");
@@ -163,11 +163,10 @@ async function main(): Promise<void> {
   // Only the launcher-generated hook command selects tracking. An environment
   // marker inherited by a nested managed deployment cannot change its hook mode.
   const trackOnly = process.argv[3] === "--track-only";
-  // Tracking can observe calls without a task reader. Only a selected reader
-  // can reserve a native change. Never bypass an active evaluator.
+  // Never bypass an active evaluator.
   const duties = process.env.PA_HOOK_DUTIES?.split(",");
-  const tasks = trackOnly && process.env.PA_TASK_SOCKET && duties?.includes("claudecode.accepted-task-events");
-  const observe = trackOnly && (tasks || duties?.includes("claudecode.launch-tracking")) &&
+  const news = trackOnly && event === "PostToolUse" && process.env.PA_TASK_SOCKET && duties?.includes("claudecode.accepted-task-events");
+  const observe = trackOnly && duties?.includes("claudecode.launch-tracking") &&
     event === "PreToolUse" && process.argv[4] === "--observe-only" &&
     !duties?.includes("claudecode.tool-check") && !process.env.PA_HOOK_SOCKET;
   // Once stdout is flushed, a stalled observation must not hold this
@@ -180,24 +179,22 @@ async function main(): Promise<void> {
     const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
     if (observe) {
       handle(event, payload, process.env, true, {});
-      if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
       finish();
       return;
     }
     if (trackOnly && event === "PreToolUse") {
       if (!await trackedPreTool(payload, process.env, undefined, finish, time)) {
-        if (tasks && !time.expired()) await trackedTaskEvent(event, payload, process.env, time.remaining()).catch(() => {});
         if (time.expired()) handle(event, payload, process.env, true,
           { reason: trackedToolDenial("sensitive-policy-unavailable"), deliver: finish });
         else finish();
       }
       return;
     }
-    if (tasks) await trackedTaskEvent(event, payload, process.env).catch(() => {
-      activity(process.env, "error", "PA could not verify native task history. Ask the session owner to reconcile the last change.", "task_snapshot_persistence");
-    });
+    // If it is lost, PA's next look still shows the change.
+    const told = news ? reportTask(payload, process.env).catch(() => {}) : undefined;
     const output = handle(event, payload, process.env, trackOnly);
     if (output) process.stdout.write(output);
+    await told;
   } catch (error) {
     if (observe) return;
     if (event === "PreToolUse") {

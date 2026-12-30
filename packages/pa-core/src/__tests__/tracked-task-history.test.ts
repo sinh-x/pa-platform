@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { taskJournal, type NativeSource } from "../deploy/task-journal.js";
+import { taskJournal } from "../deploy/task-journal.js";
 import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES } from "../deploy/task-snapshot.js";
 import { advance, type TaskChange, type TaskRequest } from "../deploy/task-history.js";
 import { launchTasks, taskPublication } from "../tracked-hooks/tasks.js";
@@ -107,6 +107,47 @@ test("V3 empty startup, identical additions, 3/8 to 4/8, delayed and foreign fra
   assert.deepEqual(x.current().snapshot, latest);
 });
 
+test("V2 only a verified absence can survive publication as waiting", t => {
+  const x = fixture(t);
+  assert.deepEqual(x.readState(), { state: "absent" });
+  assert.deepEqual(readdirSync(x.root), []);
+  const waiting = taskPublication(x.readState)();
+  const interrupted = taskJournal(x.root, "d-test", "X", noop, step => {
+    if (step === "intent:rename") throw Error();
+  });
+  assert.equal(interrupted.apply(first).state, "unavailable");
+  assert.deepEqual(x.readState(), { state: "unconfirmed" });
+  assert.deepEqual(waiting(), { state: "unavailable" });
+  assert.deepEqual(readdirSync(x.root), ["tasks-v2-intent"]);
+  assert.equal(x.apply(first).state, "committed");
+  assert.equal(x.submit("late-startup", { action: "initialize" }).state, "replay");
+  const start = x.commit({ action: "start", id: 1 });
+  const current = x.current();
+  assert.equal(x.submit("later-startup", { action: "initialize" }).state, "replay");
+  assert.equal(x.apply(start).state, "replay");
+  assert.deepEqual(x.current(), current);
+  assert.equal(current.snapshot.tasks.length, 1);
+  assert.ok(current.snapshot.tasks[0].startedAt);
+  rmSync(join(x.root, "tasks-v2-current"));
+  assert.deepEqual(x.readState(), { state: "unavailable" });
+});
+
+test("saved lists keep the sequence field that earlier releases wrote and expect", t => {
+  const x = fixture(t);
+  x.commit(add);
+  const path = join(x.root, "tasks-v2-revision-1"), saved = readFileSync(path, "utf8");
+  assert.deepEqual(Object.keys(JSON.parse(saved)), ["version", "generation", "revision", "holder", "request", "payload", "result", "nativeSequence"]);
+  assert.equal(JSON.parse(saved).nativeSequence, 0);
+  // Without the field or with another number the list is damaged, not new.
+  for (const changed of [saved.replace(',"nativeSequence":0', ""), saved.replace('"nativeSequence":0', '"nativeSequence":1')]) {
+    assert.notEqual(changed, saved);
+    writeFileSync(path, changed);
+    assert.deepEqual(x.readState(), { state: "unavailable" });
+  }
+  writeFileSync(path, saved);
+  assert.equal(x.current().snapshot.tasks.length, 1);
+});
+
 test("V3 edit, unlink, retire, terminal and uncertain history", t => {
   const x = fixture(t);
   const original = x.commit(add);
@@ -139,42 +180,6 @@ test("V3 edit, unlink, retire, terminal and uncertain history", t => {
   x.commit({ action: "external", id: 5, status: "pending" });
   x.reject({ action: "delete", id: 5 });
   x.reject({ action: "delete", id: 5, cascade: true } as TaskChange);
-});
-
-test("V3 mixed, foreign, missing and protected native evidence freezes until stable reconciliation", t => {
-  const x = fixture(t);
-  x.commit(add);
-  const request = x.request({ action: "start", id: 1 });
-  let stamp = { generation: "Y", sequence: 1, operation: request.operation, source: "a" };
-  const source: NativeSource = { stamp: () => stamp, matches: () => true };
-  assert.equal(x.apply(request, source).state, "divergence");
-  stamp.generation = "X";
-  source.matches = () => { stamp.sequence++; return true; };
-  assert.equal(x.apply(request, source).state, "divergence");
-  const stale = x.read();
-  assert.equal(stale.state, "stale");
-  assert.equal(stale.frozenAt, stale.snapshot.updatedAt);
-  stamp.sequence = 1;
-  source.matches = s => s.tasks[0].status === "in_progress";
-  assert.equal(x.apply(request, source).state, "committed");
-  const deletion = x.request({ action: "delete", id: 1 });
-  stamp = { ...stamp, sequence: 2, operation: deletion.operation };
-  assert.equal(x.apply(deletion, source).state, "divergence");
-  source.matches = () => false;
-  assert.equal(x.reconcile(deletion, source).state, "unavailable");
-  assert.equal(x.read().state, "stale");
-  source.matches = s => s.tasks.length === 1;
-  assert.equal(x.reconcile(deletion, source).state, "replay");
-  assert.equal(x.current().snapshot.tasks[0].status, "in_progress");
-  const restored = x.current();
-  assert.equal(x.reconcile(deletion, source).state, "replay");
-  assert.equal(x.apply(deletion, source).state, "conflict");
-  assert.deepEqual(x.current(), restored);
-  const next = x.request({ action: "complete", id: 1 });
-  stamp = { ...stamp, sequence: 3, operation: next.operation };
-  source.matches = s => s.tasks[0].status === "completed";
-  assert.equal(x.apply(next, source).state, "committed");
-  assert.equal(x.current().snapshot.tasks[0].status, "completed");
 });
 
 test("V3 injected failures preserve evidence and exactly one successor", t => {
@@ -325,27 +330,4 @@ test("a context read can overlap a footer read while writers stay excluded", t =
   assert.deepEqual(outcomes, ["current", "unavailable"]);
   assert.equal(x.apply(next).state, "committed");
   assert.equal(x.current().snapshot.tasks.length, 2);
-});
-
-test("V3 preflight survives a lost native notification, mixed scan and lost acknowledgement", t => {
-  const x = fixture(t);
-  const original = x.commit(add);
-  const remove = x.request({ action: "delete", id: 1 });
-  assert.equal(x.reserveNative(remove), "reserved");
-  assert.equal(x.read().state, "stale");
-  assert.equal(x.apply(original).state, "divergence");
-  const stamp = { generation: "X", source: "a", sequence: 1, operation: remove.operation };
-  const source: NativeSource = { stamp: () => stamp, matches: () => { stamp.source = "b"; return true; } };
-  assert.equal(x.apply(remove, source).state, "divergence");
-  source.matches = s => s.tasks.length === 0;
-  const interrupted = taskJournal(x.root, "d-test", "X", noop, step => {
-    if (step === "current:verified") throw Error();
-  });
-  assert.equal(interrupted.apply(remove, source).state, "unavailable");
-  assert.equal(x.read().state, "stale");
-  assert.equal(x.apply(remove, source).state, "replay");
-  assert.equal(x.current().snapshot.nextId, 2);
-  assert.equal(x.apply(original).state, "replay");
-  assert.equal(x.current().snapshot.tasks.length, 0);
-  x.commit(add);
 });

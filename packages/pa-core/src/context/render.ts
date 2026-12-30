@@ -1,6 +1,6 @@
-import { deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
+import { NO_TASKS_IN_SESSION, WAITING_FOR_FIRST_TASK, deploymentTaskDurationMs, formatTaskRows, formatTaskSeconds, sanitizeDeploymentTaskText, type TaskClock } from "../deploy/task-snapshot.js";
 import type { ContextReadFailure, ContextReadStage } from "./context-reader.js";
-import type { PaContextSnapshot } from "./context-state.js";
+import { sessionEnded, type PaContextSnapshot } from "./context-state.js";
 import type { ContextTicketState } from "./context-ticket.js";
 import { contextText } from "./context-text.js";
 
@@ -11,13 +11,14 @@ export function contextClock({ deployment, todo, updatedAt }: PaContextSnapshot)
   // Ordinary Pi sessions have a branch-local list and no registry projection.
   const local = !deployment.available && !deployment.id;
   const verified = deployment.projectionAvailable && !deployment.stale;
-  if (verified && deployment.status && deployment.status !== "running") return { interrupted: true };
-  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}) };
-  if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString() };
+  if (sessionEnded(deployment)) return { interrupted: true };
+  if (todo.frozenAt) return { asOf: todo.frozenAt, frozen: true, ...(todo.unverifiedSave ? { saved: true } : {}), ...(todo.lost ? { lost: todo.lost } : {}) };
+  if (local || (verified && deployment.status === "running")) return { asOf: new Date(updatedAt).toISOString(), ...(todo.lost ? { lost: todo.lost } : {}) };
   return {};
 }
 
 export function taskSegment(todo: PaContextSnapshot["todo"], clock: TaskClock): string {
+  if (todo.waiting) return clock.interrupted ? NO_TASKS_IN_SESSION : WAITING_FOR_FIRST_TASK;
   if (todo.notice) return todo.notice;
   const count = `todo:${todo.completed}/${todo.total}`;
   const task = todo.active;
@@ -81,8 +82,8 @@ export function formatContextLines(snapshot: PaContextSnapshot, hints: ContextTe
     ? [...formatTaskRows(snapshot.todo.tasks, contextClock(snapshot), 256).map(line => contextText(line)),
         ...(snapshot.todo.tasks.length > 256 ? ["[task list truncated after 256 tasks]"] : [])]
     : ["No session tasks"];
-  const taskSection = snapshot.todo.notice && !snapshot.todo.frozenAt
-    ? [snapshot.todo.notice]
+  const taskSection = snapshot.todo.waiting || (snapshot.todo.notice && !snapshot.todo.frozenAt)
+    ? [taskSegment(snapshot.todo, contextClock(snapshot))]
     : [...(snapshot.todo.notice ? [snapshot.todo.notice] : []), `Tasks: ${snapshot.todo.completed}/${snapshot.todo.total} completed`, ...taskLines];
   return [
     ...deployment,

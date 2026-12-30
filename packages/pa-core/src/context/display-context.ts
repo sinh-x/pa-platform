@@ -1,7 +1,7 @@
 import { getDeploymentDir } from "../paths.js";
 import { readPublishedTodo } from "../deploy/task-store.js";
 import { deploymentTaskSnapshotPath } from "../deploy/task-snapshot.js";
-import { initialContextSnapshot, type ContextRefreshInput } from "./context-state.js";
+import { initialContextSnapshot, sessionEnded, todoContext, type ContextRefreshInput } from "./context-state.js";
 import { CONTEXT_REGISTRY_TTL_MS, CONTEXT_STARTED_AT_ENV, openDisplayCache, type DisplayCacheRecord } from "./display-cache.js";
 
 export async function observeDisplayContext(
@@ -64,6 +64,7 @@ export function displayContextSnapshot(input: ContextRefreshInput, env: NodeJS.P
     Object.assign(snapshot.deployment, { status: record.projection.status, project: record.projection.project, objective: record.projection.objective,
       projectionAvailable: !stale, stale, ...(stale ? { lastVerifiedTicket: record.projection.ticket, lastVerifiedNone: record.projection.ticket ? undefined : true } : { ticket: record.projection.ticket }) });
     snapshot.stale = stale;
+    if (todo?.settled) snapshot.todo = todoContext(todo, sessionEnded(snapshot.deployment));
   }
   return { snapshot, input: refreshInput, env: resolved, taskSnapshotAvailable: !!todo && (!todo.notice || !!todo.frozenAt) };
 }

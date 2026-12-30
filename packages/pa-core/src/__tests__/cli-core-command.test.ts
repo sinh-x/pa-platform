@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { getDeploymentDir } from "../paths.js";
 import { PA_PI_EXECUTION_MODE_ENV, PI_FOREGROUND_COMPLETION_FILE, appendEvaluatorResult, appendRegistryEvent, closeDb, compactActivityTail, getDeploymentEvents, getDeploymentsByTicketId, getDeployPaths, getPlatformHomeDir, getServePidFilePath, queryDeploymentStatus, queryEvaluatorResultsByTargetDeployment, readPiForegroundCompletion, repositoryMutationLeasePath, runCoreCommand, TicketStore } from "../index.js";
 
 const CONFIG_ROOT = process.env["PA_PHASE5_CONFIG_ROOT"];
@@ -1660,6 +1661,42 @@ test("status wait writes crashed terminal event when deployment pid is stale", a
     const crashed = events.filter((event) => event.event === "crashed");
     assert.equal(crashed.length, 1);
     assert.match(crashed[0]?.error ?? "", /status wait detected stale pid 999999/);
+  });
+});
+
+test("status wait leaves the outcome to a PA process that is still finishing", async () => {
+  await withCliEnv(async () => {
+    const launcher = 4242, runtime = 999999;
+    async function wait(id: string, alive: () => boolean, onSleep: (elapsed: number) => void = () => {}, running = () => false) {
+      appendRegistryEvent({ deployment_id: id, team: "builder", event: "started", timestamp: "2026-04-26T00:00:00.000Z", runtime: "claudecode", pid: runtime });
+      mkdirSync(getDeploymentDir(id), { recursive: true });
+      writeFileSync(join(getDeploymentDir(id), "task-owner.json"), JSON.stringify({ deployment: id, runtime: "claudecode", generation: "g", path: "/x", pid: launcher }));
+      const captured = capture();
+      let elapsed = 0;
+      const code = await runCoreCommand(["status", id, "--wait"], { io: captured.io, clock: () => elapsed, processAlive: pid => pid === launcher ? alive() : running(),
+        sleep: async ms => { elapsed += ms; onSleep(elapsed); } });
+      return { code, elapsed, text: captured.stdout.join("\n"), errors: captured.stderr.join("\n"), ends: getDeploymentEvents(id).filter(event => event.event !== "started").map(event => event.event) };
+    }
+    // The last look at the task list takes its full second, and then PA records the outcome.
+    let recorded = false;
+    const finished = await wait("d-finishing", () => !recorded, elapsed => {
+      if (elapsed < 1000 || recorded) return;
+      recorded = true;
+      appendRegistryEvent({ deployment_id: "d-finishing", team: "builder", event: "completed", timestamp: "2026-04-26T00:00:10.000Z", status: "success", summary: "staged result" });
+    });
+    assert.deepEqual([finished.code, finished.ends], [0, ["completed"]]);
+    assert.match(finished.text, /success - staged result/);
+    // A PA process that never records does not hold the wait for good, and a dead one not at all.
+    const hanging = await wait("d-hanging", () => true);
+    assert.deepEqual([hanging.code, hanging.elapsed, hanging.ends], [1, 30_000, ["crashed"]]);
+    const dead = await wait("d-dead", () => false);
+    assert.deepEqual([dead.code, dead.elapsed, dead.ends], [1, 0, ["crashed"]]);
+    // The runtime ends shortly before the caller's own limit. That limit still holds, and records nothing.
+    process.env["PA_STATUS_WAIT_TIMEOUT"] = "60";
+    let ended = false;
+    const late = await wait("d-late", () => true, elapsed => { ended = elapsed >= 55_000; }, () => !ended);
+    assert.deepEqual([late.code, late.elapsed, late.ends], [1, 60_000, []]);
+    assert.match(late.errors, /Timed out waiting for deployment d-late after 60s/);
   });
 });
 

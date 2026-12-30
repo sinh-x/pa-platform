@@ -13,15 +13,15 @@ interface Intent {
   revision: number;
   request: TaskRequest;
   payload: string;
-  nativeSequence: number;
-  nativeSource?: string;
+  /** Unused. Every saved list has it, and earlier releases expect it. */
+  nativeSequence: 0;
   result: History;
-  restored?: true;
 }
 
 export type Projection = { state: "unavailable" } |
   ({ revision: number; token: string; snapshot: DeploymentTaskSnapshot } &
-    ({ state: "current" } | { state: "stale"; frozenAt: string; reason: "pending" | "divergence" }));
+    ({ state: "current" } | { state: "stale"; frozenAt: string }));
+export type JournalView = Projection | { state: "absent" } | { state: "unconfirmed" };
 
 type Refusal = "busy" | "missing" | "closed" | "active" | "delete" | "prerequisite";
 
@@ -44,13 +44,7 @@ function refusal(change: TaskRequest["change"], snapshot?: DeploymentTaskSnapsho
 
 export type Outcome = { state: "committed" | "replay"; revision: number; token: string; taskId?: number }
   | { state: "rejected"; oversized?: true; refusal?: ReturnType<typeof refusal>; children?: Pick<OpenTaskChildrenError, "parentId" | "action" | "childIds"> }
-  | { state: "unavailable" | "conflict" | "divergence" };
-
-export interface NativeSource {
-  // The adapter supplies these observations independently of the request.
-  stamp(): { generation: string; sequence: number; operation: string; source: string };
-  matches(snapshot: DeploymentTaskSnapshot): boolean;
-}
+  | { state: "unavailable" | "conflict" };
 
 const limit = 16 * 1024 * 1024;
 const prefix = "tasks-v2-";
@@ -107,21 +101,26 @@ function storage(dir: number, check: () => void, fault: (step: string) => void, 
     unlinkSync(path(name));
     fsyncSync(dir);
   }
-  function count() {
+  function inventory() {
+    let revisions = 0;
+    let hasJournalFiles = false;
+    function inspect(name: string) {
+      if (!name.startsWith(prefix)) return;
+      hasJournalFiles = true;
+      if (name.startsWith(prefix + "revision-")) revisions++;
+    }
     if (budget) {
       const folder = opendirSync(root);
-      let revisions = 0;
       try {
         for (let item = folder.readSync(); item; item = folder.readSync()) {
           budget.chargeRecords();
-          if (item.name.startsWith(prefix + "revision-")) revisions++;
+          inspect(item.name);
         }
       } finally { folder.closeSync(); }
-      return revisions;
-    }
-    return readdirSync(root).filter(name => name.startsWith(prefix + "revision-")).length;
+    } else readdirSync(root).forEach(inspect);
+    return { revisions, hasJournalFiles };
   }
-  return { text, read, write, clear, count };
+  return { text, read, write, clear, inventory };
 }
 
 function parse(bytes: string) {
@@ -142,7 +141,7 @@ type Pointer = { revision: number; token: string };
 function load(disk: Disk, deploymentId: string, generation: string) {
   const head: Pointer | undefined = disk.read("current");
   const pending: Pointer | undefined = disk.read("pending");
-  const count = disk.count();
+  const { revisions: count, hasJournalFiles } = disk.inventory();
   requireProof(!head || Number.isSafeInteger(head.revision) && head.revision > 0);
   requireProof(count === (head?.revision ?? 0) || pending && count === (head?.revision ?? 0) + 1);
   const operations = new Map<string, Intent>();
@@ -150,18 +149,10 @@ function load(disk: Disk, deploymentId: string, generation: string) {
   let token: string | null = null;
   function verify(entry: Intent, revision: number) {
     const { request, result, holder } = entry;
-    const previousSequence = latest?.nativeSequence ?? 0;
-    requireProof(entry.nativeSequence === previousSequence || entry.nativeSequence === previousSequence + 1);
-    requireProof(!entry.nativeSequence || entry.nativeSource && (!latest?.nativeSource || entry.nativeSource === latest.nativeSource));
-    requireProof(entry.version === 2 && entry.revision === revision && entry.generation === generation &&
+    requireProof(entry.version === 2 && entry.nativeSequence === 0 && entry.revision === revision && entry.generation === generation &&
       holder.pid > 0 && holder.bootId && holder.startTimeTicks && request.predecessor === token &&
       !operations.has(request.operation) && entry.payload === digest(request));
     validateRequest(request);
-    if (entry.restored) {
-      requireProof(entry.restored === true && latest && entry.nativeSequence === previousSequence + 1 &&
-        digest(latest.result) === digest(result));
-      return;
-    }
     requireProof(digest(advance(deploymentId, latest?.result, request.change, result.snapshot.updatedAt)) === digest(result));
   }
   let link = chain("", JSON.stringify([deploymentId, generation]));
@@ -189,7 +180,7 @@ function load(disk: Disk, deploymentId: string, generation: string) {
     else verify(intent, pending.revision);
     if (count === pending.revision) requireProof(digest(disk.read(body(count))) === pending.token);
   }
-  return { head, pending, latest, operations };
+  return { head, pending, latest, operations, hasJournalFiles };
 }
 
 // The pending pointer identifies exactly one durable intent. Reacquiring
@@ -236,88 +227,24 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
     }
   }
 
-  function read(budget?: JournalReadBudget): Projection {
-    return locked<Projection>(disk => {
-      const { latest, head, pending } = load(disk, deploymentId, generation);
-      if (!latest || !head) return { state: "unavailable" };
-      const snapshot = latest.result.snapshot;
-      const reason = disk.read("native") ? "divergence" : pending ? "pending" : undefined;
+  function readState(budget?: JournalReadBudget): JournalView {
+    return locked<JournalView>(disk => {
+      const { latest, head, pending, hasJournalFiles } = load(disk, deploymentId, generation);
       fault("reader");
-      requireProof(digest(disk.read("current")) === digest(head));
-      return reason ? { ...head, snapshot, state: "stale", frozenAt: snapshot.updatedAt, reason }
+      requireProof(digest(disk.read("current") ?? null) === digest(head ?? null));
+      if (!latest || !head) return { state: hasJournalFiles || pending ? "unconfirmed" : "absent" };
+      const snapshot = latest.result.snapshot;
+      return pending ? { ...head, snapshot, state: "stale", frozenAt: snapshot.updatedAt }
         : { ...head, snapshot, state: "current" };
     }, "read", budget);
   }
 
-  // An adapter that can observe the operation before the host write must
-  // reserve it first. No automatic reader can then call the old list current
-  // during a lost notification or while another process owns the lock.
-  function reserveNative(input: TaskRequest): "reserved" | "unavailable" {
-    const outcome = locked(disk => {
-      const { head, pending, operations } = load(disk, deploymentId, generation);
-      const request: TaskRequest = JSON.parse(JSON.stringify(input));
-      validateRequest(request);
-      requireProof(!pending && !operations.has(request.operation) && request.predecessor === (head?.token ?? null));
-      const dirty = disk.read("native");
-      const payload = digest(request);
-      if (dirty) requireProof(dirty.generation === generation && dirty.payload === payload);
-      else markNative(disk, request, payload);
-      return true;
-    });
-    return outcome === true ? "reserved" : "unavailable";
+  function read(budget?: JournalReadBudget): Projection {
+    const view = readState(budget);
+    return view.state === "absent" || view.state === "unconfirmed" ? { state: "unavailable" } : view;
   }
 
-  function markNative(disk: Disk, request: TaskRequest, payload: string) {
-    const holder = readProcessFingerprint(process.pid);
-    requireProof(holder);
-    disk.write("native", { generation, holder, request, payload });
-  }
-
-  // A protected native deletion can only be reconciled after the source
-  // owner restores the exact PA state and proves the next ordered event.
-  function reconcile(input: TaskRequest, native: NativeSource): Outcome {
-    return locked<Outcome>(disk => {
-      const request: TaskRequest = structuredClone(input);
-      validateRequest(request);
-      const payload = digest(request);
-      let log = load(disk, deploymentId, generation);
-      if (log.pending) {
-        finish(disk, log.pending, log.head);
-        log = load(disk, deploymentId, generation);
-      }
-      const { latest, head, operations } = log;
-      const old = operations.get(request.operation);
-      const dirty = disk.read("native");
-      if (old?.restored && old.payload === payload && !dirty) return receipt(old, "replay");
-      requireProof(latest && head && dirty?.generation === generation && dirty.payload === payload);
-      const before = structuredClone(native.stamp());
-      requireProof(before.generation === generation && before.operation === request.operation && before.source &&
-        (!latest.nativeSource || latest.nativeSource === before.source) &&
-        before.sequence === latest.nativeSequence + (old ? 0 : 1) &&
-        native.matches(structuredClone(latest.result.snapshot)) && digest(before) === digest(native.stamp()));
-      if (old) {
-        requireProof(old === latest && old.restored && old.payload === payload);
-        disk.clear("native");
-        return receipt(old, "replay");
-      }
-      // Restoration consumes the native event but leaves every PA row and
-      // timestamp intact. Persist its sequence before removing divergence.
-      requireProof(request.predecessor === head.token);
-      const holder = readProcessFingerprint(process.pid);
-      requireProof(holder);
-      const entry: Intent = { version: 2, generation, holder, revision: head.revision + 1,
-        request, payload, result: latest.result, restored: true,
-        nativeSequence: before.sequence, nativeSource: before.source };
-      const pointer = { revision: entry.revision, token: digest(entry) };
-      disk.write("intent", entry);
-      disk.write("pending", pointer);
-      finish(disk, pointer, head);
-      disk.clear("native");
-      return receipt(entry, "replay");
-    });
-  }
-
-  function apply(input: TaskRequest, native?: NativeSource, resolveOperation = false): Outcome {
+  function apply(input: TaskRequest, resolveOperation = false): Outcome {
     return locked<Outcome>(disk => {
       let log = load(disk, deploymentId, generation);
       if (log.pending) {
@@ -330,66 +257,40 @@ export function taskJournal(deployDir: string, deploymentId: string, generation:
       // this same lock, including after an acknowledgement was lost.
       if (resolveOperation) request.predecessor = old ? old.request.predecessor : log.head?.token ?? null;
       const payload = digest(request);
-      const dirty = disk.read("native");
-      if (dirty && (!native || dirty.payload !== payload || dirty.generation !== generation)) return { state: "divergence" };
-      if (old?.restored) return { state: "conflict" };
-      if (old && old.payload === payload && !dirty) return receipt(old, "replay");
-      if (native && !dirty) markNative(disk, request, payload);
-      const reject = (state: "conflict" | "rejected"): Outcome => ({ state: native ? "divergence" : state });
-      if (old && old.payload !== payload) return reject("conflict");
+      if (old) return old.payload === payload ? receipt(old, "replay") : { state: "conflict" };
       const { latest, head } = log;
-      try { validateRequest(request); } catch { return reject("rejected"); }
-      if (!old && request.change.action === "initialize" && latest && !native) return receipt(latest, "replay");
-      if (!old && request.predecessor !== (head?.token ?? null)) return reject("conflict");
+      try { validateRequest(request); } catch { return { state: "rejected" }; }
+      if (request.change.action === "initialize" && latest) return receipt(latest, "replay");
+      if (request.predecessor !== (head?.token ?? null)) return { state: "conflict" };
       const holder = readProcessFingerprint(process.pid);
       requireProof(holder);
       let result: History;
       try {
-        result = old?.result ?? advance(deploymentId, latest?.result, request.change, new Date().toISOString());
+        result = advance(deploymentId, latest?.result, request.change, new Date().toISOString());
       } catch (error) {
-        if (!native && error instanceof OpenTaskChildrenError) {
+        if (error instanceof OpenTaskChildrenError) {
           const { parentId, action, childIds } = error;
           return { state: "rejected", children: { parentId, action, childIds } };
         }
-        if (resolveOperation && !native) return { state: "rejected", refusal: refusal(request.change, latest?.result.snapshot) };
-        return reject("rejected");
+        return resolveOperation ? { state: "rejected", refusal: refusal(request.change, latest?.result.snapshot) } : { state: "rejected" };
       }
       // Keep the last confirmed list readable. The transport also needs room
-      // for its reply envelope. Native changes already made must stay stale.
+      // for its reply envelope.
       if (Buffer.byteLength(JSON.stringify(result.snapshot)) + 1 > MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES) {
-        return native ? { state: "divergence" } : { state: "rejected", oversized: true };
-      }
-      let nativeSequence = latest?.nativeSequence ?? 0;
-      let nativeSource = latest?.nativeSource;
-      if (native) {
-        const before = structuredClone(native.stamp());
-        if (before.generation !== generation || before.operation !== request.operation || !before.source ||
-            (nativeSource && nativeSource !== before.source) ||
-            !Number.isSafeInteger(before.sequence) || before.sequence !== nativeSequence + (old ? 0 : 1) ||
-            !native.matches(structuredClone(result.snapshot)) || digest(before) !== digest(native.stamp())) {
-          return { state: "divergence" };
-        }
-        nativeSequence = before.sequence;
-        nativeSource = before.source;
-        if (old) {
-          requireProof(latest === old);
-          disk.clear("native");
-          return receipt(old, "replay");
-        }
+        return { state: "rejected", oversized: true };
       }
       const revision = (head?.revision ?? 0) + 1;
-      const entry: Intent = { version: 2, generation, revision, holder, request, payload, result, nativeSequence, nativeSource };
+      const entry: Intent = { version: 2, generation, revision, holder, request, payload, result, nativeSequence: 0 };
       const pointer = { revision, token: digest(entry) };
       disk.write("intent", entry);
       disk.write("pending", pointer);
       finish(disk, pointer, head);
-      if (native) disk.clear("native");
       fault("ack");
       return receipt(entry, "committed");
-    }, "write", undefined, resolveOperation && !native ? { state: "rejected", refusal: { reason: "busy" } } : undefined);
+    }, "write", undefined, resolveOperation ? { state: "rejected", refusal: { reason: "busy" } } : undefined);
   }
   function submit(operation: string, change: TaskRequest["change"]) {
-    return apply({ operation, change, predecessor: null }, undefined, true);
+    return apply({ operation, change, predecessor: null }, true);
   }
-  return { read, apply, submit, reconcile, reserveNative };
+  return { read, readState, apply, submit };
 }

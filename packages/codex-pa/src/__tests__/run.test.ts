@@ -27,12 +27,12 @@ import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import test, { type TestContext } from "node:test";
-import { TicketStore, associateDeploymentTicket, closeDb, getDb, getDeploymentEvents, parseTrackedRunArgs } from "@pa-platform/pa-core";
+import { TicketStore, associateDeploymentTicket, closeDb, getDb, getDeploymentEvents, parseTrackedRunArgs, runCoreCommand } from "@pa-platform/pa-core";
 import { codexStartup, codexRuntime, runTrackedCodex } from "../run.js";
 import { sessionTask, sessionReport } from "../session-tools.js";
 import { handle } from "../bridge/hook.js";
@@ -548,6 +548,121 @@ const footerText = (out: string): string => {
   const { text } = JSON.parse(out).result.contents[0];
   return JSON.stringify(JSON.parse(text));
 };
+
+test("Codex waits only for clean history under the task owner lock", async t => {
+  await codexFixture(t, async (root, launch, log) => {
+    const result = await launch([], { run: async (_, __, { env, onPid }) => {
+      const host = commandHost(root, env);
+      onPid!(host.pid);
+      const dir = env.PA_DEPLOYMENT_DIR!;
+      const footer = async () => footerText((await host.run([built("statusline.js")], footerRequest(root))).out);
+      const pointer = join(dir, "tasks-v2-current");
+      try {
+        assert.match(await footer(), /Waiting for first task/);
+        assert.equal(existsSync(pointer), false);
+        const release = await holdLock(dir);
+        try {
+          assert.doesNotMatch(await footer(), /Waiting for first task|No task added yet|0\/0/);
+        } finally { await release(); }
+        assert.equal((await host.run([built("cli.js"), "task", "add", "Check"])).status, 0);
+        assert.match(await footer(), /0\/1/);
+        const saved = readFileSync(pointer);
+        rmSync(pointer);
+        assert.doesNotMatch(await footer(), /Waiting for first task|No task added yet|0\/0/);
+        assert.equal(existsSync(pointer), false);
+        writeFileSync(pointer, saved, { mode: 0o600 });
+        assert.match(await footer(), /0\/1/);
+        for (const length of [2000, 2001]) {
+          const invalid = "private-marker\x1b\nReason: ".padEnd(length, "🧪");
+          const args = [built("cli.js"), "task", "add", invalid];
+          const result = await host.run(args);
+          assert.deepEqual(await host.run(args, "", { ...env, NO_COLOR: "1" }), result);
+          assert.equal(result.status, 1);
+          assert.equal(result.out, "");
+          assert.doesNotMatch(result.err, /private-marker|\x1b/);
+          assert.ok(result.err.length <= 2000);
+          for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) {
+            assert.equal(result.err.split(label + ":").length, 2);
+          }
+        }
+        assert.deepEqual(readFileSync(pointer), saved);
+        // A planned task that is deleted again was still added.
+        assert.equal((await host.run([built("cli.js"), "task", "delete", "1"])).status, 0);
+        const emptied = await footer();
+        assert.match(emptied, /No session tasks/);
+        assert.doesNotMatch(emptied, /Waiting for first task|No task added yet/);
+      } finally { host.kill(); }
+      return { exitCode: 0 };
+    } });
+    assert.equal(result, 0, log.join("\n"));
+  });
+});
+
+test("a new Codex list waits and a damaged one never does, in the footer and in pa status", async t => {
+  const waiting = /Waiting for first task/, never = /Waiting for first task|No tasks in this session|No task added yet|0\/0/;
+  const damaged = /Task timing unavailable · last update unverified/;
+  await codexFixture(t, async (root, launch, log) => {
+    const status = async (id: string) => {
+      const lines: string[] = [], io = { stdout: (line: string) => { lines.push(line); }, stderr: (line: string) => { lines.push(line); } };
+      assert.equal(await runCoreCommand(["status", id], { binaryName: "pa", io }), 0, lines.join("\n"));
+      return lines.join("\n");
+    };
+    /** Everything the reader could have touched. */
+    const files = (dir: string) => readdirSync(dir).filter(name => /task/.test(name)).sort()
+      .map(name => [name, statSync(join(dir, name)).isFile() ? readFileSync(join(dir, name), "utf8") : ""]);
+    for (const end of ["absent", "initialized", "early task", "unfinished save", "pointer lost"]) {
+      let id = "", dir = "";
+      assert.equal(await launch([], { run: async (_, __, { env, onPid }) => {
+        id = env.PA_DEPLOYMENT_ID!; dir = env.PA_DEPLOYMENT_DIR!;
+        const host = commandHost(root, env);
+        onPid!(host.pid);
+        const footer = async () => footerText((await host.run([built("statusline.js")], footerRequest(root))).out);
+        const { generation } = JSON.parse(readFileSync(join(dir, "task-owner.json"), "utf8"));
+        const journal = taskJournal(dir, id, generation, () => {});
+        try {
+          let before = files(dir);
+          assert.match(await footer(), waiting);
+          assert.match(await status(id), /\n\nWaiting for first task$/);
+          assert.deepEqual(files(dir), before);
+          if (end === "absent") return { exitCode: 0 };
+          if (end === "early task") {
+            // A task that comes before the startup message stays, with one clock.
+            assert.equal((await host.run([built("cli.js"), "task", "add", "Early"])).status, 0);
+            assert.equal((await host.run([built("cli.js"), "task", "start", "1"])).status, 0);
+            assert.equal(journal.submit("startup", { action: "initialize" }).state, "replay");
+            const view = journal.read();
+            assert.ok(view.state === "current" && view.snapshot.tasks.length === 1 && view.snapshot.tasks[0]!.startedAt);
+            assert.match(await footer(), /0\/1[^]*#1[^]*Early/);
+            assert.match(await status(id), /0\/1 completed[^]*▶ #1 Early · running /);
+            return { exitCode: 0 };
+          }
+          assert.equal(journal.submit("startup", { action: "initialize" }).state, "committed");
+          assert.match(await footer(), waiting);
+          assert.match(await status(id), /\n\nWaiting for first task$/);
+          if (end === "initialized") return { exitCode: 0 };
+          // Damage: PA was interrupted in its first save, or the pointer is gone.
+          if (end === "pointer lost") rmSync(join(dir, "tasks-v2-current"));
+          else for (const name of ["current", "revision-1"]) rmSync(join(dir, "tasks-v2-" + name));
+          before = files(dir);
+          assert.doesNotMatch(await footer(), never);
+          const text = await status(id);
+          assert.match(text, damaged);
+          assert.doesNotMatch(text, never);
+          assert.deepEqual(files(dir), before);
+        } finally { host.kill(); }
+        return { exitCode: 0 };
+      } }), 0, log.join("\n"));
+      const before = files(dir), after = await status(id);
+      if (end === "absent" || end === "initialized") assert.match(after, /\n\nNo tasks in this session$/);
+      else if (end === "early task") assert.match(after, /▶ #1 Early · interrupted · end unknown$/);
+      else {
+        assert.match(after, damaged);
+        assert.doesNotMatch(after, never);
+      }
+      assert.deepEqual(files(dir), before);
+    }
+  });
+});
 
 test("Codex reports an oversized change on stderr and preserves the list", async t => {
   await codexFixture(t, async (root, launch, log) => {

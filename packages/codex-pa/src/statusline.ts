@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
-  deploymentTaskDurationMs, deploymentTaskSnapshotPath, getDeploymentDir, queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus,
+  WAITING_FOR_FIRST_TASK, deploymentTaskDurationMs, deploymentTaskSnapshotPath, noTaskYet, getDeploymentDir, queryReadonlyDeploymentEvents, queryReadonlyDeploymentStatus,
   readDeploymentTaskSnapshot, readRunningDeployments,
 } from "@pa-platform/pa-core";
 import { taskThreadDigest, taskThreadFile } from "./events.js";
@@ -96,11 +96,14 @@ function tasksFor(dir: string, id: string, now: Date): StatusTasks {
   const path = deploymentTaskSnapshotPath(dir);
   if (!lstatSync(path, { throwIfNoEntry: false })) return { state: "unavailable" };
   if (realpathSync(path) !== path || !lstatSync(path).isFile()) throw Error();
-  return fromTasks(readDeploymentTaskSnapshot(path, id).tasks, now);
+  return fromTasks(readDeploymentTaskSnapshot(path, id), now);
 }
 
-function fromTasks(tasks: ReturnType<typeof readDeploymentTaskSnapshot>["tasks"], now: Date): StatusTasks {
-  if (!tasks.length) return { state: "empty" };
+function fromTasks(snapshot: ReturnType<typeof readDeploymentTaskSnapshot>, now: Date): StatusTasks {
+  if (noTaskYet(snapshot)) return { state: "waiting", text: WAITING_FOR_FIRST_TASK };
+  const { tasks } = snapshot;
+  // Its planned tasks were deleted again. `pa status` says the same.
+  if (!tasks.length) return { state: "waiting", text: "No session tasks" };
   const active = tasks.find(t => t.status === "in_progress");
   const elapsedMs = active ? deploymentTaskDurationMs(active, now.toISOString()) : undefined;
   return { state: "ok", completed: tasks.filter(t => t.status === "completed").length, total: tasks.length,
@@ -137,7 +140,7 @@ export async function footerLayout(state: State, current: () => boolean, now = n
     if (!current() || git.signal?.aborted) throw Error();
     if (latest?.waiting) return WAITING;
     if (latest && latest.view.state !== "current") throw Error();
-    const tasks = latest?.view.state === "current" ? fromTasks(latest.view.snapshot.tasks, now) : tasksFor(owner.dir, owner.id, now);
+    const tasks = latest?.view.state === "current" ? fromTasks(latest.view.snapshot, now) : tasksFor(owner.dir, owner.id, now);
     const model = state.thread?.model;
     const percent = state.thread?.usage?.context?.used_percentage;
     const input: StatusDisplayInput = {

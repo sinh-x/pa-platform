@@ -48,7 +48,7 @@ export function readSessions(day: LocalDay, read: RegistryDayRead, access: Omit<
     if (earlier && end?.kind === "unknown" && closed !== undefined && inLocalDay(day, closed)) reasons.registry.add("end-time-unknown");
 
     // Only a real exit ends the work. PA can close the record of a run that goes on.
-    const window = { id: run.id, runtime: run.runtime, folder: join(root, run.id), from: Math.max(day.start, start ?? day.start), to: Math.min(day.until, (exit ?? Infinity) + 1) };
+    const window = { id: run.id, runtime: run.runtime, folder: join(root, run.id), from: Math.max(day.start, start ?? day.start), to: Math.min(day.until, (exit ?? Infinity) + 1), closed };
     const progress = readProgress(window, budgets.progress);
     run.activity = progress.activity;
     for (const reason of progress.log) reasons["activity-log"].add(reason);

@@ -2274,3 +2274,13 @@ for (const runtime of ["pi", "claudecode"] as const) for (const name of ["marker
     });
   });
 }
+
+test("shared text about the todo tool names Claude Code's task tools in whole sentences (PAP-470)", () => {
+  const teamConfig = { name: "sample", description: "Sample", agents: [], default_mode: "a", deploy_modes: [{ id: "a", label: "A", mode_type: "work" }],
+    objective: "Use the actually exposed `todo` tool. If `todo` is unavailable, say so. My todo list stays." } as unknown as Parameters<typeof generatePrimer>[0]["teamConfig"];
+  const claude = generatePrimer({ runtime: "claudecode", teamConfig, mode: "a" });
+  assert.ok(claude.includes("Use the actually exposed task tool set (`TaskCreate`, `TaskUpdate` and `TaskList`). " +
+    "If the task tool set (`TaskCreate`, `TaskUpdate` and `TaskList`) is unavailable, say so. My todo list stays."), claude);
+  assert.doesNotMatch(claude, /TodoWrite/);
+  assert.ok(generatePrimer({ runtime: "pi", teamConfig, mode: "a" }).includes("Use the actually exposed `todo` tool. If `todo` is unavailable"));
+});

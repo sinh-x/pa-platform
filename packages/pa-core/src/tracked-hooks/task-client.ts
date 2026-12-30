@@ -1,6 +1,8 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomUUID } from "node:crypto";
+import { claudeTasksPath } from "../deploy/claude-task-list.js";
+import { getDeploymentDir } from "../paths.js";
 import { MAX_DEPLOYMENT_TASK_SNAPSHOT_BYTES, OpenTaskChildrenError } from "../deploy/task-snapshot.js";
 import { Socket } from "node:net";
 import { nativeSocket, receive } from "./channel.js";
@@ -23,22 +25,27 @@ export function inLaunchDirectory(root?: string, directory?: string): boolean {
   } catch { return false; }
 }
 
-export type NativeEvent = {
-  action: "native";
-  phase: "reserve" | "result";
-  session: string;
+/** Asks PA to look at Claude Code's list. It carries no title and no state, so nothing in it can reach a display. */
+export interface TaskNews {
+  action: "look";
   list: string;
-  change: TaskChange;
-  resultId?: number;
-};
-export type TaskCommand = NativeEvent | TaskChange | { action: "list" | "observe" | "invalidate" };
+  task: number;
+  change: "new" | "changed" | "deleted";
+}
+export type TaskCommand = TaskNews | TaskChange | { action: "list" | "observe" | "invalidate" };
 export interface TaskDelivery {
   view: Projection;
   epoch: number;
   waiting?: boolean;
+  /** The task owner did not answer. Only this launch's own saved Claude Code list may be shown. */
+  saved?: true;
+  /** A copy of a list that PA does not own. Every save of it was true when PA looked. */
+  copy?: true;
 }
 
 export class TaskRefusalError extends Error {}
+/** Nobody answered in time. A refusal is an answer. */
+class NoAnswerError extends Error {}
 
 function taskRefusal(value: unknown): Error {
   if (!value || typeof value !== "object") return Error();
@@ -105,14 +112,16 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
   const message = JSON.stringify({ id, deployment, command, operation: options.operation ?? id, epoch: options.epoch });
   const deadline = performance.now() + (options.timeout ?? 2000);
   const fd = nativeSocket()(path, pid);
-  if (!Number.isInteger(fd) || fd < 0) throw Error();
+  if (!Number.isInteger(fd) || fd < 0) throw new NoAnswerError();
   const socket = new Socket({ fd, readable: true, writable: true, allowHalfOpen: true });
   try {
     return await new Promise<TaskDelivery>((resolve, reject) => {
-      const timer = setTimeout(() => socket.destroy(), Math.max(1, deadline - performance.now()));
-      socket.once("close", () => { clearTimeout(timer); reject(Error()); });
+      let late = false;
+      const timer = setTimeout(() => { late = true; socket.destroy(); }, Math.max(1, deadline - performance.now()));
+      socket.once("close", () => { clearTimeout(timer); reject(late ? new NoAnswerError() : Error()); });
       receive(socket, reply => {
-        if (reply.id !== id || performance.now() >= deadline) return reject(Error());
+        if (reply.id !== id) return reject(Error());
+        if (performance.now() >= deadline) return reject(new NoAnswerError());
         if (reply.refusal && !reply.delivery && !reply.openChildren && !reply.oversized) return reject(taskRefusal(reply.refusal));
         if (reply.oversized === true && !reply.delivery && !reply.openChildren) return reject(new TaskSizeError());
         if (reply.openChildren && !reply.delivery && (command.action === "complete" || command.action === "cancel")) {
@@ -130,6 +139,16 @@ export async function taskCall(env: NodeJS.ProcessEnv, command: TaskCommand, opt
   } finally { socket.destroy(); }
 }
 
+/** The list that PA saved for exactly the launch this environment names. */
+function ownSavedList(env: NodeJS.ProcessEnv): boolean {
+  try {
+    const id = env.PA_DEPLOYMENT_ID!, dir = getDeploymentDir(id);
+    const owner = JSON.parse(readFileSync(join(dir, "task-owner.json"), "utf8"));
+    return owner.runtime === "claudecode" && owner.deployment === id && !!owner.generation && owner.generation === env.PA_CPA_SESSION_ID &&
+      owner.path === env.PA_TASK_SOCKET && String(owner.pid) === env.PA_TASK_OWNER && existsSync(claudeTasksPath(dir));
+  } catch { return false; }
+}
+
 export function hasTaskOwner(dir: string) {
   // A legacy publisher can be handed a non-directory destination. Leave
   // that error to its existing best-effort write diagnostic.
@@ -138,9 +157,16 @@ export function hasTaskOwner(dir: string) {
     !!lstatSync(join(dir, name), { throwIfNoEntry: false }));
 }
 
-export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelivery, timeout?: number) {
-  const result = await taskCall(env, { action: "observe" }, { epoch: previous?.epoch, timeout });
-  if (previous && (previous.view.state !== result.view.state ||
+export async function observeTasks(env: NodeJS.ProcessEnv, previous?: TaskDelivery, timeout?: number): Promise<TaskDelivery> {
+  if (previous?.saved) return previous;
+  let result: TaskDelivery;
+  try { result = await taskCall(env, { action: "observe" }, { epoch: previous?.epoch, timeout }); }
+  catch (error) {
+    if (error instanceof NoAnswerError && ownSavedList(env)) return { saved: true, epoch: 0, view: { state: "unavailable" } };
+    throw error;
+  }
+  // The display read its copy between two answers of the same launch. A look in between makes it no less true.
+  if (previous && !result.copy && (previous.waiting !== result.waiting || previous.view.state !== result.view.state ||
       (previous.view.state !== "unavailable" && result.view.state !== "unavailable" &&
         previous.view.token !== result.view.token))) throw Error();
   return result;

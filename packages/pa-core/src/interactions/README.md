@@ -6,10 +6,14 @@ The launch-tasks export requires the supervisor receipt and an attached
 task or display peer. Only the task peer can write. A display selection
 rechecks the committed token on delivery and disposes its attachment on
 switch. The private v2 journal keeps ordered, replayable intent and result
-records under a Linux directory lock. A native producer reserves an observed
-change before dispatch when possible and supplies stable source observations
-for reconciliation. A mismatch freezes the last verified save. This core
-interface adds no host registration, CLI form or legacy snapshot migration.
+records under a Linux directory lock. Pi and Codex write their lists this way.
+This core interface adds no host registration, CLI form or legacy snapshot
+migration.
+
+Claude Code owns its list. The supervisor looks at it and replaces one private
+file, which is a copy for displays without a history or proof (PAP-470).
+[Claude Code's own list](../../../../docs/pap-463/launch-signals.md#claude-codes-own-list)
+describes it.
 
 ## PAP-463 tracked launch selection
 

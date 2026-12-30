@@ -80,21 +80,14 @@ export function compareHooks(host: Host, launch: Launch, catalog: Buffer) {
   } : undefined;
   const optOut = expect([], { PA_RUN_CONTEXT: "0" }, [], undefined,
     requested.map(([id]) => id).filter(id => id.endsWith(".context-view") || id.endsWith(".startup-observation")));
-  // Same call-site omission as tracked-run.ts when there is no ordered reader.
-  const observedAdapter = selectHooks(host, headless, {}, { catalog, unavailable: new Set() });
-  if (host === "claudecode") {
-    assert.ok(observedAdapter.selected.delete("claudecode.accepted-task-events"));
-    observedAdapter.causes.add("adapter");
-  }
-  const modeled = observedAdapter.disposition();
-  const omitted = host === "claudecode" ? ["claudecode.accepted-task-events"] : [];
-  assert.deepEqual(modeled.lost, omitted);
-  const selected = requested.filter(([id]) => !omitted.includes(id));
-  assert.deepEqual([...modeled.selected].map(([id, x]) => [id, x.adapter, x.provider]), selected);
-  assert.equal(Boolean(modeled.warning), omitted.length === 1);
-  if (omitted.length) assert.match(modeled.warning!, /accepted task updates/);
+  // PA reads Claude Code's own list itself (PAP-470), so no launch omits the task duty.
+  const modeled = selectHooks(host, headless, {}, { catalog, unavailable: new Set() });
+  assert.deepEqual(modeled.lost, []);
+  assert.equal(modeled.warning, undefined);
+  const selected = [...modeled.selected].map(([id, x]) => [id, x.adapter, x.provider]);
+  assert.deepEqual(selected, requested);
   return { healthy, handlerMissing, optOut, piClaims, unbound: { selected: [], omitted: unbound.lost, warnings: 1 },
-    modeled: { selected, groups: modeled.resources, omitted, warnings: Number(Boolean(modeled.warning)) },
+    modeled: { selected, groups: modeled.resources, omitted: modeled.lost, warnings: Number(Boolean(modeled.warning)) },
     native: host === "codex" ? { unbound: "no selection", bound: "no verified security registration, trust or denial", trustedControl: "not run; installation owner", verifiedDuties: 0 } : "not observed" };
 }
 

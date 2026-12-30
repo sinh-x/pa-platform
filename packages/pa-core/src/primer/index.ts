@@ -914,7 +914,7 @@ function adaptContentForRuntime(content: string, runtime: RuntimeName): string {
       .replace(/\bScheduleWakeup\b/g, "scheduled deployment capability");
   }
   if (runtime === "claudecode") {
-    // Claude Code keeps its native tool names (AskUserQuestion, TodoWrite); only
+    // Claude Code keeps its native tool names (AskUserQuestion, TaskCreate); only
     // the PA launcher wording and Pi-specific tool names are adapted.
     return adapted
       .replace(LEGACY_ENV_COMMAND_PREFIX_RE, "$1")
@@ -926,7 +926,8 @@ function adaptContentForRuntime(content: string, runtime: RuntimeName): string {
       .replace(/\bpa commands\b/g, "cpa commands")
       .replace(/\bpa command\b/g, "cpa command")
       .replace(EXTERNAL_AGENT_SKILLS_PATH_RE, "packaged pa-platform skills")
-      .replace(/`todo`/g, "`TodoWrite`");
+      .replace(/`todo` tool\b/g, "task tool set (`TaskCreate`, `TaskUpdate` and `TaskList`)")
+      .replace(/`todo`/g, "the task tool set (`TaskCreate`, `TaskUpdate` and `TaskList`)");
   }
   return adapted;
 }

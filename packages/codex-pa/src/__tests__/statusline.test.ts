@@ -111,7 +111,7 @@ test("trusted SessionStart proves emptiness once and never binds the first foote
   const observe = () => observeStatusStart(JSON.stringify({ hook_event_name: "SessionStart", session_id: "native-1",
     source: "startup", cwd: process.env.HOME }), { ...env, PA_REPO: process.env.HOME });
   observe();
-  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.match(await read("native-1"), /demo · d-123abc · <> · Waiting for first task/);
   assert.equal(await read("foreign"), "PA unavailable");
   sessionTask(["add", "Check startup"]);
   assert.equal(await start(), undefined);
@@ -155,7 +155,7 @@ test("launch-only startup links one empty footer without a tool or transcript bi
   assert.equal(existsSync(proof), false);
   assert.equal(await read("other"), "PA · Waiting for first task");
   observeStatusStart(raw, context);
-  assert.match(await read("native-1"), /demo · d-123abc · <> · No task added yet/);
+  assert.match(await read("native-1"), /demo · d-123abc · <> · Waiting for first task/);
   assert.equal(statSync(proof).mode & 0o777, 0o600);
   assert.equal(existsSync(pointer), false);
   sessionTask(["add", "Do work"]);
@@ -252,6 +252,81 @@ test("resource reads require advertised UI styling and respect NO_COLOR", async 
   assert.doesNotMatch(await read(0), /"color"/);
   assert.doesNotMatch(await read(1, "1"), /"color"/);
   assert.match(await read(1), /"color":"status-mode"/);
+});
+
+type ResourceNode = string | { type: string; children?: ResourceNode[] };
+
+function resourceText(node: ResourceNode): string {
+  if (typeof node === "string") return node;
+  const parts = (node.children ?? []).map(resourceText);
+  return parts.join(node.type === "text" ? "" : " ");
+}
+
+async function readTaskResource(thread = "native-1", current = () => true) {
+  const uri = "ui://pa-task-status/footer";
+  const response = await respond("resources/read", { uri,
+    _meta: { "com.openai/codex-statusline-state": { thread: { id: thread } } },
+  }, current) as { contents: { uri: string; mimeType: string; text: string }[] };
+  assert.equal(response.contents.length, 1);
+  const [resource] = response.contents;
+  assert.equal(resource!.uri, uri);
+  assert.equal(resource!.mimeType, "application/json");
+  return resourceText(JSON.parse(resource!.text));
+}
+
+test("a scoped task resource moves from waiting through two local tasks", async t => {
+  // The fixture authenticates local task writes through the legacy snapshot path.
+  // Resource replies here are independent of any Codex host refresh or paint.
+  const { dir, env } = taskFixture(t)("d-123abc", true);
+  Object.assign(process.env, env);
+  assert.match(await readTaskResource(), /Waiting for first task/);
+  assert.equal(existsSync(deploymentTaskSnapshotPath(dir)), false);
+
+  assert.equal(sessionTask(["add", "Inspect"]).tasks[0]?.status, "pending");
+  const pending = await readTaskResource();
+  assert.match(pending, /\b0\/1\b/);
+  assert.doesNotMatch(pending, /Waiting for first task|#1/);
+
+  assert.equal(sessionTask(["start", "1"]).tasks[0]?.status, "in_progress");
+  const inspecting = await readTaskResource();
+  assert.match(inspecting, /\b0\/1\b/);
+  assert.match(inspecting, /#1 Inspect\b/);
+
+  sessionTask(["add", "Verify"]);
+  sessionTask(["complete", "1"]);
+  const verifying = sessionTask(["start", "2"]);
+  assert.deepEqual(verifying.tasks.map(task => task.status), ["completed", "in_progress"]);
+  const progress = await readTaskResource();
+  assert.match(progress, /\b1\/2\b/);
+  assert.match(progress, /#2 Verify\b/);
+  assert.doesNotMatch(progress, /#1|Inspect/);
+  assert.equal(await readTaskResource("native-2"), "PA unavailable");
+  assert.equal(await readTaskResource("native-1", () => false), "PA unavailable");
+
+  const finished = sessionTask(["complete", "2"]);
+  assert.deepEqual(finished.tasks.map(task => task.status), ["completed", "completed"]);
+  const complete = await readTaskResource();
+  assert.match(complete, /\b2\/2\b/);
+  assert.doesNotMatch(complete, /#\d|Inspect|Verify/);
+});
+
+test("a separate scoped task resource reports a verified startup as waiting", async t => {
+  const { dir, env, launch } = taskFixture(t)("d-456abc", true);
+  const cwd = process.env.HOME!;
+  const context = { ...env, PA_REPO: cwd };
+  Object.assign(process.env, context);
+  writeFileSync(launch, JSON.stringify({ nonce: env.PA_CODEX_LAUNCH, cwd, interactive: true, statusStart: true }));
+  observeStatusStart(JSON.stringify({
+    hook_event_name: "SessionStart", source: "startup", session_id: "native-1", cwd,
+  }), context);
+
+  const snapshot = deploymentTaskSnapshotPath(dir);
+  const initialized = readFileSync(snapshot, "utf8");
+  const empty = await readTaskResource();
+  assert.match(empty, /d-456abc · <> · Waiting for first task/);
+  assert.doesNotMatch(empty, /No task added yet|#\d/);
+  assert.equal(await readTaskResource("native-2"), "PA unavailable");
+  assert.equal(readFileSync(snapshot, "utf8"), initialized);
 });
 
 test("legacy task writers keep their lock and error contracts", t => {
