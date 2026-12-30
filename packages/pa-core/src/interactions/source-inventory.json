@@ -327,7 +327,7 @@
     "packages/codex-pa/src/run.ts": "42cafa24265416fb242e7f09a5a4c8fe9e2dc5bfa582d71a4d5485c5f7e0457a",
     "packages/codex-pa/src/bridge/hook.ts": "309d986a24c6b03a693861d85eba6f28fa8529fdc88d1208fbdab76b8dadabc2",
     "packages/pa-core/src/facts/dashboard-read.ts": "c206cc461698bf12c8eb2f65a5e4db07aefd8a7f241ffa9ef6a0b7df4f39cc75",
-    "packages/pi-pa/src/project-dashboard-facts.ts": "66fe2d84cac445a637a4bdc8dcd6a39dff50a0062d12427b04b006a4cbae1779",
+    "packages/pi-pa/src/project-dashboard-facts.ts": "4809235bc3697042a2f2d7a16fa9464addcf4f0b81580079c25f4aa634f78750",
     "packages/codex-pa/src/statusline.ts": "5f41aeaae8b0687a49e2bc650d28a8e92026eca7b977f15afbcc4538f5849955",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",
@@ -414,8 +414,8 @@
     "packages/pa-core/native/daily-facts.c": "2ff7a43bad4c005eea1a696bd8458f8eaf48688da42e328d4905692ec5375bed",
     "packages/pa-core/src/facts/compact-read.ts": "6e574467774afa2a26b8ddc6801127cf3c4ff300ad8d95bba246f51a792f30d7",
     "packages/pi-pa/src/activity-dashboard-page.ts": "6333050e3b1fc3a1042f782a1d1ec36343d879786d5f804d288c5c33f705a3b0",
-    "packages/pi-pa/src/daily-facts-controller.ts": "aed5e060feb4cb659acda8024776b1fe4625dbf8cb624d945b1bad0791e463dd",
-    "packages/pi-pa/src/daily-facts-runner.ts": "9405116c0329d20cd5b907a39369d0a359cfca0c0a4e6067a52fa4eb7f7f8021",
+    "packages/pi-pa/src/daily-facts-controller.ts": "c02d45d9d5217ba3d759a22e246f95f4594cd1e2fb614d25373a8538643f4ece",
+    "packages/pi-pa/src/daily-facts-runner.ts": "327ca9c9c391067f8d4eda632a3d28c11f08a61a41cbf8a5b7665bdf4f75e931",
     "packages/pa-core/src/daily-activity/ticket-records.ts": "9c61c42600ac9b626a0df91e60503b1d057355c45f12d72f160fa4cf4e12cc40"
   }
 }

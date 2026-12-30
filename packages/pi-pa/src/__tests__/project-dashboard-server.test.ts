@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -198,7 +201,7 @@ test("daily history uses guarded canonical selectors and a separate worker", asy
 });
 
 import { dailyFactsController } from "../daily-facts-controller.js";
-import { collectionResult, type Collector, type Selection } from "../daily-facts-runner.js";
+import { collectionResult, collectWithPa, supervisePa, type Collector, type Selection } from "../daily-facts-runner.js";
 import type { CompactFacts } from "@pa-platform/pa-core";
 
 const day = "2026-12-27";
@@ -252,8 +255,11 @@ test("Daily Facts admits only a dated empty same-origin POST following a safe se
 });
 
 function fixture(collect: Collector, date=day) {
-  let time=at, saved: ReturnType<typeof savedDay>|undefined;
-  const host=dailyFactsController({ now:()=>time, read:async()=>saved??{state:"absent"}, collect });
+  let time=at, saved: ReturnType<typeof savedDay>|undefined, busy=false;
+  const host=dailyFactsController({ now:()=>time, read:async()=>{
+    if (busy) { busy=false; throw Error("busy"); }
+    return saved??{state:"absent"};
+  }, collect });
   const query="date="+date;
   const get=(action:string,visit:string,retry?:string,cursor?:string)=>host.handle(action,query,visit,retry,cursor);
   async function select() {
@@ -261,7 +267,7 @@ function fixture(collect: Collector, date=day) {
     const result=await get("selection",visit);
     return {visit, ...result.body as {retry?:string; state:string;facts?:CompactFacts & {next?:string}}};
   }
-  return { get,select,save:(value:ReturnType<typeof savedDay>)=>saved=value,advance:(n:number)=>time+=n };
+  return { get,select,busy:()=>busy=true,save:(value:ReturnType<typeof savedDay>)=>saved=value,advance:(n:number)=>time+=n };
 }
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 test("same-tick visits after dispatch need a second collection and the exact preceding receipt",async()=>{
@@ -319,8 +325,15 @@ test("a changing projection cannot be combined across bounded result pages",asyn
  assert.ok(a.facts?.next);
  assert.ok(Buffer.byteLength(JSON.stringify(a))<2*1024*1024);
  assert.ok(a.facts.tickets.length<3000);
+ f.busy();
+ assert.deepEqual((await f.get("status",a.visit,undefined,a.facts.next)).body,{error:"busy"});
+ const second=await f.get("status",a.visit,undefined,a.facts.next);
+ assert.equal(second.status,200);
+ assert.equal(a.facts.tickets.length+(second.body as {facts:CompactFacts}).facts.tickets.length,3000);
+ const another=await f.select();
+ assert.ok(another.facts?.next);
  saved.facts.tickets.pop();
- assert.equal((await f.get("status",a.visit,undefined,a.facts.next)).status,409);
+ assert.equal((await f.get("status",another.visit,undefined,another.facts.next)).status,409);
 });
 test("collector rejects a mismatched receipt, duplicate fields, excess output or failed exit",()=>{
  const request:Selection={version:"pa-facts-selection/v1",operation:"create",date:day,visitAt:new Date(at).toISOString(),requestId:"one",expectedVersion:null};
@@ -397,4 +410,157 @@ test("a confirmed visit cannot silently adopt a different saved file", async () 
   f.save(savedDay("b", at, past));
   assert.equal((await f.get("status", visit.visit)).status, 409);
   assert.equal((await f.select()).state, "ready");
+});
+
+test("visits either side of a publication coalesce only after readback and follow confirmed successors", async () => {
+  const requests: Selection[] = [];
+  let release!: () => void;
+  const f = fixture(async request => {
+    requests.push(request);
+    await new Promise<void>(resolve => release = resolve);
+    const saved = savedDay((requests.length === 1 ? "b" : "c").repeat(64), at + requests.length);
+    f.save(saved);
+    if (requests.length === 1) f.busy();
+    return { state: "saved", version: saved.version, observedAt: saved.facts.observedAt };
+  });
+  const a = await f.select();
+  await f.get("collect", a.visit);
+  const b = await f.select();
+  await f.get("collect", b.visit);
+  f.save(savedDay("b".repeat(64), at + 1));
+  const c = await f.select();
+  assert.equal((await f.get("collect", c.visit)).status, 202);
+  release();
+  for (let i=0; i<100 && requests.length<2; i++) await delay(20);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].expectedVersion, "b".repeat(64));
+  f.save(savedDay("c".repeat(64), at + 2));
+  assert.equal((await f.get("status", a.visit)).status, 202);
+  release();
+  await tick();
+  for (const v of [a,b,c]) {
+    const result = await f.get("status", v.visit);
+    assert.equal(result.status, 200);
+    assert.equal((result.body as {facts: CompactFacts}).facts.observedAt, new Date(at+2).toISOString());
+  }
+  f.save(savedDay("d".repeat(64), at + 2));
+  assert.equal((await f.get("status", a.visit)).status, 409);
+  assert.equal(requests.length, 2);
+});
+
+test("a distinct visit after midnight can finalize only unchanged bytes after a calendar conflict", async () => {
+  for (const foreign of [false,true]) {
+    const calls: Selection[] = [];
+    let release!: () => void;
+    const f = fixture(async request => {
+      calls.push(request);
+      if (calls.length === 1) await new Promise<void>(resolve => release=resolve);
+      return { state: "conflict" };
+    });
+    f.save(savedDay("a".repeat(64)));
+    f.advance(8*3600000-2000);
+    await f.get("collect", (await f.select()).visit);
+    f.advance(3000);
+    const after = await f.select();
+    assert.equal((await f.get("collect", after.visit)).status, 202);
+    if (foreign) f.save(savedDay("b".repeat(64)));
+    release(); await tick();
+    assert.equal(calls.length, foreign ? 1 : 2);
+    if (!foreign) assert.equal(calls[1].operation, "finalize-past");
+  }
+});
+
+test("one active job and eight waiting dates are bounded, unresolved ownership blocks every new dispatch", async () => {
+  let release!: () => void, calls=0;
+  const host = dailyFactsController({ now:()=>at, read:async()=>({state:"absent"}), collect:async()=>{
+    calls++;
+    await new Promise<void>(resolve=>release=resolve);
+    return {state:"unresolved"};
+  }});
+  const submit = async (n:number) => {
+    const {visit} = (await host.handle("clock",undefined)).body as {visit:string};
+    const query = "date=2026-12-"+n;
+    await host.handle("selection",query,visit);
+    return host.handle("collect",query,visit);
+  };
+  for (let n=10;n<19;n++) assert.equal((await submit(n)).status,202);
+  assert.deepEqual((await submit(19)).body,{error:"busy"});
+  release(); await tick();
+  assert.deepEqual((await submit(20)).body,{error:"unresolved"});
+  assert.equal(calls,1);
+});
+
+const selection: Selection = {version:"pa-facts-selection/v1", operation:"create", date:day,
+  visitAt:new Date(at).toISOString(), requestId:"unique", expectedVersion:null};
+
+async function waitForFile(path:string) {
+  for (let i=0; i<500 && !existsSync(path); i++) await delay(20);
+  assert.ok(existsSync(path));
+}
+
+test("PA supervisor uses only the selected binary, private input and allowlisted environment", async t => {
+  const dir = mkdtempSync(join(tmpdir(),"pa supervisor "));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const command = join(dir,"pa with spaces");
+  const signal = new AbortController().signal;
+  assert.equal((await collectWithPa(selection,signal)).state,"failed"); // no installed command in a source checkout
+  assert.equal((await supervisePa(command,selection,signal)).state,"unconfirmed");
+  const script = (body:string) => writeFileSync(command, "#!"+process.execPath+"\n"+
+    'const fs=require("node:fs"), input=JSON.parse(fs.readFileSync(0,"utf8"));\n'+body,{mode:0o700});
+  const record = join(dir,"request");
+  script(`
+    fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input,args:process.argv.slice(2),keys:Object.keys(process.env)}));
+    console.log(JSON.stringify({version:"pa-facts-ensure/v1",date:input.date,saved:true,outcome:"created",
+      observedAt:input.visitAt,publication:{operation:input.operation,requestId:input.requestId,version:"a".repeat(64)}}));`);
+  assert.equal((await supervisePa(command,selection,signal)).state,"saved");
+  const data=JSON.parse(readFileSync(record,"utf8"));
+  assert.deepEqual(data.input,selection);
+  assert.deepEqual(data.args,["facts","ensure","--date",day,"--json","--selection-stdin"]);
+  assert.deepEqual(data.keys.sort(),["HOME","LANG","NO_COLOR","PA_AI_USAGE_HOME","PA_PLATFORM_DATA","PA_PLATFORM_CONFIG",
+    ...(process.env.PA_REGISTRY_DB?["PA_REGISTRY_DB"]:[])].sort());
+  for (const body of ['process.exit(43)','process.stdout.write("x".repeat(4097))','process.stderr.write("x".repeat(4097))']) {
+    script(body+';setInterval(()=>{},1000)');
+    assert.equal((await supervisePa(command,selection,signal,3000,100)).state,"unconfirmed");
+  }
+  const pid=join(dir,"pid");
+  script('process.on("SIGTERM",()=>{});fs.writeFileSync('+JSON.stringify(pid)+',String(process.pid));setInterval(()=>{},1000)');
+  const abort=new AbortController();
+  const running=supervisePa(command,selection,abort.signal,10000,100);
+  await waitForFile(pid);
+  abort.abort();
+  assert.equal((await running).state,"unconfirmed");
+  assert.throws(()=>process.kill(-Number(readFileSync(pid,"utf8")),0),{code:"ESRCH"});
+  assert.equal((await supervisePa(command,selection,signal,500,100)).state,"unconfirmed");
+  assert.throws(()=>process.kill(-Number(readFileSync(pid,"utf8")),0),{code:"ESRCH"});
+  assert.equal(process.kill(process.pid,0),true);
+});
+
+test("a killed listener cannot transfer its selection to a new listener", async t => {
+  const dir=mkdtempSync(join(tmpdir(),"pa-listener-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const command=join(dir,"pa"), started=join(dir,"started"), finished=join(dir,"finished");
+  // A short-lived launcher and its synchronous child can outlive the listener.
+  // No new listener may adopt their request, signal them or use their receipt.
+  writeFileSync(command,"#!"+process.execPath+"\n"+`
+    const child=require("node:child_process");
+    child.spawnSync(process.execPath,["-e",${JSON.stringify(`
+      const fs=require("node:fs");
+      fs.readFileSync(0);
+      fs.writeFileSync(${JSON.stringify(started)},"running");
+      setTimeout(()=>fs.writeFileSync(${JSON.stringify(finished)},"ended"),750);
+    `)}],{stdio:"inherit"});
+  `,{mode:0o700});
+  const listener=spawn(process.execPath,["--import",import.meta.resolve("tsx"),"--input-type=module","-e",`
+    import {supervisePa} from ${JSON.stringify(new URL("../daily-facts-runner.ts",import.meta.url).href)};
+    await supervisePa(${JSON.stringify(command)},${JSON.stringify(selection)},new AbortController().signal);
+  `],{stdio:["ignore","ignore","inherit"]});
+  t.after(()=>{ if (listener.exitCode===null && listener.signalCode===null) listener.kill(); });
+  const ended=once(listener,"exit");
+  await waitForFile(started);
+  listener.kill("SIGKILL");
+  await ended;
+  const fresh=dailyFactsController({now:()=>at, read:async()=>({state:"absent"}),collect:async()=>{throw Error("unexpected");}});
+  assert.equal((await fresh.handle("collect","date="+day,selection.requestId)).status,409);
+  await waitForFile(finished);
+  fresh.close();
 });

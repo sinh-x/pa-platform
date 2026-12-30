@@ -17,14 +17,17 @@ assert.equal((await readVisibleCompactFacts(sample.date, now)).state, "absent");
 const browser = await chromium.launch({ executablePath });
 try {
  for (const activity of [false, true]) {
-  let calls = 0, failure = false, saved = new Map(), gate, override;
+  let calls = 0, failure = false, saved = new Map(), gate, override, unsafe=false;
   const dailyFacts = {
    now: () => now,
-   read: async date => saved.get(date) ?? { state: "absent" },
+   read: async date => {
+    if(unsafe)throw Error("unsafe");
+    return saved.get(date) ?? { state: "absent" };
+   },
    collect: async request => {
     calls++;
     if (gate) await gate;
-    if (failure) return { state: "failed" };
+    if (failure) return { state: failure===true?"failed":failure };
     const facts = request.date === sample.date ? override ?? sample : { ...sample, date: request.date, tickets: [], deployments: [] };
     const version = String(calls).padStart(64, "0");
     saved.set(facts.date, { state: "observed", facts, version });
@@ -111,7 +114,7 @@ try {
    let resume;
    gate=new Promise(resolve=>resume=resolve);
    await page.click("#refresh");
-   await page.getByText("Refreshing…",{exact:true}).waitFor();
+   await page.getByText("Refreshing "+sample.date+"…",{exact:true}).waitFor();
    await page.waitForResponse(r=>r.url().includes("/status?date="));
    now+=70_000;
    assert.match(await page.locator("#observed").innerText(),/09:00/);
@@ -147,6 +150,53 @@ try {
    assert.equal(await page.locator("#date").inputValue(),sample.date);
    assert.equal(calls,initial+2);
    assert.match(await page.locator("tbody").innerText(),/Noon change/);
+   const refresh=async data=>{
+    override={...sample,...data};
+    await page.click("#refresh");
+    await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   };
+   await page.setViewportSize({width:390,height:844});
+   await refresh({coverage:{tickets:"complete",deployments:"unavailable"},tickets:sample.tickets.slice(-1),deployments:[]});
+   assert.match(await page.locator("#totals").innerText(),/Deployment totals unavailable/);
+   for(const view of ["Daily Review","Needs Attention","Timeline"]){
+    await page.getByText(view,{exact:true}).click();
+    assert.match(await page.locator("#display").innerText(),/Deployment information unavailable/);
+    assert.doesNotMatch(await page.locator("#display").innerText(),/No deployment|Other activity · 0/);
+   }
+   await refresh({coverage:{tickets:"unavailable",deployments:"complete"},tickets:[],deployments:sample.deployments.filter(r=>!r.links.length)});
+   assert.deepEqual(await page.locator("#filters strong").allTextContents(),Array(3).fill("Unavailable"));
+   assert.match(await page.locator("#totals").innerText(),/2 active deployments/);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   const unknown={...sample.deployments[2],startedAt:null,endedAt:"2026-12-27T00:30:00.000Z"};
+   await refresh({coverage:{tickets:"complete",deployments:"partial"},
+    tickets:[sample.tickets[0],sample.tickets[1],sample.tickets[3]],
+    deployments:[unknown,{...sample.deployments[0],startedAt:"2026-12-27T01:00:00.000Z"}]});
+   assert.match(await page.locator("#coverage").innerText(),/across midnight/);
+   assert.deepEqual(await page.locator("article.lane .identity a").allTextContents(),["OPS-09","PA-39","APP-19"]);
+   assert.match(await page.locator(".segment.point").getAttribute("aria-label"),/Start unknown.*07:30/);
+   failure="conflict";
+   await page.click("#refresh");
+   await page.getByText(/could not save newer work/).waitFor();
+   assert.match(await page.locator("#observed").innerText(),/16:00/);
+   failure=false;unsafe=true;
+   await page.click("#refresh");
+   await page.getByText(/check the summary and its permissions/).waitFor();
+   assert.equal(await page.locator("#results").isVisible(),false);
+   unsafe=false;
+   blocked.length=0;
+   await page.route("**/v2/daily-facts/clock",async route=>{
+    const response=await route.fetch();
+    await new Promise(resolve=>blocked.push(resolve));
+    await route.fulfill({response});
+   });
+   await page.click("#previous");await waitForHeld(1);
+   await page.click("#previous");await waitForHeld(2);
+   assert.equal(await page.locator("#date").inputValue(),"2026-12-25");
+   assert.match(await page.locator("#status").innerText(),/2026-12-25/);
+   for(const release of blocked)release();
+   await page.unrouteAll({behavior:"wait"});
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.equal(await page.locator("#date").inputValue(),"2026-12-25");
    await page.close();
    now=Date.parse(sample.observedAt);
   } finally { server.close(); }

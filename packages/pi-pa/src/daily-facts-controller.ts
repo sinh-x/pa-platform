@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { dashboardDate, dashboardDayStart, readVisibleCompactFacts, validDashboardDay,
   type CompactFacts } from "@pa-platform/pa-core";
 import { collectWithPa, type Collector, type Operation, type CollectionResult } from "./daily-facts-runner.js";
@@ -8,7 +9,7 @@ export interface DailyFactsOptions {
   read?: typeof readVisibleCompactFacts;
   collect?: Collector;
 }
-type Status = "ready" | "selected" | "queued" | "running" | "failed" | "conflict" | "unconfirmed";
+type Status = "ready" | "selected" | "queued" | "running" | "failed" | "conflict" | "unconfirmed" | "unresolved";
 interface Visit {
   id: string;
   order: number;
@@ -62,6 +63,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
   const queue = new Map<string, Visit[]>();
   const controller = new AbortController();
   let order = 0, reading = false;
+  let unresolved = false;
   let active: { date: string; cutoff: number; visits: Visit[]; leader: Visit } | undefined;
 
   function finish(visit: Visit, state: Status) {
@@ -77,8 +79,18 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
     return reply(200, { visit: id, today: dashboardDate(at) });
   }
 
+  async function readAfterCollection(date: string) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await read(date, now()); }
+      catch (error) {
+        if (!(error instanceof Error) || error.message !== "busy" || attempt >= 2) throw error;
+        await delay(200 * (attempt + 1), undefined, { signal: controller.signal });
+      }
+    }
+  }
+
   async function drain() {
-    if (active || controller.signal.aborted) return;
+    if (active || controller.signal.aborted || unresolved) return;
     const next = queue.entries().next().value;
     if (!next) return;
     const [date, group] = next;
@@ -97,11 +109,26 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
           operation: leader.operation!, expectedVersion: leader.expected!, visitAt: new Date(leader.at).toISOString() },
           controller.signal);
       }
-      const installed = await read(date, now());
+      if (outcome.state === "unresolved") {
+        unresolved = true;
+        state = "unresolved";
+        for (const pendingGroup of queue.values()) for (const v of pendingGroup) finish(v, state);
+        queue.clear();
+        return;
+      }
+      const installed = await readAfterCollection(date);
       const current = version(installed);
       if (outcome.state === "saved") {
         state = installed.state === "observed" && current === outcome.version &&
           installed.facts.observedAt === outcome.observedAt ? "ready" : "conflict";
+        if (state === "ready") {
+          // Follow only a chain of this listener's verified replacements.
+          // A continuation still has to match its original projection.
+          for (const v of visits.values()) {
+            if (v.date === date && v.status === "ready" && v.confirmed === leader.expected)
+              v.confirmed = current!;
+          }
+        }
       } else if (outcome.state === "reused") {
         state = leader.at >= dayEnd(date) && completed(date, installed) ? "ready" : "conflict";
       } else state = outcome.state;
@@ -112,7 +139,9 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
       if (waiting) {
         const keep: Visit[] = [];
         for (const v of waiting) {
-          if (state !== "unconfirmed" && v.at >= dayEnd(date) && completed(date, installed)) {
+          if (v.at < dayEnd(date) && now() >= dayEnd(date)) {
+            finish(v, state === "unconfirmed" ? state : "conflict");
+          } else if (state !== "unconfirmed" && v.at >= dayEnd(date) && completed(date, installed)) {
             v.confirmed = current!;
             finish(v, "ready");
           } else if (state === "ready" && outcome.state === "saved" &&
@@ -120,7 +149,9 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
             v.expected = current;
             v.operation = v.at < dayEnd(date) ? "refresh-today" : "finalize-past";
             keep.push(v);
-          } else if (state === "failed" && current === v.expected &&
+          } else if ((state === "failed" || (outcome.state === "conflict" &&
+              leader.at < dayEnd(date) && v.at >= dayEnd(date))) &&
+              current === leader.expected && current === v.expected &&
               leader.operation !== "finalize-past") keep.push(v);
           else finish(v, state === "unconfirmed" ? state : "conflict");
         }
@@ -144,6 +175,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
   function submit(v: Visit, retry?: string) {
     const date = v.date!;
     if (v.status === "ready" && !retry) return reply(200, { date, state: "ready" });
+    if (unresolved) return problem(503, "unresolved");
     if (v.status !== "selected" || !v.operation || retry !== v.retry) return problem(409, "selection");
     if (failedFinalizations.get(date) === v.expected && !retry) return problem(409, "retry");
     if (v.at < dayEnd(date) && now() >= dayEnd(date)) return problem(409, "midnight");
@@ -162,11 +194,19 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
       v.status = "running";
     } else {
       const group = queue.get(date) ?? [];
-      if (group.some(other => (other.at < dayEnd(date)) !== (v.at < dayEnd(date)) ||
-          other.expected !== v.expected || v.operation !== other.operation)) return problem(409, "conflict");
+      // A new visit can see the just-published file before the active
+      // command returns its receipt. Keep each original selection until
+      // drain verifies it. Never merge unrelated versions behind other dates.
+      if (active?.date !== date) {
+        if (v.at >= dayEnd(date)) {
+          for (const other of group) if (other.at < dayEnd(date)) finish(other, "conflict");
+        }
+        if (group.some(other => pending(other) && (other.expected !== v.expected ||
+            v.operation !== other.operation))) return problem(409, "conflict");
+      }
       v.status = "queued";
       group.push(v);
-      queue.set(date, group);
+      queue.set(date, group.filter(pending));
       void drain();
     }
     return reply(202, { date, state: v.status });
@@ -204,10 +244,17 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
         }
       }
       if (cursor && !v.page) return problem(409, "changed");
+      if (!cursor && v.status === "ready" && v.confirmed !== version(saved) &&
+          active?.date === date && active.leader.expected === v.confirmed) {
+        return reply(202, { date, state: "running" });
+      }
       const facts = saved.state === "observed" ? page(v, saved.facts, saved.version, cursor) : undefined;
       if (cursor && !facts) return problem(409, "changed");
       if (v.status === "ready" && (!facts || v.confirmed !== version(saved))) return problem(409, "changed");
       return reply(200, { date, state: v.status, facts, retry: v.retry });
+    } catch (error) {
+      return error instanceof Error && error.message === "busy"
+        ? problem(503, "busy") : problem(503, "unavailable");
     } finally { reading = false; }
   }
   return { handle, today: () => dashboardDate(now()), close: () => controller.abort() };

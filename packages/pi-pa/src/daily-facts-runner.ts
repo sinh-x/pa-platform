@@ -15,7 +15,7 @@ export interface Selection {
 export type CollectionResult =
   | { state: "saved"; version: string; observedAt: string }
   | { state: "reused"; observedAt: string }
-  | { state: "failed" | "conflict" | "unconfirmed" };
+  | { state: "failed" | "conflict" | "unconfirmed" | "unresolved" };
 export type Collector = (request: Selection, signal: AbortSignal) => Promise<CollectionResult>;
 
 const unknown = { state: "unconfirmed" } as const;
@@ -64,6 +64,13 @@ function installedCommand() {
 export const collectWithPa: Collector = async (request, signal) => {
   let command: string;
   try { command = installedCommand(); } catch { return { state: "failed" }; }
+  return supervisePa(command, request, signal);
+};
+
+// The listener always supplies the verified installed command above. Keep
+// command selection and time controls out of the HTTP and selection schemas.
+export async function supervisePa(command: string, request: Selection, signal: AbortSignal,
+  deadlineMs = 600_000, graceMs = 2000): Promise<CollectionResult> {
   if (signal.aborted) return { state: "failed" };
   const env: NodeJS.ProcessEnv = {
     HOME: process.env.HOME, LANG: "C.UTF-8", NO_COLOR: "1",
@@ -75,7 +82,20 @@ export const collectWithPa: Collector = async (request, signal) => {
       { env, shell: false, detached: true, stdio: "pipe" });
     const chunks: Buffer[] = [];
     let stdout = 0, stderr = 0, aborted = false, closed = false;
-    let grace: ReturnType<typeof setTimeout> | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined, limit: typeof grace;
+    const gone = () => {
+      if (!child.pid) return true;
+      try { process.kill(-child.pid, 0); return false; }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+    };
+    const finish = (result: CollectionResult) => {
+      closed = true;
+      clearTimeout(timeout);
+      clearTimeout(grace);
+      clearTimeout(limit);
+      signal.removeEventListener("abort", stop);
+      resolve(result);
+    };
     const stop = () => {
       if (aborted || closed) return;
       aborted = true;
@@ -84,9 +104,17 @@ export const collectWithPa: Collector = async (request, signal) => {
         try { process.kill(-child.pid, sig); } catch { /* retain the slot until close */ }
       };
       terminate("SIGTERM");
-      grace = setTimeout(() => terminate("SIGKILL"), 2000);
+      grace = setTimeout(() => terminate("SIGKILL"), graceMs);
+      // A reaped leader is no longer a safe signal target. If a descendant
+      // retains pipes or the group survives, block further dispatch.
+      limit = setTimeout(() => {
+        finish({ state: "unresolved" });
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, graceMs * 2 + 100);
     };
-    const timeout = setTimeout(stop, 600_000);
+    const timeout = setTimeout(stop, deadlineMs);
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.on("data", (bytes: Buffer) => {
       if ((stdout += bytes.length) <= 4096) chunks.push(bytes);
@@ -95,12 +123,10 @@ export const collectWithPa: Collector = async (request, signal) => {
     child.stderr.on("data", (bytes: Buffer) => { if ((stderr += bytes.length) > 4096) stop(); });
     for (const stream of [child, child.stdin, child.stdout, child.stderr]) stream.on("error", stop);
     child.once("close", (code, reason) => {
-      closed = true;
-      clearTimeout(timeout);
-      clearTimeout(grace);
-      signal.removeEventListener("abort", stop);
-      resolve(aborted || reason ? unknown : collectionResult(Buffer.concat(chunks), code, request));
+      if (closed) return;
+      if (!gone()) { stop(); return; }
+      finish(aborted || reason ? unknown : collectionResult(Buffer.concat(chunks), code, request));
     });
     child.stdin.end(JSON.stringify(request));
   });
-};
+}

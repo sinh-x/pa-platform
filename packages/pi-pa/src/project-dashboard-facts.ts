@@ -12,7 +12,7 @@ ${sideRail({ nav: `<a href="/" data-icon="grid">Overview · All projects</a><a h
 <button id="next" aria-label="Next day" data-icon="right" disabled></button>
 <button id="today">Today</button><button id="refresh" data-icon="refresh">Refresh</button></div></div>
 <noscript>This page requires JavaScript.</noscript>
-<div class="bar observation"><div><p role="status" id="status">Checking the date…</p><p class="small" id="observed"></p></div><button id="retry" hidden>Retry</button></div>
+<div class="bar observation"><div><p role="status" id="status">Checking ${today}…</p><p class="small" id="observed"></p></div><button id="retry" hidden>Retry</button></div>
 <p id="coverage" class="warning" hidden></p>
 <div id="results" hidden>
 <div class="views cluster" role="group" aria-label="Report view"><button aria-pressed="true">Daily Review</button><button aria-pressed="false">Needs Attention</button><button aria-pressed="false">Timeline</button></div>
@@ -49,7 +49,10 @@ let facts,filter=-1,view=0,from,to,rows=[],sequence=0,chosen='',started=false,at
 const carry=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
 const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running'):
  r.result[0].toUpperCase()+r.result.slice(1);
-const first=r=>Date.parse(r.startedAt||r.lastKnownAt||r.endedAt);
+const first=r=>r.startedAt?Date.parse(r.startedAt):Number.MAX_SAFE_INTEGER;
+const byStart=(a,b)=>first(a)-first(b)||a.id.localeCompare(b.id);
+const noRuns=()=>facts.coverage.deployments==='unavailable';
+const noTickets=()=>facts.coverage.tickets==='unavailable';
 function describe(r){
  return (carry(r)?'Overnight · ':'')+(r.startedAt?ict(r.startedAt):'Start unknown')+' → '+
    (r.endedAt?ict(r.endedAt):r.result==='running'?name(r):'End unknown')+
@@ -69,6 +72,7 @@ function runLink(r){
 }
 el('close').onclick=()=>el('detail').close();
 function details(runs,caption,comment=false){
+ if(noRuns())return node('span','Deployment information unavailable','small');
  if(!runs.length&&!caption)return node('span',comment?'Comment only · No deployment':'No deployment','small');
  const d=node('details'),summary=node('summary',caption);
  if(!caption)for(const type of outcomes){
@@ -97,13 +101,13 @@ function badges(t){
  return n;
 }
 function daily(list,out){
- out.append(node('h2','Active tickets · '+list.length));
+ out.append(node('h2','Active tickets · '+(noTickets()?'Unavailable':list.length)));
  const panel=node('div',undefined,'panel sheet'),table=node('table'),head=table.createTHead().insertRow();
  for(const label of ['Ticket','Activity','Runs','Deployment outcomes'])head.append(node('th',label));
  const body=table.createTBody();
  for(const t of list){
   const row=body.insertRow();
-  for(const part of [identity(t),badges(t),String(t.runs.length),details(t.runs,null,t.work==='comment')])row.insertCell().append(part);
+  for(const part of [identity(t),badges(t),noRuns()?'Unavailable':String(t.runs.length),details(t.runs,null,t.work==='comment')])row.insertCell().append(part);
  }
  panel.append(table);out.append(panel);
 }
@@ -112,7 +116,8 @@ function attention(list,out){
  const bucket=t=>t.runs.some(r=>['partial','failed','unknown'].includes(r.result))?0:t.runs.some(r=>r.result==='running')?1:2;
  ['Review outcomes',to===from+86400000?'Running at midnight':'Recorded running','Other activity'].forEach((label,i)=>{
   const group=node('section',undefined,'panel'),items=list.filter(t=>bucket(t)===i);
-  group.append(node('h2',label+' · '+items.length));
+  group.append(node('h2',label+' · '+(noTickets()||noRuns()?'Unavailable':items.length)));
+  if(noTickets()||noRuns()){groups.append(group);return;}
   for(const t of items){
    const article=node('article');
    article.append(identity(t),badges(t),details(t.runs,null,t.work==='comment'));group.append(article);
@@ -121,6 +126,10 @@ function attention(list,out){
   groups.append(group);
  });
  out.append(groups);
+ if(noRuns()&&list.length){
+  out.append(node('p','Deployment outcomes are unavailable. These tickets cannot be grouped.'));
+  daily(list,out);
+ }
 }
 function timeline(list,out){
  out.append(node('h2','When deployments ran · ICT'),node('p','Times are clipped to this day. A dot marks a single observation. Expand outcomes for exact times.','hint small'));
@@ -129,14 +138,15 @@ function timeline(list,out){
  axis.append(node('strong','Ticket'),scale);panel.append(axis);
  const earliest=t=>t.runs.length?first(t.runs[0]):Infinity;
  const lanes=list.slice().sort((a,b)=>earliest(a)-earliest(b)||a.id.localeCompare(b.id));
- const unlinked=facts.deployments.filter(r=>!r.links.length&&!r.linkGaps);
+ const unlinked=facts.deployments.filter(r=>!r.links.length&&!r.linkGaps).sort(byStart);
  if(unlinked.length)lanes.push({unlinked:true,runs:unlinked});
  for(const t of lanes){
   const lane=node(t.unlinked?'section':'article',undefined,'lane'),title=node('div'),tracks=node('div');
   title.append(identity(t),badges(t));
   for(const r of t.runs){
    const track=node('div',undefined,'track'),bar=runLink(r);
-   const a=Math.max(from,r.lastKnownAt&&!r.endedAt?Date.parse(r.lastKnownAt):first(r)),b=r.endedAt?Date.parse(r.endedAt):r.result==='running'?to:a;
+   const pointTime=r.lastKnownAt||r.endedAt||r.startedAt;
+   const a=Math.max(from,Date.parse(!r.startedAt||r.lastKnownAt&&!r.endedAt?pointTime:r.startedAt)),b=r.endedAt?Date.parse(r.endedAt):r.result==='running'?to:a;
    const percent=v=>100*Math.min(1,Math.max(0,(v-from)/Math.max(1,to-from)));
    const point=!r.startedAt||b<=a;
    bar.className='segment '+color(r.result)+(point?' point':'');
@@ -158,7 +168,7 @@ function render(){
  const list=rows.filter(t=>matches(t,filter)),out=el('display');
  out.replaceChildren();
  [daily,attention,timeline][view](list,out);
- if(!list.length&&view!==1)out.append(node('p',rows.length?'No matching tickets':facts.coverage.tickets==='complete'?'No eligible tickets':'Ticket information is incomplete.','muted'));
+ if(!list.length&&view!==1)out.append(node('p',noTickets()?'Ticket information unavailable.':rows.length?'No matching tickets':facts.coverage.tickets==='complete'?'No eligible tickets':'Ticket information is incomplete.','muted'));
 }
 views.forEach((button,i)=>button.onclick=()=>{view=i;render();});
 filters.forEach((button,i)=>button.onclick=()=>{filter=filter===i?-1:i;render();});
@@ -172,7 +182,8 @@ function display(data){
  el('observed').textContent='Observed '+ict(data.observedAt);
  const gaps=Object.entries(data.coverage).filter(([,v])=>v!=='complete');
  el('coverage').hidden=!gaps.length;
- el('coverage').textContent='Incomplete coverage · '+gaps.map(([k,v])=>k+' '+v).join(' · ')+'. Counts include only verified rows.';
+ el('coverage').textContent='Incomplete coverage · '+gaps.map(([k,v])=>k+' '+v).join(' · ')+'. Counts include only verified rows.'+
+  (data.coverage.deployments==='partial'?' Work across midnight may be missing. PA checks only the preceding day for this warning.':'');
  const byTicket=new Map(data.tickets.map(t=>[t.id,{...t,runs:[]}]));
  const runs=data.deployments,unlinked=[],other=[];
  for(const r of runs){
@@ -181,9 +192,17 @@ function display(data){
   if(r.linkGaps)other.push(r);
  }
  rows=[...byTicket.values()];
- for(const t of rows)t.runs.sort((a,b)=>first(a)-first(b)||a.id.localeCompare(b.id));
- filters.forEach((button,i)=>button.replaceChildren(labels[i],node('strong',String(rows.filter(t=>matches(t,i)).length),'num')));
+ for(const t of rows)t.runs.sort(byStart);
+ unlinked.sort(byStart);other.sort(byStart);
+ filters.forEach((button,i)=>{
+  button.disabled=noTickets();
+  button.replaceChildren(labels[i],node('strong',noTickets()?'Unavailable':String(rows.filter(t=>matches(t,i)).length),'num'));
+ });
  const totals=el('totals'),head=node('div',undefined,'bar'),strip=node('div',undefined,'strip'),legend=node('div',undefined,'cluster');
+ if(noRuns()){
+  totals.replaceChildren(node('h2','Deployment totals unavailable'),node('p','Starts, overnight runs, outcomes and unlinked deployments are unavailable.'));
+  render();return;
+ }
  const overnight=runs.filter(carry).length,missing=runs.filter(r=>!r.startedAt).length;
  head.append(node('h2',runs.length+' active deployments'),node('p',(runs.length-overnight-missing)+' starts · '+overnight+' carried over · '+unlinked.length+' unlinked'+(missing?' · '+missing+' start unknown':''),'muted'));
  for(const type of outcomes){
@@ -207,17 +226,19 @@ async function request(action,context={},extra={}){
  if(!response.ok||context.date&&context.date!==data.date)throw Error(data.error||'unavailable');
  return data;
 }
-async function lookup(action,ctx,id){
- let data;
+async function readPage(action,ctx,id,headers){
  for(let n=0;;n++){
-  try{data=await request(action,ctx);break;}
+  try{return await request(action,ctx,headers);}
   catch(e){if(e.message!=='busy'||n>=5||!current(id))throw e;await sleep(200*(n+1));}
  }
+}
+async function lookup(action,ctx,id){
+ const data=await readPage(action,ctx,id);
  const all=data.facts;
  if(!all)return data;
  let cursor=all.next;
  while(cursor&&current(id)){
-  const part=(await request('status',ctx,{'X-PA-Page':cursor})).facts;
+  const part=(await readPage('status',ctx,id,{'X-PA-Page':cursor})).facts;
   if(!part||part.observedAt!==all.observedAt)throw Error('changed');
   for(const row of part.tickets)all.tickets.push(row);
   for(const row of part.deployments)all.deployments.push(row);
@@ -249,20 +270,22 @@ async function submit(ctx,id,token){
  if(!current(id))return;
  if(!visible()){attempt=ctx.date;return;}
  retry.hidden=true;
- status.textContent=facts?'Refreshing…':'Gathering Daily Facts…';
+ const gathering=(facts?'Refreshing ':'Gathering Daily Facts for ')+ctx.date+'…';
+ status.textContent=gathering;
  let progress;
  try{progress=await request('collect',ctx,token?{'X-PA-Retry':token}:{});}
  catch(e){
   if(!current(id))return;
   if(['visit','selection','retry','conflict','midnight'].includes(e.message)){display();warning('The selection expired or changed. Refresh to check the date again.');return;}
   if(e.message==='busy'){warning('PA is busy. Try again shortly.');return;}
+  if(e.message==='unresolved'){ownershipProblem();return;}
   // A lost acknowledgement may hide a running job. Only read its status.
  }
  let wait=200,losses=0;
  const deadline=performance.now()+1000*60*92;
  while(current(id)&&performance.now()<deadline){
-  if(progress?.state==='queued')status.textContent='Waiting for another collection to finish…';
-  else if(progress?.state==='running')status.textContent=facts?'Refreshing…':'Gathering Daily Facts…';
+  if(progress?.state==='queued')status.textContent='Waiting to gather Daily Facts for '+ctx.date+'…';
+  else if(progress?.state==='running')status.textContent=gathering;
   await sleep(wait);
   if(!current(id))return;
   wait=Math.min(2500,wait*1.5);
@@ -274,21 +297,34 @@ async function submit(ctx,id,token){
    display(progress.facts);
    if(progress.state==='ready')status.textContent='Daily Facts updated.';
    else if(progress.state==='unconfirmed')uncertain(ctx,id);
+   else if(progress.state==='unresolved')ownershipProblem();
+   else if(progress.state==='conflict')warning('PA could not save newer work. The day, access or earlier evidence changed. Check the date before refreshing.');
    else warning('Refresh failed. Open the date again to retry.');
    return;
   }catch(e){
    if(!current(id))return;
    if(e.message==='changed'){display();warning('The saved day or your access changed. Refresh to check again.');return;}
+   if(e.message==='unavailable'){readProblem();return;}
    if(++losses>=5)break;
   }
  }
  if(current(id)){display();uncertain(ctx,id);}
 }
+function ownershipProblem(){
+ retry.hidden=true;
+ status.textContent='PA cannot confirm the earlier process ended. Ask the PA operator to check it before collecting again.';
+}
+function readProblem(){
+ display();retry.hidden=true;
+ status.textContent='PA could not verify the saved day or access. Ask the PA operator to check the summary and its permissions before refreshing.';
+}
 async function visit(date){
  const id=++sequence;
  if(!visible()){attempt=date;return;}
  started=true;attempt=undefined;retry.hidden=true;
- status.textContent='Checking the date…';
+ picker.value=date??picker.max;
+ el('next').disabled=picker.value>=picker.max;
+ status.textContent=date===null?'Checking today’s ICT date…':'Checking '+picker.value+'…';
  if(date&&date!==chosen){display();filter=-1;}
  try{
   const clock=await request('clock');
@@ -310,6 +346,7 @@ async function visit(date){
   await submit(ctx,id);
  }catch(e){
   if(!current(id))return;
+  if(e.message==='unavailable'){readProblem();return;}
   display();
   warning(e.message==='date'?'Choose a valid ICT date no later than today.':'Could not verify the date or read Daily Facts. Try again.');
  }
@@ -339,7 +376,7 @@ export const DAILY_CSS = `${THEME_CSS}
 #status{font-weight:600}.views{margin:18px 0 14px}.views button{border:0;background:none;color:var(--mut)}
 button[aria-pressed=true]{color:var(--teal);background:var(--tint);box-shadow:inset 0 0 0 2px var(--teal)}
 #filters,.groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-#filters button{flex-direction:column;align-items:flex-start;padding:14px 18px;border-radius:9px}
+#filters button{flex-direction:column;align-items:flex-start;padding:14px 18px;border-radius:9px;min-width:0}#filters button:disabled strong{font-size:13px;overflow-wrap:anywhere;white-space:normal}
 .hint,footer{margin:9px 0 16px}.overview{padding:16px}.strip{display:flex;gap:2px;border-radius:4px;overflow:hidden;margin:13px 0}
 .strip span{background:var(--fill);height:9px}.overview details{margin-top:12px}
 .identity{display:grid;gap:4px;overflow-wrap:anywhere}.run{margin-top:8px;font-size:13px;color:var(--mut)}

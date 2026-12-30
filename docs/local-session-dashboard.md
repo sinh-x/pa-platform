@@ -31,7 +31,7 @@ The previously saved observation remains visible while refreshing when access pe
 
 ## Contract and capability map (PAP-286)
 
-The dashboard is a separate read-only reader of PAP-281's exported `captureSessions`
+The Sessions view only reads PAP-281's exported `captureSessions`
 projection (`ppa-sessions/v1`). It does not own a registry, infer activity, or change
 process verification or HerdR mapping rules. See [the inventory contract](live-session-inventory.md)
 for identity, privacy, coverage and observation-window semantics.
