@@ -49,7 +49,7 @@ See [the local dashboard guide](docs/local-session-dashboard.md) for startup and
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
 
-Run `pa run agy --team rogue-one --objective "testing"` to start a tracked Antigravity session, or use the packaged `pa-agy` adapter with the same options. Native Antigravity permissions apply. PA hooks are unavailable. See [Antigravity tracking, previews and saved usage](docs/agy-controlled-usage.md).
+Run `pa run agy --team rogue-one --objective "testing"` to start a tracked Antigravity session, or use the packaged `pa-agy` adapter with the same options. PA hooks are unavailable. Native Antigravity permissions apply unless you explicitly skip them for one run, which needs an isolated environment. See [Antigravity tracking, previews and saved usage](docs/agy-controlled-usage.md).
 
 For tracked Pi, Claude Code, Codex and Antigravity sessions, set [reasoning effort](docs/tracked-reasoning-effort.md) in ordinary team or mode YAML, or override it once with `--effort`.
 

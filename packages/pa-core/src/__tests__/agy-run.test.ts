@@ -576,6 +576,8 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
       assert.equal(await launchRun(launch), 127, `${route} ${name}`);
       const text = message();
       assert.ok(text.startsWith("agy session did not start.\n"), text);
+      assert.match(text, /Fix the cause, then start a new run/);
+      assert.doesNotMatch(text, /reconcile/);
       envelope(text, id);
       assert.match(text, reason, `${route} ${name}`);
       assert.deepEqual(f.names(id), ["started", "crashed"], `${route} ${name}`);
@@ -592,12 +594,23 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
       assert.equal(await launchRun(launch), 1);
       const text = message();
       assert.ok(text.startsWith("agy tracking state is uncertain.\n"), text);
+      assert.match(text, /reconcile its state before requesting a new launch/);
       envelope(text, id);
       assert.deepEqual(f.names(id), ["started"]);
     }
     assert.ok(!existsSync(join(other.dir, "agy-spawning")));
     assert.deepEqual(f.native(), []);
   }
+
+  // A supervisor that never existed is a settled no-start too.
+  const unsupervised = register(), node = process.execPath;
+  process.execPath = join(f.dir, "absent-node");
+  try { assert.equal(await detach(unsupervised.launch, "/private/headless.log"), 127); } finally { process.execPath = node; }
+  const refused = message();
+  envelope(refused, unsupervised.id);
+  assert.match(refused, /^agy session did not start\.[\s\S]*supervisor startup failure[\s\S]*Fix the cause, then start a new run/);
+  assert.deepEqual(f.names(unsupervised.id), ["started", "crashed"]);
+  assert.deepEqual(f.native(), []);
 
   // The same marker allows one of two overlapping workers.
   const shared = register();

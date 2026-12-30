@@ -51,7 +51,7 @@ function trackingEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("PA_") || dataKeys.has(name)));
 }
 
-function trackingProblem(id: string, reason: string, state: "unconfirmed" | "not-started" | "exited" = "unconfirmed"): void {
+function trackingProblem(id: string, reason: string, state: "unconfirmed" | "not-started" | "exited" = "unconfirmed", settled = false): void {
   const context = state === "unconfirmed" ? ["agy tracking state is uncertain.", "PA could not confirm the launch"]
     : state === "not-started" ? ["agy session did not start.", "PA did not start a native session"]
     : ["agy exited. The final record is uncertain.", "PA could not confirm the terminal record"];
@@ -60,7 +60,9 @@ function trackingProblem(id: string, reason: string, state: "unconfirmed" | "not
     source: "agy tracking lifecycle",
     reason,
     correction: `Inspect pa status ${id}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
-    resumeAction: "Follow the original deployment and reconcile its state before requesting a new launch",
+    // A settled no-start leaves only its cause to fix.
+    resumeAction: settled ? "Fix the cause, then start a new run. PA will not repeat this one"
+      : "Follow the original deployment and reconcile its state before requesting a new launch",
   }) + "\n");
 }
 
@@ -162,13 +164,13 @@ async function runAndSettle(launch: Launch, headless: boolean, started: () => vo
 }
 
 function reportNoStart(id: string, cause: NoStart): void {
-  trackingProblem(id, noStart[cause] + ". PA recorded the failure", "not-started");
+  trackingProblem(id, noStart[cause] + ". PA recorded the failure", "not-started", true);
 }
 
 function supervisorStartFailed(launch: Launch): number {
   const { id } = launch;
   if (settle(launch, { code: 127, reason: "PA could not start the agy supervisor." })) {
-    trackingProblem(id, "PA recorded a supervisor startup failure", "not-started");
+    trackingProblem(id, "PA recorded a supervisor startup failure", "not-started", true);
     return 127;
   }
   trackingProblem(id, "PA could not confirm the supervisor startup failure");
