@@ -120,10 +120,15 @@ cpa run -- --permission-mode plan # arguments after -- go to the runtime unchang
 [Reasoning effort](tracked-reasoning-effort.md) can be set per team, mode or
 launch without modifying your Claude Code settings.
 
+Without `--team`, tracked Pi and Claude Code sessions use `rogue-one`
+and its configured model and effort defaults. A bare interactive launch
+waits for your first request. A running session with the same team and mode
+in the same folder currently blocks a second background launch.
+
 What it does:
 
 - Allocates a deployment ID and folder, writes `primer.md`, and records `started`, `pid` and one terminal event in the registry.
-- With `--team`, adds the team's instructions to the primer and shares the mode's skills: as `pa:<skill>` in Claude Code, and with `--skill` in Pi.
+- Adds the selected team's instructions to the primer and shares the mode's skills as `pa:<skill>` in Claude Code and with `--skill` in Pi. Use `--team` to select another team.
 - Captures activity in `activity.jsonl`: through the bridge hook in Claude Code and through the tracking extension in Pi. Before execution, both check shell commands and declared path fields, not arbitrary prompt text. A denial records `tool_denied` without the command or path. If the call cannot be evaluated it is blocked; a logging failure does not reverse that decision. Neither adapter rewrites results.
 - Records where the runtime keeps the conversation (`claudecode/transcript-path.txt`, `pi/session-file.txt`). The transcript is not copied.
 - Saves the session's task list so that `cpa status <id>` shows it during and after the session (PAP-423). Pi saves each `todo` result. Claude Code saves each `TaskCreate` and `TaskUpdate` result. A failed save is recorded in the activity log and never fails the tool call.

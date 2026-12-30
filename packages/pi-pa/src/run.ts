@@ -31,6 +31,7 @@ export function piTrackedRuntime(deps: PiRunDependencies = {}): TrackedRuntime {
     sessionHelpers: !utilities ? `omitted: Todo, Question, ${localTools}` : env["PA_RUN_TOOLS"] === "0" ? `Todo, Question; omitted: ${localTools}` : `Todo, Question, ${localTools}`,
     runtime: "pi", cli: "ppa", label: "Pi", defaultModel: "pi-default", acceptsProvider: true, sessionFileName: PI_SESSION_FILE,
     effort: { binary, evidence: deps.effortEvidence },
+    compactDelivery: {},
     helpNotes: [
       "Adds Todo, Question, local PA tools and read-only context views.",
       "Set PA_RUN_UTILITIES=0 to omit the bundle, or PA_RUN_CONTEXT=0 to omit only the views.",

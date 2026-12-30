@@ -1095,12 +1095,15 @@ deploy_modes:
       - guides/templates/project-agent-guide.md
       - guides/filled-guide.md
 `);
-    const primer = generatePrimer({
-      runtime: "pi",
+    const options = {
       teamConfig: builderTeam,
       mode: "implement",
-      resolveFile: (relativePath) => join(guidesDir, relativePath.replace(/^guides\//, "")),
-    });
+      resolveFile: (file: string) => join(root, file),
+    };
+    for (const runtime of ["pi", "claudecode"] as const) {
+      assert.throws(() => generatePrimer({ ...options, runtime, tracked: true }), /guide #1 is empty or contains only a template/);
+    }
+    const primer = generatePrimer({ ...options, runtime: "pi" });
 
     assert.match(primer, /## Project Agent Guides/);
     assert.match(primer, /guides\/templates\/project-agent-guide\.md \(skipped: placeholder-only template\)/);

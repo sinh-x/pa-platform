@@ -43,7 +43,12 @@ test('adapters, manifest readers and cross-package references', () => {
     assert.deepEqual(select(paths).selected.map(e => e.file), expected.map(e => e.file));
   }
   assert.deepEqual(select([manifest]).selected.map(e => e.file), guards);
-  assert.ok(select(['packages/codex-pa/src/__tests__/run.test.ts']).selected.every(e => e.pkg === 'codex-pa'));
+  const codexTestChange = select(['packages/codex-pa/src/__tests__/run.test.ts']).selected;
+  const trackedSelection = core + '__tests__/tracked-selection.test.ts';
+  assert.ok(codexTestChange.some(e => e.file === trackedSelection && e.reason === 'cross-package reference'));
+  assert.ok(codexTestChange.every(e => !guards.includes(e.file)));
+  const expectedCodexTests = all.entries.filter(e => e.pkg === 'codex-pa' || e.mentions.includes('codex-pa'));
+  assert.deepEqual(codexTestChange.map(e => e.file), expectedCodexTests.map(e => e.file));
   const pi = select(['packages/pi-pa/src/document-session.ts']).selected;
   assert.ok(pi.some(e => e.file === guards[0]));
   assert.ok(pi.some(e => e.pkg === 'pi-pa'));

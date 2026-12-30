@@ -54,6 +54,8 @@ export function loadTeamConfig(team: string, teamsDir = getTeamsDir(), modelPoli
   return loadTeamCandidate(team, teamsDir, modelPolicy).select();
 }
 
+export class TeamNotFoundError extends Error {}
+
 export function loadTeamCandidate(team: string, teamsDir = getTeamsDir(), modelPolicy?: "tracked") {
   const candidates = [resolve(teamsDir, `${team}.yaml`), ...listTeamConfigFiles(teamsDir)];
   for (const filePath of candidates) {
@@ -61,7 +63,7 @@ export function loadTeamCandidate(team: string, teamsDir = getTeamsDir(), modelP
     const candidate = readTeamCandidate(filePath, modelPolicy);
     if (candidate.config.name === team || filePath.endsWith(`/${team}.yaml`)) return { ...candidate, filePath };
   }
-  throw new Error(`Team not found: ${team}`);
+  throw new TeamNotFoundError(`Team not found: ${team}`);
 }
 
 export function listTeamConfigs(teamsDir = getTeamsDir()): TeamConfigSummary[] {

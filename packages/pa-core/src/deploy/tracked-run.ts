@@ -8,16 +8,21 @@ import { TeamCompositionError } from "../primer/team-errors.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, readSync, realpathSync, lstatSync, mkdirSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { appendActivityEvent, createActivityEvent } from "../activity/index.js";
 import { getDeploymentsDir, getSkillsDir } from "../paths.js";
-import { CodexGuideError, appendCodexTeam, generatePrimer } from "../primer/index.js";
+import { CodexGuideError, appendCodexTeam, generatePrimer, renderTrackedGuide } from "../primer/index.js";
+import { enforceTrackedStartup, measureTrackedStartup, type TrackedPrimerProjection, type TrackedStartupLedger } from "../primer/tracked-startup.js";
+import { openTrackedSelection, selectionDiagnostic, TrackedSelectionError, type CompactSelection, type TrackedSelectionOwner } from "./tracked-selection/index.js";
+import { createTrackedDelivery, type TrackedDelivery, type TrackedDeliveryOwner } from "./tracked-delivery.js";
+import { sealTrackedSession, trackedRoleState, verifyTrackedCommand, type TrackedSessionSeal } from "./tracked-session.js";
+import { sha, sourceReader, text } from "./tracked-selection/source.js";
 import { PA_PI_EXECUTION_MODE_ENV, clearPiForegroundCompletion, queryDeploymentStatus, queryReadonlyDeploymentStatuses, readPiForegroundCompletion, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { holdTrackedLock, RegistryReadError } from "../registry/db.js";
-import { captureTeamInstruction, TeamInstructionError } from "../teams/team-instruction.js";
-import { loadTeamConfig } from "../teams/index.js";
-import type { DeployMode, DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
+import { captureTeamInstruction, safeTeamLabel, TeamInstructionError } from "../teams/team-instruction.js";
+import { loadTeamConfig, TeamNotFoundError } from "../teams/index.js";
+import type { DeploymentStatus, RegistryEvent, TrackedRuntimeName, TeamConfig } from "../types.js";
 import { recordTrackedPiChild } from "./pi-task-current.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import type { NativeReader } from "../tracked-hooks/native-observation.js";
@@ -37,7 +42,7 @@ import { resolveTrackedWorktree, trackedWorktreeNotStarted, trackedWorktreeTicke
 
 /** Set for a tracked session: adapters record activity and apply shared tool-call safety, not managed admission. */
 export const PA_TRACK_ONLY_ENV = "PA_TRACK_ONLY";
-/** Registry team label for a session started without `--team`. */
+/** Legacy registry label for pre-default sessions. */
 export const UNASSIGNED_TEAM = "general";
 export const TRACKED_KICKOFF_PROMPT = "Begin the work described in your system prompt.";
 /** Internal: names the deployment a detached `run --headless` supervisor must run. Not an operator option. */
@@ -45,6 +50,7 @@ export const PA_HEADLESS_SUPERVISOR_ENV = "PA_RUN_HEADLESS_SUPERVISOR";
 /** In the deployment folder: the headless session's output, and the launch the supervisor runs. */
 export const HEADLESS_LOG_FILE = "headless.log";
 const HEADLESS_LAUNCH_FILE = "headless-launch.json";
+const COMPACT_LAUNCH_FILE = "compact-launch.json";
 
 export interface TrackedRunRequest { nativeModel?: string; team?: string; mode?: string; ticket?: string; ticketWorktree?: boolean; headless?: boolean; objective?: string; model?: string; provider?: string; effort?: ReasoningEffort; dryRun: boolean; passthrough: string[] }
 export interface TrackedRunIo { stdout(line: string): void; stderr(line: string): void }
@@ -54,6 +60,10 @@ export type TrackedRunner = (binary: string, args: readonly string[], opts: { cw
 export type HeadlessDetacher = (opts: { deploymentId: string; cwd: string; env: NodeJS.ProcessEnv; logPath: string }) => Promise<boolean>;
 export interface TrackedRunDependencies {
   nativeReader?: NativeReader;
+  /** P2 offline seam; not wired to any installed launcher or profile. */
+  selectionOwner?: TrackedSelectionOwner;
+  /** Internal PA inert transport; absent on all installed entry points. */
+  deliveryOwner?: TrackedDeliveryOwner;
   releaseOwner?: ReleaseOwner & Partial<ReturnType<typeof installationOwner>>;
   run?: TrackedRunner; io?: TrackedRunIo; cwd?: string; env?: NodeJS.ProcessEnv; worktree?: TrackedWorktreeDependencies;
   detach?: HeadlessDetacher; runningSessions?: () => DeploymentStatus[];
@@ -71,6 +81,11 @@ export interface TrackedLaunch {
   /** When selected for an effort check, use this same executable for the launch. */
   readonly executable?: TrackedExecutable;
   readonly skills: ReadonlyArray<{ name: string; path: string }>;
+  /** Interactive role initialization carries no assignment, even with an explicit kickoff. */
+  readonly initializeOnly?: boolean;
+  /** Counted and bound composition for an admitted compatible adapter only. */
+  readonly compact?: { readonly selection: CompactSelection; readonly startup: TrackedStartupLedger };
+  readonly inertDelivery?: true;
   /** Kickoff for team or objective launches when the adapter owns the initial prompt. */
   readonly prompt?: string;
 }
@@ -79,6 +94,8 @@ export interface TrackedRuntime {
   readonly runtime: TrackedRuntimeName;
   readonly help?: string;
   validate?(request: TrackedRunRequest): { error: string; correction: string } | undefined;
+  /** Real adapter opt-in and, where necessary, exact adapter-owned kickoff text. */
+  readonly compactDelivery?: { prompt?(path: string, initializeOnly: boolean): string };
   /** Executable probes run only after the launch receipt has been confirmed. */
   probe?(launch: TrackedLaunch, confirm: () => void, env: NodeJS.ProcessEnv): { args: string[]; display?: { footer: boolean; statusStart: boolean } } | { error: string; correction: string };
   preflight?(request: TrackedRunRequest, effort?: { executable?: TrackedExecutable }): { error: string; correction: string } | { effortIssue: TrackedEffortIssue } | undefined;
@@ -127,7 +144,7 @@ export function trackedRunHelp(runtime: TrackedRuntime): string {
     ...(runtime.helpNotes ?? []),
     "",
     "Options:",
-    "  --team <name>       Share this team's instructions and skills",
+    "  --team <name>       Select a team (default: rogue-one)",
     "  --mode <id>         Team mode (default: the team's default mode)",
     "  --ticket <id>       Link the session to a ticket (required by some modes)",
     "  --ticket-worktree   Use or lease a Treehouse worktree (requires --ticket; lease stays on exit)",
@@ -174,7 +191,7 @@ function parseOptions(argv: readonly string[], runtime: Pick<TrackedRuntime, "cl
     if (!valueFlags.has(name)) return { error: `the option ${name.slice(0, 40)} is not a ${runtime.cli} run option` };
     const value = inline ?? argv[++index];
     if (runtime.runtime === "codex" && inline === undefined && value?.startsWith("--")) return { error: `the option ${name} needs a value` };
-    if (value === undefined || value === "") return { error: `the option ${name} needs a value` };
+    if (value === undefined || !value.trim()) return { error: `the option ${name} needs a value` };
     const invalidValueChar = name === "--model" ? /[^A-Za-z0-9._/:\[\]-]/ : /[^A-Za-z0-9._/:-]/;
     if (name !== "--objective" && (value.length > 128 || !/^[A-Za-z0-9]/.test(value) || invalidValueChar.test(value))) {
       return { error: `the value of ${name} must start with a letter or digit, be at most 128 characters, and use only letters, digits and . _ / : -${name === "--model" ? " [ ]" : ""}` };
@@ -250,6 +267,14 @@ function notStarted(runtime: TrackedRuntime, reason: string, correction: string,
   });
 }
 
+function missingSelection(runtime: TrackedRuntime, reason: string, inspection: string): string {
+  return `Session not started: no ${runtime.label} process was started and nothing was recorded.\n` + formatBoundedFiveFieldDiagnostic({
+    condition: "Session not started", source: `${runtime.cli} run team and mode selection`, reason,
+    correction: `${inspection}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: access to the PA configuration`,
+    resumeAction: `After correcting the selection, retry ${runtime.cli} run. PA checks the launch again`,
+  }, 1900);
+}
+
 // The contents identify a recorded claimant only. Never use this hint to
 // take over a claim, infer liveness, or follow a symlink during diagnosis.
 function startClaimant(path: string): string | undefined {
@@ -298,18 +323,21 @@ function contextBlock(input: Identity): string {
   return `<deployment-context>\ndeployment_id: ${input.deploymentId}\nteam_name: ${input.team}\nmode: ${input.mode ?? "default"}\nticket_id: ${input.ticket ?? "none"}\ncwd: ${input.cwd}\nrepo: ${input.cwd}\nobjective:${gap}${objective}\n</deployment-context>`;
 }
 
-/** Primer for a session without a team, or when the team primer could not be built. */
-function plainPrimer(runtime: TrackedRuntime, input: Identity): string {
+/** Codex wrapper before required team composition. */
+function codexPrimerHeader(runtime: TrackedRuntime, input: Identity): string {
   return ["# PA Session Primer", "", `Runtime: ${runtime.runtime}`, `Team: ${input.team}`, `Mode: ${input.mode ?? "default"}`, "", `> **Ticket:** ${input.ticket ?? "none"}`, "",
     ...(input.objective ? ["## Objective", input.objective, ""] : []), contextBlock(input), "", closingInstructions(runtime.cli, input.deploymentId), ""].join("\n");
 }
 
 /** Codex requires consistent native and staged evidence. Preserve legacy precedence elsewhere. */
-export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed" }): RegistryEvent {
+export function finalizeTrackedSession(input: { deploymentId: string; team: string; deployDir: string; exitCode: number; errorMessage?: string; signal?: string; cli: string; label: string; native?: "complete" | "partial" | "failed"; inert?: boolean }): RegistryEvent {
   const base = { deployment_id: input.deploymentId, team: input.team, timestamp: new Date().toISOString() };
+  const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
   let staged: ReturnType<typeof readPiForegroundCompletion>;
   try {
-    if (!input.native || (input.native !== "failed" && !input.exitCode && !input.signal && !input.errorMessage)) {
+    // A compact host can stage its result before PA checks role delivery at
+    // exit. Only ordinary Pi and Claude launches retain legacy precedence.
+    if ((!input.native && !input.inert) || (input.native !== "failed" && clean)) {
       staged = readPiForegroundCompletion(input.deployDir);
     }
   } catch (error) {
@@ -317,7 +345,6 @@ export function finalizeTrackedSession(input: { deploymentId: string; team: stri
     input = { ...input, native: "failed" };
   }
   let event: RegistryEvent;
-  const clean = input.exitCode === 0 && !input.signal && !input.errorMessage;
   if (input.native === "failed" && clean) {
     event = { ...base, event: "completed", status: "failed", summary: "Codex reported a failure or PA could not verify the event stream.", exit_code: 1 };
   } else if (staged && staged.deploymentId === input.deploymentId &&
@@ -356,6 +383,9 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     io.stderr(notStarted(runtime, "Codex background execution is unavailable", "Check the parent launch settings"));
     return 1;
   }
+  if (supervised !== undefined && deps.deliveryOwner) {
+    return superviseCompact(supervised, runtime, io, env, deps.deliveryOwner, deps.worktree);
+  }
   if (supervised !== undefined) return superviseHeadless(supervised, runtime, io, env, deps.run ?? runTrackedChild, deps.releaseOwner, deps.nativeReader, deps.worktree);
   const parsed = parseOptions(argv, runtime);
   if ("help" in parsed) { io.stdout(trackedRunHelp(runtime)); return 0; }
@@ -369,30 +399,84 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
 
-  let team: TeamConfig | undefined, mode: DeployMode | undefined;
-  if (parsed.team) {
-    try { team = loadTeamConfig(parsed.team, undefined, "tracked"); }
-    catch (error) {
-      if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
-      io.stderr(codex ? notStarted(runtime, "PA could not load the selected team", "Check the team name and configuration")
-        : notStarted(runtime, `the team ${parsed.team} is not in the PA configuration`, `run ${cli} teams to list the teams, or leave --team out`));
-      return 1;
-    }
-    const modeId = parsed.mode ?? team.default_mode;
-    mode = modeId ? team.deploy_modes?.find(entry => entry.id === modeId) : undefined;
-    if (codex && (mode?.session_kind === "managed" || mode?.document_profile || mode?.capability_policy)) {
-      io.stderr(notStarted(runtime, "the selected mode requires managed capabilities unavailable on Codex", "Check the team's supported launch routes"));
-      return 1;
-    }
-    if (codex && mode?.requires?.length) {
-      io.stderr(notStarted(runtime, "PA cannot verify the runtime capabilities required by this mode on Codex",
-        "Check which runtime supports the selected mode with the team owner"));
-      return 1;
-    }
-    if (codex && modeId && !mode) { io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration")); return 1; }
-    if (parsed.mode && !mode) { io.stderr(notStarted(runtime, `the team ${team.name} has no mode ${parsed.mode}`, `run ${cli} deploy ${team.name} --list-modes to list its modes, or leave --mode out`)); return 1; }
+  const denySelection = (error: unknown): number => {
+    const reasons = {
+      invalid: "The startup declarations are invalid", missing: "Required startup material is missing",
+      drift: "Selected startup material no longer matches its verified source", conflict: "Selected startup duties conflict",
+      route: "The selected mode does not support this launch route", owner: "PA could not verify admission for this configuration and route",
+      ticket: "The selected mode needs a ticket", work: "This background route requires an original objective",
+      delivery: "PA could not verify a compatible startup and reference delivery path", budget: "Required startup material exceeds 32,768 UTF-8 bytes",
+      "override-policy": "PA refused a startup change and could not verify that required tool protection was available for the previous selection",
+    };
+    const issue = selectionDiagnostic(error);
+    const reason = (issue && reasons[issue.cause]) ?? "PA could not verify the complete startup selection";
+    const measured = issue?.cause === "budget" && Number.isSafeInteger(issue.bytes) ? ` (${issue.bytes} bytes measured)` : "";
+    io.stderr("Tracked session not started.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "The runtime did not start. Any prepared checkout or private files are retained",
+      source: "PA startup selection check", reason: reason + measured,
+      correction: "Ask the configuration and launch owners to inspect the selected mode and startup material. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: retain the original request and any prepared checkout",
+      resumeAction: "Retry the original request only after the owners correct the cause and reconcile retained work. PA checks admission again",
+    }, 1900));
+    return 1;
+  };
+  const selectedTeam = parsed.team ?? "rogue-one";
+  const deliveryOwner = parsed.dryRun ? undefined : deps.deliveryOwner;
+  const selectionOwner = parsed.dryRun ? undefined : deliveryOwner?.selection ?? deps.selectionOwner;
+  if (deliveryOwner && (!runtime.compactDelivery || !deliveryOwner.selection || typeof deliveryOwner.run !== "function" ||
+      deps.selectionOwner || deps.run || deps.detach || Object.is(deliveryOwner.run, runTrackedChild) ||
+      (parsed.headless && (deliveryOwner.handoff
+        ? typeof deliveryOwner.restore !== "function" || Object.is(deliveryOwner.handoff, detachHeadlessSupervisor) || !!deliveryOwner.detach
+        : typeof deliveryOwner.detach !== "function" || Object.is(deliveryOwner.detach, detachHeadlessSupervisor))))) {
+    return denySelection(new TrackedSelectionError("delivery"));
   }
-  const teamName = team?.name ?? UNASSIGNED_TEAM;
+  let team: TeamConfig;
+  let selection: ReturnType<typeof openTrackedSelection> | undefined;
+  try {
+    // Preview intentionally stays on the installed compatibility layout.
+    if (selectionOwner) selection = openTrackedSelection(selectionOwner);
+    team = selection ? selection.teamConfig(selectedTeam) : loadTeamConfig(selectedTeam, undefined, "tracked");
+    if (team.name !== selectedTeam) throw new Error("Team identity mismatch");
+  } catch (error) {
+    if (selectionOwner) return denySelection(error);
+    if (error instanceof TeamInstructionError) { io.stderr(error.diagnostic()); return 1; }
+    if (!codex && parsed.team && error instanceof TeamNotFoundError) {
+      const name = safeTeamLabel(parsed.team);
+      io.stderr(missingSelection(runtime, `The team ${name ?? "you selected"} is not in the PA configuration`, `Run ${cli} teams to list the teams`));
+      return 1;
+    }
+    io.stderr(notStarted(runtime, parsed.team ? "PA could not load the selected team" : "PA could not load the default team rogue-one",
+      "Check the team name and configuration"));
+    return 1;
+  }
+  const teamName = team.name;
+  const modeId = parsed.mode ?? team.default_mode;
+  const matches = modeId ? team.deploy_modes?.filter(entry => entry.id === modeId) ?? [] : [];
+  if (matches.length > 1) {
+    io.stderr(notStarted(runtime, "the selected mode is defined more than once",
+      "Ask the team configuration owner to check the duplicate definitions and confirm the intended mode before retrying"));
+    return 1;
+  }
+  const mode = matches[0];
+  if (!mode && (modeId || teamName === "rogue-one")) {
+    if (!codex && !selectionOwner && parsed.mode) {
+      const name = safeTeamLabel(teamName);
+      const requested = safeTeamLabel(parsed.mode);
+      io.stderr(missingSelection(runtime, `The team ${name ?? "you selected"} has no mode${requested ? " " + requested : " matching that selection"}`,
+        name ? `Run ${cli} deploy ${name} --list-modes to list its modes` : "Ask the configuration owner to check the team's available modes"));
+      return 1;
+    }
+    io.stderr(notStarted(runtime, "the selected mode is unavailable", "Check the team configuration and default mode"));
+    return 1;
+  }
+  if (codex && (mode?.session_kind === "managed" || mode?.document_profile || mode?.capability_policy)) {
+    io.stderr(notStarted(runtime, "the selected mode requires managed capabilities unavailable on Codex", "Check the team's supported launch routes"));
+    return 1;
+  }
+  if (codex && mode?.requires?.length) {
+    io.stderr(notStarted(runtime, "PA cannot verify the runtime capabilities required by this mode on Codex",
+      "Check which runtime supports the selected mode with the team owner"));
+    return 1;
+  }
   const ticket = parsed.ticket ?? (env["PA_TICKET_ID"] || undefined);
   if (mode?.require_ticket === true && !ticket?.trim()) {
     io.stderr(notStarted(runtime, `mode ${mode.id} needs a ticket`, "Add --ticket <ID> for the intended ticket"));
@@ -416,20 +500,56 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   const effortSelection = resolveTrackedEffort(runtime.runtime, parsed, intent, team, mode, defaults);
   if ("issue" in effortSelection) return denyEffort(effortSelection.issue);
   const effort = effortSelection.effort;
+  let compactPlan: ReturnType<NonNullable<typeof selection>["resolve"]> | undefined;
+  if (selection) {
+    if (!mode || (!deliveryOwner && (runtime.compactDelivery || runtime.probe || !deps.run || deps.run === runTrackedChild ||
+        (parsed.headless && (!deps.detach || deps.detach === detachHeadlessSupervisor))))) {
+      return denySelection(new TrackedSelectionError("delivery"));
+    }
+    try {
+      const selectedModel = effortModel(runtime.runtime, parsed.passthrough, intent);
+      compactPlan = selection.resolve(team, mode, {
+        host: runtime.runtime, launch: parsed.headless ? "headless" : "interactive", team: teamName, mode: mode.id,
+        explicitTeam: parsed.team !== undefined, explicitMode: parsed.mode !== undefined, hasObjective: !!parsed.objective,
+        nativeArguments: parsed.passthrough.length > 0 || !!parsed.nativeModel, ticket, ticketSource: parsed.ticket ? "explicit" : ticket ? "inherited" : "none",
+        ticketWorktree: !!parsed.ticketWorktree,
+        model: { value: selectedModel.model ?? intent.model, provider: selectedModel.provider ?? intent.provider, origin: intent.source },
+        ...(effort ? { effort: { level: effort.level, origin: effort.source } } : {}),
+      });
+    } catch (error) { return denySelection(error); }
+  }
   let executable: TrackedExecutable | undefined;
   if (effort) {
     const issue = worktreeTicketError(parsed);
     if (issue) { io.stderr(notStarted(runtime, issue.error, issue.correction)); return 1; }
     let refusal: TrackedEffortIssue | undefined;
     try {
-      if (runtime.effort) executable = bindTrackedExecutable(runtime.effort.binary, requestCwd, env, !!parsed.ticketWorktree);
+      if (runtime.effort && (!deliveryOwner || isAbsolute(runtime.effort.binary))) {
+        executable = bindTrackedExecutable(runtime.effort.binary, requestCwd, env, !!parsed.ticketWorktree);
+      }
+      if (deliveryOwner && !executable) return denyEffort("executable", effort.level);
       refusal = checkTrackedEffort(runtime.runtime, executable, { cwd: requestCwd, env, headless: !!parsed.headless,
         ticketWorktree: !!parsed.ticketWorktree, model: effortModel(runtime.runtime, parsed.passthrough, intent), effort,
-        nativeArgs: parsed.passthrough }, !!intent.model, runtime.effort?.evidence);
+        nativeArgs: parsed.passthrough }, !!intent.model, deliveryOwner ? undefined : runtime.effort?.evidence);
     } catch { return denyEffort("evidence", effort.level); }
     if (refusal) return denyEffort(refusal, effort.level);
   }
-  if (!parsed.dryRun && runtime.preflight) {
+  if (deliveryOwner) {
+    try {
+      const capabilities = deliveryOwner.capabilities({ request: { ...parsed, passthrough: [...parsed.passthrough], model: intent.model, provider: intent.provider }, effort, executable });
+      const idleRole = compactPlan?.idleRole;
+      // Pi and Claude always carry the role through the system-prompt file slot.
+      const passive = !codex || idleRole === "passive";
+      // Explicit Codex launches use the kickoff transport even when idleRole
+      // is absent. An idle passive capability cannot certify that turn.
+      if (!capabilities?.references || (passive && !capabilities.passiveRole) ||
+          (!passive && !capabilities.initializationTurn) ||
+          (idleRole === "initialization-turn" && capabilities.passiveRole) ||
+          (codex && (!capabilities.codex?.autoReview || !(parsed.headless ? capabilities.codex.json : capabilities.codex.dedicatedProcess) ||
+            (effort && !capabilities.codex.config)))) throw new TrackedSelectionError("delivery");
+    } catch (error) { return denySelection(error); }
+  }
+  if (!parsed.dryRun && !deliveryOwner && runtime.preflight) {
     const preflight = () => runtime.preflight!(parsed, effort ? { executable } : undefined);
     let unavailable: ReturnType<typeof preflight>;
     if (effort) {
@@ -448,8 +568,10 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     return 1;
   }
   let teamInstruction;
-  try { teamInstruction = team && captureTeamInstruction(team); }
-  catch (error) {
+  try {
+    teamInstruction = compactPlan ? (team.instruction ? { path: team.instruction, body: compactPlan.role(team.instruction) } : undefined) : captureTeamInstruction(team);
+  } catch (error) {
+    if (compactPlan) return denySelection(error);
     if (!(error instanceof TeamInstructionError)) throw error;
     io.stderr(error.diagnostic());
     return 1;
@@ -537,16 +659,20 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   if (!parsed.ticketWorktree && !claimTarget(cwd)) return 1;
   const paths = getDeployPaths(deploymentId);
   const deployDir = paths.deployDir;
-  try {
-    // Never reuse or change the permissions of another session's directory.
-    mkdirSync(getDeploymentsDir(), { recursive: true });
-    mkdirSync(deployDir, { mode: 0o700 });
-  } catch { io.stderr(startFailure(deploymentId, "reservation")); return 1; }
+  function reserveDeployment() {
+    try {
+      // Never reuse or change the permissions of another session's directory.
+      mkdirSync(getDeploymentsDir(), { recursive: true });
+      mkdirSync(deployDir, { mode: 0o700 });
+      return true;
+    } catch { io.stderr(startFailure(deploymentId, "reservation")); return false; }
+  }
+  if (!compactPlan && !reserveDeployment()) return 1;
   const identity: Identity = { deploymentId, team: teamName, mode: mode?.id, ticket, cwd, objective: parsed.objective };
 
   // Optional skills may be absent even when a required team file blocks launch.
   const skills: Array<{ name: string; path: string }> = [];
-  for (const [index, skill] of (mode?.skills ?? []).entries()) {
+  for (const [index, skill] of (compactPlan ? [] : mode?.skills ?? []).entries()) {
     const path = resolve(getSkillsDir(), skill.name, "SKILL.md");
     if (existsSync(path)) skills.push({ name: skill.name, path });
     else if (codex || teamInstruction) {
@@ -572,37 +698,48 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     hooks.causes.add("adapter");
     Object.assign(hooks, hooks.disposition());
   }
+  let compactSelection: CompactSelection | undefined;
+  let trackedProjection: TrackedPrimerProjection | undefined;
+  const templateVars = { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10),
+    ...(ticket || codex ? { TICKET_ID: ticket ?? "" } : {}) };
+  if (compactPlan) {
+    try {
+      const host = runtime.runtime;
+      compactSelection = compactPlan.bind(release, raw => renderTrackedGuide(raw, host, templateVars));
+      trackedProjection = { root: compactPlan.root, role: compactPlan.role, opening: compactPlan.opening, inline: compactSelection.inline, index: compactSelection.record.index };
+    } catch (error) { return denySelection(error); }
+  }
   const helpers = runtime.runtime === "pi" && !hooks.selected.has("pi.utilities")
     ? "omitted: Todo, Question, pa_bulletin, pa_registry, pa_status, pa_ticket" : runtime.sessionHelpers;
   let primer: string;
   if (codex) {
     try {
-      primer = plainPrimer(runtime, identity);
-      if (team) primer = appendCodexTeam(primer + "\n", team, mode, { DEPLOY_ID: deploymentId, TEAM_NAME: team.name,
-        TODAY: new Date().toISOString().slice(0, 10), TICKET_ID: ticket ?? "" }, cwd, teamInstruction);
+      primer = codexPrimerHeader(runtime, identity);
+      primer = appendCodexTeam(primer + "\n", team, mode, templateVars, cwd, teamInstruction, trackedProjection);
       primer += `\nModel selection: ${intent.model ?? "native default"} (${intent.source}). Ticket source: ${parsed.ticket ? "explicit" : ticket ? "inherited" : "none"}.\n`;
     } catch (error) {
+      if (compactPlan) return denySelection(error);
       if (teamInstruction) return blockedPrimer("composition", error);
       const reason = error instanceof CodexGuideError ? error.message : "PA could not load the requested team instructions";
       io.stderr(notStarted(runtime, reason, "Check the team objective, role files, repository selection and configured guides"));
       return 1;
     }
-  } else if (team) {
+  } else {
     try {
       primer = generatePrimer({
-        runtime: runtime.runtime, teamConfig: team, teamInstruction, mode: mode?.id, objective: parsed.objective,
+        runtime: runtime.runtime, tracked: true, teamConfig: team, teamInstruction, trackedProjection, mode: mode?.id, objective: parsed.objective,
         toolReference: { runtime: runtime.runtime, markdown: closingInstructions(cli, deploymentId) },
-        templateVars: { DEPLOY_ID: deploymentId, TEAM_NAME: team.name, TODAY: new Date().toISOString().slice(0, 10), ...(ticket ? { TICKET_ID: ticket } : {}) },
+        templateVars,
         literalContext: contextBlock(identity),
       });
     } catch (error) {
-      if (teamInstruction) return blockedPrimer("composition", error);
-      io.stderr(`Team instructions not shared: the primer for ${team.name} could not be built (${short(error)}). The session starts with the basic primer.`);
-      primer = plainPrimer(runtime, identity);
+      if (compactPlan) return denySelection(error);
+      return blockedPrimer("composition", error);
     }
-  } else primer = plainPrimer(runtime, identity);
+  }
   const checkout = observeTrackedCheckout(cwd, env);
   primer += ["", "## Launch facts", "Observed at launch (information only).",
+    deliveryOwner ? "Launch: inert tracked delivery. No live runtime, native protection or new permission is verified." :
     codex ? "Launch: tracked Codex. No managed admission, writer lease, custody or isolation." : `Launch: tracked run (${cli} run). No managed admission, writer lease, custody or isolation. ${hooks.selected.has(`${runtime.runtime}.tool-check`) ? "PA requested checks on tool commands and file paths." : "PA tool protection is unavailable."} Runtime permissions still apply. No native Manager, phase, document or checkout owners.`,
     `Working directory: ${cwd}`, `Checkout kind: ${checkout.kind}`, `Primary repository root: ${worktree?.repoRoot ?? checkout.primaryRoot ?? "unknown"}`,
     `Branch: ${checkout.branch ?? selected?.branch ?? "unknown"}`, `Ticket: ${ticket ?? "none"}`,
@@ -611,23 +748,58 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     codex ? "CLI: pa status and pa ticket show. Team selection grants no additional permissions." : `CLI: ${cli} (ticket show, ticket update, ticket comment, ticket attach; bulletin list; registry list, registry complete; delegate).`, ""].join("\n");
   if (effort) primer += `\n${requestedEffortText(effort)}\n`;
   const primerPath = resolve(deployDir, "primer.md");
+  const initializeOnly = teamName === "rogue-one" && !parsed.objective && !parsed.headless;
+  const kickoff = (codex || parsed.passthrough.length === 0) && !!(parsed.team || parsed.objective);
+  const prompt = deliveryOwner && runtime.compactDelivery?.prompt
+    ? (compactPlan?.idleRole === "passive" ? undefined : runtime.compactDelivery.prompt(primerPath, initializeOnly))
+    : compactPlan?.idleRole === "initialization-turn"
+    ? `Read the private PA primer at ${JSON.stringify(primerPath)}. Apply only its role and mandatory policies, then wait for the user's first request.`
+    : kickoff ? initializeOnly ? "Apply the Rogue-One role and wait for the user's first request." : TRACKED_KICKOFF_PROMPT : undefined;
+  let compact: TrackedLaunch["compact"];
+  if (compactSelection) {
+    // Only the first operator field is exempt. The context copy remains charged.
+    const payload = codex ? parsed.objective : parsed.objective?.trim();
+    const heading = codex ? "\n## Objective\n" : "\n## Additional Instructions\n\n";
+    const start = primer.indexOf(heading);
+    const startup = measureTrackedStartup([{ id: "primer", text: primer }, ...(prompt ? [{ id: "initial-turn", text: prompt }] : [])],
+      payload, 0, start < 0 ? -1 : start + heading.length);
+    try { enforceTrackedStartup(startup); }
+    catch (error) { return denySelection(error); }
+    // A budget pass cannot qualify new cycle framing. Until a paired verifier
+    // certifies the compact path, only the unchanged compatibility path owns it.
+    if (compactSelection.record.gate.startsWith("cycle-")) return denySelection(new TrackedSelectionError("delivery"));
+    if (deliveryOwner && runtime.runtime === "pi") {
+      try { for (const skill of compactSelection.record.index.skills) skills.push({ name: skill.name, path: compactSelection.skillPath(skill.name) }); }
+      catch (error) { return denySelection(error); }
+    }
+    compact = Object.freeze({ selection: compactSelection, startup });
+    if (!reserveDeployment()) return 1;
+  }
   try {
     writeFileSync(primerPath, primer, { encoding: "utf8", mode: 0o600 });
-    if (teamInstruction && !readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
-  } catch (error) {
-    if (teamInstruction) return blockedPrimer("save");
-    throw error;
+    if (!readFileSync(primerPath).equals(Buffer.from(primer, "utf8"))) return blockedPrimer("save");
+  } catch {
+    return blockedPrimer("save");
   }
 
   const sessionId = randomUUID();
-  const launch: TrackedLaunch = { hooks, deploymentId, deployDir, primerPath, sessionId, cwd, request: { ...parsed, model: intent.model, provider: intent.provider }, skills,
+  const launch: TrackedLaunch = {
+    hooks, initializeOnly, deploymentId, deployDir, primerPath, sessionId, cwd, skills,
+    request: { ...parsed, model: intent.model, provider: intent.provider },
     ...(effort ? { effort, executable } : {}),
-    ...((codex || parsed.passthrough.length === 0) && (team || parsed.objective) ? { prompt: TRACKED_KICKOFF_PROMPT } : {}) };
+    ...(compact ? { compact } : {}), ...(deliveryOwner ? { inertDelivery: true as const } : {}), ...(prompt ? { prompt } : {}) };
   let built;
   try {
+    if (deliveryOwner) {
+      if (!compact) throw new TrackedSelectionError("delivery");
+      compact.selection.verify();
+    }
     built = runtime.command(launch);
     if (codex && !parsed.dryRun) writeFileSync(resolve(deployDir, "codex-outcome"), sessionId, { flag: "wx", mode: 0o600 });
-  } catch { io.stderr(startFailure(deploymentId, "preparation")); return 1; }
+  } catch (error) {
+    if (deliveryOwner && selectionDiagnostic(error)) return denySelection(error);
+    io.stderr(startFailure(deploymentId, "preparation")); return 1;
+  }
   const command = parsed.headless && !runtime.background ? { ...built, args: ["--print", ...built.args] } : built;
 
   if (codex && parsed.dryRun) {
@@ -658,8 +830,26 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   let launcher: ReturnType<typeof holdTrackedLock> | undefined;
   using ownership = { [Symbol.dispose]() { launcher?.[Symbol.dispose](); } };
   const recorded = true;
+  const root = selected?.repoRoot ?? checkout.checkoutRoot;
+  const buildChildEnv = () => {
+    const childEnv: NodeJS.ProcessEnv = { ...env,
+      PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
+      PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
+      [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
+      PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
+    if (!codex) {
+      delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
+      delete childEnv["PA_ROGUE_ONE"];
+    }
+    if (runtime.runtime === "pi") {
+      if (!hooks.selected.has("pi.utilities")) childEnv.PA_RUN_UTILITIES = "0";
+      if (!hooks.selected.has("pi.context-view")) childEnv.PA_RUN_CONTEXT = "0";
+    }
+    return childEnv;
+  };
   const session: SupervisedSession = { lease, duties: [...hooks.selected.keys()], release: release.binding && bindingDigest(release.binding), deploymentId, team: teamName, deployDir, cwd, binary: command.binary, args: command.args, recorded,
-    generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName };
+    generation: sessionId, ticket, startedAt, runtimeName: runtime.runtime, identityFile: codex ? "codex-generation" : runtime.sessionFileName,
+    ...(compact ? { compactBinding: { selection: compact.selection.record, startup: compact.startup } } : {}) };
   if (parsed.headless && codex) {
     session.version = 2;
     session.runtime = "codex";
@@ -668,20 +858,26 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
     // This tuple is independent of argv and covered by the existing handoff digest.
     session.selection = { model: intent.model ?? null, effort: effort?.level ?? null, executableStamp: executable?.stamp ?? null };
   }
+  let delivery: TrackedDelivery | undefined;
   try {
+    if (deliveryOwner && compact) {
+      const child = buildChildEnv();
+      const operations = deliveryOwner.operations;
+      session.operationAuthority = operations ? operations.authorityPin() : null;
+      session.lifecycle = sealTrackedSession(deployDir, session.binary, child, sha(primer));
+      delivery = compactDelivery(session, compact.selection, child, operations);
+    }
     // A denied call revokes outcome evidence, never the launch identity.
     writeFileSync(resolve(deployDir, session.identityFile), codex ? sessionId : sessionId + "\n", { flag: "wx", mode: 0o600 });
     if (!readFileSync(primerPath).equals(Buffer.from(primer))) throw Error();
   } catch { io.stderr(startFailure(deploymentId, "preparation")); return 1; }
-  let root: string | undefined;
   try {
     if (codex) launcher = holdTrackedLock(resolve(deployDir, "codex-owner.sqlite"), "launch",
       JSON.stringify([deploymentId, startedAt]));
     clearPiForegroundCompletion(deployDir);
-    root = selected?.repoRoot ?? checkout.checkoutRoot;
     saveStart(session, () => emitTrackedStart({
       deploymentId, startedAt, team: teamName, mode: mode?.id, primer: `deployments/${deploymentId}/primer.md`,
-      agents: mode?.agents ?? team?.agents.map(agent => agent.name) ?? [], models: { team: modelLabel },
+      agents: mode?.agents ?? team.agents.map(agent => agent.name), models: { team: modelLabel },
       ticketId: ticket, objective: parsed.objective, provider, repo: cwd, ...(root ? { repoRoot: root, worktreeRoot: selected?.cwd ?? root } : {}),
       runtime: runtime.runtime, binary: cli, invocationChannel: "cli", note: `${cli}-run/v1 track-only`,
     }));
@@ -692,7 +888,7 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
   }
   try { verifyStart(session); }
   catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
-  if (runtime.probe) {
+  if (runtime.probe && !delivery) {
     let result: ReturnType<NonNullable<TrackedRuntime["probe"]>>;
     try {
       result = runtime.probe(launch, () => verifyStart(session), { ...env });
@@ -713,28 +909,53 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
       return 1;
     }
   }
-  if (codex) {
+  if (delivery) {
+    io.stdout(`Prepared inert ${runtime.label} delivery. No native runtime or protection is verified.`);
+  } else if (codex) {
     io.stdout(`Codex Auto-review (initial conversation, workspace-write). Model: ${intent.model ?? "native default"} (${intent.source}).`);
     const trust = "PA hook protection is unverified. Check /hooks in Codex. Protected workflows are unavailable. When active, PA hooks block tools if they cannot verify the original conversation, even without the tool check. Start a fresh launch for a new conversation.";
     io.stderr((hooks.warning ?? "Codex can continue with native permissions.") + " " + trust);
   }
   if (!codex && hooks.warning) io.stderr(hooks.warning);
+  if (compactSelection) {
+    const rows = compactSelection.record.dispositions;
+    const refused = rows.some(item => item.reason === "override-denied");
+    const omitted = rows.some(item => !["disabled", "replaced", "not-applicable", "override-denied", "layer-not-applied"].includes(item.reason));
+    if (refused || omitted) io.stderr([
+      refused ? "PA refused a startup change and kept the previous selection." : "",
+      omitted ? "PA omitted unavailable optional startup resources." : "",
+      "The launch can continue. If you need a change or an omitted resource, ask the configuration owner to check the selected mode and its startup resources before a new launch.",
+    ].filter(Boolean).join(" "));
+  }
   io.stdout(`Deployment: ${deploymentId}${ticket ? ` (ticket ${ticket})` : ""}`);
   if (effort) io.stdout(requestedEffortText(effort));
 
-  const childEnv: NodeJS.ProcessEnv = { ...env,
-    PA_DEPLOYMENT_ID: deploymentId, PA_DEPLOYMENT_DIR: deployDir, PA_ACTIVITY_LOG: paths.activityLogPath, PA_TEAM: teamName, PA_MODE: mode?.id ?? "",
-    PA_TICKET_ID: ticket ?? "", PA_PROVIDER: provider ?? "", PA_MODEL: modelLabel,
-    [PA_PI_EXECUTION_MODE_ENV]: "foreground", [PA_TRACK_ONLY_ENV]: "1", ...command.env,
-    PA_CONTEXT_STARTED_AT: startedAt, PA_REPO: cwd, PA_REPO_ROOT: root ?? "", PA_WORKTREE_ROOT: selected?.cwd ?? root ?? "", PA_REPO_KEY: "" };
-  // Preserve the existing Pi and Claude track-only environment contract.
-  if (!codex) {
-    delete childEnv["PA_REPOSITORY_WRITE_GUARD"];
-    delete childEnv["PA_ROGUE_ONE"];
-  }
-  if (runtime.runtime === "pi") {
-    if (!hooks.selected.has("pi.utilities")) childEnv.PA_RUN_UTILITIES = "0";
-    if (!hooks.selected.has("pi.context-view")) childEnv.PA_RUN_CONTEXT = "0";
+  const childEnv = buildChildEnv();
+  if (parsed.headless && delivery && deliveryOwner) {
+    const transport = delivery;
+    return await startHeadless(session, runtime, io, childEnv, async (options, markHandoff, markConfirmed) => {
+      verifyCompact(session, compact!.selection, options.env);
+      if (deliveryOwner.handoff) {
+        if (deliveryOwner.retain) {
+          deliveryOwner.retain(deploymentId, compact!.selection);
+          verifyCompact(session, compact!.selection, options.env);
+        }
+        markHandoff();
+        if (!(await deliveryOwner.handoff(options))) throw new TrackedSelectionError("delivery");
+        return true;
+      }
+      verifyStart(session, true);
+      claimCompactDispatch(session);
+      markHandoff();
+      try {
+        const started = await deliveryOwner.detach!({ ...transport, ...options,
+          confirmRole() { transport.confirmRole(); markConfirmed(); },
+          binary: command.binary, args: Object.freeze([...command.args]) });
+        if (started && transport.roleReady()) return true;
+      } catch { /* A direct owner cannot retain access after its start fails. */ }
+      transport.failRole();
+      throw new TrackedSelectionError("delivery");
+    }, transport.failRole, deliveryOwner.handoff ? "offered" : true);
   }
   if (parsed.headless) {
     const owner = deps.releaseOwner;
@@ -744,17 +965,119 @@ export async function runTrackedSession(argv: readonly string[], runtime: Tracke
         owner.offer(session.generation, release.lease, release.binding);
       } catch { return failedBinding(session, io); }
     }
-    return await startHeadless(session, runtime, io, childEnv, deps.detach ?? detachHeadlessSupervisor,
+    const detach = deps.detach ?? detachHeadlessSupervisor;
+    return await startHeadless(session, runtime, io, childEnv, (options, markHandoff) => {
+      markHandoff();
+      return detach(options);
+    },
       () => { if (release.binding) owner?.cancel?.(session.generation); });
   }
-  const exitCode = await superviseChild(session, runtime, io, childEnv, deps.run ?? runTrackedChild, release.binding ? release : undefined, deps.nativeReader, deps.worktree);
+  const run = delivery && deliveryOwner ? compactRunner(session, compact!.selection, delivery, deliveryOwner) : deps.run ?? runTrackedChild;
+  const exitCode = await superviseChild(session, runtime, io, childEnv, run, release.binding ? release : undefined, deps.nativeReader, deps.worktree, false, !!delivery);
   let transcript: string | undefined;
   try { transcript = runtime.transcript?.(launch); } catch { /* optional */ }
   if (transcript) io.stdout(`Transcript: ${transcript}`);
   return exitCode;
 }
 
-interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean }
+interface SupervisedSession extends LaunchReceipt { lease?: WorktreeBinding; duties: string[]; release?: string; version?: 1 | 2; runtime?: "codex"; selection?: unknown; ticket?: string; mode?: string; branch?: string; recorded: boolean;
+  compactBinding?: { selection: CompactSelection["record"]; startup: TrackedStartupLedger };
+  operationAuthority?: string | null;
+  lifecycle?: TrackedSessionSeal;
+}
+
+function verifyCompact(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv) {
+  if (!session.lifecycle || JSON.stringify(selection.record) !== JSON.stringify(session.compactBinding?.selection)) {
+    throw new TrackedSelectionError("delivery");
+  }
+  verifyStart(session);
+  verifyTrackedCommand(session.lifecycle, session.binary, env);
+  selection.verify();
+}
+
+function compactDelivery(session: SupervisedSession, selection: CompactSelection, env: NodeJS.ProcessEnv, operations: TrackedDeliveryOwner["operations"]) {
+  if (!session.lifecycle) throw new TrackedSelectionError("delivery");
+  const { deployDir, deploymentId, generation, lifecycle } = session;
+  const primerPath = resolve(deployDir, "primer.md");
+  const read = sourceReader(deployDir, () => true);
+  return createTrackedDelivery({ deploymentId, sessionId: generation, primerPath }, selection,
+    () => text(read("primer.md", lifecycle.primer)), trackedRoleState(deployDir, lifecycle),
+    () => { read("primer.md", lifecycle.primer); verifyCompact(session, selection, env); }, operations);
+}
+
+function claimCompactDispatch(session: SupervisedSession) {
+  if (!session.lifecycle) throw new TrackedSelectionError("delivery");
+  trackedRoleState(session.deployDir, session.lifecycle).advance("prepared", "offered");
+}
+
+const compactExitFailure = "PA could not verify the outcome after role confirmation";
+
+function compactRunner(session: SupervisedSession, selection: CompactSelection, delivery: TrackedDelivery, owner: TrackedDeliveryOwner): TrackedRunner {
+  return async (binary, args, options) => {
+    let dispatched = false;
+    // Remember the successful transition independently of current eligibility.
+    // Only this dispatch can confirm the role. Resume already requires readiness.
+    let confirmed = false;
+    try {
+      if (binary !== session.binary || options.cwd !== session.cwd || JSON.stringify(args) !== JSON.stringify(session.args)) throw new TrackedSelectionError("delivery");
+      verifyCompact(session, selection, options.env);
+      claimCompactDispatch(session);
+      dispatched = true;
+      const result = await owner.run({ ...delivery,
+        confirmRole() { delivery.confirmRole(); confirmed = true; },
+        binary, args: Object.freeze([...args]), options: { cwd: options.cwd, env: { ...options.env } } });
+      if (delivery.roleReady()) return result;
+    } catch { /* Never replay or forward owner errors as native output. */ }
+    if (dispatched) delivery.failRole();
+    return { exitCode: 1, errorMessage: confirmed ? compactExitFailure : "Role setup was not confirmed" };
+  };
+}
+
+function readCompactHandoff(deploymentId: string, runtime: TrackedRuntimeName, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+  if (!/^d-[0-9a-f]{6}$/.test(deploymentId) || !owner.restore || Object.is(owner.run, runTrackedChild)) throw new TrackedSelectionError("delivery");
+  const { deployDir } = getDeployPaths(deploymentId);
+  const read = sourceReader(deployDir, () => true);
+  const file = lstatSync(resolve(deployDir, COMPACT_LAUNCH_FILE));
+  if (!file.isFile() || file.nlink !== 1 || file.mode & 0o077) throw new TrackedSelectionError("delivery");
+  const session = JSON.parse(text(read(COMPACT_LAUNCH_FILE))) as SupervisedSession;
+  if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || session.runtimeName !== runtime ||
+      session.compactBinding?.selection.intent.launch !== "headless" || !session.lifecycle) throw new TrackedSelectionError("delivery");
+  // Resolve only after the independent registry accepts the original bytes.
+  verifyStart(session);
+  const operations = owner.operations;
+  if (session.operationAuthority !== (operations ? operations.authorityPin() : null)) throw new TrackedSelectionError("delivery");
+  const selection = owner.restore(deploymentId);
+  if (!selection) throw new TrackedSelectionError("delivery");
+  verifyCompact(session, selection, env);
+  return { session, selection, delivery: compactDelivery(session, selection, env, operations) };
+}
+
+/** PA-internal recovery entry point. It restores confirmed role/reference access
+ * of a still-running handoff; it never claims or dispatches a native process. */
+export function resumeCompactDelivery(deploymentId: string, runtime: TrackedRuntimeName, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner) {
+  return readCompactHandoff(deploymentId, runtime, env, owner).delivery.resume();
+}
+
+async function superviseCompact(deploymentId: string, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, owner: TrackedDeliveryOwner, worktree?: TrackedWorktreeDependencies): Promise<number> {
+  try {
+    if (!runtime.compactDelivery) throw new TrackedSelectionError("delivery");
+    const { session, selection, delivery } = readCompactHandoff(deploymentId, runtime.runtime, env, owner);
+    verifyStart(session, true);
+    const child = { ...env };
+    delete child[PA_HEADLESS_SUPERVISOR_ENV];
+    delete child.PA_HEADLESS_DIGEST;
+    return await superviseChild(session, runtime, io, child, compactRunner(session, selection, delivery, owner), undefined, undefined, worktree, true, true);
+  } catch {
+    io.stderr("PA did not confirm this background supervisor.\n" + formatBoundedFiveFieldDiagnostic({
+      condition: "The outcome of this supervisor attempt is not confirmed",
+      source: "Tracked background handoff",
+      reason: "PA could not verify the retained start, take its one-use claim or confirm the outcome. Do not infer that the original work did not start",
+      correction: "Ask the PA launch owner to inspect the retained attempt. Impact: read-only. Actor: operator. Approval: none. Prerequisite: the original deployment reference",
+      resumeAction: "Keep the original record and wait for the owner to reconcile it before another start",
+    }, 1900));
+    return 1;
+  }
+}
 
 /** Another running session of the same team and mode in the same folder, other than the caller. Codex child exit does not establish launcher settlement. */
 function findSameWorkSession(read: () => DeploymentStatus[], want: { cwd: string; team: string; mode?: string; caller?: string; conservative?: boolean }): string | undefined {
@@ -788,27 +1111,33 @@ export const detachHeadlessSupervisor: HeadlessDetacher = ({ deploymentId, cwd, 
   finally { if (fd !== undefined) closeSync(fd); }
 });
 
-async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, detach: HeadlessDetacher, cancel: () => void): Promise<number> {
+async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv,
+    detach: (options: Parameters<HeadlessDetacher>[0], markHandoff: () => void, markConfirmed: () => void) => Promise<boolean>,
+    cancel: () => void, inert: boolean | "offered" = false): Promise<number> {
   const { deploymentId, deployDir, team, cwd } = session;
   const logPath = resolve(deployDir, HEADLESS_LOG_FILE);
   let started = false;
   let handedOff = false;
+  let confirmed = false;
   try {
     const serialized = JSON.stringify(session);
-    writeFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    if (session.version || session.lease) {
+    // Old Pi and Claude supervisors read the legacy file before claiming.
+    // Old Codex claims even earlier, after reading supervisor.digest.
+    writeFileSync(resolve(deployDir, inert ? COMPACT_LAUNCH_FILE : HEADLESS_LAUNCH_FILE), serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    if (!inert && (session.version || session.lease)) {
       env = { ...env, PA_HEADLESS_DIGEST: launchDigest(serialized, env) };
       if (session.version) writeFileSync(resolve(deployDir, "supervisor.digest"), env.PA_HEADLESS_DIGEST!, { flag: "wx", mode: 0o600 });
     }
     try { verifyStart(session); }
     catch { cancel(); io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
-    handedOff = true;
-    started = await detach({ deploymentId, cwd, env, logPath });
+    started = await detach({ deploymentId, cwd, env, logPath }, () => { handedOff = true; }, () => { confirmed = true; });
   } catch {
     if (handedOff) {
       io.stderr(runtime.label + " background start is uncertain.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA retained the start record for ${deploymentId}`, source: "Detached supervisor handoff",
-        reason: "PA did not receive a reliable start response",
+        reason: inert === "offered" ? "PA could not confirm the handoff. The supervisor may have received it and work may have started"
+          : confirmed ? "Role setup was confirmed. PA stopped further access, but work may have completed before the background launch failed"
+          : inert ? "PA could not confirm role delivery. Further dependent work remains withheld" : "PA did not receive a reliable start response",
         correction: `Inspect pa status ${deploymentId}. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
         resumeAction: "Follow the original deployment and reconcile its state before another launch",
       }));
@@ -818,7 +1147,17 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
   if (!started) {
     cancel();
     if (session.recorded) {
-      try { finalizeTrackedSession({ deploymentId, team, deployDir, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
+      try { finalizeTrackedSession({ deploymentId, team, deployDir, inert: !!inert, exitCode: 127, errorMessage: "the headless supervisor could not be started", cli: runtime.cli, label: runtime.label, native: session.version ? "failed" : undefined }); } catch { /* reported below */ }
+    }
+    if (inert && !handedOff) {
+      io.stderr("PA stopped before handing over the background session.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA retained the start attempt for ${deploymentId}. No background work was dispatched`,
+        source: "Background launch preparation",
+        reason: "PA could not prepare or verify the handoff. The final registry status may need reconciliation",
+        correction: `Inspect pa status ${deploymentId} with the launch owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+        resumeAction: "Wait for the owner to reconcile the record and verify startup access before a new launch",
+      }, 1900));
+      return 1;
     }
     if (session.version) {
       io.stderr(notStarted(runtime, "PA could not start the Codex supervisor", `Check pa status ${deploymentId} before retrying`));
@@ -826,6 +1165,11 @@ async function startHeadless(session: SupervisedSession, runtime: TrackedRuntime
     }
     io.stderr(`Session not started: the background ${runtime.label} session ${deploymentId} could not be started.${session.recorded ? " It is recorded as crashed." : ""} Run the command again, or run it without --headless.`);
     return 1;
+  }
+  if (inert) {
+    io.stdout(inert === "offered" ? `Inert background handoff accepted: ${deploymentId}. Role delivery is not yet confirmed; no native process was started.`
+      : `Inert background handoff confirmed role delivery: ${deploymentId}. No native process was started.`);
+    return 0;
   }
   io.stdout(`Started in the background: ${deploymentId}. This command returns now; the session keeps running.`);
   io.stdout(`Output: ${logPath}`);
@@ -847,6 +1191,10 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
   try {
     if (!/^d-[0-9a-f]{6}$/.test(deploymentId)) throw new Error("invalid deployment id");
     const deployDir = getDeployPaths(deploymentId).deployDir;
+    // An incompatible supervisor must not claim or settle compact work,
+    // even when its launch file cannot be parsed. Leave legacy validation and
+    // its settlement order alone for records without a compact journal.
+    if (existsSync(resolve(deployDir, "compact-session.sqlite"))) throw Error("this supervisor cannot restore the startup selection");
     if (runtime.runtime === "codex") {
       if (!env.PA_HEADLESS_DIGEST || env.PA_DEPLOYMENT_ID !== deploymentId || env.PA_DEPLOYMENT_DIR !== deployDir ||
           readFileSync(resolve(deployDir, "supervisor.digest"), "utf8") !== env.PA_HEADLESS_DIGEST) throw Error();
@@ -861,6 +1209,7 @@ async function superviseHeadless(deploymentId: string, runtime: TrackedRuntime, 
     }
     const raw = readFileSync(resolve(deployDir, HEADLESS_LAUNCH_FILE), "utf8");
     session = JSON.parse(raw) as SupervisedSession;
+    if (session.compactBinding !== undefined || session.lifecycle !== undefined) throw Error("this supervisor cannot restore the startup selection");
     if (session.lease && (env.PA_HEADLESS_DIGEST !== launchDigest(raw, env) ||
         session.lease.path !== session.cwd || session.lease.ticket !== env.PA_TICKET_ID)) throw Error("launch file does not match");
     if (session.deploymentId !== deploymentId || session.deployDir !== deployDir || typeof session.binary !== "string" || !Array.isArray(session.args)) throw Error("launch file does not match");
@@ -936,7 +1285,7 @@ function codexOutcomeIntact(directory: string, nonce?: string): boolean {
   } catch { return false; }
 }
 
-async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies, claimed = false): Promise<number> {
+async function superviseChild(session: SupervisedSession, runtime: TrackedRuntime, io: TrackedRunIo, env: NodeJS.ProcessEnv, run: TrackedRunner, held?: HeldRelease, observer?: NativeReader, worktree?: TrackedWorktreeDependencies, claimed = false, inert = false): Promise<number> {
   const { deploymentId, team: teamName, deployDir, cwd, recorded } = session;
   try {
     if (session.runtimeName !== runtime.runtime) throw Error();
@@ -945,15 +1294,15 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   const { label } = runtime;
   const cli = runtime.runtime === "codex" ? "pa" : runtime.cli;
   const paths = getDeployPaths(deploymentId);
-  const stream = session.version ? runtime.background?.events(deployDir, name => {
+  const stream = session.version && !inert ? runtime.background?.events(deployDir, name => {
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: "text", source: runtime.runtime, body: name }), paths.activityLogPath);
   }) : undefined;
   // Recovery cannot assume a missing PID means no child was spawned.
   if (runtime.runtime === "codex" && recorded) {
     writeFileSync(resolve(deployDir, "codex-spawning"), deploymentId, { flag: "wx", mode: 0o600 });
   }
-  env.PA_HOOK_DUTIES = session.duties.join(",");
-  const check = session.duties.includes(runtime.runtime + ".tool-check");
+  if (!inert) env.PA_HOOK_DUTIES = session.duties.join(",");
+  const check = !inert && session.duties.includes(runtime.runtime + ".tool-check");
   let connection: Awaited<ReturnType<typeof serveChecks>> | undefined;
   try {
     if (check) {
@@ -964,17 +1313,19 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   using channel = connection;
   let owner: Awaited<ReturnType<typeof serveTasks>> | undefined;
   try {
-    if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
-    owner = await serveTasks(session, observer);
+    if (!inert) {
+      if (session.duties.includes("claudecode.accepted-task-events") && !observer) throw Error();
+      owner = await serveTasks(session, observer);
+    }
   }
   catch { return failedBinding(session, io, "tasks"); }
   using taskChannel = owner;
-  Object.assign(env, taskChannel.env);
+  if (taskChannel) Object.assign(env, taskChannel.env);
   try { verifyStart(session); }
   catch { io.stderr(startFailure(deploymentId, "unconfirmed")); return 1; }
   if (channel) Object.assign(env, channel.env);
   const result = await run(session.binary, session.args, { cwd, env, ...(stream ? { onData: (data: Buffer) => stream.push(data) } : {}), onPid: (pid: number) => {
-    try { taskChannel.attach(pid); } catch { /* No implicit access without proof. */ }
+    try { taskChannel?.attach(pid); } catch { /* No implicit access without proof. */ }
     try { channel?.attach(pid); } catch { /* A missing peer cannot authorize a check. */ }
     if (!recorded) return;
     let piTaskLaunchDigest;
@@ -996,7 +1347,9 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
   try {
     const native = runtime.runtime !== "codex" ? undefined : !codexOutcomeIntact(deployDir, env.PA_CODEX_LAUNCH)
       ? "failed" : stream?.finish() ?? "complete";
-    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, exitCode: result.exitCode, errorMessage: runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage, signal: result.signal ?? undefined, cli, label });
+    const uncertainExit = inert && result.errorMessage === compactExitFailure;
+    const errorMessage = uncertainExit ? compactExitFailure : runtime.runtime === "codex" && result.errorMessage ? "Codex process startup failed" : result.errorMessage;
+    const settle = () => finalizeTrackedSession({ deploymentId, team: teamName, deployDir, native, inert, exitCode: result.exitCode, errorMessage, signal: result.signal ?? undefined, cli, label });
     let event: RegistryEvent;
     for (let attempt = 0; ; attempt++) {
       try { event = settle(); break; }
@@ -1008,7 +1361,23 @@ async function superviseChild(session: SupervisedSession, runtime: TrackedRuntim
     }
     appendActivityEvent(createActivityEvent({ deployId: deploymentId, kind: event.event === "crashed" ? "error" : "text", source: runtime.runtime,
       body: event.event === "crashed" ? event.error ?? "crashed" : `Session finished: ${event.status}` }), paths.activityLogPath);
-    if (event.event === "crashed" && runtime.runtime === "codex") {
+    if (event.event === "crashed" && uncertainExit) {
+      io.stderr("The session outcome is uncertain. Work may have completed.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA recorded a failure for ${deploymentId} after the host confirmed role setup`,
+        source: "Tracked session exit check",
+        reason: "PA could not verify the final session state or obtain a reliable result. Starting again could repeat work",
+        correction: `Inspect pa status ${deploymentId} with the launch owner. Impact: read-only. Actor: operator. Approval: none. Prerequisite: registry access`,
+        resumeAction: "Reconcile the original work and its effects with the owner before requesting another launch",
+      }, 1900));
+    } else if (event.event === "crashed" && inert && result.errorMessage === "Role setup was not confirmed") {
+      io.stderr("Role setup was not confirmed.\n" + formatBoundedFiveFieldDiagnostic({
+        condition: `PA retained launch attempt ${deploymentId} without confirming role setup`,
+        source: "Tracked startup delivery check",
+        reason: "PA could not verify the required startup inputs or confirm that the host applied the primer. Dependent work remains withheld",
+        correction: "Ask the launch owner to inspect the original attempt. Impact: none. Actor: operator. Approval: none to ask. Prerequisite: retain the launch record",
+        resumeAction: "Reconcile the original attempt before requesting another launch. PA checks admission again",
+      }, 1900));
+    } else if (event.event === "crashed" && runtime.runtime === "codex") {
       io.stderr("Codex session ended unexpectedly.\n" + formatBoundedFiveFieldDiagnostic({
         condition: `PA recorded ${deploymentId} as crashed`, source: "Codex process monitor",
         reason: result.signal ? "The session was interrupted" : result.errorMessage ? "Codex could not start" :

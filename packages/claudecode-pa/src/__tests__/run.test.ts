@@ -1,3 +1,4 @@
+import { writeRogueOne } from "../../../pa-core/src/__tests__/tracked-launch-fixture.js";
 import { activityDrained, decisionTime } from "@pa-platform/pa-core/tracked-hooks";
 import { commandHost, faultCorpus, isolationMatrix, ownerFaults, savedTasks, throughNested,
   type Change, type Row, type Surface } from "../../../pa-core/src/__tests__/tracked-adapter-faults.js";
@@ -12,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { PA_TRACK_ONLY_ENV, UNASSIGNED_TEAM, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runCoreCommand, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
+import { PA_TRACK_ONLY_ENV, appendRegistryEvent, closeDb, getDeploymentEvents, parseTrackedRunArgs, queryDeploymentStatuses, runCoreCommand, runTrackedSession, writePiForegroundCompletion } from "@pa-platform/pa-core";
 import { CLAUDE_SESSION_FILE, type ClaudeRunner } from "../adapter.js";
 import { handle, trackedPreTool } from "../bridge/hook.js";
 import { CLAUDE_TASK_TOOLS_ENV, claudeTrackedRuntime, runTrackedClaude } from "../run.js";
@@ -35,6 +36,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
   // `work` is neither a Git repository nor a registered repository: a tracked launch needs neither.
   const work = join(root, "work"), aiUsage = join(root, "ai-usage"), config = join(root, "config"), teams = join(root, "teams"), skills = join(root, "skills"), home = join(root, "home");
   for (const dir of [work, join(aiUsage, "tickets"), config, teams, join(skills, "pa-session-log"), home]) mkdirSync(dir, { recursive: true });
+  writeRogueOne(root);
   writeFileSync(join(teams, "builder.yaml"), JSON.stringify(builder));
   writeFileSync(join(skills, "pa-session-log", "SKILL.md"), "---\nname: pa-session-log\ndescription: Session log\n---\nWrite the log.\n");
   writeFileSync(join(config, "config.yaml"), "repos: {}\n");
@@ -104,7 +106,7 @@ test("cpa run records a session in an unregistered, non-Git directory with the o
     const events = getDeploymentEvents(id);
     assert.deepEqual(events.map(event => event.event), ["started", "pid", "completed"]);
     const started = events[0]!;
-    assert.equal(started.team, UNASSIGNED_TEAM);
+    assert.equal(started.team, "rogue-one");
     assert.equal(started.ticket_id, "PAP-419");
     assert.equal(started.runtime, "claudecode");
     assert.equal(started.repo, f.work);
@@ -387,7 +389,7 @@ test("cpa run keeps the agent's own completion and reports a crash without hidin
     assert.match(crash.stderr.join("\n"), /did not finish cleanly: Claude Code exited with code 3/);
 
     const retained = harness(f, launch => {
-      appendRegistryEvent({ deployment_id: launch.env["PA_DEPLOYMENT_ID"]!, team: UNASSIGNED_TEAM,
+      appendRegistryEvent({ deployment_id: launch.env["PA_DEPLOYMENT_ID"]!, team: "rogue-one",
         event: "completed", status: "success", timestamp: new Date().toISOString() });
       return { exitCode: 3 };
     });
@@ -549,13 +551,15 @@ test("cpa run shares team instructions and skills, and starts when a skill is mi
 
 test("cpa run refuses only unusable input, and a dry run records nothing", async () => {
   await withFixture(async f => {
-    for (const [argv, reason] of [[["--team", "nobody"], /team nobody is not in the PA configuration/], [["--team", "builder", "--mode", "none"], /has no mode none/],
+    for (const [argv, reason] of [[["--team", "nobody"], /team nobody .*cpa teams/s], [["--team", "builder", "--mode", "none"], /team builder has no mode none.*cpa deploy builder --list-modes/s],
       [["--force"], /--force is not a cpa run option/], [["--mode", "implement"], /--mode needs --team/]] as const) {
       const h = harness(f);
       assert.equal(await runTrackedClaude(argv, h.deps), 1);
       const message = h.stderr.join("\n");
       assert.match(message, /^Session not started: /);
       assert.match(message, reason);
+      assert.deepEqual(h.stdout, []);
+      assert.doesNotMatch(message, /\x1b/);
       for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) assert.equal(message.split(`${label}:`).length, 2, label);
       assert.ok(message.length <= 2000);
       assert.equal(h.launches.length, 0);
@@ -1252,6 +1256,22 @@ test("F3 V4 Claude withholds every implicit surface from nested and copied launc
         const after = await outer.run([built("cli.js"), "context", "--json"]);
         assert.match(after.out, /L-private/);
       });
+    }
+  });
+});
+
+test("PAP-466 bare and explicit Rogue-One share the role, only explicit requests kickoff", async () => {
+  await withFixture(async f => {
+    for (const args of [[], ["--team", "rogue-one"], ["--objective", "User work"]]) {
+      const h = harness(f);
+      assert.equal(await runTrackedClaude(args, h.deps), 0, h.stderr.join("\n"));
+      assert.equal(h.launches.length, 1);
+      const { args: argv, env } = h.launches[0]!;
+      assert.deepEqual([env.PA_TEAM, env.PA_MODE], ["rogue-one", "rogue-one"]);
+      const path = argv[argv.indexOf("--append-system-prompt-file") + 1]!;
+      assert.match(readFileSync(path, "utf8"), /ROLE-466/);
+      assert.equal(argv.filter(arg => /Begin the work|wait for the user/.test(arg)).length, args.length ? 1 : 0);
+      if (!args.length) assert.equal(argv.at(-1), path);
     }
   });
 });
