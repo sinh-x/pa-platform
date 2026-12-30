@@ -18,6 +18,7 @@ complete -c pa -n '__pa_run_active; and __pa_run_codex' -l auto -d 'Auto-review 
 complete -c pa -n __pa_run_needs_runtime -a agy -d 'Start a tracked Antigravity session'
 complete -c pa -n __pa_run_agy -l dry-run -d 'Preview the model and session'
 complete -c pa -n __pa_run_agy -l tracking-only -d 'Optional compatibility flag for live tracking'
+complete -c pa -n __pa_run_agy -l dangerously-skip-permissions -d 'Approve every tool request in this run (isolated host only)'
 complete -c pa -n __pa_run_agy -l help -d 'Show Antigravity help'
 complete -c pa -n __pa_run_agy -l headless -d 'Select a background session'
 complete -c pa -n __pa_run_agy -l team -x -a '(__pa_teams)' -d 'Load team instructions and defaults'
