@@ -243,6 +243,8 @@ FAKE_AGY
       [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
     done
     (
+      # A caller from another PA build exports a SQLite addon that this output may not load.
+      unset PA_SQLITE_NATIVE_BINDING
       export PATH="$agy_bin"
       skip=--dangerously-skip-permissions
       skip_argv="--model gemini-4-neon-medium $skip --no-server"
