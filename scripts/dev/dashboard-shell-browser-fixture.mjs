@@ -47,6 +47,12 @@ const slots = [
 ];
 let poolReads = 0;
 const options = {
+  dailyFacts: { now: () => Date.parse("2026-12-10T06:00:00Z"),
+    read: async () => ({ state: "observed", version: "a".repeat(64), facts: {
+      version: 1, date: day, timezone: "Asia/Ho_Chi_Minh", observedAt: "2026-12-10T06:00:00.000Z",
+      coverage: { tickets: "complete", deployments: "complete" }, tickets: [], deployments: [],
+    } }),
+    collect: async () => ({ state: "saved", version: "a".repeat(64), observedAt: "2026-12-10T06:00:00.000Z" }) },
   port: 0,
   projectReaders: {
     projects: () => readDashboardProjects(() => Object.fromEntries(projectKeys.map(key => [key, { path: join(base, key) }]))),
@@ -190,14 +196,13 @@ try {
   // Daily Facts: from its link, from a direct address, and out again.
   await page.click("#all"); await titled(page, "All projects overview");
   await page.click("#daily-link");
-  assert.deepEqual([await focused(page), await marked(page)], ["daily", [["#daily", "location"]]]);
-  assert.ok(await page.locator("#daily h2").evaluate(item => { const { top, bottom } = item.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; }));
-  await page.click("#all");
-  assert.deepEqual([await page.evaluate(() => scrollY), await marked(page)], [0, [["#/", "page"]]]);
-  await daily.locator("aside a", { hasText: "Daily Facts" }).click(); await daily.waitForURL("**/#daily"); await ready(daily);
-  await daily.locator("#daily summary").last().waitFor();
-  assert.deepEqual([await focused(daily), await marked(daily)], ["daily", [["#daily", "location"]]]);
-  assert.ok(await daily.locator("#daily h2").evaluate(item => { const { top, bottom } = item.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; }), "Daily Facts is on screen after the results load");
+  await page.waitForURL("**/daily-facts");
+  await page.locator("#totals h2").waitFor();
+  assert.deepEqual(await marked(page), [["/daily-facts", "page"]]);
+  await page.goBack(); await titled(page, "All projects overview");
+  await daily.locator("aside a", { hasText: "Daily Facts" }).click(); await daily.waitForURL("**/daily-facts");
+  await daily.locator("#totals h2").waitFor();
+  assert.deepEqual(await marked(daily), [["/daily-facts", "page"]]);
   await shot(daily, "daily-facts-desktop");
   await daily.locator("aside a", { hasText: "Daily activity" }).click(); await daily.waitForURL("**/activity");
   await daily.context().close();
@@ -285,7 +290,10 @@ try {
     await fits(small, `${name} ticket`); await shot(small, `ticket-dialog-${name}`);
     await small.getByRole("button", { name: "Close" }).click(); await small.waitForSelector("#ticket-modal:not([open])", { state: "attached" });
     await button.click(); await small.click("#daily-link");
-    assert.deepEqual([await small.locator("#nav").isVisible(), await focused(small)], [false, "daily"]);
+    await small.waitForURL("**/daily-facts");
+    await small.locator("#totals h2").waitFor();
+    assert.equal(await small.locator("#nav").isVisible(), false);
+    await fits(small, name + " Daily Facts");
     await small.context().close();
   }
 

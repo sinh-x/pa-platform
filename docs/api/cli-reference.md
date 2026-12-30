@@ -1244,6 +1244,12 @@ Read-only daily rollup of model usage from sessions saved on this machine by Pi 
 
 `cpa facts scan [--date YYYY-MM-DD] [--json]` saves daily activity, usage, disk and layout facts and rebuilds an offline dashboard. `cpa facts dashboard` regenerates the page from existing files. `cpa schedule facts:scan --dry-run` previews the daily timer. See [Daily ai-usage facts](../daily-facts.md) for date boundaries, coverage, output locations and seed configuration.
 
+### facts ensure and facts status
+
+`pa facts ensure --date YYYY-MM-DD --json` refreshes today's ICT summary on each invocation and gathers missing or early past summaries when eligible. Completed past summaries are reused. Compact summaries are private files under `statistics/daily-facts/dashboard/` in the configured ai-usage home.
+
+`pa facts status --date YYYY-MM-DD --json` independently checks the saved state without collecting or writing. After a prior writer exits, an operator with existing write access can use `pa facts ensure --date YYYY-MM-DD --json --reconcile-only` to check current storage durability. That check performs no collection or creation. See [Daily ai-usage facts](../daily-facts.md).
+
 ### usage daily
 
 **Usage:** `usage daily [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--timezone <IANA name>] [--runtime <pi|claudecode|codex|all>] [--pi-session-dir <dir>] [--claude-projects-dir <dir>] [--codex-session-dir <dir>]`

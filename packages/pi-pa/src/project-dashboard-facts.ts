@@ -1,77 +1,360 @@
-export const DAILY_SCRIPT = String.raw`
-const daily=el('daily'), picker=node('select'), report=node('div');
-picker.setAttribute('aria-label','Saved ICT date');
-report.setAttribute('aria-live','polite');
-daily.append(node('h2','Daily Facts · Global'),picker,button('Retry Daily Facts',()=>loadDaily(true)),report);
-let choice='', historyIndex, revision=0, running=false, pendingIndex=false;
-picker.onchange=()=>{choice=picker.value;loadDaily(false);};
-async function saved(path,run){
- const signal=AbortSignal.timeout(15000);
- for(let attempt=0;attempt<2;attempt++){
-  const response=await fetch('/v2/daily-facts'+path,{credentials:'omit',cache:'no-store',headers:{'X-PPA-Sessions':'1'},signal});
-  if(response.status===503&&!attempt&&run===revision){await new Promise(done=>setTimeout(done,200));continue;}
-  const result=await response.json();
-  if(!response.ok)throw Error(result.error||'Unavailable');
-  return result;
- }
+import { LOCAL_NOTICE, SHELL_SCRIPT, THEME_CSS, sideRail } from "./dashboard-theme.js";
+
+export function dailyFactsPage(today: string, activity: boolean) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Facts · PA Platform</title><link rel="stylesheet" href="/daily-facts.css"><script src="/daily-facts.js" defer></script></head><body>
+${sideRail({ nav: `<a href="/" data-icon="grid">Overview · All projects</a><a href="/daily-facts" aria-current="page" data-icon="calendar">Daily Facts</a>${activity ? '<a href="/activity" data-icon="pulse">Daily activity</a>' : ''}`, projects: "" })}
+<main tabindex="-1" id="content">
+<div class="bar crumb"><div class="crumbs"><a href="/">Projects</a><span data-icon="right"></span>Daily Facts</div><span>Vietnam time · UTC+07</span></div>
+<div class="bar title"><h1>Daily Facts</h1><div class="cluster">
+<button id="previous" aria-label="Previous day" data-icon="left"></button>
+<input id="date" type="date" aria-label="ICT date" value="${today}" max="${today}">
+<button id="next" aria-label="Next day" data-icon="right" disabled></button>
+<button id="today">Today</button><button id="refresh" data-icon="refresh">Refresh</button></div></div>
+<noscript>This page requires JavaScript.</noscript>
+<div class="bar observation"><div><p role="status" id="status">Checking the date…</p><p class="small" id="observed"></p></div><button id="retry" hidden>Retry</button></div>
+<p id="coverage" class="warning" hidden></p>
+<div id="results" hidden>
+<div class="views cluster" role="group" aria-label="Report view"><button aria-pressed="true">Daily Review</button><button aria-pressed="false">Needs Attention</button><button aria-pressed="false">Timeline</button></div>
+<div id="filters" role="group" aria-label="Filter tickets"><button>Created</button><button>Worked on</button><button>Done</button></div>
+<p class="hint small">Select a count to filter tickets. Select it again to clear. Deployment totals cover the whole day.</p>
+<section class="panel overview" id="totals" aria-label="Deployment totals"></section>
+<div id="display"></div>
+</div>
+<footer class="small">Creation alone does not count as work. An unknown end does not mean a deployment is running.
+<p>Only PA saves summaries. Opening today refreshes it every time. Missing past days and early summaries may also be collected.</p>
+<p class="narrow-only">${LOCAL_NOTICE}</p></footer>
+<dialog id="detail" aria-labelledby="run-title"><h2 id="run-title"></h2><p id="run-time"></p><p id="run-links"></p><button id="close">Close</button></dialog>
+</main></div></body></html>`;
 }
-function fields(value){
- if(value===null||typeof value!=='object')return node('span',value===null?'Unavailable':String(value));
- const list=node('ul');
- for(const [key,item] of Object.entries(value)){
-  const row=node('li');
-  if(!Array.isArray(value))row.append(node('strong',({usd:'Estimated USD',bytes:'Allocated bytes',missingLog:'Missing logs'}[key]||key.replace(/([A-Z])/g,' $1'))+' · '));
-  row.append(fields(key==='change'&&item>0?'+'+item:item));list.append(row);
- }
- return list;
+
+export const DAILY_SCRIPT = String.raw`(() => {
+'use strict';
+const el=id=>document.getElementById(id);
+${SHELL_SCRIPT}
+const node=(tag,text,cls)=>{
+ const n=document.createElement(tag);
+ if(text!==undefined)n.textContent=text;
+ if(cls)n.className=cls;
+ return n;
+};
+const link=(text,href)=>{const a=node('a',text,'id');a.href=href;return a;};
+const picker=el('date'),status=el('status'),retry=el('retry'),results=el('results');
+const views=[...document.querySelectorAll('.views button')],filters=[...el('filters').children];
+const labels=['Created','Worked on','Done'],outcomes=['successful','partial','failed','running','unknown'];
+const color=r=>'is-'+(r==='successful'?'success':r);
+const stamp=ms=>new Date(ms+7*3600000).toISOString();
+const ict=t=>stamp(Date.parse(t)).slice(0,23).replace('T',' ').replace(/\.000$/,'')+' ICT';
+let facts,filter=-1,view=0,from,to,rows=[],sequence=0,chosen='',started=false,attempt;
+const carry=r=>r.startedAt!==null&&Date.parse(r.startedAt)<from;
+const name=r=>r.result==='running'?(to===from+86400000?'Running at midnight':'Recorded running'):
+ r.result[0].toUpperCase()+r.result.slice(1);
+const first=r=>Date.parse(r.startedAt||r.lastKnownAt||r.endedAt);
+function describe(r){
+ return (carry(r)?'Overnight · ':'')+(r.startedAt?ict(r.startedAt):'Start unknown')+' → '+
+   (r.endedAt?ict(r.endedAt):r.result==='running'?name(r):'End unknown')+
+   (r.lastKnownAt?' · Last verified '+ict(r.lastKnownAt):'')+(r.result==='running'?'':' · '+name(r));
 }
-function showDay(day){
- const {today,dates}=historyIndex;
- const yesterday=new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
- report.replaceChildren(node('p',(choice===dates[0]?'Latest':'Historical')+' · '+choice+' ICT'+
-   (dates[0]<yesterday?' · Latest record stale':'')+(!dates.includes(yesterday)?' · Yesterday missing ('+yesterday+')':'')),
-   node('p','Generated '+stamp(day.generatedAt)+' · Registry observed '+stamp(day.registryObservedAt)+' · Snapshot time unavailable.'));
- const titles={tickets:'Ticket transitions by project',deployments:'Deployments',aiUsage:'AI usage and estimated costs',questions:'Questions',disk:'Disk usage',layout:'Layout drift'};
- for(const s of day.sections){
-  const units={tickets:'projects',deployments:'deployments',aiUsage:'model rows',questions:'records',disk:'roots',layout:'roots'};
-  const totals=Object.entries(s.summary||{}).map(([key,value])=>' · '+value+' '+(key==='missingLogs'?'missing logs':key)).join('');
-  const title=titles[s.name]+' · '+s.status+(s.total!=null?' · '+s.total+' '+units[s.name]:'')+totals+(s.duplicates?' · '+s.duplicates.total+' duplicate groups':'');
-  const detail=disclosure(title);
-  if(s.reason)detail.append(node('p',s.reason));
-  if(s.coverage&&Object.keys(s.coverage).length)detail.append(node('h3','Coverage'),fields(s.coverage));
-  if(s.duplicates)detail.append(node('h3','Duplicate groups'),fields(s.duplicates));
-  if(s.name==='disk'&&s.data)detail.append(node('p','Allocated bytes by root. Changes compare against the saved comparison date. Parent and child roots overlap.'));
-  if(s.data)detail.append(fields(s.data));
-  report.append(detail);
- }
+function runLink(r){
+ const a=link(r.id,'#'+r.id);
+ a.onclick=event=>{
+  event.preventDefault();
+  el('run-title').textContent=r.id+' · '+facts.date;
+  el('run-time').textContent=describe(r);
+  el('run-links').textContent=[...r.links.map(l=>l.ticketId+' ('+l.role+')'),
+   ...Object.entries(r.linkGaps||{}).map(([role,gap])=>role+' link '+gap)].join(' · ')||'No linked ticket';
+  el('detail').showModal();
+ };
+ return a;
 }
-async function loadDaily(index){
- revision++;pendingIndex||=index;
- report.replaceChildren(node('p','Loading saved facts '+choice+'…'));
- if(running)return;
- running=true;
- let run;
- do{
-  run=revision;
-  try{
-   if(pendingIndex){
-    pendingIndex=false;
-    const next=await saved('',run);
-    if(run!==revision)continue;
-    historyIndex=next;
-    choice||=next.dates[0]||'';
-    const dates=next.dates.includes(choice)||!choice?next.dates:[choice,...next.dates];
-    picker.replaceChildren(...dates.map(d=>new Option(d,d)));picker.value=choice;
-   }
-   if(!choice){report.replaceChildren(node('p','No saved days available. Live observations refresh separately.'));continue;}
-   const day=await saved('?date='+choice,run);
-   if(run===revision)showDay(day);
-  }catch(error){
-   if(run===revision)report.replaceChildren(node('p','Daily Facts '+choice+' unavailable. '+(error.name==='TimeoutError'?'Request timed out':error.message)+'. Retry after repair.'));
+el('close').onclick=()=>el('detail').close();
+function details(runs,caption,comment=false){
+ if(!runs.length&&!caption)return node('span',comment?'Comment only · No deployment':'No deployment','small');
+ const d=node('details'),summary=node('summary',caption);
+ if(!caption)for(const type of outcomes){
+  const group=runs.filter(r=>r.result===type);
+  if(group.length)summary.append(node('span',(group.length>1?group.length+' × ':'')+name(group[0]),'pill '+color(type)));
+ }
+ d.append(summary);
+ for(const r of runs){
+  const line=node('p',undefined,'run');
+  line.append(runLink(r),' · '+describe(r));d.append(line);
+ }
+ return d;
+}
+function identity(t){
+ if(t.unlinked)return node('strong','Without a ticket');
+ const n=node('div',undefined,'identity');
+ n.append(link(t.id,'/#/'+encodeURIComponent(t.project)+'/tickets/'+encodeURIComponent(t.id)),node('span',t.title??'Title unavailable'));
+ return n;
+}
+function badges(t){
+ const n=node('div',undefined,'cluster');
+ if(t.unlinked)return n;
+ if(t.created)n.append(node('span','Created','token'));
+ n.append(node('span',t.done?'Done':'Worked on',t.done?'pill is-success':'token'));
+ if(t.runs.some(carry))n.append(node('span','Overnight','pill is-running'));
+ return n;
+}
+function daily(list,out){
+ out.append(node('h2','Active tickets · '+list.length));
+ const panel=node('div',undefined,'panel sheet'),table=node('table'),head=table.createTHead().insertRow();
+ for(const label of ['Ticket','Activity','Runs','Deployment outcomes'])head.append(node('th',label));
+ const body=table.createTBody();
+ for(const t of list){
+  const row=body.insertRow();
+  for(const part of [identity(t),badges(t),String(t.runs.length),details(t.runs,null,t.work==='comment')])row.insertCell().append(part);
+ }
+ panel.append(table);out.append(panel);
+}
+function attention(list,out){
+ const groups=node('div',undefined,'groups');
+ const bucket=t=>t.runs.some(r=>['partial','failed','unknown'].includes(r.result))?0:t.runs.some(r=>r.result==='running')?1:2;
+ ['Review outcomes',to===from+86400000?'Running at midnight':'Recorded running','Other activity'].forEach((label,i)=>{
+  const group=node('section',undefined,'panel'),items=list.filter(t=>bucket(t)===i);
+  group.append(node('h2',label+' · '+items.length));
+  for(const t of items){
+   const article=node('article');
+   article.append(identity(t),badges(t),details(t.runs,null,t.work==='comment'));group.append(article);
   }
- }while(run!==revision);
- running=false;
+  if(!items.length)group.append(node('p','No matching tickets','muted'));
+  groups.append(group);
+ });
+ out.append(groups);
 }
-el('daily-link').onclick=e=>{e.preventDefault();daily.focus();daily.scrollIntoView();};
-void loadDaily(true);
+function timeline(list,out){
+ out.append(node('h2','When deployments ran · ICT'),node('p','Times are clipped to this day. A dot marks a single observation. Expand outcomes for exact times.','hint small'));
+ const panel=node('section',undefined,'panel'),axis=node('div',undefined,'lane'),scale=node('div',undefined,'bar hours');
+ for(let i=0;i<=4;i++)scale.append(node('span',i===4&&to===from+86400000?'24:00':stamp(from+(to-from)*i/4).slice(11,16)));
+ axis.append(node('strong','Ticket'),scale);panel.append(axis);
+ const earliest=t=>t.runs.length?first(t.runs[0]):Infinity;
+ const lanes=list.slice().sort((a,b)=>earliest(a)-earliest(b)||a.id.localeCompare(b.id));
+ const unlinked=facts.deployments.filter(r=>!r.links.length&&!r.linkGaps);
+ if(unlinked.length)lanes.push({unlinked:true,runs:unlinked});
+ for(const t of lanes){
+  const lane=node(t.unlinked?'section':'article',undefined,'lane'),title=node('div'),tracks=node('div');
+  title.append(identity(t),badges(t));
+  for(const r of t.runs){
+   const track=node('div',undefined,'track'),bar=runLink(r);
+   const a=Math.max(from,r.lastKnownAt&&!r.endedAt?Date.parse(r.lastKnownAt):first(r)),b=r.endedAt?Date.parse(r.endedAt):r.result==='running'?to:a;
+   const percent=v=>100*Math.min(1,Math.max(0,(v-from)/Math.max(1,to-from)));
+   const point=!r.startedAt||b<=a;
+   bar.className='segment '+color(r.result)+(point?' point':'');
+   bar.style.left=percent(a)+'%';
+   if(!point)bar.style.width=(percent(b)-percent(a))+'%';
+   bar.title=r.id+' · '+describe(r);bar.setAttribute('aria-label',bar.title);
+   track.append(bar);tracks.append(track);
+  }
+  tracks.append(details(t.runs,null,t.work==='comment'));
+  lane.append(title,tracks);panel.append(lane);
+ }
+ out.append(panel);
+}
+const matches=(t,i)=>i===1||i<0||(i===0?t.created:t.done);
+function render(){
+ if(!facts)return;
+ views.forEach((v,i)=>v.setAttribute('aria-pressed',String(view===i)));
+ filters.forEach((f,i)=>f.setAttribute('aria-pressed',String(filter===i)));
+ const list=rows.filter(t=>matches(t,filter)),out=el('display');
+ out.replaceChildren();
+ [daily,attention,timeline][view](list,out);
+ if(!list.length&&view!==1)out.append(node('p',rows.length?'No matching tickets':facts.coverage.tickets==='complete'?'No eligible tickets':'Ticket information is incomplete.','muted'));
+}
+views.forEach((button,i)=>button.onclick=()=>{view=i;render();});
+filters.forEach((button,i)=>button.onclick=()=>{filter=filter===i?-1:i;render();});
+function display(data){
+ facts=data;
+ el('detail').close();
+ el('run-title').textContent='';el('run-time').textContent='';el('run-links').textContent='';
+ results.hidden=!data;el('coverage').hidden=true;el('observed').textContent='';
+ if(!data){rows=[];el('display').replaceChildren();el('totals').replaceChildren();return;}
+ from=Date.parse(data.date+'T00:00:00+07:00');to=Math.min(from+86400000,Date.parse(data.observedAt));
+ el('observed').textContent='Observed '+ict(data.observedAt);
+ const gaps=Object.entries(data.coverage).filter(([,v])=>v!=='complete');
+ el('coverage').hidden=!gaps.length;
+ el('coverage').textContent='Incomplete coverage · '+gaps.map(([k,v])=>k+' '+v).join(' · ')+'. Counts include only verified rows.';
+ const byTicket=new Map(data.tickets.map(t=>[t.id,{...t,runs:[]}]));
+ const runs=data.deployments,unlinked=[],other=[];
+ for(const r of runs){
+  for(const l of r.links)byTicket.get(l.ticketId)?.runs.push(r);
+  if(!r.links.length&&!r.linkGaps)unlinked.push(r);
+  if(r.linkGaps)other.push(r);
+ }
+ rows=[...byTicket.values()];
+ for(const t of rows)t.runs.sort((a,b)=>first(a)-first(b)||a.id.localeCompare(b.id));
+ filters.forEach((button,i)=>button.replaceChildren(labels[i],node('strong',String(rows.filter(t=>matches(t,i)).length),'num')));
+ const totals=el('totals'),head=node('div',undefined,'bar'),strip=node('div',undefined,'strip'),legend=node('div',undefined,'cluster');
+ const overnight=runs.filter(carry).length,missing=runs.filter(r=>!r.startedAt).length;
+ head.append(node('h2',runs.length+' active deployments'),node('p',(runs.length-overnight-missing)+' starts · '+overnight+' carried over · '+unlinked.length+' unlinked'+(missing?' · '+missing+' start unknown':''),'muted'));
+ for(const type of outcomes){
+  const count=runs.filter(r=>r.result===type).length;
+  if(count){const part=node('span',undefined,color(type));part.style.flexGrow=String(count);strip.append(part);}
+  legend.append(node('span',count+' '+name({result:type}),'pill '+color(type)));
+ }
+ totals.replaceChildren(head,strip,legend,details(unlinked,'Deployments without a ticket ('+unlinked.length+')'));
+ if(other.length)totals.append(details(other,'Withheld or unknown links ('+other.length+')'));
+ render();
+}
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const visible=()=>!document.prerendering&&document.visibilityState==='visible';
+const current=id=>id===sequence;
+async function request(action,context={},extra={}){
+ const headers={'X-PPA-Sessions':'1',...extra};
+ if(context.visit)headers['X-PA-Visit']=context.visit;
+ const url='/v2/daily-facts/'+action+(context.date?'?date='+context.date:'');
+ const response=await fetch(url,{method:action==='collect'?'POST':'GET',credentials:'omit',cache:'no-store',headers,signal:AbortSignal.timeout(15000)});
+ const data=await response.json();
+ if(!response.ok||context.date&&context.date!==data.date)throw Error(data.error||'unavailable');
+ return data;
+}
+async function lookup(action,ctx,id){
+ let data;
+ for(let n=0;;n++){
+  try{data=await request(action,ctx);break;}
+  catch(e){if(e.message!=='busy'||n>=5||!current(id))throw e;await sleep(200*(n+1));}
+ }
+ const all=data.facts;
+ if(!all)return data;
+ let cursor=all.next;
+ while(cursor&&current(id)){
+  const part=(await request('status',ctx,{'X-PA-Page':cursor})).facts;
+  if(!part||part.observedAt!==all.observedAt)throw Error('changed');
+  for(const row of part.tickets)all.tickets.push(row);
+  for(const row of part.deployments)all.deployments.push(row);
+  cursor=part.next;
+ }
+ if(all.tickets.length!==all.totalTickets||all.deployments.length!==all.totalDeployments)throw Error('changed');
+ return data;
+}
+function warning(message,action){
+ status.textContent=message+(facts?' Showing the previous observation.':'');
+ retry.hidden=false;retry.textContent=action?'Retry':'Refresh';
+ retry.onclick=action||(()=>visit(picker.value||null));
+}
+function uncertain(ctx,id){
+ warning('Could not confirm the save. Check pa facts status --date '+ctx.date+' --json before retrying.',async()=>{
+  if(!current(id))return;
+  retry.hidden=true;
+  try{
+   const snapshot=await lookup('status',ctx,id);
+   if(!current(id))return;
+   if(snapshot.state==='ready'){display(snapshot.facts);status.textContent='Daily Facts updated.';return;}
+   if(!['queued','running'].includes(snapshot.state))display(snapshot.facts);
+  }catch{if(!current(id))return;display();}
+  uncertain(ctx,id);
+ });
+ retry.textContent='Check status';
+}
+async function submit(ctx,id,token){
+ if(!current(id))return;
+ if(!visible()){attempt=ctx.date;return;}
+ retry.hidden=true;
+ status.textContent=facts?'Refreshing…':'Gathering Daily Facts…';
+ let progress;
+ try{progress=await request('collect',ctx,token?{'X-PA-Retry':token}:{});}
+ catch(e){
+  if(!current(id))return;
+  if(['visit','selection','retry','conflict','midnight'].includes(e.message)){display();warning('The selection expired or changed. Refresh to check the date again.');return;}
+  if(e.message==='busy'){warning('PA is busy. Try again shortly.');return;}
+  // A lost acknowledgement may hide a running job. Only read its status.
+ }
+ let wait=200,losses=0;
+ const deadline=performance.now()+1000*60*92;
+ while(current(id)&&performance.now()<deadline){
+  if(progress?.state==='queued')status.textContent='Waiting for another collection to finish…';
+  else if(progress?.state==='running')status.textContent=facts?'Refreshing…':'Gathering Daily Facts…';
+  await sleep(wait);
+  if(!current(id))return;
+  wait=Math.min(2500,wait*1.5);
+  try{
+   progress=await lookup('status',ctx,id);
+   if(!current(id))return;
+   losses=0;
+   if(['queued','running'].includes(progress.state))continue;
+   display(progress.facts);
+   if(progress.state==='ready')status.textContent='Daily Facts updated.';
+   else if(progress.state==='unconfirmed')uncertain(ctx,id);
+   else warning('Refresh failed. Open the date again to retry.');
+   return;
+  }catch(e){
+   if(!current(id))return;
+   if(e.message==='changed'){display();warning('The saved day or your access changed. Refresh to check again.');return;}
+   if(++losses>=5)break;
+  }
+ }
+ if(current(id)){display();uncertain(ctx,id);}
+}
+async function visit(date){
+ const id=++sequence;
+ if(!visible()){attempt=date;return;}
+ started=true;attempt=undefined;retry.hidden=true;
+ status.textContent='Checking the date…';
+ if(date&&date!==chosen){display();filter=-1;}
+ try{
+  const clock=await request('clock');
+  if(!current(id))return;
+  picker.max=clock.today;
+  const selected=date??clock.today;
+  if(selected!==chosen){display();filter=-1;}
+  picker.value=selected;
+  if(!selected||picker.value!==selected||selected>clock.today)throw Error('date');
+  chosen=selected;
+  el('next').disabled=selected===clock.today;
+  history.replaceState({date:date??null},'');
+  const ctx={visit:clock.visit,date:selected};
+  const data=await lookup('selection',ctx,id);
+  if(!current(id))return;
+  display(data.facts);
+  if(data.state==='ready'){status.textContent='Saved Daily Facts.';return;}
+  if(data.retry){warning('The last attempt to finalize this date failed.',()=>submit(ctx,id,data.retry));return;}
+  await submit(ctx,id);
+ }catch(e){
+  if(!current(id))return;
+  display();
+  warning(e.message==='date'?'Choose a valid ICT date no later than today.':'Could not verify the date or read Daily Facts. Try again.');
+ }
+}
+function activate(){
+ if(document.prerendering||document.visibilityState!=='visible')return;
+ if(!started||attempt!==undefined)void visit(attempt!==undefined?attempt:history.state?.date??null);
+}
+picker.onchange=()=>visit(picker.value);
+function shiftDay(days){
+ if(!Number.isFinite(picker.valueAsNumber)){warning('Choose a valid date.');return;}
+ void visit(new Date(picker.valueAsNumber+days*86400000).toISOString().slice(0,10));
+}
+el('previous').onclick=()=>shiftDay(-1);
+el('next').onclick=()=>shiftDay(1);
+el('today').onclick=()=>visit(null);
+el('refresh').onclick=()=>visit(history.state?.date??null);
+addEventListener('pagehide',()=>{sequence++;started=false;});
+addEventListener('pageshow',activate);
+document.addEventListener('prerenderingchange',activate);
+document.addEventListener('visibilitychange',activate);
+activate();
+})();`;
+
+export const DAILY_CSS = `${THEME_CSS}
+.observation{background:var(--tint);border-radius:8px;padding:12px 16px;margin-bottom:12px}
+#status{font-weight:600}.views{margin:18px 0 14px}.views button{border:0;background:none;color:var(--mut)}
+button[aria-pressed=true]{color:var(--teal);background:var(--tint);box-shadow:inset 0 0 0 2px var(--teal)}
+#filters,.groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#filters button{flex-direction:column;align-items:flex-start;padding:14px 18px;border-radius:9px}
+.hint,footer{margin:9px 0 16px}.overview{padding:16px}.strip{display:flex;gap:2px;border-radius:4px;overflow:hidden;margin:13px 0}
+.strip span{background:var(--fill);height:9px}.overview details{margin-top:12px}
+.identity{display:grid;gap:4px;overflow-wrap:anywhere}.run{margin-top:8px;font-size:13px;color:var(--mut)}
+summary{color:var(--teal);font-weight:550}summary .pill{margin:2px}
+.sheet{margin-top:10px}table{width:100%;border-collapse:collapse;text-align:left}th{color:var(--mut);font-size:12px;background:var(--soft)}
+td,th,.groups h2,.groups article,.groups p.muted,.lane{padding:13px 16px;border-bottom:1px solid var(--line)}
+td{vertical-align:top}td:first-child{width:34%}td:last-child{width:37%}
+.groups section{border-top:4px solid var(--green)}.groups section:first-child{border-top-color:var(--red)}.groups section:nth-child(2){border-top-color:var(--blue)}
+article .cluster{margin:7px 0}.lane{display:grid;grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:16px;align-items:center}
+.track{position:relative;height:12px;margin:8px 6px;background:var(--bg);border-radius:4px}
+.segment{display:block;position:absolute;top:0;background:var(--fill);height:100%;min-width:3px;border-radius:4px;font-size:0}
+.point{width:12px;border-radius:50%;transform:translateX(-50%)}.segment:hover{outline:2px solid var(--ink)}
+dialog{max-width:min(90vw,480px);border:1px solid var(--line);padding:22px;border-radius:12px;background:var(--panel);color:var(--ink)}
+dialog p{margin:12px 0}dialog::backdrop{background:#102b3c66}
+@media(max-width:960px){.groups{grid-template-columns:1fr}.lane{grid-template-columns:1fr;gap:3px}.lane:first-child strong{display:none}}
+@media(max-width:650px){#filters{gap:5px}#filters button{padding:10px 6px;font-size:12px}.views{gap:4px}.views button{font-size:12px;padding:6px}
+table,tbody,tr,td{display:block}thead{display:none}tr{padding:10px;border-bottom:1px solid var(--line)}td,td:first-child,td:last-child{width:auto;padding:4px;border:0}td:nth-child(3)::before{content:'Runs · '}.title .cluster{gap:5px}.title button{padding:6px}.title input{width:136px}}
 `;

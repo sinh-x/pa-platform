@@ -34,6 +34,17 @@ ppa deploy builder --mode implement
 
 Unsupported runtime selections reject before allocation or spawn; they are never translated to another adapter. Historical runtime identifiers remain readable as opaque metadata, but unsupported sessions cannot be resumed. No operational history, operator credentials or unrelated tools are removed. Provider/model support through Pi is unchanged.
 
+### Daily Facts
+
+Opening or refreshing **Daily Facts** at `/daily-facts` asks the packaged PA CLI to
+save a fresh summary for today in Vietnam (UTC+07), even after an empty result.
+PA gathers missing dates and finalizes early observations on the first visit
+after midnight. Completed past days are reused. Tabs and ticket filters use the
+same observation. Only the CLI writes to `statistics/daily-facts/dashboard/`
+under the configured AI usage directory. On failure, check the displayed time
+and use `pa facts status --date YYYY-MM-DD --json` before retrying.
+See [the local dashboard guide](docs/local-session-dashboard.md) for startup and privacy.
+
 ### Thin PA sessions
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.

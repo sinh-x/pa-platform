@@ -57,20 +57,33 @@ export function readRegistryDay(day: LocalDay, budget: ActivityBudget, atStage: 
     readAt: new Date().toISOString(), cutoffAt: new Date(day.cutoff).toISOString(),
   };
   try {
-    const path = physicalPath(getRegistryDbPath());
-    const before = inspect(path);
-    atStage("inspected");
-    const connection = before.log ? openLive(path, before, budget, atStage) : openIdle(path, before, budget);
-    try {
-      const rows = connection.db.transaction(() => readRows(connection.db, day, budget, before.log !== undefined, workedSince))();
-      atStage("read");
-      assertUnchanged(path, before);
-      coverage.reasons = [...(rows.undated ? ["event-time-missing" as const] : []), ...(rows.unchecked ? ["source-over-limit" as const] : [])];
-      if (coverage.reasons.length) coverage.state = "partial";
-      return { coverage, deployments: rows.deployments, events: rows.events };
-    } finally { connection.close(); }
+    const rows = withRegistryActivitySnapshot(budget, (db, live) => readRows(db, day, budget, live, workedSince), atStage);
+    coverage.reasons = [...(rows.undated ? ["event-time-missing" as const] : []), ...(rows.unchecked ? ["source-over-limit" as const] : [])];
+    if (coverage.reasons.length) coverage.state = "partial";
+    return { coverage, deployments: rows.deployments, events: rows.events };
   } catch (error) {
     return { coverage: { ...coverage, state: "unavailable", reasons: [gapReason(error)] }, deployments: [], events: [] };
+  }
+}
+
+/** Pin the existing registry and use one SQLite read transaction without opening a
+ * writable registry owner or a not-yet-existing journal. */
+export function withRegistryActivitySnapshot<T>(
+  budget: ActivityBudget,
+  read: (db: Database.Database, live: boolean) => T,
+  atStage: (stage: RegistryReadStage) => void = () => undefined,
+): T {
+  const path = physicalPath(getRegistryDbPath());
+  const before = inspect(path);
+  atStage("inspected");
+  const connection = before.log ? openLive(path, before, budget, atStage) : openIdle(path, before, budget);
+  try {
+    const result = connection.db.transaction(() => read(connection.db, before.log !== undefined))();
+    atStage("read");
+    assertUnchanged(path, before);
+    return result;
+  } finally {
+    connection.close();
   }
 }
 

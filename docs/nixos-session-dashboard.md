@@ -10,7 +10,16 @@ route. Other local processes can read the dashboard; loopback and the existing
 browser request guards do not authenticate local users. Do not proxy, forward or
 publish this listener or enable it on a shared host whose users are not trusted.
 Opening or refreshing Worktrees can update the selected repository's existing
-Treehouse pool metadata as the service account. Other views are read-only.
+Treehouse pool metadata as the service account.
+
+Opening or refreshing **Daily Facts** at `/daily-facts` asks the packaged PA CLI to
+save a fresh summary for today in Vietnam (UTC+07), even after an empty result.
+PA gathers missing dates and finalizes early observations on the first visit
+after midnight. Completed past days are reused. Tabs and ticket filters use the
+same observation. Only the CLI writes to `statistics/daily-facts/dashboard/`
+under the configured AI usage directory. On failure, check the displayed time
+and use `pa facts status --date YYYY-MM-DD --json` before retrying.
+The command runs as the dashboard service account. Keep its configured data roots private. Starting the service alone triggers no collection.
 
 ## Consumer configuration
 

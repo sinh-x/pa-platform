@@ -28,7 +28,7 @@ import type { EffectIntent } from "../workflows/service.js";
 import type { AddDocRefInput, AddLinkedBranchInput, AddLinkedCommitInput, AuditEntry, Comment, CounterStore, CreateTicketInput, DocRef, LinkedBranch, LinkedCommit, SubTicket, Ticket, TicketListFilters, TicketStatus, UpdateTicketInput } from "./types.js";
 
 const VALID_STATUSES = new Set<TicketStatus>([...ACTIVE_STATUSES, ...TERMINAL_STATUSES]);
-const TICKET_TRANSACTION_MUTEX_FILE = ".ticket-store-transaction.lock";
+export const TICKET_TRANSACTION_MUTEX_FILE = ".ticket-store-transaction.lock";
 const TICKET_TRANSACTION_MUTEX_TIMEOUT_MS = 5_000;
 const TICKET_TRANSACTION_MUTEX_POLL_MS = 25;
 

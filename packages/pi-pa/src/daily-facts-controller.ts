@@ -1,0 +1,214 @@
+import { createHash, randomUUID } from "node:crypto";
+import { dashboardDate, dashboardDayStart, readVisibleCompactFacts, validDashboardDay,
+  type CompactFacts } from "@pa-platform/pa-core";
+import { collectWithPa, type Collector, type Operation, type CollectionResult } from "./daily-facts-runner.js";
+
+export interface DailyFactsOptions {
+  now?: () => number;
+  read?: typeof readVisibleCompactFacts;
+  collect?: Collector;
+}
+type Status = "ready" | "selected" | "queued" | "running" | "failed" | "conflict" | "unconfirmed";
+interface Visit {
+  id: string;
+  order: number;
+  at: number;
+  date?: string;
+  status?: Status;
+  operation?: Operation;
+  expected?: string | null;
+  retry?: string;
+  confirmed?: string;
+  expires: number;
+  page?: { token: string; identity: string; offset: number };
+}
+type Saved = Awaited<ReturnType<typeof readVisibleCompactFacts>>;
+const version = (s: Saved) => s.state === "observed" ? s.version : null;
+const dayEnd = (date: string) => dashboardDayStart(date) + 86_400_000;
+const completed = (date: string, saved: Saved) =>
+  saved.state === "observed" && Date.parse(saved.facts.observedAt) >= dayEnd(date);
+
+const reply = (status: number, body: object) => ({ status, body });
+const problem = (status: number, error: string) => reply(status, { error });
+const pending = (v: Visit) => v.status === "queued" || v.status === "running";
+
+function page(visit: Visit, facts: CompactFacts, file: string, cursor?: string) {
+  // Bind continuation to the admitted projection too. A policy change can
+  // invalidate a page without changing a byte of the saved observation.
+  const { tickets, deployments, ...header } = facts;
+  const identity = createHash("sha256").update(file).update(JSON.stringify(facts)).digest("hex");
+  if (cursor && (visit.page?.token !== cursor || visit.page.identity !== identity)) return;
+  const start = cursor ? visit.page!.offset : 0;
+  const total = tickets.length + deployments.length;
+  let end = start, size = 1024;
+  for (; end < total; end++) {
+    const row = end < tickets.length ? tickets[end] : deployments[end - tickets.length];
+    size += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (size > 2 * 1024 * 1024) break;
+  }
+  if (end === start && end < total) throw Error("Oversized row");
+  visit.page = end < total ? { token: randomUUID(), identity, offset: end } : undefined;
+  return { ...header, tickets: tickets.slice(start, end),
+    deployments: deployments.slice(Math.max(0, start - tickets.length), Math.max(0, end - tickets.length)),
+    totalTickets: tickets.length, totalDeployments: deployments.length, next: visit.page?.token };
+}
+
+/** A clock request establishes visit order, even on a coarse or frozen clock.
+ * Only collect admits work. Neither status polling nor preview reads can enqueue. */
+export function dailyFactsController(options: DailyFactsOptions = {}) {
+  const { now = Date.now, read = readVisibleCompactFacts, collect = collectWithPa } = options;
+  const visits = new Map<string, Visit>();
+  const failedFinalizations = new Map<string, string>();
+  const queue = new Map<string, Visit[]>();
+  const controller = new AbortController();
+  let order = 0, reading = false;
+  let active: { date: string; cutoff: number; visits: Visit[]; leader: Visit } | undefined;
+
+  function finish(visit: Visit, state: Status) {
+    visit.status = state;
+    visit.expires = now() + 600_000;
+  }
+  function clock() {
+    const at = now();
+    for (const [id, v] of visits) if (v.expires <= at && !pending(v)) visits.delete(id);
+    if (visits.size >= 256) return problem(503, "busy");
+    const id = randomUUID();
+    visits.set(id, { id, order: ++order, at, expires: at + 60_000 });
+    return reply(200, { visit: id, today: dashboardDate(at) });
+  }
+
+  async function drain() {
+    if (active || controller.signal.aborted) return;
+    const next = queue.entries().next().value;
+    if (!next) return;
+    const [date, group] = next;
+    queue.delete(date);
+    const job = { date, cutoff: order, visits: group, leader: group[0]! };
+    active = job;
+    const leader = job.leader;
+    for (const v of group) v.status = "running";
+    let outcome: CollectionResult = { state: "unconfirmed" };
+    let state: Status = "unconfirmed";
+    try {
+      if (leader.at < dayEnd(date) && now() >= dayEnd(date)) {
+        outcome = { state: "conflict" };
+      } else {
+        outcome = await collect({ version: "pa-facts-selection/v1", requestId: randomUUID(), date,
+          operation: leader.operation!, expectedVersion: leader.expected!, visitAt: new Date(leader.at).toISOString() },
+          controller.signal);
+      }
+      const installed = await read(date, now());
+      const current = version(installed);
+      if (outcome.state === "saved") {
+        state = installed.state === "observed" && current === outcome.version &&
+          installed.facts.observedAt === outcome.observedAt ? "ready" : "conflict";
+      } else if (outcome.state === "reused") {
+        state = leader.at >= dayEnd(date) && completed(date, installed) ? "ready" : "conflict";
+      } else state = outcome.state;
+      if (state === "ready") for (const v of group) v.confirmed = current!;
+      // Only the exact private receipt (or unchanged prior bytes on known
+      // failure) permits pending visits to follow a different file identity.
+      const waiting = queue.get(date);
+      if (waiting) {
+        const keep: Visit[] = [];
+        for (const v of waiting) {
+          if (state !== "unconfirmed" && v.at >= dayEnd(date) && completed(date, installed)) {
+            v.confirmed = current!;
+            finish(v, "ready");
+          } else if (state === "ready" && outcome.state === "saved" &&
+              (v.expected === leader.expected || v.expected === current)) {
+            v.expected = current;
+            v.operation = v.at < dayEnd(date) ? "refresh-today" : "finalize-past";
+            keep.push(v);
+          } else if (state === "failed" && current === v.expected &&
+              leader.operation !== "finalize-past") keep.push(v);
+          else finish(v, state === "unconfirmed" ? state : "conflict");
+        }
+        if (keep.length) queue.set(date, keep);
+        else queue.delete(date);
+      }
+    } catch {
+      for (const v of queue.get(date) ?? []) finish(v, "unconfirmed");
+      queue.delete(date);
+    } finally {
+      if (leader.operation === "finalize-past" && state !== "ready" && leader.expected) {
+        failedFinalizations.set(date, leader.expected);
+      }
+      if (state === "ready") failedFinalizations.delete(date);
+      for (const v of group) finish(v, state);
+      active = undefined;
+      void drain();
+    }
+  }
+
+  function submit(v: Visit, retry?: string) {
+    const date = v.date!;
+    if (v.status === "ready" && !retry) return reply(200, { date, state: "ready" });
+    if (v.status !== "selected" || !v.operation || retry !== v.retry) return problem(409, "selection");
+    if (failedFinalizations.get(date) === v.expected && !retry) return problem(409, "retry");
+    if (v.at < dayEnd(date) && now() >= dayEnd(date)) return problem(409, "midnight");
+    if (v.operation === "finalize-past" && failedFinalizations.size >= 256 && !failedFinalizations.has(date))
+      return problem(503, "busy");
+    if (!queue.has(date) && queue.size >= 8) return problem(503, "busy");
+    if (retry) {
+      for (const other of visits.values()) {
+        if (other !== v && other.retry && other.date === date && other.expected === v.expected) finish(other, "conflict");
+      }
+      v.retry = undefined;
+    }
+    if (active?.date === date && v.order <= active.cutoff && v.operation === active.leader.operation &&
+        v.expected === active.leader.expected && (v.at < dayEnd(date)) === (active.leader.at < dayEnd(date))) {
+      active.visits.push(v);
+      v.status = "running";
+    } else {
+      const group = queue.get(date) ?? [];
+      if (group.some(other => (other.at < dayEnd(date)) !== (v.at < dayEnd(date)) ||
+          other.expected !== v.expected || v.operation !== other.operation)) return problem(409, "conflict");
+      v.status = "queued";
+      group.push(v);
+      queue.set(date, group);
+      void drain();
+    }
+    return reply(202, { date, state: v.status });
+  }
+
+  async function handle(action: string, query: string | undefined, id?: string, retry?: string, cursor?: string) {
+    if (action === "clock") return query === undefined && !id && !retry && !cursor ? clock() : problem(400, "request");
+    const date = query?.slice(5);
+    if (!date || query !== "date=" + date || !validDashboardDay(date) ||
+        (retry !== undefined && action !== "collect") || (cursor !== undefined && action !== "status")) return problem(400, "request");
+    const v = id && visits.get(id);
+    if (!v || (v.expires <= now() && !pending(v)) || date > dashboardDate(v.at) ||
+        (v.date && v.date !== date)) return problem(409, "visit");
+    if (action === "collect") return v.date === date ? submit(v, retry) : problem(409, "visit");
+    if (action !== "selection" && action !== "status") return problem(404, "route");
+    if (action === "status" && !v.status) return problem(409, "visit");
+    if (action === "status" && pending(v) && !cursor) return reply(202, { date, state: v.status });
+    if (action === "selection" && pending(v)) return problem(409, "selection");
+    if (reading) return problem(503, "busy");
+    reading = true;
+    try {
+      v.date = date;
+      const saved = await read(date, now());
+      if (!v.status) {
+        if (v.expires <= now()) return problem(409, "visit");
+        v.expected = version(saved);
+        if (v.at >= dayEnd(date) && completed(date, saved)) {
+          v.confirmed = v.expected!;
+          v.status = "ready";
+        }
+        else {
+          v.status = "selected";
+          v.operation = saved.state === "absent" ? "create" : v.at < dayEnd(date) ? "refresh-today" : "finalize-past";
+          if (v.operation === "finalize-past" && failedFinalizations.get(date) === v.expected) v.retry = randomUUID();
+        }
+      }
+      if (cursor && !v.page) return problem(409, "changed");
+      const facts = saved.state === "observed" ? page(v, saved.facts, saved.version, cursor) : undefined;
+      if (cursor && !facts) return problem(409, "changed");
+      if (v.status === "ready" && (!facts || v.confirmed !== version(saved))) return problem(409, "changed");
+      return reply(200, { date, state: v.status, facts, retry: v.retry });
+    } finally { reading = false; }
+  }
+  return { handle, today: () => dashboardDate(now()), close: () => controller.abort() };
+}

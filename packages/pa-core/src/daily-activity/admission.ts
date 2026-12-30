@@ -82,6 +82,19 @@ export function lostRoot(admission: Admission, row: RecordedPaths): boolean {
   return root !== null && isAbsolute(root) && !admission.paths.has(root) && isAbsent(root);
 }
 
+/** Compact Facts can use an admitted registry-backed ticket when the recorded
+ * checkout genuinely vanished. Existing conflicting or unverified paths always deny it. */
+export function admitCompactDeployment(admission: Admission, row: RecordedPaths, project?: string): string | undefined {
+  const direct = admitDeployment(admission, row);
+  if (direct !== undefined) return project === undefined || direct === project ? direct : undefined;
+  if (project === undefined || !admission.repositories.some(repository => repository.key === project) ||
+      !lostRoot(admission, row)) return undefined;
+  const paths = [row.repo_root, row.worktree_root, row.repo];
+  return paths.every(path => path === null || (isAbsolute(path) &&
+      (admission.paths.get(path) === project || projectAround(admission, path) === project || isAbsent(path))))
+    ? project : undefined;
+}
+
 /** The registered repository or worktree that holds a folder, unless another repository lies between. */
 function projectAround(admission: Admission, path: string): string | undefined {
   try {

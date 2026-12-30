@@ -1,241 +1,155 @@
-// Run after both packages build. Pass Playwright's module path and a Chromium executable.
+// Run with daily-facts-isolated.mjs after building the workspace. The listener
+// uses a synthetic saved day and never launches PA or inspects a real store.
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-const { chromium } = await import(process.argv[2]);
-const base = mkdtempSync(join(tmpdir(), "daily-browser-"));
-process.env.PA_AI_USAGE_HOME = base;
-const { startSessionDashboard } =
-  await import("../../packages/pi-pa/dist/session-dashboard-server.js");
-const dir = join(base, "statistics", "daily-facts");
-mkdirSync(dir, { recursive: true });
-const date = "2026-12-10";
-const file = join(dir, date + ".json");
-const sections = {};
-for (const [name, data] of Object.entries({
-  tickets: { projects: { alpha: { reopened: 1 } } },
-  deployments: { count: 4, missingLog: 2, groups: [] },
-  aiUsage: { rows: [{ model: "M", calls: 3, usd: null }] },
-  questions: {
-    records: [{ topic: "Release", text: "Ship today?", header: "<img src=x>" }],
-  },
-  disk: {
-    comparisonDate: "2026-12-08",
-    roots: [{ root: "alpha", bytes: 120, change: 20 }],
-  },
-  layout: {
-    roots: [
-      {
-        root: "alpha",
-        undocumented: [{ folder: "one" }],
-        duplicates: Array(120000).fill({
-          locations: Array.from(
-            { length: 9 },
-            (_, i) => (i ? "alpha" : "beta") + "/example-" + i,
-          ),
-        }),
-      },
-    ],
-  },
-}))
-  sections[name] = {
-    kind: ["disk", "layout"].includes(name) ? "snapshot" : "history",
-    status: "ok",
-    data,
-  };
-Object.assign(sections.questions, {
-  status: "partial",
-  coverage: { observed: 2, total: 3 },
-  reason: "One session missing",
-});
-const payload = JSON.stringify({
-  date,
-  schemaVersion: "pa-daily-facts/v1",
-  timezone: "Asia/Ho_Chi_Minh",
-  generatedAt: "2026-12-16T00:00:00Z",
-  sections,
-}).padEnd(35639583);
-assert.equal(Buffer.byteLength(payload), 35639583);
-writeFileSync(file, payload);
-const older = "2026-12-09";
-writeFileSync(
-  join(dir, older + ".json"),
-  JSON.stringify({
-    date: older,
-    schemaVersion: "pa-daily-facts/v1",
-    timezone: "Asia/Ho_Chi_Minh",
-    generatedAt: "2026-12-16T00:00:00Z",
-    sections: { ...sections, layout: {} },
-  }),
-);
-const start = performance.now(),
-  timings = [];
-const mark = (label) =>
-  timings.push([label, Math.round(performance.now() - start)]);
-function work(label) {
-  mark(label + " start");
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
-  mark(label + " end");
-}
-let state = "uncertain";
-const server = await startSessionDashboard({
-  port: 0,
-  projectReaders: {
-    projects: () => ({
-      state: "complete",
-      data: [
-        { key: "alpha", label: "Alpha" },
-        { key: "beta", label: "Beta" },
-      ],
-    }),
-    tickets: () => {
-      work("tickets");
-      return {
-        state: "partial",
-        capture: { endedAt: new Date().toISOString() },
-        data: {
-          totals: () => null,
-          observedOutstanding: (k) => (k === "beta" ? 3 : 0),
-          attention: (k) => ({
-            count: null,
-            observed: k === "beta" ? [{ id: "B-1", blocker: "B-2" }] : [],
-          }),
-        },
-      };
-    },
-    sessions: async () => {
-      work("processes");
-      return {
-        state: state === "zero" ? "complete" : "partial",
-        data: {
-          countsComplete: state !== "uncertain",
-          rows: state === "alpha" ? [{ project: "alpha" }] : [],
-        },
-      };
-    },
-  },
-});
-let browser;
+import { readFileSync } from "node:fs";
+import { verifyFixturePaths } from "./daily-facts-isolated.mjs";
+verifyFixturePaths({ home: process.env.HOME, usage: process.env.PA_AI_USAGE_HOME });
+const [playwright, executablePath, shots] = process.argv.slice(2);
+const { chromium } = await import(playwright);
+const { startSessionDashboard } = await import("../../packages/pi-pa/dist/session-dashboard-server.js");
+const { readVisibleCompactFacts } = await import("../../packages/pa-core/dist/index.js");
+const sample = JSON.parse(readFileSync(new URL("./daily-facts-sample.json", import.meta.url)));
+let now = Date.parse(sample.observedAt);
+// Exercise the packaged reader's worker boundary against an empty private
+// root before swapping in the synthetic observation used by the browser.
+assert.equal((await readVisibleCompactFacts(sample.date, now)).state, "absent");
+const browser = await chromium.launch({ executablePath });
 try {
-  browser = await chromium.launch({ executablePath: process.argv[3] });
-  const page = await browser.newPage();
-  page.setDefaultTimeout(15000);
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.on("request", (r) => {
-    if (r.url().includes("?date=")) mark("request");
-  });
-  page.on("response", (r) => {
-    if (r.url().includes("?date=")) mark("response");
-  });
-  await page.route("**/v2/projects", async (route) => {
-    if (!timings.some(([key]) => key === "request"))
-      await page.waitForRequest("**/v2/daily-facts?date=*");
-    await route.continue();
-  });
-  await page.goto("http://127.0.0.1:" + server.address().port);
-  await page.locator("#daily summary").last().waitFor();
-  mark("render");
-  await page.waitForSelector("#refresh:enabled");
-  console.log(timings);
-  const at = (label) => timings.find(([key]) => key === label)[1];
-  assert.ok(at("response") - at("request") < 15000);
-  for (const label of ["tickets", "processes"])
-    assert.ok(
-      at("request") < at(label + " end") &&
-        at("response") > at(label + " start"),
-    );
-  if (process.argv[4])
-    await page.screenshot({
-      path: join(process.argv[4], "overview.png"),
-      fullPage: true,
-    });
-  assert.equal(await page.locator("#daily summary").count(), 6);
-  for (const summary of await page.locator("#daily summary").all())
-    await summary.press("Enter");
-  if (process.argv[4])
-    await page
-      .locator("#daily")
-      .screenshot({ path: join(process.argv[4], "facts.png") });
-  const text = await page.locator("#daily").innerText();
-  for (const expected of [
-    "Ship today?",
-    "One session missing",
-    "120000 duplicate groups",
-    "+20",
-    "Snapshot time unavailable",
-    "2026-12-08",
-    "2 missing logs",
-    "1 reopened",
-    "3 calls",
-  ])
-    assert.ok(text.includes(expected), expected);
-  assert.equal(await page.locator("#daily img").count(), 0);
-  const cards = page.locator(".project-grid section");
-  assert.equal(await cards.count(), 2);
-  assert.match(await page.locator("main").innerText(), /3 observed/);
-  async function refresh(next, count) {
-    state = next;
-    await page.click("#refresh");
-    await page.waitForSelector("#refresh:enabled");
-    assert.equal(await cards.count(), count);
-  }
-  await refresh("alpha", 1);
-  await refresh("zero", 2);
-  await refresh("uncertain", 2);
-  await page.click("#show-all-projects");
-  await page.click("#show-all-projects");
-  await refresh("alpha", 2);
-  assert.equal(
-    await cards.getByText("Verified open", { exact: true }).count(),
-    1,
-  );
-  rmSync(file);
-  await page.getByText("Retry Daily Facts").click();
-  await page.getByText(/Day missing/).waitFor();
-  writeFileSync(file, payload);
-  await page.getByText("Retry Daily Facts").click();
-  await page.locator("#daily summary").last().waitFor();
-  const picker = page.locator("#daily select");
-  await picker.selectOption(older);
-  await page.getByText(/Historical · 2026-12-09/).waitFor();
-  assert.equal(await page.locator("#daily summary").count(), 6);
-  assert.match(
-    await page.locator("#daily").innerText(),
-    /Layout drift · unavailable/,
-  );
-  let busy = 0;
-  await page.route("**/v2/daily-facts?date=" + date, async (route) => {
-    busy++;
-    await new Promise((done) => setTimeout(done, 120));
-    await route.fulfill({ status: 503, json: { error: "busy" } });
-  });
-  await picker.selectOption(date);
-  await picker.selectOption(older);
-  await page.getByText(/Historical · 2026-12-09/).waitFor();
-  assert.equal(busy, 1);
-  await picker.selectOption(date);
-  await page.getByText(/unavailable.*busy/).waitFor();
-  assert.equal(busy, 3);
-  await page.unroute("**/v2/daily-facts?date=" + date);
-  await page.route("**/v2/project*", (route) => route.abort());
-  await page.reload();
-  await page.waitForSelector("#refresh:enabled");
-  await page.locator("#daily summary").last().waitFor();
-  assert.match(
-    await page.locator("#status").innerText(),
-    /Sessions: unavailable/,
-  );
-  await page.route("**/v2/daily-facts?date=" + older, () => {});
-  await picker.selectOption(older);
-  await page
-    .getByText(/Daily Facts 2026-12-09 unavailable/)
-    .waitFor({ timeout: 18000 });
-  assert.equal(await page.locator("#refresh").isEnabled(), true);
-  assert.deepEqual(errors, []);
-} finally {
-  await browser?.close();
-  server.close();
-  rmSync(base, { recursive: true, force: true });
-}
+ for (const activity of [false, true]) {
+  let calls = 0, failure = false, saved = new Map(), gate, override;
+  const dailyFacts = {
+   now: () => now,
+   read: async date => saved.get(date) ?? { state: "absent" },
+   collect: async request => {
+    calls++;
+    if (gate) await gate;
+    if (failure) return { state: "failed" };
+    const facts = request.date === sample.date ? override ?? sample : { ...sample, date: request.date, tickets: [], deployments: [] };
+    const version = String(calls).padStart(64, "0");
+    saved.set(facts.date, { state: "observed", facts, version });
+    return { state: "saved", observedAt: facts.observedAt, version };
+   },
+  };
+  const server = await startSessionDashboard({ port: 0, dailyFacts, activity: activity ? async () => { throw Error("unexpected"); } : undefined });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  try {
+   for (const [width,height] of [[1440,900],[390,844],[720,450]]) {
+    const page = await browser.newPage({viewport:{width,height},timezoneId:"Pacific/Honolulu"});
+    const errors=[];
+    page.setDefaultTimeout(12000);
+    page.on("pageerror",e=>errors.push(e.message));
+    saved.clear();
+    const before = calls;
+    const ready = () => page.waitForFunction(()=>document.querySelector("#status")?.textContent==="Daily Facts updated.");
+    const check = async name => {
+     console.log("Checking", name, width, activity);
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+     if (shots&&activity) await page.screenshot({path:join(shots,"daily-"+name+"-"+width+".png"),fullPage:true});
+    };
+    await page.goto(origin+(activity?"/projects#daily":"/#daily"));
+    await page.waitForURL(origin+"/daily-facts");
+    await ready();
+    assert.equal(calls,before+1);
+    assert.equal(await page.locator("#date").inputValue(),sample.date);
+    assert.equal(await page.locator("aside a[href='/activity']").count(),Number(activity));
+    assert.deepEqual(await page.locator("#filters strong").allTextContents(),["2","7","4"]);
+    assert.equal(await page.locator("tbody tr").count(),7);
+    assert.deepEqual(await page.locator("#totals .pill").allTextContents(),["8 Successful","1 Partial","1 Failed","1 Recorded running","1 Unknown"]);
+    const totals = await page.locator("#totals").textContent();
+    assert.match(totals,/12 active deployments.*11 starts · 1 carried over · 2 unlinked/);
+    await check("review");
+    const summary = page.locator("tbody summary").first();
+    await summary.focus();await page.keyboard.press("Enter");
+    await page.locator("tbody .run a").first().click();
+    assert.ok(await page.locator("dialog").isVisible());
+    await page.keyboard.press("Escape");
+    await page.getByText("Needs Attention",{exact:true}).click();
+    assert.deepEqual(await page.locator(".groups h2").allTextContents(),["Review outcomes · 2","Recorded running · 1","Other activity · 4"]);
+    await check("attention");
+    await page.locator("#filters button").first().click();
+    assert.equal(await page.locator(".groups article").count(),2);
+    await page.getByText("Timeline",{exact:true}).click();
+    assert.equal(await page.locator("article.lane").count(),2);
+    await page.locator("#filters button").first().click();
+    assert.equal(await page.locator("article.lane").count(),7);
+    assert.match(await page.locator("article.lane").first().innerText(),/OPS-09/);
+    assert.match(await page.locator(".segment").first().getAttribute("aria-label"),/2026-12-26 22:00/);
+    assert.equal(await page.locator("#totals").textContent(),totals);
+    assert.equal(await page.locator(".segment.point").count(),1);
+    assert.match(await page.locator(".segment.point").getAttribute("aria-label"),/13:00/);
+    await check("timeline");
+    assert.equal(calls,before+1);
+    await page.reload(); await ready();
+    assert.equal(calls,before+2);
+    await page.click("#today");await ready();
+    assert.equal(calls,before+3);
+    failure=true;
+    await page.click("#refresh");await page.waitForSelector("#retry:visible");
+    assert.match(await page.locator("#observed").innerText(),/16:00/);
+    failure=false;
+    await page.click("#previous");await ready();
+    assert.equal(await page.locator("tbody tr").count(),0);
+    await page.reload();await page.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+    assert.equal(calls,before+5);
+    assert.deepEqual(errors,[]);
+    await page.close();
+   }
+   // Hold the response beyond the unused-selection lifetime. A status lookup
+   // must follow the claimed request, never turn into another collection.
+   const page = await browser.newPage();
+   const morning=Date.parse("2026-12-27T02:00:00Z");
+   now=morning;
+   saved.clear();
+   override={...sample,observedAt:new Date(now).toISOString(),tickets:[],deployments:[]};
+   await page.goto(origin+"/daily-facts");
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.match(await page.locator("#observed").innerText(),/09:00/);
+   const initial=calls;
+   now=morning+6*3600000;
+   override={...override,observedAt:new Date(now).toISOString(),tickets:[{...sample.tickets[0],work:"comment",title:"<img src=x> Noon change"}]};
+   let resume;
+   gate=new Promise(resolve=>resume=resolve);
+   await page.click("#refresh");
+   await page.getByText("Refreshing…",{exact:true}).waitFor();
+   await page.waitForResponse(r=>r.url().includes("/status?date="));
+   now+=70_000;
+   assert.match(await page.locator("#observed").innerText(),/09:00/);
+   assert.equal(calls,initial+1);
+   resume();
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   assert.match(await page.locator("#observed").innerText(),/15:00/);
+   assert.match(await page.locator("tbody").innerText(),/<img src=x> Noon change/);
+   assert.equal(await page.locator("tbody img").count(),0);
+   assert.equal(calls,initial+1);
+   // Delay two selection replies and return to the original date. Neither
+   // stale reply may post, even when its calendar date matches again.
+   const blocked=[];
+   await page.route("**/v2/daily-facts/selection?*",async route=>{
+    const response=await route.fetch();
+    if(blocked.length<2)await new Promise(resolve=>blocked.push(resolve));
+    await route.fulfill({response});
+   });
+   const waitForHeld=async count=>{
+    for(let i=0;blocked.length<count&&i<200;i++)await page.waitForTimeout(50);
+    assert.equal(blocked.length,count);
+   };
+   await page.click("#refresh");await waitForHeld(1);
+   await page.click("#previous");await waitForHeld(2);
+   await page.click("#today");
+   await page.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   for(const release of blocked.reverse()){
+    const returned=page.waitForResponse(r=>r.url().includes("/selection?date="));
+    release();await returned;
+   }
+   await page.unrouteAll({behavior:"wait"});
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+   assert.equal(await page.locator("#date").inputValue(),sample.date);
+   assert.equal(calls,initial+2);
+   assert.match(await page.locator("tbody").innerText(),/Noon change/);
+   await page.close();
+   now=Date.parse(sample.observedAt);
+  } finally { server.close(); }
+ }
+ console.log("Both hosts passed Daily Facts navigation, review, attention, timeline and refresh checks.");
+} finally { await browser.close(); }

@@ -196,3 +196,205 @@ test("daily history uses guarded canonical selectors and a separate worker", asy
   assert.deepEqual((await (await fetch(url,{headers})).json() as {dates:string[]}).dates,[]);
   assert.equal((await fetch(url+"?date=2026-01-01",{headers})).status,404);
 });
+
+import { dailyFactsController } from "../daily-facts-controller.js";
+import { collectionResult, type Collector, type Selection } from "../daily-facts-runner.js";
+import type { CompactFacts } from "@pa-platform/pa-core";
+
+const day = "2026-12-27";
+const at = Date.parse(day + "T16:00:00+07:00");
+function savedDay(version: string, time = at, date = day) {
+  const facts: CompactFacts = { date, version: 1, observedAt: new Date(time).toISOString(), timezone: "Asia/Ho_Chi_Minh",
+    tickets: [], deployments: [], coverage: { tickets: "complete", deployments: "complete" } };
+  return { state: "observed" as const, version, facts };
+}
+
+test("Daily Facts admits only a dated empty same-origin POST following a safe selection", async t => {
+  let calls = 0;
+  const server = await startSessionDashboard({ port: 0, dailyFacts: {
+    now: () => at, read: async () => savedDay("a".repeat(64)),
+    collect: async () => { calls++; return { state: "failed" }; },
+  } });
+  t.after(() => server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const origin = "http://127.0.0.1:" + addr.port;
+  const base = origin + "/v2/daily-facts/";
+  const headers = { "X-PPA-Sessions": "1" };
+  const home = await (await fetch(origin)).text();
+  assert.match(home, /href="\/daily-facts"/);
+  assert.doesNotMatch(home, /id="daily"/);
+  const page = await (await fetch(origin+"/daily-facts")).text();
+  assert.match(page, /2026-12-27/);
+  assert.doesNotMatch(page, /href="\/activity"/);
+  assert.equal((await fetch(base+"clock")).status,403);
+  const clock = await (await fetch(base+"clock",{headers})).json() as {visit:string};
+  const scoped = {...headers, "X-PA-Visit":clock.visit};
+  const url = base+"collect?date="+day;
+  assert.equal((await fetch(url,{method:"POST", headers:{...scoped, origin}})).status,409);
+  for(const bad of ["2026-12-28","2026-02-30",day+"&date="+day,day+"&file=x"]){
+    assert.ok((await fetch(base+"selection?date="+bad,{headers:scoped})).status>=400);
+  }
+  assert.equal((await fetch(base+"selection?date="+day,{headers:scoped})).status,200);
+  assert.equal((await fetch(url,{headers:scoped})).status,405);
+  for (const extra of [{origin:"https://other.invalid"}, {cookie:"x=y"}, {"sec-purpose":"prefetch"},
+      {"X-PA-Visit":"forged"}, {"X-PA-Visit":clock.visit+", "+clock.visit}, {"X-PA-Retry":clock.visit}]) {
+    assert.ok((await fetch(url,{method:"POST",headers:{...scoped,origin,...extra}})).status>=400);
+  }
+  assert.equal((await fetch(url,{method:"POST",headers:scoped})).status,403);
+  assert.equal((await fetch(url,{method:"POST",headers:{...scoped,origin},body:"x"})).status,400);
+  assert.equal(calls,0);
+  assert.equal((await fetch(url,{method:"POST",headers:{...scoped,origin}})).status,202);
+  await fetch(url,{method:"POST",headers:{...scoped,origin}});
+  assert.equal(calls,1);
+  const status=await (await fetch(base+"status?date="+day,{headers:scoped})).text();
+  assert.doesNotMatch(status,/aaaaaaa|publication|expectedVersion/);
+});
+
+function fixture(collect: Collector, date=day) {
+  let time=at, saved: ReturnType<typeof savedDay>|undefined;
+  const host=dailyFactsController({ now:()=>time, read:async()=>saved??{state:"absent"}, collect });
+  const query="date="+date;
+  const get=(action:string,visit:string,retry?:string,cursor?:string)=>host.handle(action,query,visit,retry,cursor);
+  async function select() {
+    const { visit }=(await host.handle("clock",undefined)).body as {visit:string};
+    const result=await get("selection",visit);
+    return {visit, ...result.body as {retry?:string; state:string;facts?:CompactFacts & {next?:string}}};
+  }
+  return { get,select,save:(value:ReturnType<typeof savedDay>)=>saved=value,advance:(n:number)=>time+=n };
+}
+const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
+test("same-tick visits after dispatch need a second collection and the exact preceding receipt",async()=>{
+ for (const substituted of [false,true]) {
+  const requests:Selection[]=[];
+  let release!:()=>void;
+  const f=fixture(async request=>{
+    requests.push(request);
+    await new Promise<void>(resolve=>release=resolve);
+    const saved=savedDay((substituted?"b":"a").repeat(64));
+    f.save(saved);
+    return {state:"saved",version:"a".repeat(64),observedAt:saved.facts.observedAt};
+  });
+  const a=await f.select(),b=await f.select();
+  await f.get("collect",a.visit);
+  await f.get("collect",b.visit);
+  const c=await f.select();
+  await f.get("collect",c.visit);
+  assert.equal(requests.length,1);
+  f.advance(70_000);
+  assert.equal((await f.get("status",c.visit)).status,202);
+  release();await tick();
+  assert.equal(requests.length,substituted?1:2);
+  if(substituted) assert.equal(((await f.get("status",c.visit)).body as {state:string}).state,"conflict");
+  else {
+    assert.equal(requests[1].expectedVersion,"a".repeat(64));
+    assert.equal(requests[1].operation,"refresh-today");
+    release();await tick();
+  }
+ }
+});
+test("a past zero is reusable and a failed early finalization needs an explicit one-use retry",async()=>{
+ const past="2026-12-26";
+ let calls=0;
+ const f=fixture(async()=>{calls++;return {state:"failed"};},past);
+ f.save(savedDay("a",at,past));
+ assert.equal((await f.select()).state,"ready");
+ assert.equal(calls,0);
+ f.save(savedDay("b",at-86400000,past));
+ const a=await f.select();
+ await f.get("collect",a.visit);await tick();
+ const b=await f.select(),c=await f.select();
+ assert.ok(b.retry&&c.retry);
+ assert.equal((await f.get("collect",b.visit)).status,409);
+ assert.equal((await f.get("collect",b.visit,b.retry)).status,202);
+ assert.equal((await f.get("collect",c.visit,c.retry)).status,409);
+ assert.equal(calls,2);
+});
+test("a changing projection cannot be combined across bounded result pages",async()=>{
+ const f=fixture(async()=>{throw Error("unexpected");});
+ const saved=savedDay("a");
+ saved.facts.tickets=Array.from({length:3000},(_,i)=>({id:"ABC-"+i,title:"x".repeat(800),created:false,done:false,project:"abc",work:"change"}));
+ f.save(saved);
+ const a=await f.select();
+ assert.ok(a.facts?.next);
+ assert.ok(Buffer.byteLength(JSON.stringify(a))<2*1024*1024);
+ assert.ok(a.facts.tickets.length<3000);
+ saved.facts.tickets.pop();
+ assert.equal((await f.get("status",a.visit,undefined,a.facts.next)).status,409);
+});
+test("collector rejects a mismatched receipt, duplicate fields, excess output or failed exit",()=>{
+ const request:Selection={version:"pa-facts-selection/v1",operation:"create",date:day,visitAt:new Date(at).toISOString(),requestId:"one",expectedVersion:null};
+ const payload=JSON.stringify({version:"pa-facts-ensure/v1",date:day,outcome:"created",saved:true,observedAt:request.visitAt,
+   publication:{operation:"create",requestId:"one",version:"a".repeat(64)}});
+ assert.equal(collectionResult(Buffer.from(payload),0,request).state,"saved");
+ assert.equal(collectionResult(Buffer.from(payload),1,request).state,"unconfirmed");
+ for(const bad of [payload.replace("one","two"),payload.replace("{",'{"date":"x",'),payload+" ".repeat(4096),payload+payload,"x"]){
+  assert.equal(collectionResult(Buffer.from(bad),0,request).state,"unconfirmed");
+ }
+});
+
+test("a new visit always refreshes today, even when results are unchanged or partial", async () => {
+  const calls: Selection[]=[];
+  let saved=savedDay("a".repeat(64),at-7*3600000);
+  saved.facts.coverage.tickets="partial";
+  const f=fixture(async request=>{
+    calls.push(request);
+    const latest=savedDay(String(calls.length).repeat(64));
+    latest.facts.tickets.push({id:"APP-18",project:"app",title:"At noon",created:false,done:false,work:"comment"});
+    f.save(latest);
+    return {state:"saved",version:latest.version,observedAt:latest.facts.observedAt};
+  });
+  f.save(saved);
+  for (let n=0;n<3;n++){
+    const selected=await f.select();
+    assert.equal(selected.facts?.tickets.length,n?1:0);
+    assert.equal((await f.get("collect",selected.visit)).status,202);
+    await tick();
+    const result=await f.get("status",selected.visit);
+    assert.equal((result.body as {facts:CompactFacts}).facts.tickets[0].id,"APP-18");
+    assert.equal(calls.length,n+1);
+  }
+});
+test("an unused visit expires and a visit across midnight cannot gain finalization authority",async()=>{
+ let calls=0;
+ const f=fixture(async()=>{calls++;return {state:"failed"};});
+ const before=await f.select();
+ f.advance(60_001);
+ assert.equal((await f.get("collect",before.visit)).status,409);
+ f.advance(8*3600_000-60_001-2_000);
+ const late=await f.select();
+ f.advance(4000);
+ assert.equal((await f.get("collect",late.visit)).status,409);
+ assert.equal(calls,0);
+ const past=await f.select();
+ assert.equal((await f.get("collect",past.visit)).status,202);
+ await tick();
+ assert.equal(calls,1);
+});
+test("an uncertain reply cannot authorize a waiting replacement",async()=>{
+ let release!:()=>void,calls=0;
+ const f=fixture(async()=>{
+  calls++;
+  await new Promise<void>(resolve=>release=resolve);
+  f.save(savedDay("c".repeat(64)));
+  return {state:"unconfirmed"};
+ });
+ const a=await f.select();
+ await f.get("collect",a.visit);
+ const b=await f.select();
+ await f.get("collect",b.visit);
+ release();await tick();
+ assert.equal(calls,1);
+ assert.equal(((await f.get("status",b.visit)).body as {state:string}).state,"unconfirmed");
+});
+
+test("a confirmed visit cannot silently adopt a different saved file", async () => {
+  const past = "2026-12-26";
+  const f = fixture(async () => { throw Error("unexpected"); }, past);
+  f.save(savedDay("a", at, past));
+  const visit = await f.select();
+  assert.equal(visit.state, "ready");
+  f.save(savedDay("b", at, past));
+  assert.equal((await f.get("status", visit.visit)).status, 409);
+  assert.equal((await f.select()).state, "ready");
+});

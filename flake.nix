@@ -208,6 +208,7 @@
             ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
               for host in ${pkgs.nodejs_22}/bin/node ${piNode}/bin/node; do
                 "$host" -e 'if (typeof require(process.argv[1]) !== "function") process.exit(1)' "$share/packages/pa-core/dist/pi-task-peer.node"
+                "$host" -e 'const a = require(process.argv[1]); if (typeof a.lockDirectory !== "function" || typeof a.publishChild !== "function") process.exit(1)' "$share/packages/pa-core/dist/daily-facts.node"
               done
             ''}
             test -s $share/packages/pa-core/dist/policies/security-defaults.v1.yaml
