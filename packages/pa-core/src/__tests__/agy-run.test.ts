@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,8 +11,11 @@ import { getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus } 
 import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
 import { agyIntent, selectAgyModel } from "../deploy/agy-model.js";
+import { fileDigest, plan as planAssignment } from "../deploy/agy-assignment.js";
 import { parseInventory } from "../deploy/agy-inventory.js";
-import type { DeclarationOwner } from "../deploy/agy-options.js";
+import { parseAgyOptions, type DeclarationOwner } from "../deploy/agy-options.js";
+import { agyArgv, checkSkipSupport, readDeclarations } from "../deploy/agy-permissions.js";
+import { bindTrackedExecutable } from "../deploy/tracked-effort.js";
 import { parseTeamYamlContent } from "../yaml-parser.js";
 
 const rows = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
@@ -196,6 +199,222 @@ ${body}`, { mode: 0o700 });
   for (const line of log) assert.deepEqual(JSON.parse(line), [["models"], "/", ["HOME"]]);
   assert.deepEqual(readdirSync(home), []);
   assert.equal(readFileSync(join(dir, "builder.yaml"), "utf8"), builder);
+});
+
+const skip = "--dangerously-skip-permissions";
+const skipRow = "  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting\n";
+const serverRow = "  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n";
+const nativeHelp = "Usage of agy:\n  --add-dir                       Add a directory (repeatable) (default [])\n" +
+  "  -i                              Short alias for --prompt-interactive\n" + skipRow + serverRow +
+  "  --server                        Attach to a running shared CLI server (fail if none is running)\n\n" +
+  "Available subcommands:\n  models          List available models\n  server          Manage the shared local CLI server\n";
+const warning = "All tool permission requests will be auto-approved if agy honors this flag. PA requests a dedicated helper, not a sandbox. " +
+  "PA hooks are absent. Use only in an environment you have isolated. PA does not check isolation.";
+const ordinary = "A live run uses native permissions without PA hooks.";
+
+test("PAP-493 accepts only the complete verified agy help layout", () => {
+  assert.equal(readDeclarations(nativeHelp, ""), "supported");
+  assert.equal(readDeclarations("", nativeHelp), "supported");
+  assert.equal(readDeclarations(" \n", nativeHelp), "supported");
+  const [options, commands] = nativeHelp.split("\n\n");
+  for (const [name, stdout, stderr] of [
+    ["empty", "", ""], ["both streams", nativeHelp, nativeHelp], ["split block", options + "\n", "\n" + commands],
+    ["split row", nativeHelp.replace(serverRow, ""), serverRow],
+    ["prefix", "Note\n" + nativeHelp, ""], ["blank first line", "\n" + nativeHelp, ""], ["other header", nativeHelp.replace("agy:", "agy2:"), ""],
+    ["duplicate skip row", nativeHelp.replace(skipRow, skipRow + skipRow), ""], ["duplicate server row", nativeHelp.replace(serverRow, serverRow + serverRow), ""],
+    ["row prefix", nativeHelp.replace(serverRow, "[old]" + serverRow), ""], ["prose in block", nativeHelp.replace(serverRow, serverRow + "Deprecated options follow\n"), ""],
+    ["no blank line", nativeHelp.replace("\n\n", "\n"), ""], ["no subcommands header", nativeHelp.replace("Available subcommands:\n", ""), ""],
+    ["early blank line", nativeHelp.replace(skipRow, "\n" + skipRow), ""], ["text after subcommands", nativeHelp + "Done\n", ""],
+    ["note on same stream", nativeHelp + "--no-server is no longer supported\n", ""], ["indented note", nativeHelp + "  --no-server is no longer supported\n", ""],
+    ["note on other stream", nativeHelp, "--no-server is no longer supported\n"], ["note on stdout", "--no-server is no longer supported\n", nativeHelp],
+    ["note in another row", nativeHelp.replace("(fail if none is running)", "(replaces --no-server)"), ""],
+    ["undashed note", nativeHelp + "  Dangerously-Skip-Permissions is ignored\n", ""],
+    ["control character", nativeHelp.replace("List available", "List \x1b[31mavailable"), ""], ["carriage return", nativeHelp.replaceAll("\n", "\r\n"), ""],
+  ] as const) assert.equal(readDeclarations(stdout, stderr), "layout", name);
+  for (const [name, help, missing] of [
+    ["skip absent", nativeHelp.replace(skipRow, ""), [skip]], ["server absent", nativeHelp.replace(serverRow, ""), ["--no-server"]],
+    ["both absent", nativeHelp.replace(skipRow + serverRow, ""), [skip, "--no-server"]],
+    ["lookalike option", nativeHelp.replace("--no-server ", "--no-server-cache "), ["--no-server"]],
+    ["longer description", nativeHelp.replace("a shared server\n", "a shared server (deprecated)\n"), ["--no-server"]],
+    ["changed description", nativeHelp.replace("Auto-approve all", "Auto-approve some"), [skip]],
+    ["changed spacing", nativeHelp.replace("--no-server  ", "--no-server "), ["--no-server"]],
+  ] as const) assert.deepEqual(readDeclarations("", help), { missing }, name);
+});
+
+test("PAP-493 bounds the help query and rechecks the executable", t => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-help-"));
+  const original = process.env;
+  t.after(() => { process.env = original; rmSync(dir, { recursive: true, force: true }); });
+  process.env = { PATH: dir, HOME: dir };
+  const binary = join(dir, "agy");
+  const check = (body: string) => {
+    writeFileSync(binary, `#!${process.execPath}\nconst fs = require("node:fs");\nconst help = ${JSON.stringify(nativeHelp)};\n${body}`, { mode: 0o700 });
+    return checkSkipSupport(bindTrackedExecutable("agy", "/", process.env, true)!);
+  };
+  const pad = (total: number) => `fs.writeSync(2, help + "  x " + "y".repeat(${total} - help.length - 5) + "\\n");`;
+  assert.equal(check(pad(65_536)), "supported");
+  assert.equal(check(pad(65_537)), "failed");
+  // Each stream is within the limit. Together they are not.
+  assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_536)}`), "supported");
+  assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_537)}`), "failed");
+  assert.equal(check("fs.writeSync(2, help); fs.writeSync(2, Buffer.from([0x20, 0x20, 0xff, 0x0a]));"), "failed");
+  assert.equal(check("fs.writeSync(2, help); process.exit(3);"), "failed");
+  assert.equal(check('fs.writeSync(2, help); process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);'), "failed");
+  assert.equal(check('fs.writeSync(2, help); fs.appendFileSync(process.argv[1], " ");'), "changed");
+  assert.equal(check("fs.writeSync(2, help); fs.unlinkSync(process.argv[1]);"), "changed");
+});
+
+test("PAP-493 previews the explicit permission skip and refuses every other form", { timeout: 120_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "agy-skip-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const built = fileURLToPath(new URL("../../dist/cli/launcher.js", import.meta.url));
+  const launcher = existsSync(built) ? [built] :
+    ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../cli/launcher.ts", import.meta.url))];
+  const say = (text: string) => `process.stderr.write(${JSON.stringify(text)});`;
+  let count = 0;
+  const run = async (args: readonly string[], { help = say(nativeHelp), env = {}, team = teamYaml } = {}) => {
+    const dir = join(root, String(count++)), home = join(dir, "home"), work = join(dir, "work"), calls = join(dir, "calls");
+    for (const path of [dir, home, work]) mkdirSync(path);
+    writeFileSync(calls, "");
+    writeFileSync(join(dir, "analyst.yaml"), team);
+    writeFileSync(join(dir, "agy"), `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify([process.argv.slice(2), process.cwd(), Object.keys(process.env)]) + "\\n");
+if (process.argv[2] === "models") process.stdout.write(${JSON.stringify(listing)}); else { ${help} }`, { mode: 0o700 });
+    const child = spawn(process.execPath, [...launcher, "run", "agy", ...args], { cwd: work, stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home, PA_PLATFORM_TEAMS: dir,
+        PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: join(home, "usage"), ...env } });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    const status = await new Promise(done => child.once("close", done));
+    // Every case here is a preview or a refusal. Neither may leave a file.
+    assert.deepEqual([readdirSync(home), readdirSync(work)], [[], []], args.join(" "));
+    assert.doesNotMatch(stdout + stderr, /PRIVATE|\x1b/);
+    return { status, stdout, stderr, calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) };
+  };
+  const cases: (() => Promise<void>)[] = [];
+  const query = (name: string) => [[name], "/", ["HOME"]];
+  const objective = ["--objective", "PRIVATE"];
+
+  for (const args of [[skip, "--dry-run", ...objective], ["--dry-run", skip, ...objective], ["--dry-run", ...objective, skip],
+    ["--dry-run", skip, "--team", "analyst"], ["--dry-run", skip, ...objective, "--ticket=PAP-493", "--ticket-worktree"]]) {
+    for (const mode of [[], ["--headless"]]) {
+      cases.push(async () => {
+        // The mode goes first, so that the switch keeps its first, middle or last position.
+        const result = await run(args[0] === skip ? [...args, ...mode] : [...mode, ...args]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stderr, "");
+        const model = "gemini-4-neon-" + (args.includes("analyst") ? "xhigh" : "medium");
+        assert.ok(result.stdout.includes(`\nProposed command: agy --model ${model} ${skip} --no-server ${mode.length ? "-p" : "-i"} <private prompt>\n`), result.stdout);
+        assert.match(result.stdout, /No job started[\s\S]*No result declared/);
+        assert.ok(result.stdout.includes(warning));
+        assert.doesNotMatch(result.stdout, /native permissions|--sandbox/);
+        assert.deepEqual(result.calls, [query("models"), query("--help")]);
+      });
+    }
+  }
+  const preview = ["--dry-run", ...objective];
+  for (const args of [
+    [...preview, skip, skip], [...preview, skip + "=true"], [...preview, skip + "="], [...preview, skip + "=false"], [...preview, skip, "true"],
+    [...preview, "--yolo"], [...preview, "--skip-permissions"], [...preview, "--Dangerously-Skip-Permissions"], [...preview, "-dangerously-skip-permissions"],
+    [...preview, skip, "--no-server"], [...preview, skip, "--server"], [...preview, "--no-server"], [...preview, skip, "--sandbox"],
+    [...preview, skip, "extra"], [...preview, skip, "--", "-p"], [...preview, "--", skip], ["--dry-run", "--objective", skip], ["--dry-run", "--objective=" + skip],
+    [skip, "--help"],
+    // Existing blocked combinations stay blocked.
+    [skip, "--dry-run", "--headless"], [skip, "--dry-run", "--mode", "implement"], [skip, "--dry-run", "--team", "missing"],
+    [skip, "--dry-run", "--tracking-only"], [skip, "--dry-run", "--ticket", "bad"], [skip, "--dry-run", "--ticket-worktree"],
+    [skip, "--dry-run", "--result", "answer-only", "--result-ref", "PRIVATE"], [skip, "--dry-run", "--result-ref", "PRIVATE"],
+    [skip, "--ticket=PAP-493", "--ticket-worktree"], [skip, "--result", "answer-only"],
+  ]) cases.push(async () => {
+    const result = await run(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "");
+    diagnostic(result.stderr);
+    assert.doesNotMatch(result.stderr, /only available in preview/);
+    assert.deepEqual(result.calls, [], args.join(" "));
+  });
+  for (const args of [[skip], [skip, ...objective], [...objective, "--headless", skip], [skip, "--tracking-only"], [skip, "--headless", "--team", "analyst"]]) {
+    cases.push(async () => {
+      const result = await run(args);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      diagnostic(result.stderr);
+      assert.match(result.stderr, /only available in preview[\s\S]*Use --dry-run/);
+      assert.deepEqual(result.calls, []);
+    });
+  }
+  // Only the exact argument opts in. The same text elsewhere is data.
+  for (const mode of [[], ["--headless"]]) cases.push(async () => {
+    const args = ["--dry-run", "--team", "analyst", ...mode, "--objective"];
+    const expected = await run([...args, "PRIVATE"]);
+    const result = await run([...args, `PRIVATE use ${skip} --no-server`], {
+      team: teamYaml.replace("objective: Demo", `objective: "Use ${skip}"`),
+      env: { PA_AGY_SKIP_PERMISSIONS: "1", PA_TASK_OWNER: skip, PA_AGY_ARGS: skip, AGY_FLAGS: skip },
+    });
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.deepEqual(result, expected);
+    assert.deepEqual(result.calls, [query("models")]);
+    assert.ok(result.stdout.includes(`Proposed command: agy --model gemini-4-neon-xhigh ${mode.length ? "-p" : "-i"} <private prompt>\n`));
+    assert.ok(result.stdout.endsWith(ordinary + "\n"));
+    assert.doesNotMatch(result.stdout, /auto-approved|dangerously|--no-server/);
+  });
+  cases.push(async () => {
+    const help = await run(["--help"]);
+    assert.equal(help.status, 0);
+    assert.deepEqual(help.calls, []);
+    assert.match(help.stdout, /Only available in preview:[\s\S]*--dangerously-skip-permissions\n[\s\S]*interactive or headless[\s\S]*Without this option nothing changes[\s\S]*not a sandbox[\s\S]*PA does not check isolation/);
+  });
+  const reasons = new Set<string>();
+  const faults: [string, RegExp][] = [
+    ["setInterval(() => {}, 1000);", /within five seconds/],
+    ['console.error("PRIVATE"); process.exit(3);', /query failed/],
+    [say("PRIVATE\n" + nativeHelp), /does not recognise the layout/],
+    [say(nativeHelp.replace("--no-server ", "--no-server-cache ")), /does not list --no-server in the form/],
+    [say(nativeHelp.replace(skipRow, "")), /does not list --dangerously-skip-permissions in the form/],
+    [say(nativeHelp.replace(skipRow + serverRow, "")), /does not list --dangerously-skip-permissions or --no-server in the form/],
+    [say(nativeHelp) + 'fs.appendFileSync(process.argv[1], " ");', /executable changed/],
+  ];
+  for (const [help, reason] of faults) cases.push(async () => {
+    const result = await run([...preview, skip], { help });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    diagnostic(result.stderr);
+    assert.match(result.stderr, reason);
+    assert.match(result.stderr, /Check the output of agy --help with the installation owner/);
+    assert.deepEqual(result.calls, [query("models"), query("--help")]);
+    reasons.add(/Reason: (.*) Correction:/.exec(result.stderr)![1]);
+  });
+  // Each case owns its directory, so cases can overlap.
+  const pending = cases.values();
+  await Promise.all(Array.from({ length: 4 }, async () => { for (const next of pending) await next(); }));
+  assert.equal(reasons.size, faults.length);
+});
+
+test("PAP-493 leaves ordinary argv and controlled assignments without the skip", t => {
+  assert.deepEqual(agyArgv("M", false, false, "P"), ["--model", "M", "-i", "P"]);
+  assert.deepEqual(agyArgv("M", true, false, "P"), ["--model", "M", "-p", "P"]);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-assign-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const primary = join(dir, "primary"), checkout = join(dir, "checkout"), brief = join(dir, skip + ".md");
+  mkdirSync(primary);
+  mkdirSync(checkout);
+  writeFileSync(brief, skip);
+  const start = "a".repeat(40);
+  const effect = { id: "phase", owner: "owner", kind: "phase", target: checkout, operation: "change", before: start, expected: skip } as const;
+  const { args } = planAssignment({
+    assignment: { intent: "intent", parent: "d-aaaaaa", issuer: "pi", child: "agy", route: "background", ticket: "PAP-493", version: "v1",
+      project: "pa-platform", phase: "P1", attempt: 1, obligation: "phase", primary, checkout, branch: "feature/x", start, brief,
+      digest: fileDigest(brief), paths: ["a"], generated: [], checks: [skip],
+      declaration: { kind: "pair", ref: "result-1", effects: [effect, { ...effect, id: "report", kind: "report", operation: "ensure" }] } },
+    manager: { id: "d-aaaaaa", runtime: "pi", project: "pa-platform", primary, ticket: "PAP-493", team: "builder", mode: "manager", status: "running", process: "1" },
+    accepted: { ticket: "PAP-493", project: "pa-platform", version: "v1", branch: "feature/x" },
+    guide: "guide", adapter: "adapter",
+  });
+  assert.ok(args.some(arg => arg.includes(skip)), "the brief path carries the text as data");
+  assert.ok(!args.includes(skip) && !args.includes("--no-server"));
+  const parsed = parseAgyOptions(args);
+  assert.ok(parsed && !Object.hasOwn(parsed, "dangerously-skip-permissions"));
 });
 
 test("agy tracking registers one private native run in each mode and settles only on exit", async t => {

@@ -12,6 +12,7 @@ import { queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from ".
 import { formatBoundedFiveFieldDiagnostic } from "../repos.js";
 import { nowUtc } from "../time.js";
 import type { AgyOptions } from "./agy-options.js";
+import { agyArgv } from "./agy-permissions.js";
 import { emitPidEvent, emitTrackedStart } from "./events.js";
 import { observeTrackedCheckout } from "./tracked-checkout.js";
 import { bindTrackedExecutable, type TrackedExecutable } from "./tracked-effort.js";
@@ -97,7 +98,7 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
       ...trackingEnv(), PA_DEPLOYMENT_ID: id, ...(ticket ? { PA_TICKET_ID: ticket } : {}),
       ...(hasTeam ? { PA_TEAM: team, PA_MODE: mode ?? "", PA_MODEL: model, PA_DEPLOYMENT_DIR: dir, PA_TRACK_ONLY: "1" } : {}),
     };
-    const child = spawn(executable.path, ["--model", model, headless ? "-p" : "-i", prompt], {
+    const child = spawn(executable.path, agyArgv(model, headless, false, prompt), {
       cwd, env, shell: false, stdio: fd === undefined ? "inherit" : ["ignore", fd, fd],
     });
     return await new Promise((done) => {

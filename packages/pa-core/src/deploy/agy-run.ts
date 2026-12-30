@@ -3,6 +3,7 @@ import { loadTeamConfig } from "../teams/index.js";
 import { resolveDeployMode } from "./control.js";
 import { currentInventory } from "./agy-inventory.js";
 import { agyIntent, selectAgyModel } from "./agy-model.js";
+import { agyArgv, checkSkipSupport, skipPermissions, skipWarning, type SkipSupport } from "./agy-permissions.js";
 import { parseAgyOptions, resultNotice, undeclared, validContext, type DeclarationOwner, type AgyOptions } from "./agy-options.js";
 
 const help = `Run a tracked Antigravity session in the current directory.
@@ -26,6 +27,13 @@ Only available in preview:
   --ticket-worktree    Propose a checkout for an explicit --ticket.
   --result answer-only Expect only an answer.
   --result-ref REF     Require a verified declaration. Live references are unavailable.
+  --dangerously-skip-permissions
+                       Propose an interactive or headless run that asks agy to approve every
+                       tool permission request without prompting. Tools could then change or
+                       expose anything agy can reach. Without this option nothing changes: ordinary
+                       native permissions apply. PA also requests a dedicated helper for the run.
+                       The helper is not a sandbox. Use only in an environment you have isolated.
+                       PA does not check isolation. The preview checks that agy lists both options.
 Choose at most one result option. Native argument passthrough is unavailable.`;
 
 const problems = {
@@ -40,6 +48,7 @@ const problems = {
   model: ["Model settings", "PA could not read a valid model and effort pair. An explicit effort must agree with an exact variant", "Check selected settings and explicit effort against the listed variant"],
   inventory: ["Model inventory", "PA could not verify a complete listing from the same agy executable within 60 seconds", "Run agy models to check availability and response time"],
   selection: ["Model availability", "The exact variant is absent or the family has no supported level at or below the request", "Check the requested variant or family and level against the current inventory"],
+  live: ["Permission option check", "Skipping permission requests is only available in preview. No live session can use it", "Use --dry-run without --tracking-only to preview the request"],
 } as const;
 
 function blocked(problem: keyof typeof problems, notice?: string) {
@@ -52,6 +61,27 @@ function blocked(problem: keyof typeof problems, notice?: string) {
     resumeAction: "After correcting the request or its prerequisites, retry the command. PA checks the request again",
   });
   return { error: "agy session did not start.\n" + diagnostic };
+}
+
+const supportProblems = {
+  changed: "The agy executable changed while PA checked it",
+  timeout: "agy did not answer the help query within five seconds",
+  failed: "The agy help query failed, or its output was over 64 KiB or not valid text",
+  layout: "PA does not recognise the layout of the agy help output",
+};
+
+// Takes the closed cause only. Probe output never reaches this message.
+function unsupported(support: Exclude<SkipSupport, "supported">) {
+  const cause = typeof support === "string" ? supportProblems[support]
+    : `The agy help output does not list ${support.missing.join(" or ")} in the form PA has verified`;
+  return { error: "agy session did not start.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "PA did not start an agy job",
+    source: "Permission option support",
+    reason: cause + `. PA cannot confirm support for ${skipPermissions}`,
+    correction: "Check the output of agy --help with the installation owner. Impact: read-only. Actor: operator. " +
+      "Approval: none. Prerequisite: access to the selected agy installation",
+    resumeAction: "Retry the command once support is confirmed. PA repeats every check",
+  }) };
 }
 
 function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: DeclarationOwner) {
@@ -79,12 +109,18 @@ function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: D
   let intent;
   try { intent = agyIntent(options, team, mode); } catch { return blocked("model"); }
   if (!intent) return blocked("model");
+  const skip = !!options["dangerously-skip-permissions"];
+  if (skip && action === "launch") return blocked("live", notice);
   let ids;
   try { ids = currentInventory(); } catch { return blocked("inventory"); }
   if (!ids) return blocked("inventory");
   const selected = selectAgyModel(intent, ids.ids);
   if (!selected) return blocked("selection");
-  return { team, mode, intent, selected, executable: ids.executable, notice };
+  if (skip) {
+    const support = checkSkipSupport(ids.executable);
+    if (support !== "supported") return unsupported(support);
+  }
+  return { team, mode, intent, selected, executable: ids.executable, notice, skip };
 }
 
 export function planAgy(args: readonly string[], owner?: DeclarationOwner): { output: string } | { error: string } {
@@ -93,8 +129,8 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
   if (!options) return blocked("options");
   const plan = prepareAgy(options, "preview", owner);
   if ("error" in plan) return plan;
-  const { team, intent, selected, notice } = plan;
-  const argv = ["agy", "--model", selected.model, options.headless ? "-p" : "-i", "<private prompt>"];
+  const { team, intent, selected, notice, skip } = plan;
+  const argv = ["agy", ...agyArgv(selected.model, !!options.headless, skip, "<private prompt>")];
   return { output: [
     `Proposed ${options.headless ? "headless" : "interactive"} agy session. No job started.`,
     notice,
@@ -104,7 +140,8 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
     `Selected: ${selected.model}, effort ${selected.level}.`,
     ...(selected.level === intent.level ? [] : ["The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it."]),
     "Proposed command: " + argv.join(" "),
-    "Review the selection. Applied effort is unverified. A live run uses native permissions without PA hooks.",
+    "Review the selection. Applied effort is unverified. " +
+      (skip ? skipWarning + " A live run with this option is not available yet." : "A live run uses native permissions without PA hooks."),
   ].join("\n") };
 }
 
