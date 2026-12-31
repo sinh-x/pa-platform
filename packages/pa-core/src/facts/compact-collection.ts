@@ -261,6 +261,7 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
 
   for (const candidate of candidates) {
     const run = candidate.run;
+    if (candidate.unknownEvent) deploymentsCoverage = "partial";
     if (!DEPLOYMENT_ID.test(run.deployment_id)) { deploymentsCoverage = "partial"; continue; }
     const start = compactStart(candidate);
     const terminalOnly = start ? undefined : compactUnstartedExit(candidate, day);

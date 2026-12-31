@@ -12,6 +12,8 @@ After installing a binary with `cpa facts --help` support, preview `cpa schedule
 
 ## Compact Daily Facts commands
 
+If the dashboard stops unexpectedly, its PA launcher and worker can survive and finish one save under the writer lock. A worker checks its immediate parent and deadline before publication. The parent may be the launcher. A closed tab, a stopped listener or an elapsed timeout alone cannot prove the writer has exited.
+
 Run `pa facts ensure --date YYYY-MM-DD --json` to gather ticket and deployment metadata for one ICT date. Each invocation refreshes today. For a past date, PA gathers a missing summary, finalizes a summary observed before midnight, or reuses a completed summary. PA saves one private versioned JSON summary at `statistics/daily-facts/dashboard/YYYY-MM-DD.json` under the configured ai-usage home. The full report remains at `statistics/daily-facts/YYYY-MM-DD.json`, and `facts dashboard` continues to rebuild the offline HTML page from full reports.
 
 Deployment coverage can be partial when a run was last verified on the previous ICT day and its activity across midnight cannot be established. A partial day remains reusable after its observation is finalized. If PA cannot verify evidence from an earlier observation while refreshing or finalizing a day, it preserves the saved file.

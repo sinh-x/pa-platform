@@ -1,5 +1,6 @@
 import { ActivityBudget } from "../daily-activity/budget.js";
-import type { LocalDay } from "../daily-activity/local-day.js";
+import { inLocalDay, type LocalDay } from "../daily-activity/local-day.js";
+import { sourceTime } from "../daily-activity/line-reader.js";
 import { withRegistryActivitySnapshot } from "../daily-activity/registry-read.js";
 
 type Identity = {
@@ -52,13 +53,14 @@ export interface CompactRegistryEvent extends Identity, BranchBinding {
 export interface CompactRegistryCandidate {
   run: CompactRegistryRun;
   events: CompactRegistryEvent[];
+  unknownEvent?: boolean;
   children: Map<string, Pick<CompactRegistryCandidate, "run" | "events">>;
 }
 
 export const childAuthorityNote = /^direct-child-authority:(d-[a-f0-9]{6})(?::[a-f0-9]{64})?$/;
 
 const fields = "team, mode, runtime, binary, repo, repo_root, worktree_root, ticket_id";
-const knownTypes = "'started', 'pid', 'completed', 'crashed', 'ticket-associated', 'updated', 'amended'";
+const knownTypes = new Set(["started", "pid", "completed", "crashed", "ticket-associated", "updated", "amended"]);
 const margin = 2 * 86_400_000;
 
 function charge(budget: ActivityBudget, row: object, live: boolean) {
@@ -80,7 +82,6 @@ export function readCompactRegistry(day: LocalDay, previous: readonly string[], 
       (completed_at IS NULL OR completed_at >= ? OR EXISTS (
         SELECT 1 FROM registry_events e
         WHERE e.deployment_id = deployments.deployment_id AND e.timestamp >= ? AND e.timestamp < ?
-          AND e.event IN (${knownTypes})
       ))`);
     const add = (run: CompactRegistryRun) => {
       charge(budget, run, live);
@@ -105,17 +106,23 @@ export function readCompactRegistry(day: LocalDay, previous: readonly string[], 
         AND length(note) <= 110 THEN note ELSE NULL END AS authority_note,
       parent_deployment_id, builder_authority, treehouse_path, treehouse_lease_id, treehouse_lease_holder,
       ticket_slot_id, repository_permit
-      FROM registry_events WHERE deployment_id = ? AND event IN (${knownTypes}) ORDER BY id`);
-    const readEvents = (id: string) => {
+      FROM registry_events WHERE deployment_id = ? ORDER BY id`);
+    const readEvents = (id: string, owner: CompactRegistryCandidate) => {
       const rows: CompactRegistryEvent[] = [];
       for (const raw of events.iterate(id)) {
         const event = raw as CompactRegistryEvent;
         charge(budget, event, live);
+        if (!knownTypes.has(event.event)) {
+          // Do not let a future event supply a ticket, branch or time point.
+          const at = sourceTime(event.timestamp);
+          if (at === undefined || inLocalDay(day, at)) owner.unknownEvent = true;
+          continue;
+        }
         rows.push(event);
       }
       return rows;
     };
-    for (const [id, candidate] of selected) candidate.events = readEvents(id);
+    for (const [id, candidate] of selected) candidate.events = readEvents(id, candidate);
     if (!exactIds) {
       const lookup = db.prepare(`SELECT ${columns} FROM deployments WHERE deployment_id = ?`);
       for (const candidate of selected.values()) for (const event of candidate.events) {
@@ -130,7 +137,7 @@ export function readCompactRegistry(day: LocalDay, previous: readonly string[], 
         const run = lookup.get(childId) as CompactRegistryRun | undefined;
         if (!run) continue;
         charge(budget, run, live);
-        candidate.children.set(childId, { run, events: readEvents(childId) });
+        candidate.children.set(childId, { run, events: readEvents(childId, candidate) });
       }
     }
     return [...selected.values()];

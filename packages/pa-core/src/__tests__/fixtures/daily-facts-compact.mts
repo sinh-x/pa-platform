@@ -162,6 +162,7 @@ test("standalone PA dispatch saves a compact day, checks status and reuses a com
       assert.equal(attempted.stdout.length, 1);
       assert.equal(JSON.parse(attempted.stdout[0]!).saved, false);
       assert.equal(attempted.stderr.length, 1);
+      assert.match(attempted.stderr[0]!, /^PA rejected the Daily Facts request\.\nCondition: /);
       assert.doesNotMatch(attempted.stderr[0]!, /test-request|fake|fixture/);
       assert.equal((attempted.stderr[0]!.match(/Condition:|Source:|Reason:|Correction:|Resume Action:/g) ?? []).length, 5);
     }
@@ -184,6 +185,7 @@ test("standalone PA dispatch saves a compact day, checks status and reuses a com
         const whileUnsettled = await call("ensure");
         assert.equal(whileUnsettled.code, 1);
         assert.equal(JSON.parse(whileUnsettled.stdout[0]!).outcome, "busy");
+        assert.match(whileUnsettled.stderr[0]!, /^PA could not complete the Daily Facts operation\.\nCondition: .*Wait for the other PA operation to finish/);
         assert.equal(existsSync(join(usage, "statistics/daily-facts/dashboard")), false);
       } finally { writeFileSync(audit, settled); }
     } finally {
@@ -219,6 +221,17 @@ test("standalone PA dispatch saves a compact day, checks status and reuses a com
     assert.equal(restricted.code, 0, restricted.stderr.join("\n"));
     assert.equal(JSON.parse(restricted.stdout[0]!).saved, false);
     assert.equal(JSON.parse(restricted.stdout[0]!).publication, undefined);
+    writeFileSync(file, "{}\n");
+    try {
+      for (const command of ["status", "ensure"]) {
+        const broken = await call(command);
+        assert.equal(broken.code, 1);
+        assert.equal(JSON.parse(broken.stdout[0]!).reason, "invalid");
+        assert.match(broken.stderr[0]!, /PA owner with read access to inspect the date and saved summary/);
+        assert.doesNotMatch(broken.stderr[0]!, /pa facts --help|rejected the Daily Facts request/);
+        assert.equal(readFileSync(file, "utf8"), "{}\n");
+      }
+    } finally { writeFileSync(file, first); }
   } finally {
     closeDb();
     for (const [key, value] of savedEnv) {
@@ -251,7 +264,8 @@ test("Daily Facts diagnostics keep opaque thrown values off both command streams
     assert.equal(stderr.length, 1);
     assert.equal(stderr[0]!.match(/Condition:|Source:|Reason:|Correction:|Resume Action:/g)?.length, 5);
     assert.ok(stderr[0]!.length <= 2000);
-    assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker|[\r\n\u001b]/);
+    assert.match(stderr[0]!, /^PA could not complete the Daily Facts operation\.\nCondition: [^\r\n]+$/);
+    assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker|[\r\u001b]/);
     assert.match(stderr[0]!, /pa facts status --date 2026-12-26 --json/);
   }
   const stdout: string[] = [], stderr: string[] = [];
@@ -262,6 +276,22 @@ test("Daily Facts diagnostics keep opaque thrown values off both command streams
   assert.equal(stderr.length, 1);
   assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker|pa facts status --date/);
   assert.match(stderr[0]!, /pa facts --help/);
+  for (const operation of ["status", "ensure"] as const) {
+    for (const flags of [[], ["--json", "--json"], ["--json", "--date", date]]) {
+      const out: string[] = [], err: string[] = [];
+      const result = await runCompactFactsCommand(operation, ["--date", date, ...flags],
+        { stdout: text => out.push(text), stderr: text => err.push(text) }, () => now);
+      assert.equal(result, 1);
+      assert.equal(out.length, 1);
+      assert.deepEqual(JSON.parse(out[0]!), operation === "status"
+        ? { version: "pa-facts-status/v1", date, state: "invalid", reason: "invalid" }
+        : { version: "pa-facts-ensure/v1", date, outcome: "invalid", saved: false, reason: "invalid" });
+      assert.equal(err.length, 1);
+      assert.match(err[0]!, /^PA rejected the Daily Facts request\.\nCondition: .*pa facts --help.*--date YYYY-MM-DD and --json exactly once/);
+      assert.doesNotMatch(err[0]!, /storage|pa facts status --date|reconcile-only/);
+      assert.ok(err[0]!.length <= 2000);
+    }
+  }
 });
 
 test("a malformed native return or an opaque exception after rename keeps the save unconfirmed", async () => {
@@ -303,6 +333,7 @@ test("a malformed native return or an opaque exception after rename keeps the sa
       assert.equal(stderr.length, 1);
       assert.doesNotMatch(stderr[0]!, /synthetic-secret-marker/);
       assert.match(stderr[0]!, /read-only, no new approval/);
+      assert.match(stderr[0]!, /^PA could not confirm the Daily Facts save\.\nCondition: /);
       assert.doesNotMatch(stderr[0]!, /\.{3}/);
       assert.match(stderr[0]!, /ask the PA owner/);
       assert.match(stderr[0]!, /Leave the file in place/);

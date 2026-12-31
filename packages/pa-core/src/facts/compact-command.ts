@@ -78,6 +78,7 @@ export async function runCompactFactsCommand(
   command: "status" | "ensure", args: string[], io: UsageIo, clock: () => number, input: AsyncIterable<Uint8Array | string> = process.stdin,
 ): Promise<number> {
   let publishedHere = false;
+  let requestValidated = false;
   let date: string | undefined;
   let json = false, reconcileOnly = false, selectionInput = false, invalid = false;
   const version = command === "status" ? "pa-facts-status/v1" : "pa-facts-ensure/v1";
@@ -97,6 +98,7 @@ export async function runCompactFactsCommand(
       throw new CompactStoreError("invalid");
     }
     if (!json || invalid || (reconcileOnly && selectionInput)) throw new CompactStoreError("invalid");
+    requestValidated = !selectionInput;
     const selectedDate = date;
     if (command === "status") {
       const result = await inspectCompactDay(getAiUsageDir, selectedDate, now);
@@ -109,13 +111,17 @@ export async function runCompactFactsCommand(
         ...(result.state === "observed" ? { observedAt: result.facts.observedAt } : {}) });
       return 0;
     }
+    // The immediate parent may be the PA launcher, which can outlive the
+    // listener. This check only detects loss of that parent. A surviving
+    // worker must still hold the writer lock and match the selected file.
     const parent = process.ppid;
     const deadline = performance.now() + 600_000;
-    const checkSupervisor = () => {
+    const checkParentAndDeadline = () => {
       if (selectionInput && (process.ppid !== parent || performance.now() >= deadline))
         throw new CompactStoreError("conflict");
     };
     const selection = selectionInput ? await readSelection(input, selectedDate, clock()) : undefined;
+    requestValidated = true;
     const visit = selection ? visitInstant(selection, clock()) : now;
     const initial = readCompactDay(getAiUsageDir, selectedDate, clock());
     const operation = intent(selectedDate, visit, initial);
@@ -157,7 +163,7 @@ export async function runCompactFactsCommand(
       const published = writer.publish(selectedDate, clock(), expected, gathered.facts, () => {
         if (!gathered.accessUnchanged() || !gathered.precedingUnchanged() || clock() < Date.parse(gathered.facts.observedAt))
           throw new CompactStoreError("conflict");
-        checkSupervisor();
+        checkParentAndDeadline();
       });
       publishedHere = true;
       const outcome = operation === "create" ? "created" : "refreshed";
@@ -176,21 +182,32 @@ export async function runCompactFactsCommand(
     } catch { /* hostile diagnostics do not enter either stream */ }
     if (publishedHere) reason = "unconfirmed";
     const uncertain = reason === "unconfirmed";
-    const condition = uncertain ? "PA could not confirm the Daily Facts save" :
+    const syntax = reason === "invalid" && !requestValidated;
+    const headline = uncertain ? "PA could not confirm the Daily Facts save" :
+      syntax ? "PA rejected the Daily Facts request" :
       command === "status" ? "PA could not verify the Daily Facts status" : "PA could not complete the Daily Facts operation";
-    const check = date
-      ? `Operators with read access can run pa facts status --date ${date} --json (read-only, no new approval)`
-      : "See pa facts --help for date and option requirements";
+    const condition = syntax ? "PA could not validate the request" :
+      uncertain ? "The earlier save remains unconfirmed" :
+      command === "status" ? "No verified status is available" : "The requested operation did not complete";
+    const check = requestValidated && reason === "invalid"
+      ? "Ask the PA owner with read access to inspect the date and saved summary without editing it (no new approval)"
+      : date && !syntax
+      ? `An operator with read access can run pa facts status --date ${date} --json (read-only, no new approval)`
+      : "Check pa facts --help (read-only, no approval). Supply --date YYYY-MM-DD and --json exactly once";
     const recovery = date && uncertain
       ? `. Once the prior writer exits, an operator with write access can run pa facts ensure --date ${date} --json --reconcile-only (sync only, no new approval)`
       : "";
-    io.stderr(formatBoundedFiveFieldDiagnostic({
-      condition, source: "PA Daily Facts", reason: reasons[reason],
+    io.stderr(headline + ".\n" + formatBoundedFiveFieldDiagnostic({
+      condition, source: "PA Daily Facts", reason: requestValidated && reason === "invalid"
+        ? "The saved summary or the date could not be verified" : reasons[reason],
       correction: check + recovery,
       resumeAction: uncertain
         ? "Without write access, ask the PA owner. Leave the file in place if the writer may still be active or the check fails. Keep the earlier save unconfirmed. Retry only after confirming writer exit and current storage"
+        : syntax ? "Correct the date and options before retrying. For a dashboard request, select the date again"
+        : reason === "invalid" ? "Retry once the PA owner confirms the date and saved summary are valid"
+        : reason === "busy" ? "Wait for the other PA operation to finish before retrying"
         : "Inspect the date and storage before retrying",
-    }));
+    }, 2000 - headline.length - 2));
     reply(command === "status" ? { state: reason, reason } : { outcome: reason, saved: false, reason });
     return 1;
   }

@@ -75,19 +75,68 @@ test("the supported-scale audit retains the last dated work and the record limit
   const older = make("2026-12-01T04:00:00.000Z", "APP-18", "updated", { title: ["old", "new"] }, 560);
   const volume = 63_237;
   writeFileSync(audit, older.repeat(volume));
+  // The last comment uses the old number. Follow the older, paired move
+  // without treating it as a change on the day of the comment.
+  writeFileSync(join(tickets, "APP-3547.json"), JSON.stringify({ _alias: true, movedTo: "APP-3548" }));
+  const move = ["APP-3547", "APP-3548"];
+  appendFileSync(audit, make("2026-12-15T04:00:00.000Z", "APP-3547", "updated", { movedTo: move }));
+  appendFileSync(audit, make("2026-12-15T04:00:00.000Z", "APP-3548", "created", { movedFrom: move }));
   appendFileSync(audit, make("2026-12-29T17:01:00.000Z", "APP-3550", "commented", { comments: [0, 1] }));
   appendFileSync(audit, make("2026-12-29T16:59:59.000Z", "APP-3549", "commented", { comments: [0, 1] }));
-  appendFileSync(audit, make("2026-12-30T03:00:00.000Z", "APP-3548", "commented", { comments: [0, 1] }));
+  const repo = join(usage, "app");
+  for (let i = 0; i < 150; i++) {
+    const id = "d-" + (0x810000 + i).toString(16);
+    appendRegistryEvent({ deployment_id: id, team: "builder", mode: "implement", runtime: "codex", binary: "cxpa",
+      repo, repo_root: repo, event: "started", timestamp: "2026-12-30T00:00:00.000Z" });
+    appendRegistryEvent({ deployment_id: id, team: "builder", event: "completed",
+      timestamp: "2026-12-30T00:15:00.000Z", status: "success", exit_code: 0 });
+  }
+  closeDb();
   const cutoff = Date.parse("2026-12-30T08:00:00.000Z");
+  const morning = await gatherCompactFacts("2026-12-30", () => cutoff - 6 * 3600_000);
+  assert.deepEqual(morning.facts.tickets.map(ticket => ticket.id), ["APP-3550"]);
+  appendFileSync(audit, make("2026-12-30T03:00:00.000Z", "APP-3547", "commented", { comments: [0, 1] }));
 
+  const { ActivityBudget, ACTIVITY_SHARES } = await import("../../daily-activity/budget.js");
+  const share = ActivityBudget.prototype.share;
+  const reads = new Map<number, InstanceType<typeof ActivityBudget>>();
+  const probe = t.mock.method(ActivityBudget.prototype, "share", function (this: InstanceType<typeof ActivityBudget>,
+    limits: Parameters<typeof share>[0]) {
+    const part = share.call(this, limits);
+    reads.set(limits.records, part);
+    return part;
+  });
   const startedAt = performance.now();
-  const observed = await gatherCompactFacts("2026-12-30", () => cutoff);
+  const observed = await gatherCompactFacts("2026-12-30", () => cutoff, morning.facts);
   const elapsed = performance.now() - startedAt;
-  assert.equal(observed.facts.coverage.tickets, "complete");
+  probe.mock.restore();
+  assert.equal(observed.priorPreserved, true);
+  assert.deepEqual(observed.facts.coverage, { tickets: "complete", deployments: "complete" });
+  assert.equal(observed.facts.deployments.length, 150);
   assert.deepEqual(observed.facts.tickets.map(ticket => ticket.id), ["APP-3548", "APP-3550"]);
-  t.diagnostic(`Representative audit: ${volume + 3} lines, ${statSync(audit).size} bytes, 3550 ticket files, ${elapsed.toFixed(0)} ms total collection`);
+  assert.equal(observed.facts.tickets[0]!.work, "comment");
+  const ticketReads = reads.get(ACTIVITY_SHARES.tickets.records)!.used.records;
+  const registryReads = reads.get(ACTIVITY_SHARES.registry.records)!.used.records;
+  // Five additional audit rows, one ordinary ticket, the alias and its
+  // target, and a direct read of that canonical ticket for the projection.
+  assert.equal(ticketReads, volume + 5 + 4);
+  assert.ok(registryReads >= 450);
+  t.diagnostic(`Representative audit: ${volume + 5} lines, ${statSync(audit).size} bytes, 3550 ticket files, ${ticketReads} ticket records, ${registryReads} registry records, ${elapsed.toFixed(0)} ms total collection`);
   assert.ok(elapsed < 2400, `Representative collection took ${elapsed.toFixed(0)} ms`);
   assert.deepEqual((await gatherCompactFacts("2026-12-29", () => cutoff)).facts.tickets.map(ticket => ticket.id), ["APP-3549"]);
+
+  // Even a closed run outside the usual scan window can have a new
+  // event. An unsupported record is a gap only on its own day.
+  getDb().prepare("INSERT INTO registry_events (deployment_id,team,event,timestamp) VALUES (?,?,?,?)")
+    .run("d-000018", "builder", "resumed", "2026-12-30T07:00:00.000Z");
+  closeDb();
+  appendFileSync(audit, make("2026-12-30T07:00:00.000Z", "APP-3549", "reopened_x", { title: ["old", "new"] }));
+  const unknown = (await gatherCompactFacts("2026-12-30", () => cutoff)).facts;
+  assert.deepEqual(unknown.coverage, { tickets: "partial", deployments: "partial" });
+  assert.deepEqual(unknown.tickets, observed.facts.tickets);
+  assert.deepEqual(unknown.deployments, observed.facts.deployments);
+  assert.deepEqual((await gatherCompactFacts("2026-12-29", () => cutoff)).facts.coverage,
+    { tickets: "complete", deployments: "complete" });
 
   const small = make("2026-12-01T04:00:00.000Z", "APP-18", "updated", { title: ["old", "new"] });
   writeFileSync(audit, small.repeat(100_000) + make("2026-12-30T03:00:00.000Z", "APP-3548", "commented", { comments: [0, 1] }));

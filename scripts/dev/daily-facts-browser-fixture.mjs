@@ -19,10 +19,16 @@ const browser = await chromium.launch({ executablePath });
 try {
  for (const activity of [false, true]) {
   let calls = 0, failure = false, saved = new Map(), gate, override, unsafe=false, delayNext;
+  let collectorRequests,afterSaveRead;
   const dailyFacts = {
    now: () => now,
    read: async date => {
-    if(delayNext){const hold=delayNext;delayNext=undefined;await hold();}
+    if(delayNext){
+     const hold=delayNext;delayNext=undefined;
+     const snapshot=await hold();
+     if(snapshot)return snapshot;
+    }
+    if(afterSaveRead){afterSaveRead();afterSaveRead=undefined;}
     if(unsafe)throw Error("unsafe");
     const entry=saved.get(date);
     if(entry)validateCompactFacts(entry.facts,date,now);
@@ -31,6 +37,10 @@ try {
    collect: async request => {
     calls++;
     if (gate) await gate;
+    if(collectorRequests){
+     collectorRequests.push(request);
+     if(request.expectedVersion!==(saved.get(request.date)?.version??null))return {state:"conflict"};
+    }
     if (failure) return typeof failure==="object"?failure:{ state: failure===true?"failed":failure };
     const facts = request.date === sample.date ? override ?? sample :
      { ...sample, date: request.date, observedAt:new Date(now).toISOString(), tickets: [], deployments: [] };
@@ -552,6 +562,104 @@ try {
    assert.equal(await tab.locator("#date").inputValue(),"2026-12-28");
    await tab.close();
    now=Date.parse(sample.observedAt);
+   if(activity){
+    // Real browser POSTs either side of settlement. The synthetic PA
+    // rejects stale versions just as the command does, even at equal times.
+    const isCollect=r=>r.url().includes("/v2/daily-facts/collect?");
+    for(const mode of ["create","refresh","in-flight","foreign","past-queued","past-late"]){
+     const past=mode.startsWith("past"),date=past?prior:sample.date;
+     const before=calls;
+     saved.clear();
+     if(mode==="refresh")saved.set(date,{state:"observed",version:"a".repeat(64),facts:sample});
+     collectorRequests=[];
+     let release,deliver;
+     gate=new Promise(resolve=>release=resolve);
+     const held=new Promise(resolve=>deliver=resolve);
+     const a=await browser.newPage(),b=await browser.newPage();
+     for(const p of [a,b])await p.addInitScript(d=>history.replaceState({date:d},""),date);
+     const first=a.waitForResponse(isCollect);
+     await a.goto(origin+"/daily-facts");
+     assert.equal((await (await first).json()).state,"running");
+     const reads=[];
+     if(mode==="in-flight"){
+      b.on("response",r=>{if(r.url().includes("/v2/daily-facts/selection?"))reads.push([r.status(),r.request().headers()["x-pa-visit"]]);});
+      // Hold B's stale read until A's receipt has been checked. Selection
+      // has to retry with the same visit before it can send the POST.
+      delayNext=async()=>{
+       await new Promise(resolve=>{
+        afterSaveRead=()=>setImmediate(resolve);
+        release();
+       });
+       return {state:"absent"};
+      };
+     }
+     if(mode!=="past-queued")await b.route("**/v2/daily-facts/collect?*",async route=>{
+      await held;await route.continue();
+     });
+     const sent=b.waitForRequest(isCollect),secondReply=b.waitForResponse(isCollect);
+     await b.goto(origin+"/daily-facts");await sent;
+     if(mode==="past-queued")assert.equal((await (await secondReply).json()).state,"queued");
+     if(mode==="in-flight"){
+      assert.ok(reads[0][1]);
+      assert.deepEqual(reads,[[503,reads[0][1]],[200,reads[0][1]]]);
+     }else for(const p of [a,b])assert.match(await p.locator("#status").innerText(),new RegExp(date));
+     assert.equal(calls,before+1);
+     release();
+     await a.getByText("Daily Facts updated.",{exact:true}).waitFor();
+     const winner=saved.get(date);
+     if(mode==="foreign")saved.set(date,{...winner,version:"f".repeat(64)});
+     if(!past)override={...sample,tickets:[...sample.tickets,
+      {...ticket,id:"APP-970",title:"Later work",work:"comment"}]};
+     deliver();
+     assert.ok((await secondReply).ok());
+     if(mode==="foreign"){
+      await b.getByText(/could not save newer work/).waitFor();
+      assert.equal(saved.get(date).version,"f".repeat(64));
+     }else{
+      await b.getByText("Daily Facts updated.",{exact:true}).waitFor();
+      if(past)assert.equal(await a.locator("#observed").innerText(),await b.locator("#observed").innerText());
+      else await b.getByText("Later work",{exact:true}).waitFor();
+     }
+     assert.equal(calls,before+(past?1:2));
+     if(!past){
+      assert.equal(collectorRequests[1].expectedVersion,winner.version);
+      assert.equal(collectorRequests[1].operation,"refresh-today");
+     }
+     await a.close();await b.close();
+     override=sample;gate=undefined;collectorRequests=undefined;
+     console.log("Verified overlapping visits",mode);
+    }
+    // Place the page boundary among the deployments. Use the real
+    // response bytes and continuation rather than stitching test data.
+    const large=structuredClone(sample);
+    for(let n=0;n<1024;n++)large.tickets.push({...ticket,id:"OPS-"+(1000+n),work:"comment",title:"a ".repeat(940)});
+    const size=row=>Buffer.byteLength(JSON.stringify(row))+1;
+    const room=2*1024*1024-1024-large.tickets.reduce((sum,row)=>sum+size(row),0);
+    assert.ok(room>600);
+    large.tickets.at(-1).title+="x".repeat(room-600);
+    assert.ok(Buffer.byteLength(JSON.stringify(large))>2*1024*1024);
+    override=large;saved.clear();
+    const before=calls,wide=await browser.newPage(),parts=[];
+    wide.on("response",response=>{
+     if(response.url().includes("/v2/daily-facts/status?")&&response.status()===200)parts.push(response.body());
+    });
+    await wide.goto(origin+"/daily-facts");
+    await wide.getByText("Daily Facts updated.",{exact:true}).waitFor();
+    const bytes=await Promise.all(parts);
+    assert.equal(bytes.length,2);
+    assert.ok(bytes.every(buf=>buf.length<=2*1024*1024));
+    const pages=bytes.map(buf=>JSON.parse(buf.toString()).facts);
+    assert.ok(pages[0].next&&pages[0].deployments.length>0&&pages[1].deployments.length>0);
+    assert.deepEqual(pages.flatMap(part=>part.deployments),sample.deployments);
+    assert.equal(await wide.locator("tbody tr").count(),large.tickets.length);
+    assert.deepEqual(await wide.locator("#filters strong").allTextContents(),["2","1031","4"]);
+    assert.match(await wide.locator("#totals").innerText(),/12 active deployments/);
+    for(const run of [sample.deployments[0],sample.deployments.at(-1)])
+     assert.equal(await wide.locator('[data-run="'+run.id+'"]').count(),1);
+    assert.equal(calls,before+1);
+    console.log("Verified multi-page totals and deployments",bytes.map(buf=>buf.length));
+    await wide.close();
+   }
   } finally { server.close(); }
  }
  console.log("Both hosts passed Daily Facts navigation, review, attention, timeline and refresh checks.");

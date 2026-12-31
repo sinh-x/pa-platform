@@ -64,6 +64,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
   const queue = new Map<string, Visit[]>();
   const controller = new AbortController();
   let order = 0, reading = false;
+  let selecting: { date: string; changed: boolean } | undefined;
   let unresolved = false;
   let active: { date: string; cutoff: number; visits: Visit[]; leader: Visit } | undefined;
 
@@ -123,11 +124,26 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
         state = installed.state === "observed" && current === outcome.version &&
           installed.facts.observedAt === outcome.observedAt ? "ready" : "conflict";
         if (state === "ready") {
+          // A selection may still be reading the replaced file. Have it
+          // reread on the same visit before issuing an operation.
+          if (selecting?.date === date) selecting.changed = true;
           // Follow only a chain of this listener's verified replacements.
           // A continuation still has to match its original projection.
           for (const v of visits.values()) {
-            if (v.date === date && v.status === "ready" && v.confirmed === leader.expected)
+            if (v.date !== date) continue;
+            if (v.status === "ready" && v.confirmed === leader.expected)
               v.confirmed = current!;
+            // The client may have selected before the save and held its
+            // POST until after settlement. Do not queue it here or extend
+            // its lifetime. PA still checks this exact version on submit.
+            if (v.status !== "selected" || v.expected !== leader.expected || v.retry) continue;
+            if (v.at >= dayEnd(date) && completed(date, installed)) {
+              v.confirmed = current!;
+              v.status = "ready";
+            } else {
+              v.expected = current;
+              v.operation = v.at < dayEnd(date) ? "refresh-today" : "finalize-past";
+            }
           }
         }
       } else if (outcome.state === "reused") {
@@ -233,9 +249,11 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
     reading = true;
     try {
       v.date = date;
+      if (!v.status) selecting = { date, changed: false };
       const saved = await read(date, now());
       if (!v.status) {
         if (v.expires <= now()) return problem(409, "visit");
+        if (selecting?.changed) return problem(503, "busy");
         v.expected = version(saved);
         if (v.at >= dayEnd(date) && completed(date, saved)) {
           v.confirmed = v.expected!;
@@ -259,7 +277,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
     } catch (error) {
       return error instanceof Error && error.message === "busy"
         ? problem(503, "busy") : problem(503, "unavailable");
-    } finally { reading = false; }
+    } finally { selecting = undefined; reading = false; }
   }
   return { handle, today: () => dashboardDate(now()), close: () => controller.abort() };
 }

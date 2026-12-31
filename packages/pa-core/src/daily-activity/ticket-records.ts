@@ -267,6 +267,11 @@ function compactWork(line: AuditLine, write: readonly AuditLine[], admission: Ad
     if (["path", "type", "role", "primary"].some(field => !same(before[field], after[field]))) return change;
     return;
   }
+  if (!["updated", "attached", "doc_ref_added", "doc_ref_removed", "branch_link_added", "branch_link_removed",
+    "commit_link_added", "commit_link_removed", "deleted"].includes(action)) {
+    reasons.add("records-malformed");
+    return;
+  }
   const [olderTags, newerTags] = pair(changes["tags"]);
   if (Array.isArray(olderTags) && Array.isArray(newerTags) &&
       same(olderTags.filter(tag => tag !== "archived"), newerTags.filter(tag => tag !== "archived")))
@@ -284,8 +289,6 @@ function compactWork(line: AuditLine, write: readonly AuditLine[], admission: Ad
       delete meaningful[field];
     }
   }
-  if (!["updated", "attached", "doc_ref_added", "doc_ref_removed", "branch_link_added", "branch_link_removed",
-    "commit_link_added", "commit_link_removed", "deleted"].includes(action)) return;
   const result = describe({ ...line, changes: meaningful }, write, admission);
   if (!result) return;
   const [before, after] = pair(changes["status"]);
