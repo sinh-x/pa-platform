@@ -18,9 +18,31 @@ view was retired in PAP-399. Old `/sessions-legacy` bookmarks open the project
 dashboard. For candidate diagnostics or exact deployment, ticket and repository
 filters, use the read-only `ppa sessions --all` command and `ppa sessions --help`.
 
+## Daily Facts
+
+Opening or refreshing **Daily Facts** at `/daily-facts` asks the packaged PA CLI to
+save a fresh summary for today in Vietnam (UTC+07), even after an empty result.
+PA gathers missing dates and finalizes early observations on the first visit
+after midnight. Completed past days are reused. Tabs and ticket filters use the
+same observation. Only the CLI writes to `statistics/daily-facts/dashboard/`
+under the configured AI usage directory.
+
+The dashboard can show the previous observation while PA holds the writer
+lock, provided access still permits it. Check the observation time. A missing
+day can be collected again on the next visit. If finalizing a past day fails
+and its early summary is unchanged, reopening it on the same listener shows
+**Retry**. Choose that button to try finalization again.
+
+If a save is uncertain, use **Check status** or run
+`pa facts status --date YYYY-MM-DD --json` as the dashboard account. This
+only reads the current state. Ask the PA operator to confirm that the earlier
+process ended before trying another save.
+
+A job may continue after the page closes. Legacy `#daily` links open the new page.
+
 ## Contract and capability map (PAP-286)
 
-The dashboard is a separate read-only reader of PAP-281's exported `captureSessions`
+The Sessions view only reads PAP-281's exported `captureSessions`
 projection (`ppa-sessions/v1`). It does not own a registry, infer activity, or change
 process verification or HerdR mapping rules. See [the inventory contract](live-session-inventory.md)
 for identity, privacy, coverage and observation-window semantics.
@@ -54,7 +76,7 @@ header, so a cross-origin page cannot trigger collection through an image/form o
 simple request. There is no CORS/preflight grant. These checks constrain browsers;
 they are not authentication against local programs that can forge headers.
 
-Reads use GET; only the separately guarded Worktrees status uses POST. No
+Reads use GET. Worktrees status and Daily Facts collection use separate guarded POST routes. No
 request body, authorization credentials, control or file routes, terminal
 contents or scrollback are supported. The static page, script and
 CSS ignore incidental browser cookies: cookies for `127.0.0.1` can come from other

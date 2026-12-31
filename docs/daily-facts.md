@@ -9,3 +9,15 @@ Disk and layout cannot be reconstructed retroactively. Today and yesterday are m
 The optional `facts.yaml` goes in the PA platform config directory. `layout.yaml` is read at the ai-usage root and at each direct workspace in `projects/`. The scan never creates these inputs. See [the seed files](examples/daily-facts/); install only missing seeds, preserving local edits. Layout `allowed` lists direct folder names or globs; `opaque` globs skip duplicate scanning, not disk accounting. An undocumented layout is reported, not inferred from current contents.
 
 After installing a binary with `cpa facts --help` support, preview `cpa schedule facts:scan --dry-run`, then run `cpa schedule facts:scan --command /absolute/path/to/cpa` to enable the persistent 00:15 local user timer. Use on an ICT host for an ICT-midnight schedule. A missed activation scans yesterday on resumption; backfill older dates manually.
+
+## Compact Daily Facts commands
+
+If the dashboard stops unexpectedly, its PA launcher and worker can survive and finish one save under the writer lock. A worker checks its immediate parent and deadline before publication. The parent may be the launcher. A closed tab, a stopped listener or an elapsed timeout alone cannot prove the writer has exited.
+
+Run `pa facts ensure --date YYYY-MM-DD --json` to gather ticket and deployment metadata for one ICT date. Each invocation refreshes today. For a past date, PA gathers a missing summary, finalizes a summary observed before midnight, or reuses a completed summary. PA saves one private versioned JSON summary at `statistics/daily-facts/dashboard/YYYY-MM-DD.json` under the configured ai-usage home. The full report remains at `statistics/daily-facts/YYYY-MM-DD.json`, and `facts dashboard` continues to rebuild the offline HTML page from full reports.
+
+Deployment coverage can be partial when a run was last verified on the previous ICT day and its activity across midnight cannot be established. A partial day remains reusable after its observation is finalized. If PA cannot verify evidence from an earlier observation while refreshing or finalizing a day, it preserves the saved file.
+
+Use `pa facts status --date YYYY-MM-DD --json` to inspect the current saved state from a separate process. Status does no collection, creation or synchronization. While a writer holds the lock, status can report busy.
+
+If a save reply was lost, keep that outcome unconfirmed. Once the prior writer has exited, an operator with existing write access can run `pa facts ensure --date YYYY-MM-DD --json --reconcile-only`. This acquires the writer lock and verifies the current storage is durable. It performs no collection or file creation and never confirms the earlier save.

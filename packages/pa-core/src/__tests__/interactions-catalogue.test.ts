@@ -764,6 +764,23 @@ test("PAP-434 reads saved facts inside the existing dashboard while offline gene
   }
 });
 
+test("compact Daily Facts status, publication and recovery have independent operator forms", () => {
+  const status = operation("facts.status");
+  const ensure = operation("facts.ensure");
+  const recover = operation("facts.reconcile");
+  assert.deepEqual(status.cliForms, ["facts status --date --json"]);
+  assert.equal(status.effectClass, "read");
+  assert.deepEqual(ensure.cliForms, ["facts ensure --date --json", "facts ensure --date --json --selection-stdin"]);
+  assert.equal(ensure.effectClass, "write");
+  assert.deepEqual(recover.cliForms, ["facts ensure --date --json --reconcile-only"]);
+  assert.equal(recover.effectClass, "write");
+  for (const row of [status, ensure, recover]) {
+    assert.deepEqual(row.channels, ["cli"]);
+    assert.equal(row.targetDisposition, "operator-only");
+    assert.equal(row.nativeBinding, null);
+  }
+});
+
 test("PAP-388 ticket details stay inside the existing local dashboard operation", () => {
   const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8")) as { sources: Record<string, string> };
   for (const name of ["project-dashboard-page", "project-dashboard-data", "project-dashboard-ticket-detail", "session-dashboard-server"])

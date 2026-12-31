@@ -1,6 +1,7 @@
 import { formatBoundedFiveFieldDiagnostic, type CliIo } from "@pa-platform/pa-core";
 import { startSessionDashboard } from "./session-dashboard-server.js";
 
+const DAILY_NOTICE = "Opening or refreshing Daily Facts for today asks PA to gather and save a fresh summary each time. PA also gathers missing past days and refreshes early summaries on the first visit after the day ends in Vietnam.";
 export const DASHBOARD_USAGE = `Usage: ppa sessions dashboard --port PORT
 
 Start a dedicated local PPA/Pi dashboard in the foreground.
@@ -11,6 +12,8 @@ Open the printed local address yourself; no browser is launched.
 Initial page load captures once; Refresh observations reads fresh evidence.
 Opening or refreshing Worktrees may update Treehouse pool metadata for the
 selected repository. It does not acquire, return or repair worktrees.
+${DAILY_NOTICE}
+Use pa facts status --date YYYY-MM-DD --json to inspect a saved day without collecting.
 The project dashboard shows verified-open sessions. Open means alive, not
 actively working. For nonverified candidate diagnostics, run ppa sessions --all.
 The page labels incomplete coverage and captures at least 60 seconds old as stale.
@@ -51,7 +54,7 @@ export async function runSessionDashboardCommand(args: string[], io: Required<Cl
     process.once("SIGINT", stop); process.once("SIGTERM", stop);
     server.once("close", () => { process.off("SIGINT", stop); process.off("SIGTERM", stop); });
     server.on("error", () => { io.stderr(dashboardFailure("listen")); process.exitCode = 1; stop(); });
-    io.stdout(`Local session dashboard listening at http://127.0.0.1:${address.port}/\nOpen this address manually. Worktrees may update Treehouse pool metadata; other views only read.\nLocal processes are trusted; there is no separate user authentication. Do not forward or publish this port.\nPress Ctrl-C to close only this dashboard server. No displayed session is controlled.`);
+    io.stdout(`Local session dashboard listening at http://127.0.0.1:${address.port}/\nOpen this address manually. Worktrees may update Treehouse pool metadata.\n${DAILY_NOTICE}\nLocal processes are trusted; there is no separate user authentication. Do not forward or publish this port.\nPress Ctrl-C to close only this dashboard server. No displayed session is controlled.`);
     return 0;
   } catch { io.stderr(dashboardFailure("listen")); return 1; }
 }

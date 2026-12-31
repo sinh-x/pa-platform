@@ -2,6 +2,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { dashboardFactsWorker, validDashboardDay, isDashboardProjectKey, readSessionObjectivePreviews, localTime, resolveLocalDay, NO_TICKET, SESSION_OUTCOMES, ACTIVITY_LIMITS,
   type ActivityDayView, type ActivityFilters, type LocalDay } from "@pa-platform/pa-core";
+import { dailyFactsController, type DailyFactsOptions } from "./daily-facts-controller.js";
+import { DAILY_CSS, DAILY_SCRIPT, dailyFactsPage } from "./project-dashboard-facts.js";
 import { ACTIVITY_CSS, ACTIVITY_HTML, ACTIVITY_SCRIPT } from "./activity-dashboard-page.js";
 import { addDashboardObjectives } from "./session-dashboard-capture.js";
 import { captureSessions } from "./session-capture.js";
@@ -26,6 +28,7 @@ export interface DashboardServerOptions {
   branchDetails?: ReturnType<typeof branchDetailsReader>;
   /** Without a reader, the Daily activity page and its routes do not exist. */
   activity?: ActivityReader;
+  dailyFacts?: DailyFactsOptions;
   /** Test seams can shorten, never extend production deadlines. */
   deadlines?: { headerMs?: number; overallMs?: number };
 }
@@ -81,8 +84,8 @@ const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY", "Cross-Origin-Resource-Policy": "same-origin",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
-/** Dedicated transport, not the Agent API. Worktrees status is the only
- * collection allowed to reconcile metadata; require POST, not a navigable GET.
+/** Dedicated transport, not the Agent API. Worktrees status and Daily Facts
+ * collection require separately guarded POST requests.
  * Trusts local OS processes; browser-origin guards are not user authentication. */
 export async function startSessionDashboard(options: DashboardServerOptions): Promise<Server> {
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) throw new Error("Invalid dashboard port");
@@ -96,6 +99,8 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
   const expiresAt = new WeakMap<Socket, number>();
   let factsActive = false, active = false, worktreesActive = false, branchActive = false, activityActive = false;
   const server = createServer({ maxHeaderSize: DASHBOARD_LIMITS.headerBytes, headersTimeout: headerMs, requestTimeout: headerMs, keepAliveTimeout: 1 });
+  const daily = dailyFactsController(options.dailyFacts);
+  server.once("close", daily.close);
   server.maxHeadersCount = 0;
   server.maxRequestsPerSocket = 1;
   server.on("connection", socket => {
@@ -134,17 +139,21 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (raw.length > 1024 || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("#")) { reject(400, "route"); return; }
     const split = raw.indexOf("?"), path = split === -1 ? raw : raw.slice(0, split);
     const worktreesRoute = path === PROJECT_WORKTREES_ROUTE;
-    if (request.method !== (worktreesRoute ? "POST" : "GET")) { reject(405, "method"); return; }
+    const dailyRoute = /^[/]v2[/]daily-facts[/](clock|selection|collect|status)$/.exec(path)?.[1];
+    if (request.method !== (worktreesRoute || dailyRoute === "collect" ? "POST" : "GET")) { reject(405, "method"); return; }
     // Browsers share cookies across ports on 127.0.0.1. Static assets contain
     // no inventory and ignore ambient cookies; never use, reflect or persist them.
     const projectRoute = PROJECT_DATA_ROUTES.has(path), branchRoute = path === PROJECT_BRANCH_ROUTE;
     const activity = options.activity, activityRoute = activity !== undefined && path === "/v2/activity";
-    if (path !== "/v2/daily-facts" && !worktreesRoute && !projectRoute && !branchRoute && !activityRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
+    if (!dailyRoute && path !== "/v2/daily-facts" && !worktreesRoute && !projectRoute && !branchRoute && !activityRoute && path !== "/v1/sessions" && path !== "/v1/dashboard") {
       if (split !== -1) { reject(404, "route"); return; }
       if (path === "/" || path === "/projects") send(200, activity ? PROJECT_HTML_WITH_ACTIVITY : PROJECT_HTML, "text/html; charset=utf-8");
       else if (path === "/sessions-legacy") send(302, "", "text/plain; charset=utf-8", { Location: "/projects" });
       else if (path === "/projects.js") send(200, PROJECT_SCRIPT, "text/javascript; charset=utf-8");
       else if (path === "/projects.css") send(200, PROJECT_CSS, "text/css; charset=utf-8");
+      else if (path === "/daily-facts") send(200, dailyFactsPage(daily.today(), !!activity), "text/html; charset=utf-8");
+      else if (path === "/daily-facts.js") send(200, DAILY_SCRIPT, "text/javascript; charset=utf-8");
+      else if (path === "/daily-facts.css") send(200, DAILY_CSS, "text/css; charset=utf-8");
       else if (activity && path === "/activity") send(200, ACTIVITY_HTML, "text/html; charset=utf-8");
       else if (activity && path === "/activity.js") send(200, ACTIVITY_SCRIPT, "text/javascript; charset=utf-8");
       else if (activity && path === "/activity.css") send(200, ACTIVITY_CSS, "text/css; charset=utf-8");
@@ -156,6 +165,24 @@ export async function startSessionDashboard(options: DashboardServerOptions): Pr
     if (!exact("x-ppa-sessions", "1")) { reject(403, "request-header"); return; }
     const query = split === -1 ? undefined : raw.slice(split + 1);
     const current = () => !response.destroyed && !request.socket.destroyed && performance.now() < (expiresAt.get(request.socket) ?? 0);
+    if (dailyRoute) {
+      if ((dailyRoute === "collect" && !exact("origin", origin)) ||
+          ["purpose", "sec-purpose", "x-moz"].some(key => headers(request, key).length) ||
+          (headers(request, "sec-fetch-mode").length && !["cors", "same-origin"].some(v => exact("sec-fetch-mode", v))) ||
+          (headers(request, "sec-fetch-dest").length && !exact("sec-fetch-dest", "empty"))) {
+        reject(403, "origin"); return;
+      }
+      const fields = ["x-pa-visit", "x-pa-retry", "x-pa-page"].map(key => headers(request, key));
+      if (fields.some(values => values.length > 1 || values.some(value => !/^[a-f0-9-]{36}$/.test(value)))) {
+        reject(400, "headers"); return;
+      }
+      void daily.handle(dailyRoute, query, fields[0][0], fields[1][0], fields[2][0]).then(result => {
+        const body = JSON.stringify(result.body);
+        if (Buffer.byteLength(body) > 2 * 1024 * 1024) reject(413, "size");
+        else send(result.status, body);
+      }).catch(() => reject(503, "busy"));
+      return;
+    }
     if (path === "/v2/daily-facts") {
       const date = query?.slice(5);
       if (query !== undefined && (!query.startsWith("date=") || !date || !validDashboardDay(date))) {

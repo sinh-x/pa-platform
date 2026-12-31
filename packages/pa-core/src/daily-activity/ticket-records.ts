@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getTicketsDir } from "../paths.js";
 import { ACTIVE_STATUSES, STANDARD_DOC_REF_TYPES, TERMINAL_STATUSES } from "../tickets/types.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
@@ -18,11 +19,24 @@ export interface CommitLink { ticket: string; repo: string; sha: string; authore
 /** `complete` is false when a ticket could not be read, so that a claim may be missing. */
 export interface TicketLinks { branches: BranchLink[]; commits: CommitLink[]; complete: boolean }
 
+export interface CompactTicketActivity {
+  id: string;
+  created: boolean;
+  comment: boolean;
+  change: boolean;
+  done: boolean;
+  earlier?: Omit<CompactTicketActivity, "id" | "earlier">;
+}
+
 export interface TicketRead {
   /** Every ticket resolved so far. */
   tickets(): ActivityTicketRecord[];
   links: TicketLinks;
   events: ActivityEventRecord[];
+  compactActivity?: CompactTicketActivity[];
+  /** A failed ticket file is not a failed audit. Candidates from other
+   * days must not change the coverage of this day merely by being read. */
+  recordGaps?: ReadonlySet<string>;
   reasons: Set<CoverageReason>;
   /** The admitted ticket that an ID leads to now. A moved ticket has a new ID.
    * A later caller brings its own budget, because time went on for this one. */
@@ -30,58 +44,131 @@ export interface TicketRead {
   /** The ID to show for a ticket: its present one, or the same one when its record
    * cannot be read. Null when it now belongs to a project that is not admitted. */
   follow(id: string | null): string | null;
+  denied(id: string): boolean;
 }
 
 interface AuditLine { nativeId: string; index: number; at: number; ticket: string; actor: unknown; action: string; changes: Record<string, unknown> }
+interface MoveEvidence {
+  from: string;
+  to: string;
+  side: "source" | "destination";
+}
+
+function compactMove(ticket: string, action: string, changes: Record<string, unknown>, admission: Admission): MoveEvidence | undefined {
+  let [from, to] = pair(action === "updated" ? changes["movedTo"] : action === "created" ? changes["movedFrom"] : undefined);
+  if (action === "moved") {
+    const before = changes["from"], after = changes["to"];
+    if (!isRecord(before) || !isRecord(after) || typeof before["id"] !== "string" || typeof after["id"] !== "string" ||
+        typeof before["project"] !== "string" || typeof after["project"] !== "string" ||
+        !admitTicket(admission, { id: before["id"], project: before["project"] }) ||
+        !admitTicket(admission, { id: after["id"], project: after["project"] })) return;
+    from = before["id"];
+    to = after["id"];
+  }
+  if (!isCanonicalTicketId(from) || !isCanonicalTicketId(to) || from === to) return;
+  if (ticket === from && action !== "created") return { from, to, side: "source" };
+  if (ticket === to && action !== "updated") return { from, to, side: "destination" };
+}
 
 /** Read the day's entries from the ticket audit log, the records of the tickets
  * that the day needs, and the branch and commit links of all admitted tickets. */
-export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omit<FieldContext, "project">, budget: ActivityBudget): TicketRead {
+export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omit<FieldContext, "project">, budget: ActivityBudget,
+  mode: "activity" | "compact" | "saved-ids" = "activity", earlierCutoff?: number): TicketRead {
+  const compact = mode !== "activity";
   const reasons = new Set<CoverageReason>(), found = new Map<string, ActivityTicketRecord | undefined>(), foreign = new Set<string>();
   let root: string;
   try { root = realFolder(getTicketsDir()); }
-  catch (error) { return { tickets: () => [], links: { branches: [], commits: [], complete: false }, events: [], reasons: reasons.add(gapReason(error)), resolve: () => undefined, follow: id => id }; }
+  catch (error) {
+    return { tickets: () => [], links: { branches: [], commits: [], complete: false }, events: [],
+      reasons: reasons.add(gapReason(error)), resolve: () => undefined, follow: id => id, denied: () => false };
+  }
 
   const prefixes = new Set([...access.admission.projects.values()].map(project => project.prefix));
   const registered = (id: string) => isCanonicalTicketId(id) && prefixes.has(id.slice(0, id.lastIndexOf("-")));
+  const moves = new Map<string, { from: string; to: string; source?: number; destination?: number; conflict?: boolean }>();
+  let moveAuditComplete: boolean | undefined;
+  const recordMove = (move: MoveEvidence, at: number) => {
+    if (!registered(move.from) || !registered(move.to)) return;
+    const entry = moves.get(move.from) ?? { from: move.from, to: move.to };
+    if (entry.to !== move.to || (entry[move.side] !== undefined && entry[move.side] !== at)) entry.conflict = true;
+    entry[move.side] = at;
+    moves.set(move.from, entry);
+  };
+  const moveVerified = (from: string, to: string, source: ActivityBudget) => {
+    if (moveAuditComplete === undefined) {
+      const gaps = readLines(join(root, "audit.jsonl"), LARGEST_AUDIT, source, ({ row }) => {
+        const { action, ticket_id, changes } = row;
+        if (typeof action !== "string" || typeof ticket_id !== "string" || !isRecord(changes)) return;
+        const move = compactMove(ticket_id, action, changes, access.admission), at = sourceTime(row["timestamp"]);
+        if (move && at !== undefined) recordMove(move, at);
+      });
+      moveAuditComplete = gaps.length === 0;
+      for (const gap of gaps) reasons.add(gap);
+    }
+    const entry = moves.get(from);
+    return moveAuditComplete && entry?.to === to && !entry.conflict &&
+      entry.source !== undefined && entry.destination !== undefined &&
+      entry.destination >= entry.source && entry.destination - entry.source <= ONE_WRITE_MS;
+  };
   const resolve = (id: string, source = budget): ActivityTicketRecord | undefined => {
     if (!registered(id)) return undefined;
     if (!found.has(id)) found.set(id, load(id, source));
     return found.get(id);
   };
   const follow = (id: string | null) => id === null ? null : resolve(id)?.id ?? (registered(id) && !foreign.has(id) ? id : null);
+  const denied = (id: string) => foreign.has(id) || (isCanonicalTicketId(id) && !registered(id));
+  const recordGaps = new Set<string>();
   const load = (asked: string, source: ActivityBudget): ActivityTicketRecord | undefined => {
+    const gap = (reason: CoverageReason) => {
+      if (mode === "compact" && !reason.startsWith("budget-")) recordGaps.add(asked);
+      else reasons.add(reason);
+      return undefined;
+    };
     let id = asked;
     try {
       let row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
-      for (let moves = 0; row["_alias"] === true && moves < 4; moves++) {
+      const visited = new Set<string>();
+      for (let count = 0; row["_alias"] === true && count < 4; count++) {
         const next = row["movedTo"];
         // A move into a project that is not registered leaves nothing to show.
         if (typeof next !== "string" || !registered(next)) { foreign.add(asked); return undefined; }
+        if (compact && (visited.has(next) || !moveVerified(id, next, source))) {
+          return gap("records-malformed");
+        }
+        visited.add(id);
         id = next;
         row = readRecord(join(root, `${id}.json`), LARGEST_TICKET, source);
       }
-      if (row["id"] !== id || typeof row["project"] !== "string") { reasons.add("records-malformed"); return undefined; }
+      if (row["_alias"] === true || row["id"] !== id || typeof row["project"] !== "string") return gap("records-malformed");
       const project = admitTicket(access.admission, { id, project: row["project"] });
       if (project === undefined) { foreign.add(asked); return undefined; }
       const fields = admitFields("ticket", row, { ...access, project });
       return { id, project, title: fields.title, status: textOf(fields.status), statusObservedAt: new Date(day.cutoff).toISOString() };
     } catch (error) {
       const reason = gapReason(error);
-      reasons.add(reason === "source-missing" ? "ticket-record-missing" : reason);
-      return undefined;
+      return gap(reason === "source-missing" ? "ticket-record-missing" : reason);
     }
   };
+
+  const tickets = () => [...new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : [])).values()].sort((a, b) => a.id < b.id ? -1 : 1);
+  if (mode === "saved-ids") {
+    for (const id of wanted) resolve(id);
+    return { tickets, links: { branches: [], commits: [], complete: false }, events: [], reasons, resolve, follow, denied };
+  }
 
   const lines: AuditLine[] = [], begun = new Map<string, number>();
   for (const reason of readLines(join(root, "audit.jsonl"), LARGEST_AUDIT, budget, ({ row, bytes, offset, index }) => {
     const { ticket_id: ticket, action, actor, changes } = row;
     if (typeof ticket !== "string" || typeof action !== "string") { reasons.add("records-malformed"); return; }
     const at = sourceTime(row["timestamp"]);
-    const branch = action === "branch_link_added" ? begins(changes, access.admission) : undefined;
+    const branch = !compact && action === "branch_link_added" ? begins(changes, access.admission) : undefined;
     if (branch !== undefined) begun.set(branch, Math.max(begun.get(branch) ?? -Infinity, at ?? Infinity));
     if (!registered(ticket)) return;
     if (at === undefined) { reasons.add("event-time-missing"); return; }
+    if (compact && isRecord(changes)) {
+      const move = compactMove(ticket, action, changes, access.admission);
+      if (move) recordMove(move, at);
+    }
     // Keep the entries just outside the day, so that a write across midnight stays one change.
     if (at < day.start - ONE_WRITE_MS || at >= day.end + ONE_WRITE_MS) return;
     // The log only grows, so an entry keeps its position. The hash notices a log that was rewritten.
@@ -89,9 +176,35 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
     lines.push({ nativeId, index, at, ticket, actor, action, changes: isRecord(changes) ? changes : {} });
   })) reasons.add(reason);
   const dated = !reasons.size;
+  moveAuditComplete = dated;
+  const compactActivity = new Map<string, CompactTicketActivity>();
 
   const events = groupWrites(lines).flatMap(write => write.flatMap((line): ActivityEventRecord[] => {
     if (!inLocalDay(day, line.at)) return [];
+    if (compact) {
+      const move = compactMove(line.ticket, line.action, line.changes, access.admission);
+      if (move && !moveVerified(move.from, move.to, budget)) { reasons.add("records-malformed"); return []; }
+      if (!move && (line.action === "moved" || Object.hasOwn(line.changes, "movedFrom") || Object.hasOwn(line.changes, "movedTo"))) {
+        reasons.add("records-malformed");
+        return [];
+      }
+      if (move?.side === "source") return [];
+      const activity = move ? { created: false, comment: false, change: true, done: false } : compactWork(line, write, access.admission, reasons);
+      if (!activity) return [];
+      const ticket = resolve(line.ticket);
+      if (!ticket) {
+        if (recordGaps.has(line.ticket)) reasons.add("ticket-record-missing");
+        return [];
+      }
+      const previous = compactActivity.get(ticket.id);
+      const merged = {
+        id: ticket.id, ...mergeCompactFlags(activity, previous),
+        earlier: previous?.earlier,
+      };
+      if (earlierCutoff !== undefined && line.at < earlierCutoff) merged.earlier = mergeCompactFlags(activity, previous?.earlier);
+      compactActivity.set(ticket.id, merged);
+      return [];
+    }
     const change = describe(line, write, access.admission), ticket = change && resolve(line.ticket);
     if (!ticket) return [];
     const { actor } = admitFields("ticket-change", { actor: line.actor }, { ...access, project: ticket.project });
@@ -104,8 +217,100 @@ export function readTickets(day: LocalDay, wanted: Iterable<string>, access: Omi
     }];
   }));
   for (const id of wanted) resolve(id);
-  const tickets = () => [...new Map([...found.values()].flatMap(ticket => ticket ? [[ticket.id, ticket] as const] : [])).values()].sort((a, b) => a.id < b.id ? -1 : 1);
-  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons, dated ? begun : undefined), events, reasons, resolve, follow };
+  if (compact) {
+    return { tickets, links: { branches: [], commits: [], complete: false }, events, reasons, resolve, follow, denied,
+      recordGaps, compactActivity: [...compactActivity.values()] };
+  }
+  return { tickets, links: readLinks(root, registered, access.admission, budget, reasons, dated ? begun : undefined),
+    events, reasons, resolve, follow, denied };
+}
+
+type CompactFlags = Omit<CompactTicketActivity, "id" | "earlier">;
+
+function mergeCompactFlags(activity: CompactFlags, previous?: CompactFlags): CompactFlags {
+  return {
+    created: activity.created || !!previous?.created, done: activity.done || !!previous?.done,
+    comment: activity.comment || !!previous?.comment, change: activity.change || !!previous?.change,
+  };
+}
+
+function compactWork(line: AuditLine, write: readonly AuditLine[], admission: Admission,
+  reasons: Set<CoverageReason>): CompactFlags | undefined {
+  const { action, changes } = line;
+  if (action === "archived" || action === "unarchived") return;
+  if (action === "created") return { created: true, change: false, comment: false, done: false };
+  const change = { created: false, comment: false, change: true, done: false };
+  if (action === "commented") {
+    return same(...pair(changes["comments"])) ? undefined : { created: false, change: false, comment: true, done: false };
+  }
+  if (action === "updated" && write.some(entry => entry.action === "created" &&
+      !Object.hasOwn(entry.changes, "movedFrom") && Object.keys(changes).length > 0 &&
+      Object.keys(changes).every(key => Object.hasOwn(entry.changes, key) && same(changes[key], entry.changes[key])))) return;
+  const meaningful = { ...changes };
+  // A repeated link can restamp both the single entry and the companion
+  // ticket update. Keep changes to the actual reference or its metadata.
+  const withoutLinkStamp = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(withoutLinkStamp);
+    if (!isRecord(value)) return value;
+    const { linkedAt, linkedBy, ...content } = value;
+    return content;
+  };
+  for (const field of ["commit", "branch", "linkedCommits", "linkedBranches"]) {
+    if (!Object.hasOwn(changes, field)) continue;
+    const [before, after] = pair(changes[field]);
+    if (!isDeepStrictEqual(withoutLinkStamp(before), withoutLinkStamp(after))) continue;
+    if ((field === "commit" && action === "commit_link_added") ||
+        (field === "branch" && action === "branch_link_added")) return;
+    if (action === "updated") delete meaningful[field];
+  }
+  if (action === "comment_edited" || action === "comment_deleted") {
+    const [before, after] = pair(changes["comment"]);
+    const key = changes["commentId"];
+    if (typeof key === "string" && key.length > 0 && key.length <= 128) {
+      if (action === "comment_deleted" && before === key && after === null) return change;
+      if (action === "comment_edited" && isRecord(before) && isRecord(after) && before["id"] === key && after["id"] === key) {
+        return same(before["content"], after["content"]) ? undefined : change;
+      }
+    }
+    reasons.add("records-malformed");
+    return;
+  }
+  if (action === "doc_ref_updated") {
+    const [before, after] = pair(changes["doc_ref"]);
+    if (!isRecord(before) || !isRecord(after) || typeof before["path"] !== "string" || typeof after["path"] !== "string") {
+      reasons.add("records-malformed");
+      return;
+    }
+    if (["path", "type", "role", "primary"].some(field => !same(before[field], after[field]))) return change;
+    return;
+  }
+  if (!["updated", "attached", "doc_ref_added", "doc_ref_removed", "branch_link_added", "branch_link_removed",
+    "commit_link_added", "commit_link_removed", "deleted"].includes(action)) {
+    reasons.add("records-malformed");
+    return;
+  }
+  const [olderTags, newerTags] = pair(changes["tags"]);
+  if (Array.isArray(olderTags) && Array.isArray(newerTags) &&
+      same(olderTags.filter(tag => tag !== "archived"), newerTags.filter(tag => tag !== "archived")))
+    delete meaningful["tags"];
+  for (const field of ["doc_refs", "doc_ref"]) {
+    if (!Object.hasOwn(changes, field)) continue;
+    const [before, after] = pair(changes[field]);
+    const stripRestamp = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripRestamp);
+      if (!isRecord(value)) return value;
+      return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "addedAt" && key !== "addedBy"));
+    };
+    if (same(stripRestamp(before), stripRestamp(after))) {
+      if (action !== "updated") return;
+      delete meaningful[field];
+    }
+  }
+  const result = describe({ ...line, changes: meaningful }, write, admission);
+  if (!result) return;
+  const [before, after] = pair(changes["status"]);
+  const done = action === "updated" && before !== after && STATUSES.includes(before) && after === "done";
+  return { ...change, done };
 }
 
 const branchKey = (repo: string, branch: string) => `${repo}:${branch}`;

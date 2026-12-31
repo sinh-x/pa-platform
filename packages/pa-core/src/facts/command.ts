@@ -18,6 +18,7 @@ import {
 import { questions, type QuestionData } from "./questions.js";
 import { disk, layout, type Disk, type Layout } from "./snapshots.js";
 import { openStore } from "./store.js";
+import { compactFactsHelp, runCompactFactsCommand } from "./compact-command.js";
 
 type Store = ReturnType<typeof openStore>;
 function dashboard(store: Store) {
@@ -102,14 +103,15 @@ function blocker(io: UsageIo, headline: string, source: string, reason: string, 
   );
   return 1;
 }
-export function runFactsCommand(args: string[], io: UsageIo, now = new Date()) {
+export function runFactsCommand(args: string[], io: UsageIo, now = new Date(), clock: () => number = () => now.getTime()) {
   if (!args.length || args.some((a) => ["--help", "help", "-h"].includes(a))) {
     io.stdout(
-      "facts scan [--date YYYY-MM-DD] [--json]   Save daily facts (default: yesterday in ICT).\nfacts dashboard                          Rebuild the offline dashboard from saved dates.\nOutput: statistics/daily-facts/ under the ai-usage folder. Sources are never changed.",
+      "facts scan [--date YYYY-MM-DD] [--json]   Save daily facts (default: yesterday in ICT).\nfacts dashboard                          Rebuild the offline dashboard from saved dates.\nOutput: statistics/daily-facts/ under the ai-usage folder. Sources are never changed.\n" + compactFactsHelp,
     );
     return 0;
   }
   const [cmd, ...rest] = args;
+  if (cmd === "ensure" || cmd === "status") return runCompactFactsCommand(cmd, rest, io, clock);
   let date: string | undefined,
     json = false,
     invalid = false;
@@ -129,7 +131,7 @@ export function runFactsCommand(args: string[], io: UsageIo, now = new Date()) {
       io,
       "Daily facts not started.",
       "Command options",
-      "Use scan with a real non-future date or dashboard with no options",
+      "Use scan, ensure or status with a real non-future date, or dashboard with no options",
       "Inspect facts --help",
     );
   try {

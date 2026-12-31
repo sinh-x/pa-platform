@@ -5,7 +5,7 @@ import { LOCAL_NOTICE, SHELL_SCRIPT, THEME_CSS, sideRail } from "./dashboard-the
 
 export const ACTIVITY_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Daily activity</title><link rel="stylesheet" href="/activity.css"><script src="/activity.js" defer></script></head><body>
 ${sideRail({
-  nav: `<a href="/" data-icon="grid">Overview · All projects</a><a href="/#daily" data-icon="calendar">Daily Facts</a><a href="/activity" aria-current="page" data-icon="pulse">Daily activity</a>`,
+  nav: `<a href="/" data-icon="grid">Overview · All projects</a><a href="/daily-facts" data-icon="calendar">Daily Facts</a><a href="/activity" aria-current="page" data-icon="pulse">Daily activity</a>`,
   projects: `<div id="projects-box" hidden><h2 class="caps" id="projects-title">Projects on this day</h2><div id="projects" role="group" aria-labelledby="projects-title"></div></div>`,
 })}
 <main tabindex="-1" id="content"><div class="bar crumb"><div class="crumbs"><a href="/">Projects</a><span data-icon="right"></span>Daily activity</div><p id="status" role="status" aria-live="polite" class="sr-only"></p></div>

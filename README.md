@@ -34,6 +34,17 @@ ppa deploy builder --mode implement
 
 Unsupported runtime selections reject before allocation or spawn; they are never translated to another adapter. Historical runtime identifiers remain readable as opaque metadata, but unsupported sessions cannot be resumed. No operational history, operator credentials or unrelated tools are removed. Provider/model support through Pi is unchanged.
 
+### Daily Facts
+
+Opening or refreshing **Daily Facts** at `/daily-facts` asks the packaged PA CLI to
+save a fresh summary for today in Vietnam (UTC+07), even after an empty result.
+PA gathers missing dates and finalizes early observations on the first visit
+after midnight. Completed past days are reused. Tabs and ticket filters use the
+same observation. Only the CLI writes to `statistics/daily-facts/dashboard/`
+under the configured AI usage directory. On failure, check the displayed time
+and use `pa facts status --date YYYY-MM-DD --json` before retrying.
+See [the local dashboard guide](docs/local-session-dashboard.md) for startup and privacy.
+
 ### Thin PA sessions
 
 Use [`pa run codex`](docs/codex-tracked-run.md) for native interactive Codex in the current folder. Auto-review is enabled by default. Run `pa run codex --dry-run` to preview. PA hooks require native trust and their protection is unverified. Protected workflows remain unavailable on Codex.
@@ -108,10 +119,12 @@ with an explicit existing unprivileged `user` to start the packaged server at bo
 The service stays on `127.0.0.1`; importing it alone does not enable anything or
 open firewall ports. See [configuration, prerequisites and recovery](docs/nixos-pa-server.md).
 
-For the separate read-only session dashboard, import
+For the separate session dashboard, import
 `pa-platform.nixosModules.ppa-session-dashboard` and set
 `services.ppa-session-dashboard.enable = true` with the existing account that
-owns the PA evidence. It defaults to `http://127.0.0.1:8787/`; use
+owns the PA evidence. Session inventory only reads evidence. Opening or refreshing
+Worktrees can update pool metadata. Visiting Daily Facts can ask PA to save a
+summary as the service account. The dashboard defaults to `http://127.0.0.1:8787/`. Use
 `services.ppa-session-dashboard.port` to override it. Installing the package or
 enabling only the API does not start the dashboard. Follow the [dashboard service
 setup and recovery guide](docs/nixos-session-dashboard.md); do not proxy, forward

@@ -440,10 +440,13 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n __fish_use_subcommand -a registry -d 'Manage deployment registry'
     complete -c "$binary" -n __fish_use_subcommand -a ticket -d 'Manage tickets'
     complete -c "$binary" -n __fish_use_subcommand -a bulletin -d 'Manage bulletins'
-    complete -c "$binary" -n __fish_use_subcommand -a facts -d 'Save daily facts or rebuild the offline dashboard'
-    complete -c "$binary" -n '__fish_seen_subcommand_from facts' -a 'scan dashboard'
+    complete -c "$binary" -n __fish_use_subcommand -a facts -d 'Check or refresh Daily Facts, or rebuild the offline dashboard'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts' -a 'scan dashboard ensure status'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l date -x -d 'ICT calendar date (YYYY-MM-DD)'
     complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from scan' -l json -d 'Print saved facts as JSON'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from ensure status' -l date -x -d 'Required ICT calendar date (YYYY-MM-DD)'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from ensure status' -l json -d 'Print one compact status record'
+    complete -c "$binary" -n '__fish_seen_subcommand_from facts; and __fish_seen_subcommand_from ensure' -l reconcile-only -d 'Check current durability after the prior writer exits'
     complete -c "$binary" -n __fish_use_subcommand -a usage -d 'Daily AI usage from saved sessions and authorized metadata'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage; and not __fish_seen_subcommand_from daily' -a daily -d 'Usage per day, runtime and model'
     complete -c "$binary" -n '__fish_seen_subcommand_from usage' -l since -x -d 'First day (YYYY-MM-DD)'
@@ -493,15 +496,15 @@ function __pa_complete_common --argument-names binary
     complete -c "$binary" -n '__fish_seen_subcommand_from evaluate' -l timeout -d 'Timeout seconds' -r
 
 
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact; and string match -q "d-*" -- (commandline -ct)' -a '(__pa_deployments)' -d 'Deployment'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l running -d 'Only running deployments'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l today -d 'Only today deployments'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l team -d 'Filter by team' -r -a '(__pa_teams)'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l recent -d 'Limit recent deployments' -r
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l wait -d 'Check whether deployment is terminal'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l report -d 'Show work report for deployment'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l artifacts -d 'List deployment artifact files'
-    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact' -l activity -d 'Show deployment activity timeline'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts; and string match -q "d-*" -- (commandline -ct)' -a '(__pa_deployments)' -d 'Deployment'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l running -d 'Only running deployments'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l today -d 'Only today deployments'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l team -d 'Filter by team' -r -a '(__pa_teams)'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l recent -d 'Limit recent deployments' -r
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l wait -d 'Check whether deployment is terminal'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l report -d 'Show work report for deployment'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l artifacts -d 'List deployment artifact files'
+    complete -c "$binary" -n '__fish_seen_subcommand_from status; and not __fish_seen_subcommand_from artifact facts' -l activity -d 'Show deployment activity timeline'
 
     complete -c "$binary" -n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -a '(__pa_teams) daily:plan daily:progress daily:end signal:collect facts:scan' -d 'Schedule spec'
     complete -c "$binary" -f -n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 3' -a 'hourly daily weekly monthly' -d 'Repeat interval'

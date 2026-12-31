@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "date": "2026-12-27",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "observedAt": "2026-12-27T09:00:00.000Z",
+  "coverage": {
+    "tickets": "complete",
+    "deployments": "complete"
+  },
+  "tickets": [
+    {
+      "id": "OPS-09",
+      "project": "ops",
+      "title": "Review storage growth",
+      "created": false,
+      "done": false,
+      "work": "linked"
+    },
+    {
+      "id": "PA-39",
+      "project": "pa",
+      "title": "Show branch details",
+      "created": false,
+      "done": false,
+      "work": "linked"
+    },
+    {
+      "id": "PA-42",
+      "project": "pa",
+      "title": "Improve ticket search",
+      "created": true,
+      "done": false,
+      "work": "linked"
+    },
+    {
+      "id": "APP-19",
+      "project": "app",
+      "title": "Fix sign-in redirect",
+      "created": false,
+      "done": true,
+      "work": "change"
+    },
+    {
+      "id": "OPS-12",
+      "project": "ops",
+      "title": "Update backup schedule",
+      "created": false,
+      "done": true,
+      "work": "change"
+    },
+    {
+      "id": "PA-41",
+      "project": "pa",
+      "title": "Restore project filters",
+      "created": true,
+      "done": true,
+      "work": "change"
+    },
+    {
+      "id": "APP-18",
+      "project": "app",
+      "title": "Correct timezone labels",
+      "created": false,
+      "done": true,
+      "work": "comment_and_change"
+    }
+  ],
+  "deployments": [
+    {
+      "id": "d-000001",
+      "links": [
+        {
+          "ticketId": "OPS-09",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-26T15:00:00.000Z",
+      "endedAt": null,
+      "result": "running"
+    },
+    {
+      "id": "d-000002",
+      "links": [
+        {
+          "ticketId": "PA-39",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T00:00:00.000Z",
+      "endedAt": "2026-12-27T01:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-000003",
+      "links": [
+        {
+          "ticketId": "PA-39",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T02:00:00.000Z",
+      "endedAt": "2026-12-27T03:00:00.000Z",
+      "result": "failed"
+    },
+    {
+      "id": "d-000004",
+      "links": [
+        {
+          "ticketId": "PA-42",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T01:00:00.000Z",
+      "endedAt": "2026-12-27T02:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-000005",
+      "links": [
+        {
+          "ticketId": "PA-42",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T03:00:00.000Z",
+      "endedAt": "2026-12-27T05:00:00.000Z",
+      "result": "partial"
+    },
+    {
+      "id": "d-000006",
+      "links": [
+        {
+          "ticketId": "APP-19",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T01:00:00.000Z",
+      "endedAt": "2026-12-27T03:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-000007",
+      "links": [
+        {
+          "ticketId": "APP-19",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T04:00:00.000Z",
+      "endedAt": "2026-12-27T05:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-000008",
+      "links": [
+        {
+          "ticketId": "OPS-12",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-26T23:00:00.000Z",
+      "endedAt": "2026-12-27T00:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-000009",
+      "links": [
+        {
+          "ticketId": "PA-41",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T05:00:00.000Z",
+      "endedAt": "2026-12-27T06:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-00000a",
+      "links": [
+        {
+          "ticketId": "PA-41",
+          "role": "both"
+        }
+      ],
+      "startedAt": "2026-12-27T07:00:00.000Z",
+      "endedAt": "2026-12-27T08:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-00000b",
+      "links": [],
+      "startedAt": "2026-12-26T21:00:00.000Z",
+      "endedAt": "2026-12-26T22:00:00.000Z",
+      "result": "successful"
+    },
+    {
+      "id": "d-00000c",
+      "links": [],
+      "startedAt": "2026-12-27T06:00:00.000Z",
+      "endedAt": null,
+      "result": "unknown",
+      "lastKnownAt": "2026-12-27T06:00:00.000Z"
+    }
+  ]
+}

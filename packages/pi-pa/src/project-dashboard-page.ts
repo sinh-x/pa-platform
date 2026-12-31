@@ -1,17 +1,16 @@
 import { LOCAL_NOTICE, SHELL_SCRIPT, THEME_CSS, sideRail } from "./dashboard-theme.js";
-import { DAILY_SCRIPT } from "./project-dashboard-facts.js";
 import { TICKET_DETAIL_CSS, TICKET_DETAIL_SCRIPT } from "./project-dashboard-ticket-detail.js";
 import { BRANCH_DETAILS_CSS, BRANCH_DETAILS_SCRIPT } from "./project-dashboard-branch-view.js";
 
 const page = (activityLink: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PA Platform — Project dashboard</title><link rel="stylesheet" href="/projects.css"><script src="/projects.js" defer></script></head><body>
 ${sideRail({
-  nav: `<a id="all" href="#/" data-icon="grid">Overview · All projects</a><a id="daily-link" href="#daily" data-icon="calendar">Daily Facts</a>${activityLink}`,
+  nav: `<a id="all" href="#/" data-icon="grid">Overview · All projects</a><a id="daily-link" href="/daily-facts" data-icon="calendar">Daily Facts</a>${activityLink}`,
   projects: `<h2 class="caps">Projects with open sessions</h2><div id="sidebar"></div>`,
 })}
 <main tabindex="-1" id="content"><div class="bar crumb"><div class="crumbs" id="crumbs"></div></div>
 <div class="bar title" id="title-bar"><h1 id="page-title"></h1><button id="refresh" type="button" data-icon="refresh"><span id="refresh-text">Refresh observations</span></button></div>
 <div class="notice" id="observed" data-icon="clock"><p id="status" role="status" aria-live="polite">Loading observations…</p><p>Worktrees may update Treehouse pool metadata.</p><p class="narrow-only">Local only. ${LOCAL_NOTICE}</p></div>
-<noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div><section class="panel" id="daily" tabindex="-1"></section></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
+<noscript>This view requires JavaScript. Use the PPA session inventory command for a text view.</noscript><div id="view"></div></main></div><dialog id="ticket-modal" aria-labelledby="ticket-title"></dialog></body></html>`;
 
 export const PROJECT_HTML = page("");
 
@@ -29,7 +28,7 @@ let refreshing=false, everRefreshed=false, pendingPage=false, sessionOffset=0, e
 const pages={active:null,closed:null}, pageErrors={active:'',closed:''};
 // Groups that someone opened or closed by hand. Other groups show only the selected project's links.
 const openGroups=new Map();
-let factsShown=false, fromRail=false, revealed='';
+let fromRail=false, revealed='';
 let worktreeAttempt=null, worktreeAgeTimer, worktreeOrigin=null;
 const modal=el('ticket-modal');
 let stopBranchDetails=()=>{};
@@ -132,9 +131,9 @@ function projectGroup(entry,selected,active){
  return card;
 }
 function renderSidebar(project,active){
- const facts=!project&&(factsShown||location.hash==='#daily'), rail=sidebar.closest('aside'), top=rail.scrollTop;
+ const rail=sidebar.closest('aside'), top=rail.scrollTop;
  const held=sidebar.contains(document.activeElement)?document.activeElement.dataset.rail:null;
- mark(global,!project&&!facts&&!selection().child&&'page');mark(el('daily-link'),facts&&'location');
+ mark(global,!project&&!selection().child&&'page');
  const entries=[...members.values()].sort((a,b)=>a.key.localeCompare(b.key)), chosen=entry=>project?.key===entry.key;
  sidebar.replaceChildren(...entries.map(entry=>projectGroup(entry,chosen(entry),chosen(entry)?active:null)));
  if(!members.size)sidebar.append(node('p',!sources.sessions?'Reading sessions…':sessionView()?.countsComplete?'No verified-open projects observed.':'Session membership unavailable.','sidebar-history'));
@@ -450,10 +449,7 @@ function render(focus){
   }else summary(project);
  }
  if(focus)main.focus();
- // Results arrive above Daily Facts. Keep a page that was opened at Daily Facts there.
- if(!everRefreshed&&location.hash==='#daily')toFacts();
 }
-function toFacts(){daily.focus({preventScroll:true});daily.scrollIntoView();}
 function json(path,wanted=()=>true){
  // The listener has one data slot. Serialize reads within this document, but
  // don't start a queued detail read after its route has already been replaced.
@@ -561,9 +557,10 @@ async function verifyRestored(origin,gen){
  if(!boardStatus&&(!pages.active||closedOpen&&!pages.closed))render(false);
 }
 function navigate(initial=false){
+ if(location.hash==='#daily'){location.replace('/daily-facts');return;}
  const selected=selection(), state=window.history.state;
  const key=JSON.stringify([location.hash,state?.ticketBoard?.id,state?.ticketOrigin]);
- if(navKey===key)return;navKey=key;generation++;factsShown=false;openGroups.delete(selected.key);dismissing=false;stopBranchDetails();stopBranchDetails=()=>{};
+ if(navKey===key)return;navKey=key;generation++;openGroups.delete(selected.key);dismissing=false;stopBranchDetails();stopBranchDetails=()=>{};
  const worktreePopup=selected.child&&worktreeOrigin?.attempt===worktreeAttempt&&worktreeOrigin
   &&state?.ticketOrigin===worktreeOrigin.id&&selected.key===worktreeOrigin.project
   &&(selected.branchChild?selected.branch===worktreeOrigin.branch:selected.ticket===worktreeOrigin.ticket)?worktreeOrigin:null;
@@ -594,8 +591,7 @@ function navigate(initial=false){
   const table=view.querySelector('.worktree-table');if(table)table.scrollLeft=returnToWorktrees.tableScroll;
   window.scrollTo(returnToWorktrees.x,returnToWorktrees.y);
  }
- if(location.hash==='#daily')toFacts();
- else if(fromRail)window.scrollTo(0,0);
+ if(fromRail)window.scrollTo(0,0);
  fromRail=false;
  if(restored){
   view.dataset.boardEntry=restored.id;
@@ -668,16 +664,13 @@ document.querySelector('aside').addEventListener('click',event=>{
  if(!target||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
  menu(false);
  const {project,which,child}=selection();
- if(target.id==='daily-link'){factsShown=true;if(!child)renderSidebar(project,which);return;}
  if(!target.hash)return;
  fromRail=target.hash!==location.hash;
  if(fromRail)return;
  // The same page again: there is no navigation, so only return to its top.
- factsShown=false;if(!child)renderSidebar(project,which);window.scrollTo(0,0);main.focus();
+ if(!child)renderSidebar(project,which);window.scrollTo(0,0);main.focus();
 });
 refresh.onclick=()=>{const {which,project}=selection();if(which==='worktrees'&&project){syncWorktrees(true);render(false);}else void readAll();};
-${DAILY_SCRIPT}
-daily.querySelector('h2').prepend(icon('calendar'));
 navigate(true);
 })();`;
 
@@ -702,12 +695,11 @@ export const PROJECT_CSS = `${THEME_CSS}
 .ticket-group{margin:0 0 15px}.ticket-paging{margin:8px 0 10px;font-size:13px}.ticket-paging button{min-height:30px;padding:4px 10px;font-size:12px}.board-recovery,.board-reference{font-size:12px}
 .board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;align-items:start;border-radius:9px}.board[aria-label^=Closed]{grid-template-columns:repeat(3,minmax(0,1fr))}.lane{min-width:0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--soft);font-size:13px}.lane h3{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:5px;margin-bottom:9px;font-size:13px}.lane h3 .badge{background:var(--bg);color:var(--mut)}
 .ticket-card{padding:10px;box-shadow:0 1px 2px #17384b0d}.ticket-card+.ticket-card{margin-top:8px}.ticket-card a{display:block;text-decoration:none}.ticket-card a:hover .ticket-card-title{text-decoration:underline}.ticket-id{display:block;color:var(--teal);font:650 12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}.ticket-card-title{display:block;margin-top:4px;color:var(--ink);line-height:1.4;font-weight:550}.ticket-meta,.ticket-signal{font-size:12px;line-height:1.4}.ticket-meta{gap:4px 8px;color:var(--mut)}.ticket-meta .badge{padding:1px 6px;font-size:11px;background:var(--bg);color:var(--mut)}
-#daily{margin:18px 0 0;overflow-wrap:anywhere;font-size:13px;scroll-margin-top:12px}#daily>:is(select,button){margin:0 8px 10px 0}#daily details{margin:0 -16px;padding:9px 16px;border-top:1px solid var(--line)}#daily>div>p{margin-bottom:9px;color:var(--mut)}#daily details h3{margin-top:9px;font-size:13px}#daily ul{padding-left:18px;list-style:disc}#daily summary{overflow-wrap:anywhere}
 @media(max-width:1300px){.board{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:970px){.overview-columns{grid-template-columns:minmax(0,1fr);gap:0}}
 @media(max-width:800px){.nav-row a{min-height:40px}.nav-row button{width:40px;min-height:40px}.nav-group .scope-nav a{min-height:36px}}
 @media(max-width:730px){.board,.board[aria-label^=Closed]{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.metrics{padding:12px 0}.panel:not(.stats){padding-inline:12px}.panel>h2{margin-inline:-12px;padding-inline:12px}.entry,#daily details{margin-inline:-12px;padding-inline:12px}
+@media(max-width:600px){.metrics{padding:12px 0}.panel:not(.stats){padding-inline:12px}.panel>h2{margin-inline:-12px;padding-inline:12px}.entry{margin-inline:-12px;padding-inline:12px}
 .worktree-table{margin-inline:-12px!important}.worktree-table :is(table,tbody){display:block}.worktree-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.worktree-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:12px;border-top:1px solid var(--line)}.worktree-table tbody tr>*{width:auto!important;padding:0;border:0!important;white-space:normal!important}.worktree-table tbody tr:last-child{border-bottom:1px solid var(--line)}
 .worktree-table tbody :is(th,td)::before{content:attr(data-label) " ";color:var(--mut);font:500 12px/1.4 system-ui,sans-serif}.worktree-table tbody td:nth-child(3)::before{content:none}.worktree-table tbody td:nth-child(2){grid-column:1/-1;grid-row:2}.worktree-table tbody td:nth-child(2)::before{display:block}.worktree-table tbody td:nth-child(4){grid-column:1/-1}}
 ${TICKET_DETAIL_CSS}\n${BRANCH_DETAILS_CSS}`;

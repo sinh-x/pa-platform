@@ -119,7 +119,7 @@ export async function runCoreCommand(argv: string[], opts: RunCoreCommandOptions
     if (command === "semantic") return runSemanticCommand(rest, io);
     if (command === "facts") {
       const { runFactsCommand } = await import("../facts/command.js");
-      return runFactsCommand(rest, io, opts.now);
+      return await runFactsCommand(rest, io, opts.now, opts.clock ?? (opts.now ? () => opts.now!.getTime() : Date.now));
     }
     if (command === "usage") {
       // Loaded only for this command (PAP-404): the usage report stays out of every other route.
@@ -176,7 +176,7 @@ function printHelp(io: Required<CliIo>, binaryName: string): void {
   io.stdout("  timers              List active systemd timers");
   io.stdout("  signal              Manage signals");
   io.stdout("  semantic            Semantic briefing");
-  io.stdout("  facts               Save daily facts or regenerate the offline dashboard");
+  io.stdout("  facts               Check or refresh Daily Facts, or rebuild the offline dashboard");
   io.stdout("  usage               Daily AI usage from saved Pi, Claude Code and Codex sessions (read-only)");
   io.stdout("  repos               List registered repositories");
   io.stdout("  repository          Inspect or safely quarantine repository ownership evidence");

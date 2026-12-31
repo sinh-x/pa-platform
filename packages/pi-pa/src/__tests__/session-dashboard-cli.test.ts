@@ -31,7 +31,9 @@ test("successful command reports only its own listener; signal handlers are remo
   try {
     assert.equal(await runSessionDashboardCommand(["--port", "9000"], out.io, async () => server), 0);
     assert.match(out.stdout[0]!, /listening at http:\/\/127\.0\.0\.1:\d+\//); assert.match(out.stdout[0]!, /no separate user authentication/); assert.equal(out.stderr.length, 0);
-    assert.match(out.stdout[0]!, /Worktrees may update Treehouse pool metadata; other views only read/);
+    assert.match(out.stdout[0]!, /Worktrees may update Treehouse pool metadata/);
+    assert.match(out.stdout[0]!, /Opening or refreshing Daily Facts for today/);
+    assert.doesNotMatch(out.stdout[0]!, /other views only read/);
     assert.equal(process.listenerCount("SIGINT"), before[0]! + 1);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], before);
@@ -45,7 +47,7 @@ test("real CLI dispatch keeps help/usage separate from list JSON", () => {
   for (const args of [["--help"], ["-h"], [], ["--json"], ["--port", "0"]]) {
     const result = spawnSync(process.execPath, ["--import", "tsx", "packages/pi-pa/src/cli.ts", "sessions", "dashboard", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", PA_REGISTRY_DB: "/nonexistent/dashboard-test.db" } });
     assert.equal(result.status, args[0] === "--help" || args[0] === "-h" ? 0 : 1);
-    if (result.status === 0) { assert.equal(result.stderr, ""); assert.match(result.stdout, /Usage: ppa sessions dashboard/); assert.match(result.stdout, /Opening or refreshing Worktrees may update Treehouse pool metadata/); assert.match(result.stdout, /For nonverified candidate diagnostics, run ppa sessions --all/); assert.match(result.stdout, /Dashboard views can display sensitive data/); assert.doesNotMatch(result.stdout, /\u001b/); }
+    if (result.status === 0) { assert.equal(result.stderr, ""); assert.match(result.stdout, /Usage: ppa sessions dashboard/); assert.match(result.stdout, /Opening or refreshing Worktrees may update Treehouse pool metadata/); assert.match(result.stdout, /PA also gathers missing past days/); assert.match(result.stdout, /For nonverified candidate diagnostics, run ppa sessions --all/); assert.match(result.stdout, /Dashboard views can display sensitive data/); assert.doesNotMatch(result.stdout, /\u001b/); }
     else { assert.equal(result.stdout, ""); assert.match(result.stderr, /Session dashboard not started/); }
   }
 });
