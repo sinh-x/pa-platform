@@ -195,11 +195,19 @@ try {
 
   // Daily Facts: from its link, from a direct address, and out again.
   await page.click("#all"); await titled(page, "All projects overview");
+  // A fresh overview initially says All until session counts arrive.
+  // Start from the settled default so Back works with or without caching.
+  await page.uncheck("#show-all-projects");
+  await titled(page, "Active projects overview");
+  const overviewUrl = page.url();
   await page.click("#daily-link");
   await page.waitForURL("**/daily-facts");
   await page.locator("#totals h2").waitFor();
   assert.deepEqual(await marked(page), [["/daily-facts", "page"]]);
-  await page.goBack(); await titled(page, "All projects overview");
+  await page.goBack(); await ready(page);
+  assert.equal(page.url(), overviewUrl);
+  await titled(page, "Active projects overview");
+  assert.deepEqual(await marked(page), [["#/", "page"]]);
   await daily.locator("aside a", { hasText: "Daily Facts" }).click(); await daily.waitForURL("**/daily-facts");
   await daily.locator("#totals h2").waitFor();
   assert.deepEqual(await marked(daily), [["/daily-facts", "page"]]);
