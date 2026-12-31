@@ -327,7 +327,7 @@
     "packages/codex-pa/src/run.ts": "42cafa24265416fb242e7f09a5a4c8fe9e2dc5bfa582d71a4d5485c5f7e0457a",
     "packages/codex-pa/src/bridge/hook.ts": "309d986a24c6b03a693861d85eba6f28fa8529fdc88d1208fbdab76b8dadabc2",
     "packages/pa-core/src/facts/dashboard-read.ts": "c206cc461698bf12c8eb2f65a5e4db07aefd8a7f241ffa9ef6a0b7df4f39cc75",
-    "packages/pi-pa/src/project-dashboard-facts.ts": "343e1980692383d559c826561c08cdab6075fa05ad22a2f558d16a95c904b9c8",
+    "packages/pi-pa/src/project-dashboard-facts.ts": "a62e2187768fb2bcb1357aad4b5b9eb2a6e521773f7256cf6ecf0ea332186155",
     "packages/codex-pa/src/statusline.ts": "5f41aeaae8b0687a49e2bc650d28a8e92026eca7b977f15afbcc4538f5849955",
     "packages/codex-pa/plugin/.mcp.json": "5e57016f6e7cadda18a9dd19aba5ce6bb43bc641da212d4d62454581b5e19ff7",
     "packages/codex-pa/plugin/.codex-plugin/plugin.json": "2fa1394f626451210fc10f8d711073b7f5fe3bcee1f8a21cc5c49941683b2e8b",
@@ -416,6 +416,8 @@
     "packages/pi-pa/src/activity-dashboard-page.ts": "6333050e3b1fc3a1042f782a1d1ec36343d879786d5f804d288c5c33f705a3b0",
     "packages/pi-pa/src/daily-facts-controller.ts": "32584c4d980c539d3de7d570ea9028e3fb1473830ef1a868b7c119a38bb5fa39",
     "packages/pi-pa/src/daily-facts-runner.ts": "d2e82aada2f0688a8999c727587508b46c741404a1b936c1f7c79a318832c6ed",
-    "packages/pa-core/src/daily-activity/ticket-records.ts": "9c61c42600ac9b626a0df91e60503b1d057355c45f12d72f160fa4cf4e12cc40"
+    "packages/pa-core/src/daily-activity/ticket-records.ts": "9c61c42600ac9b626a0df91e60503b1d057355c45f12d72f160fa4cf4e12cc40",
+    "packages/pa-core/src/daily-activity/registry-read.ts": "71f6701235468fd3b00897faefae5fc9bc9b09ae5cd4a70f313def7c8dbb10d4",
+    "packages/pa-core/src/daily-activity/admission.ts": "7fd5600f08b2b5619f91c9b056afb979395fa136dc0d5a7b4d60ada8a602daa8"
   }
 }

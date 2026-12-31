@@ -32,7 +32,8 @@ try {
     calls++;
     if (gate) await gate;
     if (failure) return typeof failure==="object"?failure:{ state: failure===true?"failed":failure };
-    const facts = request.date === sample.date ? override ?? sample : { ...sample, date: request.date, tickets: [], deployments: [] };
+    const facts = request.date === sample.date ? override ?? sample :
+     { ...sample, date: request.date, observedAt:new Date(now).toISOString(), tickets: [], deployments: [] };
     validateCompactFacts(facts,request.date,now);
     const version = String(calls).padStart(64, "0");
     saved.set(facts.date, { state: "observed", facts, version });
@@ -492,7 +493,64 @@ try {
    assert.equal(await page.locator('section.lane[data-ticket="Withheld or unknown links"] .segment').count(),2);
    assert.match(await page.locator("#totals").innerText(),/1 unlinked/);
    assert.equal(await page.locator('section.lane[data-ticket="Without a ticket"] .segment').count(),1);
+   // Two admitted links share one run. A failed outcome takes precedence
+   // over a running outcome on the same ticket.
+   const sibling={...ticket,id:"OPS-10"};
+   const shared={...sample.deployments[0],links:[
+    {ticketId:ticket.id,role:"launch"},{ticketId:sibling.id,role:"current"}
+   ]};
+   await refresh({tickets:[ticket,sibling],deployments:[shared,{...sample.deployments[2],links:firstDay.links}]});
+   for(const label of ["Daily Review","Needs Attention","Timeline"]){
+    await show(label);
+    assert.match(await page.locator("#totals").innerText(),/2 active deployments/);
+    assert.equal(await page.locator('details [data-run="d-000001"]').count(),2);
+    assert.equal(await page.locator('[data-ticket="OPS-09"]').count(),1);
+    if(label==="Needs Attention")assert.match(await review.innerText(),/OPS-09/);
+   }
    await page.close();
+   // Hide a default visit between selection and collection. On activation
+   // it must still follow the server day across midnight.
+   const tab=await browser.newPage();
+   override=sample;
+   const beforeHide=calls;
+   await tab.route("**/v2/daily-facts/selection?*",async route=>{
+    const response=await route.fetch();
+    await tab.evaluate(()=>Object.defineProperty(document,"visibilityState",{value:"hidden",configurable:true}));
+    await route.fulfill({response});
+   },{times:1});
+   await tab.goto(origin+"/daily-facts");
+   await tab.locator("#observed").filter({hasText:"16:00"}).waitFor();
+   assert.equal(calls,beforeHide);
+   await tab.evaluate(()=>{
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+   });
+   const updated=()=>tab.getByText("Daily Facts updated.",{exact:true}).waitFor();
+   await updated();
+   assert.equal(calls,beforeHide+1);
+   assert.equal(await tab.evaluate(()=>history.state.date),null);
+   now+=86400000;
+   await tab.click("#refresh");await updated();
+   assert.equal(await tab.locator("#date").inputValue(),"2026-12-28");
+   failure=true;
+   await tab.click("#previous");
+   await tab.getByText(/Refresh failed/).waitFor();
+   failure=false;
+   await tab.click("#refresh");
+   await tab.getByText("Retry",{exact:true}).waitFor();
+   const beforeExpiry=calls;
+   now+=61000;
+   await tab.click("#retry");
+   await tab.getByText(/previous request expired/).waitFor();
+   assert.equal(calls,beforeExpiry);
+   assert.equal(await tab.locator("tbody tr").count(),7);
+   assert.match(await tab.locator("#observed").innerText(),/16:00/);
+   assert.equal(await tab.locator("#retry").innerText(),"Refresh");
+   await tab.focus("#next");
+   await tab.keyboard.press("Enter");await updated();
+   assert.equal(await tab.evaluate(()=>document.activeElement.id),"date");
+   assert.equal(await tab.locator("#date").inputValue(),"2026-12-28");
+   await tab.close();
    now=Date.parse(sample.observedAt);
   } finally { server.close(); }
  }

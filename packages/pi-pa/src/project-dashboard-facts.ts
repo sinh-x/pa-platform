@@ -340,7 +340,22 @@ function showResult(snapshot,ctx,id){
  }else warning(snapshot.reason==='busy'?'PA is busy. Try again shortly.':'Refresh failed. Open the date again to retry.');
  return true;
 }
-function statusProblem(error){
+async function expiredVisit(ctx,id){
+ // Expiry says nothing about a previous save or the user's current access.
+ // Recheck the dated view without submitting the new selection.
+ hideRetry();
+ status.textContent='Checking saved Daily Facts for '+ctx.date+'…';
+ try{
+  const clock=await request('clock');
+  if(!current(id))return;
+  const data=await lookup('selection',{date:ctx.date,visit:clock.visit},id);
+  if(!current(id))return;
+  display(data.facts);
+  warning('The previous request expired. Its outcome is unconfirmed. Refresh to check the date again.');
+ }catch{if(current(id))readProblem();}
+}
+function statusProblem(error,ctx,id){
+ if(error.message==='visit'){void expiredVisit(ctx,id);return true;}
  if(error.message==='changed'){display();warning('The saved day or your access changed. Refresh to check again.');return true;}
  if(error.message==='unavailable'){readProblem();return true;}
  return false;
@@ -353,14 +368,14 @@ function uncertain(ctx,id){
    const snapshot=await lookup('status',ctx,id);
    if(!current(id))return;
    if(showResult(snapshot,ctx,id))return;
-  }catch(e){if(!current(id)||statusProblem(e))return;display();}
+  }catch(e){if(!current(id)||statusProblem(e,ctx,id))return;display();}
   uncertain(ctx,id);
  });
  retry.textContent='Check status';
 }
 async function submit(ctx,id,token){
  if(!current(id))return;
- if(!visible()){attempt=ctx.date;return;}
+ if(!visible()){attempt=requestedDate;return;}
  hideRetry();
  const gathering=(facts?'Refreshing ':'Gathering Daily Facts for ')+ctx.date+'…';
  status.textContent=gathering;
@@ -368,7 +383,8 @@ async function submit(ctx,id,token){
  try{progress=await request('collect',ctx,token?{'X-PA-Retry':token}:{});}
  catch(e){
   if(!current(id))return;
-  if(['visit','selection','retry','conflict','midnight'].includes(e.message)){display();warning('The selection expired or changed. Refresh to check the date again.');return;}
+  if(e.message==='visit')return expiredVisit(ctx,id);
+  if(['selection','retry','conflict','midnight'].includes(e.message)){display();warning('The selection expired or changed. Refresh to check the date again.');return;}
   if(e.message==='busy'){warning('PA is busy. Try again shortly.');return;}
   if(e.message==='unresolved'){ownershipProblem();return;}
   // A lost acknowledgement may hide a running job. Only read its status.
@@ -388,7 +404,7 @@ async function submit(ctx,id,token){
    if(showResult(progress,ctx,id))return;
   }catch(e){
    if(!current(id))return;
-   if(statusProblem(e))return;
+   if(statusProblem(e,ctx,id))return;
    if(++losses>=5)break;
   }
  }
@@ -402,13 +418,18 @@ function readProblem(){
  display();hideRetry();
  status.textContent='PA could not verify the saved day or access. Ask the PA operator to check the summary and its permissions before refreshing.';
 }
+function updateNext(){
+ const next=el('next'),disabled=picker.value>=picker.max;
+ if(disabled&&document.activeElement===next)picker.focus({preventScroll:true});
+ next.disabled=disabled;
+}
 async function visit(date){
  const id=++sequence;
  requestedDate=date;
  if(!visible()){attempt=date;return;}
  started=true;attempt=undefined;hideRetry();
  picker.value=date??picker.max;
- el('next').disabled=picker.value>=picker.max;
+ updateNext();
  status.textContent=date===null?'Checking today’s ICT date…':'Checking '+picker.value+'…';
  // Today uses the last known maximum until the server confirms the date.
  // Never keep another day's rows actionable under that provisional date.
@@ -423,7 +444,7 @@ async function visit(date){
   picker.value=selected;
   if(!selected||picker.value!==selected||selected>clock.today)throw Error('date');
   chosen=selected;
-  el('next').disabled=selected===clock.today;
+  updateNext();
   history.replaceState({date:date??null},'');
   const ctx={visit:clock.visit,date:selected};
   const data=await lookup('selection',ctx,id);
