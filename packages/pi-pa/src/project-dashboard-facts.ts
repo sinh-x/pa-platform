@@ -265,8 +265,11 @@ async function request(action,context={},extra={}){
  const headers={'X-PPA-Sessions':'1',...extra};
  if(context.visit)headers['X-PA-Visit']=context.visit;
  const url='/v2/daily-facts/'+action+(context.date?'?date='+context.date:'');
- const response=await fetch(url,{method:action==='collect'?'POST':'GET',credentials:'omit',cache:'no-store',headers,signal:AbortSignal.timeout(15000)});
- const data=await response.json();
+ let response,data;
+ try{
+  response=await fetch(url,{method:action==='collect'?'POST':'GET',credentials:'omit',cache:'no-store',headers,signal:AbortSignal.timeout(15000)});
+  data=await response.json();
+ }catch{throw Error('lost');}
  if(!response.ok||context.date&&context.date!==data.date)throw Error(data.error||'unavailable');
  return data;
 }
@@ -281,9 +284,12 @@ async function lookup(action,ctx,id){
  for(let n=0;;n++){
   try{return await readAll(action,ctx,id);}
   catch(e){
-   if(e.message!=='mixed'||!current(id))throw e;
-   display();
-   if(n>=2)throw Error('changed');
+   // A lost selection or continuation can be read again on the same
+   // visit. Start at page one because the server may have used a cursor.
+   const mixed=e.message==='mixed';
+   if(!current(id)||(!mixed&&!(action==='selection'&&e.message==='lost')))throw e;
+   if(mixed)display();
+   if(n>=2)throw Error(mixed?'changed':'lost');
    await sleep(200*(n+1));
    if(!current(id))throw Error('superseded');
   }

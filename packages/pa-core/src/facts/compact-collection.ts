@@ -337,13 +337,15 @@ export async function gatherCompactFacts(date: string, clock: () => number, prev
   if (previous) {
     for (const prior of previous.deployments) {
       const next = byId.get(prior.id);
-      const previousOpenAt = prior.result === "running" ? Math.min(Date.parse(previous.observedAt), day.end - 1) : undefined;
+      const previousPoint = prior.result === "running" ? Math.min(Date.parse(previous.observedAt), day.end - 1) :
+        prior.lastKnownAt ? Date.parse(prior.lastKnownAt) : undefined;
+      // A single recorded exit can still contradict a previously verified
+      // observation. Apply the same lower bound to terminal and open rows.
+      const nextPoint = next?.endedAt ?? next?.lastKnownAt;
       if (!next || next.startedAt !== prior.startedAt ||
           (prior.endedAt !== null && (next.endedAt !== prior.endedAt || next.result !== prior.result)) ||
-          (previousOpenAt !== undefined && next.result === "unknown" &&
-            (!next.lastKnownAt || Date.parse(next.lastKnownAt) < previousOpenAt)) ||
-          (prior.lastKnownAt !== undefined && !next.endedAt && next.result !== "running" &&
-            (!next.lastKnownAt || Date.parse(next.lastKnownAt) < Date.parse(prior.lastKnownAt)))) {
+          (previousPoint !== undefined && next.result !== "running" &&
+            (!nextPoint || Date.parse(nextPoint) < previousPoint))) {
         priorPreserved = false;
         continue;
       }

@@ -566,6 +566,51 @@ try {
     // Real browser POSTs either side of settlement. The synthetic PA
     // rejects stale versions just as the command does, even at equal times.
     const isCollect=r=>r.url().includes("/v2/daily-facts/collect?");
+    const replay=async(page,visit,date)=>{
+     const statuses=await page.evaluate(async({visit,date})=>{
+      const headers={"X-PPA-Sessions":"1","X-PA-Visit":visit};
+      const send=async(action,method)=>fetch("/v2/daily-facts/"+action+"?date="+date,{method,headers,credentials:"omit"});
+      const post=await send("collect","POST"),status=await send("status","GET");
+      return [post.status,status.status,(await status.json()).state];
+     },{visit,date});
+     assert.deepEqual(statuses,[409,200,"ready"]);
+    };
+    for(const leave of [false,true]){
+     saved.clear();
+     const p=await browser.newPage(),reads=[],posts=[],before=calls;
+     let clocks=0;
+     p.on("request",r=>{
+      if(r.url().endsWith("/v2/daily-facts/clock"))clocks++;
+      if(isCollect(r))posts.push(r.headers()["x-pa-visit"]);
+     });
+     await p.route("**/v2/daily-facts/selection?date="+sample.date,async route=>{
+      reads.push(route.request().headers()["x-pa-visit"]);
+      if(reads.length>1)return route.continue();
+      const bound=await route.fetch();
+      assert.equal(bound.status(),200);
+      if(leave)await p.evaluate(()=>document.querySelector("#previous").click());
+      await route.abort("connectionreset");
+     });
+     await p.goto(origin+"/daily-facts");
+     await p.getByText("Daily Facts updated.",{exact:true}).waitFor();
+     assert.ok(reads[0]);
+     assert.deepEqual(reads,leave?[reads[0]]:[reads[0],reads[0]]);
+     assert.equal(clocks,leave?2:1);
+     assert.equal(posts.length,1);
+     assert.equal(posts[0]===reads[0],!leave);
+     const date=leave?prior:sample.date;
+     assert.equal(await p.locator("#date").inputValue(),date);
+     await replay(p,posts[0],date);
+     if(leave){
+      const lookup=p.waitForRequest(r=>r.url().includes("/v2/daily-facts/selection?"));
+      await p.reload();
+      await p.getByText("Saved Daily Facts.",{exact:true}).waitFor();
+      await replay(p,(await lookup).headers()["x-pa-visit"],date);
+     }
+     assert.equal(calls,before+1);
+     await p.close();
+    }
+    console.log("Verified lost selection, supersession, replay denial and read-only status");
     for(const mode of ["create","refresh","in-flight","foreign","past-queued","past-late"]){
      const past=mode.startsWith("past"),date=past?prior:sample.date;
      const before=calls;
@@ -597,7 +642,7 @@ try {
       await held;await route.continue();
      });
      const sent=b.waitForRequest(isCollect),secondReply=b.waitForResponse(isCollect);
-     await b.goto(origin+"/daily-facts");await sent;
+     await b.goto(origin+"/daily-facts");const submitted=await sent;
      if(mode==="past-queued")assert.equal((await (await secondReply).json()).state,"queued");
      if(mode==="in-flight"){
       assert.ok(reads[0][1]);
@@ -620,6 +665,7 @@ try {
       if(past)assert.equal(await a.locator("#observed").innerText(),await b.locator("#observed").innerText());
       else await b.getByText("Later work",{exact:true}).waitFor();
      }
+     if(past)await replay(b,submitted.headers()["x-pa-visit"],date);
      assert.equal(calls,before+(past?1:2));
      if(!past){
       assert.equal(collectorRequests[1].expectedVersion,winner.version);

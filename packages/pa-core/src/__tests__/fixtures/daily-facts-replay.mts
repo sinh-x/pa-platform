@@ -522,6 +522,36 @@ test("conflicting exits retain an admitted start without inventing an interval",
   assert.deepEqual((await gatherCompactFacts(date,()=>now)).facts.deployments,refreshed.facts.deployments);
 });
 
+test("refresh and finalization reject an exit before the saved evidence of presence",async()=>{
+  for(const [date,id,running] of [["2027-02-17","d-200017",true],["2027-02-19","d-200019",false]] as const){
+    const morning=Date.parse(date+"T03:00:00Z"), later=morning+5*3600000;
+    start(id,date+"T01:00:00Z");
+    const prior=(await gatherCompactFacts(date,()=>morning)).facts;
+    const run=prior.deployments.find(row=>row.id===id)!;
+    if(running)run.result="running";
+    else run.lastKnownAt=date+"T02:45:00.000Z";
+    await withCompactWriter(()=>root,writer=>writer.publish(date,morning,null,prior));
+    const file=join(root,"statistics/daily-facts/dashboard",date+".json");
+    const original=readFileSync(file);
+    finish(id,date+"T02:30:00Z");
+    for(const time of [later,later+86400000]){
+      const attempt=await ensure(date,time);
+      assert.equal(attempt.code,1);
+      assert.equal(attempt.result.saved,false);
+      assert.deepEqual(readFileSync(file),original);
+    }
+    const {getDb}=await import("../../registry/db.js");
+    getDb().prepare("UPDATE registry_events SET timestamp=? WHERE deployment_id=? AND event='completed'").run(date+"T04:00:00Z",id);
+    closeDb();
+    for(const time of [later,later+86400000]){
+      const attempt=await ensure(date,time);
+      assert.equal(attempt.code,0,attempt.error);
+      assert.equal(attempt.result.saved,true);
+      assert.equal((await shown(date,time)).deployments.find(row=>row.id===id)?.endedAt,date+"T04:00:00.000Z");
+    }
+  }
+});
+
 test("two first creators racing from an empty tree publish just one complete day",async()=>{
   const fresh=join(root,"empty-source");
   verifyFixturePaths({fresh});

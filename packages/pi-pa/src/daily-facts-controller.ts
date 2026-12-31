@@ -18,6 +18,7 @@ interface Visit {
   status?: Status;
   reason?: FailureReason;
   operation?: Operation;
+  submitted?: boolean;
   expected?: string | null;
   retry?: string;
   confirmed?: string;
@@ -201,10 +202,16 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
 
   function submit(v: Visit, retry?: string) {
     const date = v.date!;
-    if (v.status === "ready" && !retry) return reply(200, { date, state: "ready" });
+    if (v.submitted || !v.operation) return problem(409, "selection");
     if (unresolved) return problem(503, "unresolved");
     if (v.order <= retiredThrough) return problem(409, "selection");
-    if (v.status !== "selected" || !v.operation || retry !== v.retry) return problem(409, "selection");
+    // A verified past winner can settle an outstanding selection while
+    // its first POST is still in transit. Acknowledge that POST only once.
+    if (v.status === "ready" && retry === undefined) {
+      v.submitted = true;
+      return reply(200, { date, state: "ready" });
+    }
+    if (v.status !== "selected" || retry !== v.retry) return problem(409, "selection");
     if (failedFinalizations.get(date) === v.expected && !retry) return problem(409, "retry");
     if (v.at < dayEnd(date) && now() >= dayEnd(date)) return problem(409, "midnight");
     if (v.operation === "finalize-past" && failedFinalizations.size >= 256 && !failedFinalizations.has(date))
@@ -237,6 +244,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
       queue.set(date, group.filter(pending));
       void drain();
     }
+    v.submitted = true;
     return reply(202, { date, state: v.status });
   }
 
