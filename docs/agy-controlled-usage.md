@@ -149,10 +149,16 @@ again. Check that on the isolated host before you rely on it.
    cannot match the process, isolate the whole environment and ask its owner.
 
 Write down the stop time, the deployment ID, the action and what remained,
-separately from the PA record. If you stop the PA launcher, PA records a crash,
-even when Antigravity then exits normally. If you stop only Antigravity and it
-exits normally, PA cannot see the stop and records a partial outcome. Keep the
-private files and compare the real effects before you repeat anything.
+separately from the PA record. That record depends on what you stopped:
+
+- **The PA launcher, with SIGINT, SIGTERM or SIGHUP:** PA passes the signal on. It
+  records a crash when Antigravity ends, even if Antigravity then exits normally.
+- **The PA launcher, by force:** nothing is passed on or recorded. The run stays
+  `running` in `pa status`, and Antigravity can keep working without prompts.
+- **Only Antigravity:** if it exits normally, PA cannot see the stop and records a
+  partial outcome.
+
+Keep the private files and compare the real effects before you repeat anything.
 
 ## Read authorized saved usage
 

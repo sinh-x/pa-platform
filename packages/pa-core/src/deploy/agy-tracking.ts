@@ -117,7 +117,8 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
     const prompt = hasTeam
       ? `Read the PA primer at ${JSON.stringify(primer)} first. Follow its instructions and begin the assigned work.`
       : readFileSync(primer, "utf8");
-    if (headless) fd = openSync(resolve(dir, HEADLESS_LOG_FILE), "wx", 0o600);
+    // Append, so that a tool that outlives agy cannot write over a later notice.
+    if (headless) fd = openSync(resolve(dir, HEADLESS_LOG_FILE), "ax", 0o600);
     const current = bindTrackedExecutable("agy", "/", process.env, true);
     if (current?.path !== executable.path || current.stamp !== executable.stamp) {
       return notStarted("changed");

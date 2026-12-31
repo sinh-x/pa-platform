@@ -778,8 +778,14 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
 
   // The same cases after an acknowledged background start. Nobody listens any more, so PA leaves a private notice.
   const notice = /^PRIVATE native stderr\n\n(agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for [\s\S]+)$/;
+  // A tool that outlives agy keeps the private log open. Its later output must not damage the notice.
+  const speak = join(f.dir, "speak"), tool = `const poll = setInterval(() => { if (!fs.existsSync(${JSON.stringify(speak)})) return;
+    process.stderr.write("late tool line\\n"); process.exit(0); }, 20); setTimeout(() => process.exit(1), 60000); const fs = require("node:fs");`;
+  f.fake(`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(tool)}], { detached: true, stdio: "inherit" }).unref();
+    const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(0); }, 20);`);
   for (const outcome of ["refused", "other owner", "two records"]) {
     rmSync(release);
+    rmSync(speak, { force: true });
     const { id, dir, launch } = register(), log = join(dir, "headless.log");
     assert.equal(await detach(launch, log), 0);
     message();
@@ -794,6 +800,9 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
     const record = await f.until(() => readFileSync(join(dir, "activity.jsonl"), "utf8").split("\n").find(line => line.includes("final record")), "activity notice");
     assert.ok(record.includes(id));
     assert.deepEqual(getDeploymentEvents(id), kept);
+    writeFileSync(speak, "");
+    const full = await f.until(() => { const now = readFileSync(log, "utf8"); return now.includes("late tool line\n") && now; }, "late tool output");
+    assert.equal(full, "PRIVATE native stderr\n\n" + text + "late tool line\n");
     getDb().exec("DROP TRIGGER IF EXISTS refuse_end");
   }
   assert.equal(f.native().length, 10);
@@ -958,6 +967,25 @@ test("PAP-493 settles an interrupted run by what the launcher observed", { timeo
     assert.doesNotMatch(events[2].error ?? events[2].summary ?? "", /success|all tools|stopped every/i);
     assert.equal(f.native().length, 1);
     process.kill(tool, "SIGKILL");
+  }
+
+  // Nothing is passed on or recorded when the launcher is killed by force.
+  for (const mode of [[], ["--headless"]]) {
+    f.fake(body(false));
+    writeFileSync(f.calls, "");
+    const { child, done } = f.start(skip, ...mode, "--objective", "x");
+    const { pid } = await f.until(() => f.native()[0], "native run");
+    const tool = await f.until(() => existsSync(descendant + pid) && Number(readFileSync(descendant + pid, "utf8")), "native tool");
+    f.survivors.add(tool);
+    f.survivors.add(pid);
+    if (mode.length) await done;
+    const launcher = mode.length ? parentOf(pid) : child.pid!;
+    const id = await f.until(() => readdirSync(join(f.usage, "deployments")).find(name => queryDeploymentStatus(name)?.pid === pid), "PID record");
+    process.kill(launcher, "SIGKILL");
+    await f.until(() => parentOf(pid) !== launcher, "end of the launcher");
+    assert.deepEqual(f.names(id), ["started", "pid"]);
+    assert.equal(queryDeploymentStatus(id)?.status, "running");
+    assert.doesNotThrow(() => process.kill(pid, 0));
   }
 });
 
