@@ -18,7 +18,8 @@ export type CollectionResult =
   | { state: "saved"; version: string; observedAt: string }
   | { state: "reused"; observedAt: string }
   | { state: "failed"; reason?: FailureReason }
-  | { state: "conflict" | "unconfirmed" | "unresolved" };
+  | { state: "conflict" | "unconfirmed" }
+  | { state: "unresolved"; groupExited?: () => boolean };
 export type Collector = (request: Selection, signal: AbortSignal) => Promise<CollectionResult>;
 
 const unknown = { state: "unconfirmed" } as const;
@@ -108,11 +109,15 @@ export async function supervisePa(command: string, request: Selection, signal: A
         try { process.kill(-child.pid, sig); } catch { /* retain the slot until close */ }
       };
       terminate("SIGTERM");
-      grace = setTimeout(() => terminate("SIGKILL"), graceMs);
+      grace = setTimeout(() => {
+        if (!gone()) terminate("SIGKILL");
+      }, graceMs);
       // A reaped leader is no longer a safe signal target. If a descendant
       // retains pipes or the group survives, block further dispatch.
       limit = setTimeout(() => {
-        finish({ state: "unresolved" });
+        // Pipes may close before the last group member exits. Never
+        // signal a reaped leader or use the timeout as proof of exit.
+        finish(gone() ? unknown : { state: "unresolved", groupExited: gone });
         child.stdin.destroy();
         child.stdout.destroy();
         child.stderr.destroy();

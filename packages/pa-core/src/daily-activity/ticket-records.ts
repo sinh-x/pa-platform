@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getTicketsDir } from "../paths.js";
 import { ACTIVE_STATUSES, STANDARD_DOC_REF_TYPES, TERMINAL_STATUSES } from "../tickets/types.js";
 import { isCanonicalTicketId } from "../tickets/validate.js";
@@ -246,6 +247,22 @@ function compactWork(line: AuditLine, write: readonly AuditLine[], admission: Ad
       !Object.hasOwn(entry.changes, "movedFrom") && Object.keys(changes).length > 0 &&
       Object.keys(changes).every(key => Object.hasOwn(entry.changes, key) && same(changes[key], entry.changes[key])))) return;
   const meaningful = { ...changes };
+  // A repeated link can restamp both the single entry and the companion
+  // ticket update. Keep changes to the actual reference or its metadata.
+  const withoutLinkStamp = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(withoutLinkStamp);
+    if (!isRecord(value)) return value;
+    const { linkedAt, linkedBy, ...content } = value;
+    return content;
+  };
+  for (const field of ["commit", "branch", "linkedCommits", "linkedBranches"]) {
+    if (!Object.hasOwn(changes, field)) continue;
+    const [before, after] = pair(changes[field]);
+    if (!isDeepStrictEqual(withoutLinkStamp(before), withoutLinkStamp(after))) continue;
+    if ((field === "commit" && action === "commit_link_added") ||
+        (field === "branch" && action === "branch_link_added")) return;
+    if (action === "updated") delete meaningful[field];
+  }
   if (action === "comment_edited" || action === "comment_deleted") {
     const [before, after] = pair(changes["comment"]);
     const key = changes["commentId"];

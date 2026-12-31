@@ -658,6 +658,25 @@ try {
      assert.equal(await wide.locator('[data-run="'+run.id+'"]').count(),1);
     assert.equal(calls,before+1);
     console.log("Verified multi-page totals and deployments",bytes.map(buf=>buf.length));
+    // No timeout or fresh clock alone can release a surviving group.
+    // Once it has actually exited, a distinct visit may collect again.
+    override=sample;
+    let exited=false;
+    failure={state:"unresolved",groupExited:()=>exited};
+    await wide.click("#today");
+    await wide.getByText(/earlier process ended/).waitFor();
+    const stopped=calls;
+    failure=false;
+    const blocked=wide.waitForResponse(r=>isCollect(r.request()));
+    await wide.click("#today");
+    assert.equal((await blocked).status(),503);
+    await wide.getByText(/earlier process ended/).waitFor();
+    assert.equal(calls,stopped);
+    exited=true;
+    await wide.click("#today");
+    await wide.getByText("Daily Facts updated.",{exact:true}).waitFor();
+    assert.equal(calls,stopped+1);
+    console.log("Verified a fresh visit after confirmed group exit");
     await wide.close();
    }
   } finally { server.close(); }

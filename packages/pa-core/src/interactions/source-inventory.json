@@ -404,7 +404,7 @@
     "packages/pa-core/src/deploy/agy-model.ts": "6da0a2759025676a7f37dad0fd448cad1bfb053bc6f9329915a7061eac0d2b46",
     "packages/pa-core/src/facts/compact-command.ts": "9f30f60384e5b3df6c3ad4492b029db9fab53cfa30836d8b5323cbd1c283f02a",
     "packages/pa-core/src/facts/compact-branch.ts": "a360b2e3751009441afaf10d6d1913ed0c7a79a9311e7557a0ff28cd10a93507",
-    "packages/pa-core/src/facts/compact-collection.ts": "a700e29b7bd959f03071a57261f4d86d58d5d2d537f0c179093a4a639818368e",
+    "packages/pa-core/src/facts/compact-collection.ts": "6c3ab03c235c8f767191139ba0b4bdff8a1eb8a607db793ee4637c8b63fd6b61",
     "packages/pa-core/src/facts/compact-origin.ts": "5f338d4973dc5dec820d83f7a33dfb3e5711ce9f384f50b510b74a374ed52f79",
     "packages/pa-core/src/facts/compact-model.ts": "5c571d7224cac30a31b55409ffee96df7ecc5745f32f1969968deea81d4d1bf9",
     "packages/pa-core/src/facts/compact-store.ts": "d9a10253319dd7839569751d93f9ad243ffca90b247a9e7e8930e0671cd28c9b",
@@ -414,9 +414,9 @@
     "packages/pa-core/native/daily-facts.c": "59ccc8960d1b46c531514824a38b111770ddc4b2235466022646dba1165b0f94",
     "packages/pa-core/src/facts/compact-read.ts": "1d2a0e0380bb7859365f29d62ccaca4bd18d3f7d5727a4e194bc7d1c0ef0a7aa",
     "packages/pi-pa/src/activity-dashboard-page.ts": "6333050e3b1fc3a1042f782a1d1ec36343d879786d5f804d288c5c33f705a3b0",
-    "packages/pi-pa/src/daily-facts-controller.ts": "687470a4377b5f337ebdbab4a908c755b4d2775cd293195fed70dbcfbcb9c414",
-    "packages/pi-pa/src/daily-facts-runner.ts": "d2e82aada2f0688a8999c727587508b46c741404a1b936c1f7c79a318832c6ed",
-    "packages/pa-core/src/daily-activity/ticket-records.ts": "f645cbb173e27ddc32f5a96bea7fcebc1f75e099911cbab7e835efca509ffd19",
+    "packages/pi-pa/src/daily-facts-controller.ts": "4e2ed0271034f1673e3f9188ee5e4ec6394975724c72617ee17381733ae9f47c",
+    "packages/pi-pa/src/daily-facts-runner.ts": "ed89ccd8b031f110f3775c7b5dbc197b92991a9e2f74aeff3816502eac8cfd28",
+    "packages/pa-core/src/daily-activity/ticket-records.ts": "295aef79bf4ece8eef6b9a280057fddb203992f0fe9f85c3e937af658256cb84",
     "packages/pa-core/src/daily-activity/registry-read.ts": "71f6701235468fd3b00897faefae5fc9bc9b09ae5cd4a70f313def7c8dbb10d4",
     "packages/pa-core/src/daily-activity/admission.ts": "7fd5600f08b2b5619f91c9b056afb979395fa136dc0d5a7b4d60ada8a602daa8"
   }

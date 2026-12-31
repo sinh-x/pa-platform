@@ -76,16 +76,17 @@ function observeRun(candidate: CompactRegistryCandidate, start: CompactRegistryE
   const ends = terminal(candidate.events, day.cutoff);
   const exits = ends.filter(closure => closure.end.kind === "exit");
   const exit = exits[0];
-  if (exits.some(other => other.at !== exit?.at || other.status !== exit.status)) return { gap: true };
-  if (exit && exit.at < started) return { gap: true };
-  if (exit && exit.at <= day.start) return {};
-  if (exit) {
+  // Disagreement invalidates the interval, not the independent start or
+  // a previously verified point. Never infer a carryover from it.
+  const conflicting = exits.some(other => other.at < started || other.at !== exit?.at || other.status !== exit.status);
+  if (exit && !conflicting) {
+    if (exit.at <= day.start) return {};
     const dayEnd = exit.at <= day.until;
     const result = dayEnd ? compactExitResult(exit.status) : "running";
     return { observation: { startedAt: iso(started), endedAt: dayEnd ? iso(exit.at) : null, result } as const };
   }
   const authoritativeClosure = ends.some(closure => closure.end.kind === "administrative");
-  const live = !authoritativeClosure && candidate.run.status === "running" && candidate.run.runtime === "pi" &&
+  const live = !conflicting && !authoritativeClosure && candidate.run.status === "running" && candidate.run.runtime === "pi" &&
     candidate.run.binary === "ppa" && candidate.run.pid !== null &&
     verifyPiProcessOpen(candidate.run.deployment_id, getDeploymentDir(candidate.run.deployment_id), candidate.run.pid);
   if (live) return { observation: { startedAt: iso(started), endedAt: null, result: "running" } as const };
@@ -97,10 +98,11 @@ function observeRun(candidate: CompactRegistryCandidate, start: CompactRegistryE
   const retained = priorPoint !== undefined && priorPoint >= day.start && priorPoint < day.until ? priorPoint : undefined;
   const point = branch.current === undefined || retained === undefined ? branch.current ?? retained : Math.max(branch.current, retained);
   if (started >= day.start || point !== undefined) return {
-    gap: branch.gap,
+    gap: conflicting || branch.gap,
     observation: { startedAt: iso(started), endedAt: null, result: "unknown",
       ...(point !== undefined ? { lastKnownAt: iso(point) } : {}) } as const,
   };
+  if (conflicting) return { gap: true };
   // A prior record closure suppresses only the one-day warning. Without
   // a verified exit it never supplies a duration, result or carryover.
   if (ends.some(closure => started <= closure.at && closure.at <= day.start &&

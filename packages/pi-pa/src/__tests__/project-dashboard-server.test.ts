@@ -536,6 +536,31 @@ test("PA supervisor uses only the selected binary, private input and allowlisted
   assert.equal(process.kill(process.pid,0),true);
 });
 
+test("a reaped launcher only permits non-signalling checks of a surviving group", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pa late exit "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const command = join(dir, "launcher");
+  writeFileSync(command, "#!" + process.execPath + "\nrequire('node:fs').readFileSync(0);\n", { mode: 0o700 });
+  // Use a real short-lived leader. Model a descendant that outlives the
+  // close event without leaving orphaned processes in the test environment.
+  let remaining = 1;
+  const probes: Array<[number, unknown]> = [];
+  t.mock.method(process, "kill", (pid: number, sig: unknown) => {
+    probes.push([pid, sig]);
+    if (remaining-- > 0) return true;
+    throw Object.assign(new Error("group exited"), { code: "ESRCH" });
+  });
+  const attempt = () => supervisePa(command, selection, new AbortController().signal, 10_000, 25);
+  assert.equal((await attempt()).state, "unconfirmed");
+  remaining = Infinity;
+  const late = await attempt();
+  assert.equal(late.state, "unresolved");
+  assert.equal(late.groupExited?.(), false);
+  remaining = 0;
+  assert.equal(late.groupExited?.(), true);
+  assert.ok(probes.every(([pid, sig]) => pid < 0 && sig === 0));
+});
+
 test("a fresh listener respects the previous writer lock and reconciles before dispatch", () => {
   const result=runDailyFactsChild(new URL("./fixtures/daily-facts-restart.mts",import.meta.url));
   assert.ifError(result.error);

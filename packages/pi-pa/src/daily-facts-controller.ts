@@ -65,7 +65,8 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
   const controller = new AbortController();
   let order = 0, reading = false;
   let selecting: { date: string; changed: boolean } | undefined;
-  let unresolved = false;
+  let unresolved: (() => boolean) | undefined;
+  let retiredThrough = 0;
   let active: { date: string; cutoff: number; visits: Visit[]; leader: Visit } | undefined;
 
   function finish(visit: Visit, state: Status) {
@@ -76,6 +77,12 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
     const at = now();
     for (const [id, v] of visits) if (v.expires <= at && !pending(v)) visits.delete(id);
     if (visits.size >= 256) return problem(503, "busy");
+    // Only a fresh visit after proven group exit may reserve the slot.
+    // Old handles, including requests held in transit, cannot restart work.
+    if (unresolved?.()) {
+      retiredThrough = order;
+      unresolved = undefined;
+    }
     const id = randomUUID();
     visits.set(id, { id, order: ++order, at, expires: at + 60_000 });
     return reply(200, { visit: id, today: dashboardDate(at) });
@@ -112,7 +119,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
           controller.signal);
       }
       if (outcome.state === "unresolved") {
-        unresolved = true;
+        unresolved = outcome.groupExited ?? (() => false);
         state = "unresolved";
         for (const pendingGroup of queue.values()) for (const v of pendingGroup) finish(v, state);
         queue.clear();
@@ -196,6 +203,7 @@ export function dailyFactsController(options: DailyFactsOptions = {}) {
     const date = v.date!;
     if (v.status === "ready" && !retry) return reply(200, { date, state: "ready" });
     if (unresolved) return problem(503, "unresolved");
+    if (v.order <= retiredThrough) return problem(409, "selection");
     if (v.status !== "selected" || !v.operation || retry !== v.retry) return problem(409, "selection");
     if (failedFinalizations.get(date) === v.expected && !retry) return problem(409, "retry");
     if (v.at < dayEnd(date) && now() >= dayEnd(date)) return problem(409, "midnight");

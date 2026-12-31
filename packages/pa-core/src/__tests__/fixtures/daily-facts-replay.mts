@@ -228,7 +228,14 @@ test("removed checkout keeps verified ticket roles, but losing independent ticke
 
 test("archive and restamp are inert while editing and deleting comments are real changes", async () => {
   const date="2026-12-17", at=date+"T01:00:00Z";
-  for (let n=20;n<=25;n++) ticket("APP-"+n);
+  for (let n=20;n<=29;n++) ticket("APP-"+n);
+  const link={repo:"app",sha:"a".repeat(40),message:"First",linkedAt:at,linkedBy:"first"};
+  const again={...link,linkedAt:date+"T01:01:00Z",linkedBy:"second"};
+  record("APP-26",at,"commit_link_added",{commit:[link,again]});
+  record("APP-26",at,"updated",{linkedCommits:[[link],[again]]});
+  record("APP-27",at,"commit_link_added",{commit:[link,{...again,message:"Changed"}]});
+  record("APP-28",at,"commit_link_added",{commit:[null,again]});
+  record("APP-29",at,"updated",{linkedCommits:[[link],[again]],title:["Before","After"]});
   record("APP-20",at,"updated",{tags:[[],["archived"]]});
   record("APP-21",at,"doc_ref_updated",{doc_ref:[{path:"a",addedAt:"a"},{path:"a",addedAt:"b"}]});
   record("APP-22",at,"comment_edited",{commentId:"c1",comment:[{id:"c1",content:"a"},{id:"c1",content:"b"}]});
@@ -240,6 +247,7 @@ test("archive and restamp are inert while editing and deleting comments are real
   const {facts}=await gatherCompactFacts(date,()=>Date.parse("2026-12-18T03:00:00Z"));
   assert.deepEqual(facts.tickets.map(t=>[t.id,t.work,t.done]).sort(),[
     ["APP-22","change",false],["APP-23","change",false],["APP-25","comment_and_change",true],
+    ["APP-27","change",false],["APP-28","change",false],["APP-29","change",false],
   ]);
 });
 
@@ -480,6 +488,38 @@ test("a three-day interval includes the silent middle while bookkeeping never pr
   const {facts}=await gatherCompactFacts(date,()=>now);
   assert.deepEqual(facts.deployments,[{id:"d-200003",startedAt:"2027-01-24T00:00:00.000Z",endedAt:null,result:"running",links:[]}]);
   assert.equal(facts.tickets.length,0);
+});
+
+test("conflicting exits retain an admitted start without inventing an interval",async()=>{
+  const date="2027-02-14", now=Date.parse(date+"T08:00:00Z");
+  const id="d-200005", startedAt=date+"T02:00:00.000Z";
+  start(id,startedAt);
+  const prior=(await gatherCompactFacts(date,()=>now-5*3600000)).facts;
+  assert.equal(prior.deployments[0]?.result,"unknown");
+  finish(id,date+"T03:30:00Z");
+  const terminal=(await gatherCompactFacts(date,()=>now)).facts;
+  assert.equal(terminal.deployments[0]?.result,"successful");
+  const {getDb}=await import("../../registry/db.js");
+  const extra=(at:string)=>getDb().prepare("INSERT INTO registry_events (deployment_id,team,event,timestamp,status,exit_code) VALUES (?, 'builder', 'completed', ?, 'success', 0)").run(id,at);
+  extra(date+"T03:30:00Z");
+  closeDb();
+  assert.deepEqual((await gatherCompactFacts(date,()=>now)).facts,terminal);
+  extra(date+"T04:00:00Z");
+  closeDb();
+  const refreshed=await gatherCompactFacts(date,()=>now,prior);
+  assert.equal(refreshed.facts.coverage.deployments,"partial");
+  assert.deepEqual(refreshed.facts.deployments,[{id,startedAt,endedAt:null,result:"unknown",links:[]}]);
+  assert.equal(refreshed.priorPreserved,true);
+  const running=structuredClone(prior);
+  running.deployments[0]!.result="running";
+  const retained=await gatherCompactFacts(date,()=>now,running);
+  assert.equal(retained.priorPreserved,true);
+  assert.equal(retained.facts.deployments[0]?.lastKnownAt,running.observedAt);
+  assert.equal((await gatherCompactFacts(date,()=>now,terminal)).priorPreserved,false);
+  assert.deepEqual((await gatherCompactFacts("2027-02-15",()=>now+86400000)).facts.deployments,[]);
+  getDb().prepare("UPDATE registry_events SET timestamp=? WHERE deployment_id=? AND event='completed'").run(date+"T01:00:00Z",id);
+  closeDb();
+  assert.deepEqual((await gatherCompactFacts(date,()=>now)).facts.deployments,refreshed.facts.deployments);
 });
 
 test("two first creators racing from an empty tree publish just one complete day",async()=>{
