@@ -14,7 +14,7 @@
     "packages/pi-pa/src/prompt-preload.ts": "aca673654b4244dda3b76cb4873161c156709868d136ecd6d19e56a1ea93c04b",
     "packages/pi-pa/src/background-runner.ts": "0835d29e9bfe84529c5985040231f1777517a0e6041b5da5ae39a897477cd454",
     "packages/pa-core/src/deploy/background-ownership.ts": "9108cb4c57987ea523639412f5b5d0adeb69ce3a668c27c04664df1e1b757452",
-    "flake.nix": "093de6ce457b7febd71fdc914128dc568b86616539173508aab71e59002a4bc2",
+    "flake.nix": "b9e50162408107418e838ec8d8a2d411855624ad7abca88e73d2b410ebd6eff5",
     "nix/treehouse.nix": "2c532c92b9b91572877cdfedaf71d6401341b8f98b2f23ef5df3b692599c9bb6",
     "nix/pa-server.nix": "a48a2c1a623eb832564a6365d4a63f5e6d84417a227e2d950055fcaa09dd7831",
     "nix/ppa-session-dashboard.nix": "c51f13e104961fda4d851d04569d6978dc1ba51dd4e6eff6ccd21b79428515e3",
