@@ -67,6 +67,27 @@ async function ensure(date: string, now: number, loseReply = false) {
   return { code, result: JSON.parse(out[0]!), error: err.join("\n") };
 }
 
+test("a missing registry can hide a run-only ticket even with complete ticket records",async()=>{
+  const date="2026-11-21", time=Date.parse("2026-11-22T01:00:00Z");
+  ticket("APP-81");
+  start("d-100081",date+"T01:00:00Z","APP-81");
+  finish("d-100081",date+"T02:00:00Z");
+  closeDb();
+  const full=(await gatherCompactFacts(date,()=>time)).facts;
+  assert.deepEqual(full.tickets.map(row=>[row.id,row.work]),[["APP-81","linked"]]);
+  renameSync(registry,registry+".away");
+  try {
+    const result=await ensure(date,time);
+    assert.equal(result.code,0,result.error);
+    const saved=readCompactDay(()=>root,date,time);
+    assert.equal(saved.state,"observed");
+    assert.deepEqual(saved.facts.coverage,{tickets:"complete",deployments:"unavailable"});
+    assert.deepEqual(saved.facts.tickets,[]);
+  } finally {renameSync(registry+".away",registry);}
+  assert.equal((await ensure(date,time+1000)).result.outcome,"reused");
+  assert.equal((await shown(date,time+1000)).coverage.deployments,"unavailable");
+});
+
 test("a persistent missing record is partial, but losing any earlier evidence refuses publication", async () => {
   const date = "2026-12-01", now = Date.parse(date+"T02:00:00Z");
   ticket("APP-1"); ticket("APP-2");

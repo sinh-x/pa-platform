@@ -17,7 +17,7 @@ ${sideRail({ nav: `<a href="/" data-icon="grid">Overview · All projects</a><a h
 <div id="results" hidden>
 <div class="views cluster" role="group" aria-label="Report view"><button aria-pressed="true">Daily Review</button><button aria-pressed="false">Needs Attention</button><button aria-pressed="false">Timeline</button></div>
 <div id="filters" role="group" aria-label="Filter tickets"><button>Created</button><button>Worked on</button><button>Done</button></div>
-<p class="hint small">Select a count to filter tickets. Select it again to clear. Deployment totals cover the whole day.</p>
+<p class="hint small">Select a filter to show matching tickets. Select it again to clear. Deployment totals cover the whole day.</p>
 <section class="panel overview" id="totals" aria-label="Deployment totals"></section>
 <div id="display"></div>
 </div>
@@ -56,6 +56,9 @@ const first=r=>r.startedAt?Date.parse(r.startedAt):Number.MAX_SAFE_INTEGER;
 const byStart=(a,b)=>first(a)-first(b)||a.id.localeCompare(b.id);
 const noRuns=()=>facts.coverage.deployments==='unavailable';
 const noTickets=()=>facts.coverage.tickets==='unavailable';
+// A deployment can be the only evidence that a ticket was active.
+const ticketTotal=value=>noTickets()||noRuns()?'Unavailable':String(value);
+const incompleteTickets=()=>facts.coverage.tickets!=='complete'||facts.coverage.deployments!=='complete';
 function describe(r){
  return (carry(r)?'Overnight · ':earlier(r)?'Started earlier · ':'')+(r.startedAt?ict(r.startedAt):'Start unknown')+' → '+
    (r.endedAt?ict(r.endedAt):r.result==='running'?name(r):'End unknown')+
@@ -108,7 +111,7 @@ function badges(t){
  return n;
 }
 function daily(list,out){
- out.append(node('h2','Active tickets · '+(noTickets()?'Unavailable':list.length)));
+ out.append(node('h2','Active tickets · '+ticketTotal(list.length)));
  const panel=node('div',undefined,'panel sheet'),table=node('table'),head=table.createTHead().insertRow();
  for(const label of ['Ticket','Activity','Runs','Deployment outcomes'])head.append(node('th',label));
  const body=table.createTBody();
@@ -124,14 +127,14 @@ function attention(list,out){
  const bucket=t=>t.runs.some(r=>['partial','failed','unknown'].includes(r.result))?0:t.runs.some(r=>r.result==='running')?1:2;
  ['Review outcomes',name({result:'running'}),'Other activity'].forEach((label,i)=>{
   const group=node('section',undefined,'panel'),items=list.filter(t=>bucket(t)===i);
-  group.append(node('h2',label+' · '+(noTickets()||noRuns()?'Unavailable':items.length)));
+  group.append(node('h2',label+' · '+ticketTotal(items.length)));
   if(noTickets()||noRuns()){groups.append(group);return;}
   for(const t of items){
    const article=node('article');
    article.dataset.ticket=t.id;
    article.append(identity(t),badges(t),details(t.runs,null,t.work==='comment'));group.append(article);
   }
-  if(!items.length)group.append(node('p','No matching tickets','muted'));
+  if(!items.length)group.append(node('p',incompleteTickets()?'No verified matches':'No matching tickets','muted'));
   groups.append(group);
  });
  out.append(groups);
@@ -180,7 +183,12 @@ function render(){
  const list=rows.filter(t=>matches(t,filter)),out=el('display');
  out.replaceChildren();
  [daily,attention,timeline][view](list,out);
- if(!list.length&&view!==1)out.append(node('p',noTickets()?'Ticket information unavailable.':rows.length?'No matching tickets':facts.coverage.tickets==='complete'?'No eligible tickets':'Ticket information is incomplete.','muted'));
+ if(!list.length&&view!==1){
+  const empty=noTickets()?'Ticket information unavailable.':
+   incompleteTickets()?'Ticket information is incomplete. No verified matches.':
+   rows.length?'No matching tickets':'No eligible tickets';
+  out.append(node('p',empty,'muted'));
+ }
 }
 views.forEach((button,i)=>button.onclick=()=>{view=i;render();});
 filters.forEach((button,i)=>button.onclick=()=>{filter=filter===i?-1:i;render();});
@@ -234,7 +242,7 @@ function display(data){
  unlinked.sort(byStart);other.sort(byStart);
  filters.forEach((button,i)=>{
   button.disabled=noTickets();
-  button.replaceChildren(labels[i],node('strong',noTickets()?'Unavailable':String(rows.filter(t=>matches(t,i)).length),'num'));
+  button.replaceChildren(labels[i],node('strong',ticketTotal(rows.filter(t=>matches(t,i)).length),'num'));
  });
  const totals=el('totals'),head=node('div',undefined,'bar'),strip=node('div',undefined,'strip'),legend=node('div',undefined,'cluster');
  if(noRuns()){

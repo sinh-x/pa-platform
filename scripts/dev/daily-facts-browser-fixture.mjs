@@ -246,11 +246,34 @@ try {
    await page.setViewportSize({width:390,height:844});
    await refresh({coverage:{tickets:"complete",deployments:"unavailable"},tickets:sample.tickets.slice(-1),deployments:[]});
    assert.match(await page.locator("#totals").innerText(),/Deployment totals unavailable/);
+   assert.deepEqual(await page.locator("#filters strong").allTextContents(),Array(3).fill("Unavailable"));
    for(const view of ["Daily Review","Needs Attention","Timeline"]){
     await page.getByText(view,{exact:true}).click();
     assert.match(await page.locator("#display").innerText(),/Deployment information unavailable/);
     assert.doesNotMatch(await page.locator("#display").innerText(),/No deployment|Other activity · 0/);
+    if(view!=="Timeline")assert.match(await page.locator("#display").innerText(),/Active tickets · Unavailable/);
+    assert.equal(await page.locator('[data-ticket="APP-18"]').count(),1);
    }
+   const created=page.locator("#filters button").first();
+   await created.click();
+   assert.match(await page.locator("#display").innerText(),/No verified matches/);
+   await created.click();
+   assert.equal(await page.locator('[data-ticket="APP-18"]').count(),1);
+   for(const deployments of ["unavailable","partial","complete"]){
+    await refresh({coverage:{tickets:"complete",deployments},tickets:[],deployments:[]});
+    const count=deployments==="unavailable"?"Unavailable":"0";
+    assert.deepEqual(await page.locator("#filters strong").allTextContents(),Array(3).fill(count));
+    for(const view of ["Daily Review","Needs Attention","Timeline"]){
+     await page.getByText(view,{exact:true}).click();
+     const text=await page.locator("#display").innerText();
+     if(view==="Daily Review")assert.ok(text.includes("Active tickets · "+count));
+     if(view==="Needs Attention")assert.ok(text.includes("Review outcomes · "+count));
+     else if(deployments==="complete")assert.match(text,/No eligible tickets/);
+     else assert.match(text,/Ticket information is incomplete/);
+     if(deployments!=="complete")assert.doesNotMatch(text,/No eligible tickets|No matching tickets/);
+    }
+   }
+   console.log("Verified missing, partial and complete deployment coverage across ticket views",activity);
    await refresh({coverage:{tickets:"unavailable",deployments:"complete"},tickets:[],deployments:sample.deployments.filter(r=>!r.links.length)});
    assert.deepEqual(await page.locator("#filters strong").allTextContents(),Array(3).fill("Unavailable"));
    assert.match(await page.locator("#totals").innerText(),/2 active deployments/);
