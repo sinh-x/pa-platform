@@ -39,6 +39,9 @@
       }:
         let
           pkgs = pkgsFor system;
+          # The fixed-output store hash depends on the pnpm major version.
+          # Keep the fetcher and offline install aligned when nixpkgs follows a host.
+          buildPnpm = pkgs.pnpm_11;
           piNode = pkgs.nodejs_24;
           packageJson = builtins.fromJSON (builtins.readFile ./package.json);
           treehouse = pkgs.callPackage ./nix/treehouse.nix {};
@@ -111,7 +114,7 @@
 
           nativeBuildInputs = with pkgs; [
             nodejs_22
-            pnpm
+            buildPnpm
             pnpmConfigHook
             makeWrapper
             python3
@@ -145,6 +148,7 @@
 
           pnpmDeps = pkgs.fetchPnpmDeps {
             inherit (finalAttrs) pname src;
+            pnpm = buildPnpm;
             hash = "sha256-iHborBoIZe9LLALxwipBvuolrhvrDnTdzVkpPWJRvfs=";
             fetcherVersion = 4;
           };
