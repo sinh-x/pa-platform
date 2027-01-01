@@ -399,7 +399,7 @@
     "packages/pa-core/src/worktree-return/interactive.ts": "d40bf7d1613a39a01114631c5b06d37471cf318b245be5054f85aa9e6f2adff4",
     "packages/pa-core/src/deploy/agy-run.ts": "eb6600617202b6e0a53e1a391c63e5d335c0e3b0b16c2bc0cb60b2e738ba5d7d",
     "packages/pa-core/src/deploy/agy-options.ts": "5ed39fbb6c4406cbbc6407975b7697b1fe5d8c7884f07dbf95e10cf6f7e8eda0",
-    "packages/pa-core/src/deploy/agy-tracking.ts": "4335b5202b37842500e199e54f43eba7ab443e17264d66e7050f20d0d4cf9d9b",
+    "packages/pa-core/src/deploy/agy-tracking.ts": "2d2e2a9b283b76276658fb76396b1e11dcf771d2dc4d65955484dfefc2a4b199",
     "packages/pa-core/src/deploy/agy-inventory.ts": "58d850f573bd1d0230e1ba2a8b1986fe9d63d856661aaeaa3a720d1443c01808",
     "packages/pa-core/src/deploy/agy-permissions.ts": "1853ca54cc16c1e8a84d0ed6b574888bb49b6afe5ce69d479b1dac26d86b0645",
     "packages/pa-core/src/deploy/agy-model.ts": "6da0a2759025676a7f37dad0fd448cad1bfb053bc6f9329915a7061eac0d2b46",

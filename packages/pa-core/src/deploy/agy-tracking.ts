@@ -129,9 +129,7 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
     };
     const argv = agyArgv(model, headless, launch.skipPermissions, prompt);
     // Someone may have ended this run while PA prepared it. Then nothing starts, and their record stays.
-    owned = false;
     requireRunning(launch);
-    owned = true;
     const native = child = spawn(executable.path, argv, {
       cwd, env, shell: false, stdio: fd === undefined ? "inherit" : ["ignore", fd, fd],
     });
@@ -174,8 +172,11 @@ async function runNative(launch: Launch, headless: boolean, started: () => void)
 /** Returns nothing unless the registry holds this exact outcome. */
 async function runAndSettle(launch: Launch, headless: boolean, started: () => void): Promise<Outcome | undefined> {
   let result: Outcome;
-  try { result = await runNative(launch, headless, started); }
-  catch { return; } // Ownership or storage may be uncertain. Do not settle another launch's record.
+  try {
+    result = await runNative(launch, headless, started);
+    // Nothing ran, so the run may have been changed or ended meanwhile. Then it is not this launch's to settle.
+    if (result.noStart) requireRunning(launch);
+  } catch { return; } // Ownership or storage may be uncertain. Do not settle another launch's record.
   return settle(launch, result) ? result : undefined;
 }
 

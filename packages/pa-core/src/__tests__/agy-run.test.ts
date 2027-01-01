@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, statSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, statSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -932,6 +932,85 @@ test("PAP-493 starts nothing after someone else has ended or changed the run", {
     assert.equal(await answer, 1);
     check(late.id);
   }
+
+  // The same holds when the preparation itself fails. Someone moves the run first, so PA records no crash on it.
+  const move = (id: string) => getDb().prepare("UPDATE deployments SET ticket_id = 'OTHER-1' WHERE deployment_id = ?").run(id);
+  const agy = join(f.dir, "agy");
+  const failures = { choice: () => {}, change: () => appendFileSync(agy, "\n"), primer: () => {}, interpreter: () => {} };
+  for (const moves of [true, false]) for (const [name, fail] of Object.entries(failures)) {
+    f.fake();
+    if (name === "interpreter") writeFileSync(agy, "#!/absent/interpreter\n", { mode: 0o700 });
+    const { id, launch } = register({}, name !== "primer");
+    let act = () => { if (moves) move(id); fail(); };
+    Object.defineProperty(launch, "skipPermissions", { get: () => { act(); act = () => {}; return name === "choice" ? undefined : true; } });
+    // The system refuses this agy only after the last check, so the change comes after that too.
+    if (name === "interpreter") act = () => {};
+    const answer = runForeground(launch);
+    if (name === "interpreter" && moves) move(id);
+    assert.equal(await answer, moves ? 1 : 127, name);
+    if (moves) check(id, false);
+    else {
+      assert.match(message(), /^agy session did not start\./, name);
+      assert.deepEqual(f.names(id), ["started", "crashed"], name);
+    }
+  }
+
+  // The background worker stops the same way.
+  for (const moves of [true, false]) {
+    f.fake();
+    const { id, dir, launch } = register({}, false);
+    assert.equal(spawnSync(mkfifo, [join(dir, "primer.md")]).status, 0);
+    const answer = detach(launch, "/private/headless.log");
+    await f.until(() => existsSync(join(dir, "agy-spawning")), "claimed run");
+    if (moves) move(id);
+    appendFileSync(agy, "\n");
+    writeFileSync(join(dir, "primer.md"), "PRIVATE late prompt");
+    assert.equal(await answer, 1);
+    if (moves) check(id, false);
+    else {
+      assert.match(message(), /^agy session did not start\./);
+      assert.deepEqual(f.names(id), ["started", "crashed"]);
+    }
+  }
+});
+
+test("PAP-493 repeats nothing when the final record is saved but its confirmation is lost", { timeout: 120_000 }, async t => {
+  const f = skipFixture(t);
+  const { register, message } = launches(t, f);
+  // Every PA process that this test starts loses the reply right after an end was committed.
+  const lose = join(f.dir, "lose.mjs");
+  writeFileSync(lose, `import { createRequire } from "node:module";
+    const Database = createRequire(${JSON.stringify(import.meta.url)})("better-sqlite3"), real = Database.prototype.transaction;
+    Database.prototype.transaction = function (body) {
+      const run = real.call(this, body), { immediate } = run;
+      const lossy = (...args) => run(...args);
+      lossy.immediate = (...args) => {
+        const result = immediate(...args);
+        if (["completed", "crashed"].includes(result?.event?.event)) throw new Error("reply lost");
+        return result;
+      };
+      return lossy;
+    };`);
+  process.env.NODE_OPTIONS = `--import=${lose}`;
+  const uncertain = (text: string, id: string) => {
+    assert.match(text, new RegExp(`agy tracking state is uncertain\\.\\n[\\s\\S]*${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.doesNotMatch(text, /did not start|partial outcome|process failure|PRIVATE objective/);
+  };
+  for (const mode of [[], ["--headless"]]) {
+    writeFileSync(f.calls, "");
+    const { status, stderr, stdout, id } = await f.run(skip, ...mode, "--objective", "PRIVATE objective");
+    assert.equal(status, mode.length ? 0 : 1, stderr + stdout);
+    const log = join(f.usage, "deployments", id, "headless.log");
+    uncertain(mode.length ? await f.until(() => { const text = readFileSync(log, "utf8"); return text.includes("uncertain") && text; }, "late notice") : stderr, id);
+    assert.deepEqual(f.names(id), ["started", "pid", "completed"]);
+    assert.equal(f.native().length, 1);
+  }
+  // The same loss before any start was acknowledged.
+  const { id, launch } = register({ skipPermissions: undefined });
+  assert.equal(await detach(launch, "/private/headless.log"), 1);
+  uncertain(message(), id);
+  assert.deepEqual(f.names(id), ["started", "crashed"]);
+  assert.equal(f.native().length, 1);
 });
 
 test("PAP-493 settles an interrupted run by what the launcher observed", { timeout: 180_000 }, async t => {
