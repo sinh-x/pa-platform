@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, statSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, statSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -245,7 +245,8 @@ test("PAP-493 accepts only the complete verified agy help layout", () => {
     ["note on same stream", nativeHelp + "--no-server is no longer supported\n", ""], ["indented note", nativeHelp + "  --no-server is no longer supported\n", ""],
     ["note on other stream", nativeHelp, "--no-server is no longer supported\n"], ["note on stdout", "--no-server is no longer supported\n", nativeHelp],
     ["note in another row", nativeHelp.replace("(fail if none is running)", "(replaces --no-server)"), ""],
-    ["undashed note", nativeHelp + "  Dangerously-Skip-Permissions is ignored\n", ""],
+    ["undashed note", nativeHelp.replace("Add a directory", "Add a directory (dangerously-skip-permissions is ignored)"), ""],
+    ["note in other case", nativeHelp.replace("Add a directory", "Add a directory (see --No-Server)"), ""],
     ["control character", nativeHelp.replace("List available", "List \x1b[31mavailable"), ""], ["carriage return", nativeHelp.replaceAll("\n", "\r\n"), ""],
   ] as const) assert.equal(readDeclarations(stdout, stderr), "layout", name);
   for (const [name, help, missing] of [
@@ -281,6 +282,7 @@ test("PAP-493 bounds the help query and rechecks the executable", t => {
   assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_536)}`), "supported");
   assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_537)}`), "failed");
   assert.equal(check("fs.writeSync(2, help); fs.writeSync(2, Buffer.from([0x20, 0x20, 0xff, 0x0a]));"), "failed");
+  assert.equal(check("fs.writeSync(2, Buffer.from([0xef, 0xbb, 0xbf])); fs.writeSync(2, help);"), "layout");
   assert.equal(check("fs.writeSync(2, help); process.exit(3);"), "failed");
   assert.equal(check('fs.writeSync(2, help); process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);'), "failed");
   assert.equal(check('fs.writeSync(2, help); fs.appendFileSync(process.argv[1], " ");'), "changed");
@@ -725,7 +727,7 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
   message();
 
   // Another writer settles first, or the settlement reply is lost. PA keeps the record and says so.
-  f.fake(`const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(0); }, 20);`);
+  f.fake(`const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(Number(fs.readFileSync(${JSON.stringify(release)}, "utf8"))); }, 20);`);
   const race = register();
   const racing = runForeground(race.launch);
   await f.until(() => f.names(race.id).includes("pid"), "native PID");
@@ -758,6 +760,26 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
     assert.deepEqual(getDeploymentEvents(id), kept);
   }
 
+  // The kind of end is not enough. PA confirms another writer's record only if every detail is the same.
+  // The registry itself refuses an end from another team.
+  const failed = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 9, error: "The native agy process exited with code 9." });
+  for (const [end, exit, changes] of [
+    [same, 0, [{ status: "success" }, { exit_code: 3 }, { summary: "other" }]],
+    [failed, 9, [{}, { exit_code: 3 }, { error: "other" }]],
+  ] as const) for (const change of changes) {
+    rmSync(release);
+    const { id, launch } = register(), running = runForeground(launch), label = `${exit} ${JSON.stringify(change)}`;
+    await f.until(() => f.names(id).includes("pid"), "native PID");
+    appendRegistryEvent({ ...end(id), ...change });
+    const kept = getDeploymentEvents(id), changed = Object.keys(change).length > 0;
+    message();
+    writeFileSync(`${release}.new`, String(exit));
+    renameSync(`${release}.new`, release);
+    assert.equal(await running, changed ? 1 : exit, label);
+    assert.match(message(), changed ? unsettled : /^PA recorded an agy process failure/, label);
+    assert.deepEqual(getDeploymentEvents(id), kept, label);
+  }
+
   rmSync(release);
   const lost = register();
   const losing = runForeground(lost.launch);
@@ -774,7 +796,7 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
   closeDb();
   process.env.PA_REGISTRY_DB = registry;
   assert.deepEqual(f.names(lost.id), ["started", "pid"]);
-  assert.equal(f.native().length, 7);
+  assert.equal(f.native().length, 13);
 
   // The same cases after an acknowledged background start. Nobody listens any more, so PA leaves a private notice.
   const notice = /^PRIVATE native stderr\n\n(agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for [\s\S]+)$/;
@@ -805,7 +827,7 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
     assert.equal(full, "PRIVATE native stderr\n\n" + text + "late tool line\n");
     getDb().exec("DROP TRIGGER IF EXISTS refuse_end");
   }
-  assert.equal(f.native().length, 10);
+  assert.equal(f.native().length, 16);
 });
 
 test("PAP-493 stops when agy changes between the support check and the start", { timeout: 180_000 }, async t => {
@@ -903,6 +925,14 @@ test("PAP-493 starts nothing after someone else has ended or changed the run", {
     if (ended) assert.equal(getDeploymentEvents(id)[1].error, "other owner");
     assert.deepEqual(f.native(), []);
   };
+  // A registered run that differs from this launch in one point belongs to someone else. PA does not even claim it.
+  for (const column of ["runtime", "team", "mode", "repo", "ticket_id", "models"]) {
+    const { id, dir, launch } = register();
+    getDb().prepare(`UPDATE deployments SET ${column} = ? WHERE deployment_id = ?`).run(column === "models" ? '{"agy":"N"}' : "other", id);
+    assert.equal(await runForeground(launch), 1, column);
+    check(id, false);
+    assert.ok(!existsSync(join(dir, "agy-spawning")), column);
+  }
   for (const skipPermissions of [true, false]) {
     // PA reads the permission choice after it has claimed the run. The other end arrives at that moment.
     const { id, launch } = register();
