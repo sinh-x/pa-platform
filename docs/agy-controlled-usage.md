@@ -104,9 +104,9 @@ not a sandbox. PA has no separate option for it.
 
 Before a preview or a launch with this option, PA runs `agy --help` once and
 requires both native options in the exact form it has verified. A different
-layout or description, no answer within five seconds, or a changed executable
-stops the request. PA never falls back to an ordinary run. Compare `agy --help`
-with the installation owner, then repeat the command.
+layout or description, an error, no answer within five seconds, or a changed
+executable stops the request. PA never falls back to an ordinary run. Compare
+`agy --help` with the installation owner, then repeat the command.
 
 This check reads what the binary declares. It cannot show that a build honors
 the options. PA also stops when the help holds an extra note it can recognize.
@@ -129,11 +129,13 @@ exit. PA does not carry the option over to another run.
 If PA has registered the run and can prove that Antigravity never started, it
 records one crash and prints "agy session did not start" with the original ID.
 Fix the reported cause before you start a new run. If PA cannot confirm the
-start or the final record, it says that the state is uncertain. For a background
-run that has already started, PA adds this notice to the private `headless.log`
-and to `pa status <id> --activity`. Both writes can fail. `pa status` then still
-shows `running`, or an end that someone else recorded, and neither proves what
-happened. Do not repeat the work until the original run is reconciled.
+start or the final record, or if someone else ended or changed the run before
+Antigravity started, it says that the state is uncertain. For a background run
+that has already started, PA adds this notice to the private `headless.log` and
+to `pa status <id> --activity`. Both writes can fail. `pa status` can show
+`running`, an end that PA saved without a confirmation, or an end that someone
+else recorded. None of them proves what happened. Do not repeat the work until
+the original run is reconciled.
 
 Antigravity can resume a conversation outside PA with its own options. Nobody
 has verified yet whether a conversation from such a run then asks for permission
@@ -154,12 +156,13 @@ again. Check that on the isolated host before you rely on it.
 Write down the stop time, the deployment ID, the action and what remained,
 separately from the PA record. That record depends on what you stopped:
 
-- **The PA launcher, with SIGINT, SIGTERM or SIGHUP:** PA passes the signal on. It
-  records a crash when Antigravity ends, even if Antigravity then exits normally.
+- **The PA launcher, with SIGINT, SIGTERM or SIGHUP:** once Antigravity runs, PA
+  passes the signal on. It records a crash when Antigravity ends, even if
+  Antigravity then exits normally.
 - **The PA launcher, by force:** nothing is passed on or recorded. The run stays
   `running` in `pa status`, and Antigravity can keep working without prompts.
-- **Only Antigravity:** if it exits normally, PA cannot see the stop and records a
-  partial outcome.
+- **Only Antigravity:** if it exits normally, PA cannot see the stop and records
+  a partial outcome. Otherwise it records a crash.
 
 Keep the private files and compare the real effects before you repeat anything.
 

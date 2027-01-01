@@ -1017,14 +1017,16 @@ test("PAP-493 settles an interrupted run by what the launcher observed", { timeo
   const f = skipFixture(t);
   const descendant = join(f.dir, "descendant");
   const parentOf = (pid: number) => Number(/\) \S (\d+)/.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))![1]);
-  // The native run starts a tool that outlives it, then waits. `trap` turns a direct stop into exit zero.
-  const body = (trap: boolean) => `${trap ? 'process.on("SIGTERM", () => process.exit(0));' : ""}
+  // The native run starts a tool that outlives it, then waits. `trap` turns that signal into exit zero.
+  const body = (trap?: string) => `${trap ? `process.on("${trap}", () => process.exit(0));` : ""}
     const tool = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
     tool.unref(); fs.writeFileSync(${JSON.stringify(descendant)} + process.pid, String(tool.pid)); setTimeout(() => process.exit(9), 60000);`;
-  for (const mode of [[], ["--headless"]]) for (const [target, trap, status, code] of [
-    ["launcher", false, "crashed", 143], ["launcher", true, "crashed", 143], ["native", false, "crashed", 143], ["native", true, "partial", 0],
+  for (const mode of [[], ["--headless"]]) for (const [target, signal, trap, status, code] of [
+    ["launcher", "SIGTERM", false, "crashed", 143], ["launcher", "SIGTERM", true, "crashed", 143],
+    ["launcher", "SIGINT", true, "crashed", 130], ["launcher", "SIGHUP", true, "crashed", 129],
+    ["native", "SIGTERM", false, "crashed", 143], ["native", "SIGTERM", true, "partial", 0],
   ] as const) {
-    f.fake(body(trap));
+    f.fake(body(trap ? signal : undefined));
     writeFileSync(f.calls, "");
     const { child, done } = f.start(skip, ...mode, "--objective", "x");
     const native = await f.until(() => f.native()[0], "native run");
@@ -1034,8 +1036,8 @@ test("PAP-493 settles an interrupted run by what the launcher observed", { timeo
     const launcher = mode.length ? parentOf(native.pid) : child.pid!;
     const id = started?.id ?? await f.until(() => readdirSync(join(f.usage, "deployments")).find(name => queryDeploymentStatus(name)?.pid === native.pid), "PID record");
     assert.equal(queryDeploymentStatus(id)?.status, "running");
-    process.kill(target === "native" ? native.pid : launcher, "SIGTERM");
-    const label = [target, trap, ...mode].join(" ");
+    process.kill(target === "native" ? native.pid : launcher, signal);
+    const label = [target, signal, trap, ...mode].join(" ");
     assert.equal((await f.settled(id)).status, status, label);
     if (!started) assert.equal((await done).status, code, label);
     const events = getDeploymentEvents(id);
@@ -1050,7 +1052,7 @@ test("PAP-493 settles an interrupted run by what the launcher observed", { timeo
 
   // Nothing is passed on or recorded when the launcher is killed by force.
   for (const mode of [[], ["--headless"]]) {
-    f.fake(body(false));
+    f.fake(body());
     writeFileSync(f.calls, "");
     const { child, done } = f.start(skip, ...mode, "--objective", "x");
     const { pid } = await f.until(() => f.native()[0], "native run");
