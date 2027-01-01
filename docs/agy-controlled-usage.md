@@ -109,12 +109,15 @@ stops the request. PA never falls back to an ordinary run. Compare `agy --help`
 with the installation owner, then repeat the command.
 
 This check reads what the binary declares. It cannot show that a build honors
-the options. As of 2026-12-30 no Antigravity build is qualified for this option.
-The verified help text comes from version 1.6.3, which still needs trials on an
-isolated host. After any Antigravity update, treat the new build as unqualified,
-even with the same help text, until the runtime owner has repeated the trials.
-The runtime tool matrix, kept outside this repository, holds the current
-evidence. PA does not enforce it.
+the options. PA also stops when the help holds an extra note it can recognize.
+It cannot recognize a note written and aligned exactly like one more command or
+option, so read the help of a new build yourself. As of 2026-12-30 no
+Antigravity build is qualified for this option. The verified help text comes
+from version 1.6.3, which still needs trials on an isolated host. After any
+Antigravity update, treat the new build as unqualified, even with the same help
+text, until the runtime owner has repeated the trials. The runtime tool matrix,
+kept outside this repository, holds the current evidence. PA does not enforce
+it.
 
 ### What you see
 
