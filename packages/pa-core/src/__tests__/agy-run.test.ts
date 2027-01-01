@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, statSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, statSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeploymentActivity } from "../activity/index.js";
 import { runCoreCommand } from "../cli/core-command.js";
-import { closeDb } from "../registry/db.js";
-import { getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus } from "../registry/index.js";
+import { closeDb, getDb } from "../registry/db.js";
+import { appendRegistryEvent, getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
+import type { RegistryEvent } from "../types.js";
 import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
 import { agyIntent, selectAgyModel } from "../deploy/agy-model.js";
+import { fileDigest, plan as planAssignment } from "../deploy/agy-assignment.js";
 import { parseInventory } from "../deploy/agy-inventory.js";
-import type { DeclarationOwner } from "../deploy/agy-options.js";
+import { parseAgyOptions, type DeclarationOwner } from "../deploy/agy-options.js";
+import { agyArgv, checkSkipSupport, readDeclarations } from "../deploy/agy-permissions.js";
+import { detach, runForeground, type Launch } from "../deploy/agy-tracking.js";
+import { emitTrackedStart } from "../deploy/events.js";
+import { bindTrackedExecutable } from "../deploy/tracked-effort.js";
 import { parseTeamYamlContent } from "../yaml-parser.js";
 
 const rows = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
@@ -21,6 +28,8 @@ const rows = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
       .map(level => `gemini-${family}-${level}`))];
 const listing = rows.map(id => id + "\tDisplay name\n").join("");
 const plain = { local: {}, external: {} };
+// The tests below replace PATH, so resolve this tool first.
+const mkfifo = (process.env.PATH ?? "").split(":").map(dir => join(dir, "mkfifo")).find(file => existsSync(file)) ?? "mkfifo";
 const teamYaml = "name: analyst\ndescription: Demo\nobjective: Demo\nagents: []\nreasoning_effort: xhigh\n";
 const builder = teamYaml.replace("analyst", "builder").replace("xhigh", "medium") + `default_mode: implement
 deploy_modes:
@@ -198,6 +207,909 @@ ${body}`, { mode: 0o700 });
   assert.equal(readFileSync(join(dir, "builder.yaml"), "utf8"), builder);
 });
 
+const skip = "--dangerously-skip-permissions";
+const skipRow = "  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting\n";
+const serverRow = "  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n";
+const nativeHelp = "Usage of agy:\n  --add-dir                       Add a directory (repeatable) (default [])\n" +
+  "  -i                              Short alias for --prompt-interactive\n" + skipRow + serverRow +
+  "  --server                        Attach to a running shared CLI server (fail if none is running)\n\n" +
+  "Available subcommands:\n  models          List available models\n  server          Manage the shared local CLI server\n";
+const warning = "All tool permission requests will be auto-approved if agy honors this flag. PA requests a dedicated helper, not a sandbox. " +
+  "PA hooks are absent. Use only in an environment you have isolated. PA does not check isolation.";
+const ordinary = "A live run uses native permissions without PA hooks.";
+
+test("PAP-493 accepts only the complete verified agy help layout", () => {
+  assert.equal(readDeclarations(nativeHelp, ""), "supported");
+  assert.equal(readDeclarations("", nativeHelp), "supported");
+  assert.equal(readDeclarations(" \n", nativeHelp), "supported");
+  // The unchanged output of agy 1.6.3, captured from stderr on 2026-12-30.
+  const captured = readFileSync(new URL("./fixtures/agy-1.6.3-help.txt", import.meta.url), "utf8");
+  assert.equal(readDeclarations("", captured), "supported");
+  assert.equal(readDeclarations(captured, ""), "supported");
+  const note = "  Note: all options above are ignored in this build\n";
+  const command = "  all  options above are ignored in this build\n";
+  for (const help of [note, command].flatMap(text => [captured + text, captured + "\n" + text, captured.replace("  acp ", text + "  acp ")])
+    .concat(captured + "\n" + command.replace("all  ", "all             "), captured.replace("  models ", "\n  models "), captured + "\n",
+      captured.slice(0, captured.indexOf("  acp ")))) {
+    assert.equal(readDeclarations("", help), "layout");
+    assert.equal(readDeclarations(help, ""), "layout");
+  }
+  // A note among the options must also share their column. One aligned like an option passes, see the guide.
+  const optionNote = (name: string, column: number) => captured.replace("\n\n", "\n" + `  ${name}`.padEnd(column) + "All options above are ignored in this build\n\n");
+  for (const [help, expected] of [[optionNote("--note", 10), "layout"], [optionNote("-n", 33), "layout"], [optionNote("--note", 35), "layout"],
+    [optionNote("--note", 34), "supported"]] as const) {
+    assert.equal(readDeclarations("", help), expected);
+    assert.equal(readDeclarations(help, ""), expected);
+  }
+  const [options, commands] = nativeHelp.split("\n\n");
+  for (const [name, stdout, stderr] of [
+    ["empty", "", ""], ["both streams", nativeHelp, nativeHelp], ["split block", options + "\n", "\n" + commands],
+    ["split row", nativeHelp.replace(serverRow, ""), serverRow],
+    ["prefix", "Note\n" + nativeHelp, ""], ["blank first line", "\n" + nativeHelp, ""], ["other header", nativeHelp.replace("agy:", "agy2:"), ""],
+    ["duplicate skip row", nativeHelp.replace(skipRow, skipRow + skipRow), ""], ["duplicate server row", nativeHelp.replace(serverRow, serverRow + serverRow), ""],
+    ["row prefix", nativeHelp.replace(serverRow, "[old]" + serverRow), ""], ["prose in block", nativeHelp.replace(serverRow, serverRow + "Deprecated options follow\n"), ""],
+    ["no blank line", nativeHelp.replace("\n\n", "\n"), ""], ["no subcommands header", nativeHelp.replace("Available subcommands:\n", ""), ""],
+    ["early blank line", nativeHelp.replace(skipRow, "\n" + skipRow), ""], ["text after subcommands", nativeHelp + "Done\n", ""],
+    ["note on same stream", nativeHelp + "--no-server is no longer supported\n", ""], ["indented note", nativeHelp + "  --no-server is no longer supported\n", ""],
+    ["note on other stream", nativeHelp, "--no-server is no longer supported\n"], ["note on stdout", "--no-server is no longer supported\n", nativeHelp],
+    ["note in another row", nativeHelp.replace("(fail if none is running)", "(replaces --no-server)"), ""],
+    ["undashed note", nativeHelp.replace("Add a directory", "Add a directory (dangerously-skip-permissions is ignored)"), ""],
+    ["note in other case", nativeHelp.replace("Add a directory", "Add a directory (see --No-Server)"), ""],
+    ["changed spacing", nativeHelp.replace("--no-server  ", "--no-server "), ""], ["no options", "Usage of agy:\n\n" + commands, ""],
+    ["control character", nativeHelp.replace("List available", "List \x1b[31mavailable"), ""], ["carriage return", nativeHelp.replaceAll("\n", "\r\n"), ""],
+  ] as const) assert.equal(readDeclarations(stdout, stderr), "layout", name);
+  for (const [name, help, missing] of [
+    ["skip absent", nativeHelp.replace(skipRow, ""), [skip]], ["server absent", nativeHelp.replace(serverRow, ""), ["--no-server"]],
+    ["both absent", nativeHelp.replace(skipRow + serverRow, ""), [skip, "--no-server"]],
+    ["lookalike option", nativeHelp.replace("--no-server      ", "--no-server-cache"), ["--no-server"]],
+    ["longer description", nativeHelp.replace("a shared server\n", "a shared server (deprecated)\n"), ["--no-server"]],
+    ["changed description", nativeHelp.replace("Auto-approve all", "Auto-approve some"), [skip]],
+  ] as const) assert.deepEqual(readDeclarations("", help), { missing }, name);
+});
+
+test("PAP-493 bounds the help query and rechecks the executable", t => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-help-"));
+  const original = process.env;
+  t.after(() => { process.env = original; rmSync(dir, { recursive: true, force: true }); });
+  process.env = { PATH: dir, HOME: dir };
+  const binary = join(dir, "agy");
+  const check = (body: string) => {
+    writeFileSync(binary, `#!${process.execPath}\nconst fs = require("node:fs");\nconst help = ${JSON.stringify(nativeHelp)};\n${body}`, { mode: 0o700 });
+    return checkSkipSupport(bindTrackedExecutable("agy", "/", process.env, true)!);
+  };
+  const pad = (total: number) => `fs.writeSync(2, help + "  x               " + "y".repeat(${total} - help.length - 19) + "\\n");`;
+  // The limit also holds for an agy that ignores a stop request and leaves its output open in another process.
+  const from = Date.now();
+  assert.equal(check(`process.on("SIGTERM", () => {});
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" }); setTimeout(() => {}, 20000);`), "timeout");
+  const waited = Date.now() - from;
+  assert.ok(waited >= 5_000 && waited < 10_000, `waited ${waited} ms`);
+  assert.equal(check(pad(65_536)), "supported");
+  assert.equal(check(pad(65_537)), "failed");
+  // Each stream is within the limit. Together they are not.
+  assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_536)}`), "supported");
+  assert.equal(check(`fs.writeSync(1, " ".repeat(40000)); ${pad(25_537)}`), "failed");
+  assert.equal(check("fs.writeSync(2, help); fs.writeSync(2, Buffer.from([0x20, 0x20, 0xff, 0x0a]));"), "failed");
+  assert.equal(check("fs.writeSync(2, Buffer.from([0xef, 0xbb, 0xbf])); fs.writeSync(2, help);"), "layout");
+  assert.equal(check("fs.writeSync(2, help); process.exit(3);"), "failed");
+  assert.equal(check('fs.writeSync(2, help); process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);'), "failed");
+  assert.equal(check('fs.writeSync(2, help); fs.appendFileSync(process.argv[1], " ");'), "changed");
+  assert.equal(check("fs.writeSync(2, help); fs.unlinkSync(process.argv[1]);"), "changed");
+});
+
+test("PAP-493 previews the explicit permission skip and refuses every other form", { timeout: 120_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "agy-skip-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const built = fileURLToPath(new URL("../../dist/cli/launcher.js", import.meta.url));
+  const launcher = existsSync(built) ? [built] :
+    ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../cli/launcher.ts", import.meta.url))];
+  const say = (text: string) => `process.stderr.write(${JSON.stringify(text)});`;
+  let count = 0;
+  const run = async (args: readonly string[], { help = say(nativeHelp), env = {}, team = teamYaml } = {}) => {
+    const dir = join(root, String(count++)), home = join(dir, "home"), work = join(dir, "work"), calls = join(dir, "calls");
+    for (const path of [dir, home, work]) mkdirSync(path);
+    writeFileSync(calls, "");
+    writeFileSync(join(dir, "analyst.yaml"), team);
+    writeFileSync(join(dir, "agy"), `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify([process.argv.slice(2), process.cwd(), Object.keys(process.env)]) + "\\n");
+if (process.argv[2] === "models") process.stdout.write(${JSON.stringify(listing)}); else { ${help} }`, { mode: 0o700 });
+    const child = spawn(process.execPath, [...launcher, "run", "agy", ...args], { cwd: work, stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home, PA_PLATFORM_TEAMS: dir,
+        PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: join(home, "usage"), ...env } });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    const status = await new Promise(done => child.once("close", done));
+    // Every case here is a preview or a refusal. Neither may leave a file.
+    assert.deepEqual([readdirSync(home), readdirSync(work)], [[], []], args.join(" "));
+    assert.doesNotMatch(stdout + stderr, /PRIVATE|\x1b/);
+    return { status, stdout, stderr, calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) };
+  };
+  const cases: (() => Promise<void>)[] = [];
+  const query = (name: string) => [[name], "/", ["HOME"]];
+  const objective = ["--objective", "PRIVATE"];
+
+  for (const args of [[skip, "--dry-run", ...objective], ["--dry-run", skip, ...objective], ["--dry-run", ...objective, skip],
+    ["--dry-run", skip, "--team", "analyst"], ["--dry-run", skip, ...objective, "--ticket=PAP-493", "--ticket-worktree"]]) {
+    for (const mode of [[], ["--headless"]]) {
+      cases.push(async () => {
+        // The mode goes first, so that the switch keeps its first, middle or last position.
+        const result = await run(args[0] === skip ? [...args, ...mode] : [...mode, ...args]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stderr, "");
+        const model = "gemini-4-neon-" + (args.includes("analyst") ? "xhigh" : "medium");
+        assert.ok(result.stdout.includes(`\nProposed command: agy --model ${model} ${skip} --no-server ${mode.length ? "-p" : "-i"} <private prompt>\n`), result.stdout);
+        assert.match(result.stdout, /No job started[\s\S]*No result declared/);
+        assert.ok(result.stdout.includes(warning));
+        assert.doesNotMatch(result.stdout, /native permissions|--sandbox/);
+        assert.deepEqual(result.calls, [query("models"), query("--help")]);
+      });
+    }
+  }
+  const preview = ["--dry-run", ...objective];
+  for (const args of [
+    [...preview, skip, skip], [...preview, skip + "=true"], [...preview, skip + "="], [...preview, skip + "=false"], [...preview, skip, "true"],
+    [...preview, "--yolo"], [...preview, "--skip-permissions"], [...preview, "--Dangerously-Skip-Permissions"], [...preview, "-dangerously-skip-permissions"],
+    [...preview, skip, "--no-server"], [...preview, skip, "--server"], [...preview, "--no-server"], [...preview, skip, "--sandbox"],
+    [...preview, skip, "extra"], [...preview, skip, "--", "-p"], [...preview, "--", skip], ["--dry-run", "--objective", skip], ["--dry-run", "--objective=" + skip],
+    [skip, "--help"],
+    // Existing blocked combinations stay blocked.
+    [skip, "--dry-run", "--headless"], [skip, "--dry-run", "--mode", "implement"], [skip, "--dry-run", "--team", "missing"],
+    [skip, "--dry-run", "--tracking-only"], [skip, "--dry-run", "--ticket", "bad"], [skip, "--dry-run", "--ticket-worktree"],
+    [skip, "--dry-run", "--result", "answer-only", "--result-ref", "PRIVATE"], [skip, "--dry-run", "--result-ref", "PRIVATE"],
+    [skip, "--ticket=PAP-493", "--ticket-worktree"], [skip, "--result", "answer-only"],
+  ]) cases.push(async () => {
+    const result = await run(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "");
+    diagnostic(result.stderr);
+    assert.deepEqual(result.calls, [], args.join(" "));
+  });
+  // Only the exact argument opts in. The same text elsewhere is data.
+  for (const mode of [[], ["--headless"]]) cases.push(async () => {
+    const args = ["--dry-run", "--team", "analyst", ...mode, "--objective"];
+    const expected = await run([...args, "PRIVATE"]);
+    const result = await run([...args, `PRIVATE use ${skip} --no-server`], {
+      team: teamYaml.replace("objective: Demo", `objective: "Use ${skip}"`),
+      env: { PA_AGY_SKIP_PERMISSIONS: "1", PA_TASK_OWNER: skip, PA_AGY_ARGS: skip, AGY_FLAGS: skip },
+    });
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.deepEqual(result, expected);
+    assert.deepEqual(result.calls, [query("models")]);
+    assert.ok(result.stdout.includes(`Proposed command: agy --model gemini-4-neon-xhigh ${mode.length ? "-p" : "-i"} <private prompt>\n`));
+    assert.ok(result.stdout.endsWith(ordinary + "\n"));
+    assert.doesNotMatch(result.stdout, /auto-approved|dangerously|--no-server/);
+  });
+  cases.push(async () => {
+    const help = await run(["--help"]);
+    assert.equal(help.status, 0);
+    assert.deepEqual(help.calls, []);
+    assert.match(help.stdout, /--dangerously-skip-permissions\n[\s\S]*For this run only[\s\S]*interactive and headless[\s\S]*not a sandbox[\s\S]*PA does not check isolation[\s\S]*Ordinary native permissions apply unless[\s\S]*Only available in preview:/);
+  });
+  const reasons = new Set<string>();
+  const faults: [string, RegExp][] = [
+    ["setInterval(() => {}, 1000);", /within five seconds/],
+    ['console.error("PRIVATE"); process.exit(3);', /query failed/],
+    [say("PRIVATE\n" + nativeHelp), /does not recognise the layout/],
+    [say(nativeHelp + "  Note: all options above are ignored in this build\n"), /does not recognise the layout/],
+    [say(nativeHelp.replace("--no-server      ", "--no-server-cache")), /does not list --no-server in the form/],
+    [say(nativeHelp.replace(skipRow, "")), /does not list --dangerously-skip-permissions in the form/],
+    [say(nativeHelp.replace(skipRow + serverRow, "")), /does not list --dangerously-skip-permissions or --no-server in the form/],
+    [say(nativeHelp) + 'fs.appendFileSync(process.argv[1], " ");', /executable changed/],
+  ];
+  for (const [help, reason] of faults) cases.push(async () => {
+    const result = await run([...preview, skip], { help });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    diagnostic(result.stderr);
+    assert.match(result.stderr, reason);
+    assert.match(result.stderr, /Check the output of agy --help with the installation owner/);
+    assert.deepEqual(result.calls, [query("models"), query("--help")]);
+    reasons.add(/Reason: (.*) Correction:/.exec(result.stderr)![1]);
+  });
+  // Each case owns its directory, so cases can overlap.
+  const pending = cases.values();
+  await Promise.all(Array.from({ length: 4 }, async () => { for (const next of pending) await next(); }));
+  assert.equal(reasons.size, faults.length - 1, "two faults share the layout reason");
+});
+
+test("PAP-493 leaves ordinary argv and controlled assignments without the skip", t => {
+  assert.deepEqual(agyArgv("M", false, false, "P"), ["--model", "M", "-i", "P"]);
+  assert.deepEqual(agyArgv("M", true, false, "P"), ["--model", "M", "-p", "P"]);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-assign-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const primary = join(dir, "primary"), checkout = join(dir, "checkout"), brief = join(dir, skip + ".md");
+  mkdirSync(primary);
+  mkdirSync(checkout);
+  writeFileSync(brief, skip);
+  const start = "a".repeat(40);
+  const effect = { id: "phase", owner: "owner", kind: "phase", target: checkout, operation: "change", before: start, expected: skip } as const;
+  const { args } = planAssignment({
+    assignment: { intent: "intent", parent: "d-aaaaaa", issuer: "pi", child: "agy", route: "background", ticket: "PAP-493", version: "v1",
+      project: "pa-platform", phase: "P1", attempt: 1, obligation: "phase", primary, checkout, branch: "feature/x", start, brief,
+      digest: fileDigest(brief), paths: ["a"], generated: [], checks: [skip],
+      declaration: { kind: "pair", ref: "result-1", effects: [effect, { ...effect, id: "report", kind: "report", operation: "ensure" }] } },
+    manager: { id: "d-aaaaaa", runtime: "pi", project: "pa-platform", primary, ticket: "PAP-493", team: "builder", mode: "manager", status: "running", process: "1" },
+    accepted: { ticket: "PAP-493", project: "pa-platform", version: "v1", branch: "feature/x" },
+    guide: "guide", adapter: "adapter",
+  });
+  assert.ok(args.some(arg => arg.includes(skip)), "the brief path carries the text as data");
+  assert.ok(!args.includes(skip) && !args.includes("--no-server"));
+  const parsed = parseAgyOptions(args);
+  assert.ok(parsed && !Object.hasOwn(parsed, "dangerously-skip-permissions"));
+});
+
+/** The start time tells a process from a later one that was given the same ID. */
+const startOf = (pid: number): string | undefined => {
+  try { return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19]; } catch { return undefined; }
+};
+/** Processes to stop when a test ends early. A process that has gone, or now has another start time, is never signalled. */
+function leftovers(start = startOf, kill: (pid: number, signal: "SIGKILL") => void = process.kill) {
+  const known = new Map<number, string>();
+  return {
+    add: (pid: number) => { const time = start(pid); if (time) known.set(pid, time); },
+    stop: () => {
+      for (const [pid, time] of known) if (start(pid) === time) { try { kill(pid, "SIGKILL"); } catch { /* Already stopped. */ } }
+      known.clear();
+    },
+  };
+}
+
+/** A private PA home with one fake agy. Metadata queries answer at once; a native run executes `body`. */
+function skipFixture(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-live-")));
+  const home = join(dir, "home"), usage = join(home, "usage"), calls = join(dir, "calls"), settings = join(home, "settings.json");
+  const original = process.env;
+  const survivors = leftovers();
+  t.after(() => {
+    survivors.stop();
+    closeDb();
+    process.env = original;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(home, "teams"), { recursive: true });
+  writeFileSync(join(home, "teams/analyst.yaml"), teamYaml);
+  writeFileSync(settings, '{"permissions":"ask"}');
+  writeFileSync(calls, "");
+  process.env = { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home,
+    PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: usage };
+  const fake = (body = "", help = nativeHelp) => writeFileSync(join(dir, "agy"), `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, pid: process.pid, cwd: process.cwd(), env: Object.keys(process.env),
+  warned: !!process.env.LAUNCHER_STDERR && fs.readFileSync(process.env.LAUNCHER_STDERR, "utf8").includes(${JSON.stringify(warning)}) }) + "\\n");
+if (args[0] === "models") process.stdout.write(${JSON.stringify(listing)});
+else if (args[0] === "--help") process.stderr.write(${JSON.stringify(help)});
+else { process.stderr.write("PRIVATE native stderr\\n"); ${body} }
+`, { mode: 0o700 });
+  fake();
+  const built = fileURLToPath(new URL("../../dist/cli/launcher.js", import.meta.url));
+  const launcher = existsSync(built) ? [built] :
+    ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../cli/launcher.ts", import.meta.url))];
+  let starts = 0;
+  const start = (...args: string[]) => {
+    const errors = join(dir, `stderr-${starts++}`), fd = openSync(errors, "a");
+    const child = spawn(process.execPath, [...launcher, "run", "agy", ...args],
+      { cwd: dir, env: { ...process.env, LAUNCHER_STDERR: errors }, stdio: ["ignore", "pipe", fd] });
+    closeSync(fd);
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    const done = new Promise<{ status: number | null; stdout: string; stderr: string; id: string }>(resolve => child.once("exit", status => setTimeout(() => {
+      const stderr = readFileSync(errors, "utf8");
+      resolve({ status, stdout, stderr, id: /(?:for|status) (d-[a-f0-9]{6})/.exec(stdout + stderr)?.[1] ?? "" });
+    }, 50)));
+    return { child, done };
+  };
+  const log = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const native = () => log().filter(call => call.args[0] === "--model");
+  const until = async <T>(read: () => T | undefined | null | false, what: string): Promise<T> => {
+    for (const end = Date.now() + 20_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 25))) {
+      const value = read();
+      if (value) return value;
+    }
+    throw new Error("timed out: " + what);
+  };
+  const settled = (id: string) => until(() => { const row = queryDeploymentStatus(id); return row?.status !== "running" && row; }, "settlement of " + id);
+  const names = (id: string) => getDeploymentEvents(id).map(event => event.event);
+  return { dir, usage, settings, calls, fake, run: (...args: string[]) => start(...args).done, start, log, native, until, settled, names, survivors };
+}
+const live = { ordinary: "Ordinary native permissions apply.", once: (text: string, part: string) => assert.equal(text.split(part).length, 2, text) };
+
+/** Registered launches for the in-process routes, and the messages they print. */
+function launches(t: TestContext, f: ReturnType<typeof skipFixture>) {
+  const errors: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
+  let next = 0x100000;
+  const register = (change: Record<string, unknown> = {}, primer = true) => {
+    const id = "d-" + (next++).toString(16), dir = join(f.usage, "deployments", id);
+    mkdirSync(dir, { recursive: true });
+    if (primer) writeFileSync(join(dir, "primer.md"), "PRIVATE prompt");
+    emitTrackedStart({ deploymentId: id, team: "unassigned", runtime: "agy", binary: "agy", primer: join(dir, "primer.md"),
+      models: { agy: "M" }, repo: process.cwd(), mode: "tracking-only", agents: [] });
+    const launch = { id, executable: bindTrackedExecutable("agy", "/", process.env, true)!, model: "M", team: "unassigned",
+      mode: "tracking-only", hasTeam: false, skipPermissions: true, ...change } as Launch;
+    return { id, dir, launch };
+  };
+  const message = () => { const text = errors.join(""); errors.length = 0; return text; };
+  return { register, message };
+}
+
+test("PAP-493 test cleanup signals only the process it recorded", async t => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const exited = new Promise(resolve => child.once("exit", resolve)), signalled: number[] = [];
+  let time = "1";
+  const own = leftovers(), reused = leftovers(() => time, pid => signalled.push(pid));
+  t.after(() => own.stop());
+  own.add(child.pid!);
+  reused.add(child.pid!);
+  time = "2";
+  reused.stop();
+  assert.deepEqual(signalled, []);
+  own.stop();
+  await exited;
+  assert.equal(child.signalCode, "SIGKILL");
+});
+
+test("PAP-493 delivers the skip once in both modes and leaves every other run ordinary", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  const objective = `PRIVATE mention ${skip} and --no-server`;
+  const before = readFileSync(f.settings);
+  // A refusal in the private output with a clean exit is still only a partial outcome.
+  f.fake('process.stderr.write("PRIVATE permission denied by policy");');
+  for (const [args, flag] of [
+    [["--objective", objective, skip], "-i"], [[skip, "--headless", "--objective", objective], "-p"],
+    [["--team", "analyst", skip], "-i"], [["--tracking-only", "--headless", skip, "--team", "analyst"], "-p"],
+  ] as const) {
+    writeFileSync(f.calls, "");
+    const result = await f.run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.id);
+    const row = await f.settled(result.id);
+    assert.equal(row.status, "partial");
+    assert.deepEqual(f.names(result.id), ["started", "pid", "completed"]);
+    const [models, help, native, ...rest] = f.log();
+    assert.deepEqual(rest, []);
+    assert.deepEqual([models.args, help.args], [["models"], ["--help"]]);
+    for (const query of [models, help]) assert.deepEqual([query.cwd, query.env], ["/", ["HOME"]]);
+    assert.deepEqual(native.args.slice(0, 5), ["--model", row.models?.agy, skip, "--no-server", flag]);
+    assert.equal(native.args.length, 6);
+    assert.equal(native.pid, row.pid);
+    assert.equal(native.warned, true, "the warning comes before the native start");
+    assert.ok(!native.env.some((name: string) => /SKIP|PERMISSION/.test(name)));
+    // One warning on stderr before anything starts, one in the private primer, no ordinary wording.
+    const file = join(f.usage, "deployments", result.id, "primer.md"), primer = readFileSync(file, "utf8");
+    assert.equal(native.args[5], args.every(arg => arg !== "--team") ? primer
+      : `Read the PA primer at ${JSON.stringify(file)} first. Follow its instructions and begin the assigned work.`);
+    for (const text of [result.stderr, primer]) {
+      live.once(text, warning);
+      assert.doesNotMatch(text, /[Oo]rdinary native permissions|uses native permissions/);
+    }
+    if (flag === "-i") assert.ok(result.stderr.indexOf(warning) < Math.min(result.stderr.indexOf("PRIVATE native stderr"), result.stderr.indexOf("Started agy tracking")));
+    else {
+      assert.match(result.stdout, /^Started agy tracking in the background for d-[a-f0-9]{6}\. [^\n]+\nPrivate output: [^\n]+headless\.log\n$/);
+      assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE/);
+    }
+    assert.doesNotMatch(JSON.stringify(getDeploymentEvents(result.id)), /PRIVATE/);
+  }
+
+  // Overlap in both orders. The option never leaves its own run.
+  const release = join(f.dir, "release");
+  f.fake(`if (args.includes("-p")) { const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) clearInterval(poll); }, 20); setTimeout(() => process.exit(9), 60000).unref(); }`);
+  // A background start returns once the PID is saved. Wait for the native call before the log is reused.
+  const logged = async (...args: string[]) => {
+    writeFileSync(f.calls, "");
+    const result = await f.run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    await f.until(() => f.native()[0], "native call");
+    return result;
+  };
+  const plainRun = async (...args: string[]) => {
+    const result = await logged("--objective", objective, ...args);
+    assert.deepEqual(f.log().map(call => call.args[0]), ["models", "--model"]);
+    const [native] = f.native();
+    assert.deepEqual(native.args.slice(0, 3), ["--model", "gemini-4-neon-medium", args.length ? "-p" : "-i"]);
+    assert.equal(native.args.length, 4);
+    live.once(result.stderr, live.ordinary);
+    assert.doesNotMatch(result.stderr, /auto-approved|dedicated helper/);
+    return result.id;
+  };
+  const open = [(await logged(skip, "--headless", "--objective", "x")).id];
+  await plainRun();
+  open.push(await plainRun("--headless"));
+  open.push((await logged("--headless", skip, "--objective", "x")).id);
+  for (const id of open) assert.equal(queryDeploymentStatus(id)?.status, "running", id);
+  writeFileSync(release, "");
+  for (const id of open) assert.equal((await f.settled(id)).status, "partial");
+  await plainRun();
+  assert.deepEqual(readFileSync(f.settings), before);
+
+  // A live request rechecks support. An unsupported agy leaves no trace.
+  const deployments = readdirSync(join(f.usage, "deployments"));
+  f.fake("", nativeHelp.replace(serverRow, ""));
+  for (const mode of [[], ["--headless"]]) {
+    writeFileSync(f.calls, "");
+    const result = await f.run(skip, ...mode, "--objective", objective);
+    assert.deepEqual([result.status, result.stdout], [1, ""]);
+    diagnostic(result.stderr);
+    assert.match(result.stderr, /does not list --no-server in the form/);
+    assert.deepEqual(f.log().map(call => call.args), [["models"], ["--help"]]);
+  }
+  assert.deepEqual(readdirSync(join(f.usage, "deployments")), deployments);
+});
+
+test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  const { register, message } = launches(t, f);
+  const routes = [["foreground", (launch: Launch) => runForeground(launch)],
+    ["headless", (launch: Launch) => detach(launch, "/private/headless.log")]] as const;
+  const envelope = (text: string, id: string) => {
+    assert.ok(text.length <= 2000 && text.includes(id) && !/PRIVATE|Started agy/.test(text), text);
+    for (const label of ["Condition", "Source", "Reason", "Correction", "Resume Action"]) live.once(text, label + ": ");
+  };
+  for (const [route, launchRun] of routes) {
+    // Confirmed before a native process existed: one crash on the original ID and a clear message.
+    const badInterpreter = () => { writeFileSync(join(f.dir, "agy"), "#!/absent/interpreter\n", { mode: 0o700 }); return {}; };
+    for (const [name, change, reason, primer] of [
+      ["missing choice", () => ({ skipPermissions: undefined }), /permission choice/, true],
+      ["text false", () => ({ skipPermissions: "false" }), /permission choice/, true],
+      ["number", () => ({ skipPermissions: 1 }), /permission choice/, true],
+      ["null", () => ({ skipPermissions: null }), /permission choice/, true],
+      ["late drift", () => ({ executable: { ...bindTrackedExecutable("agy", "/", process.env, true)!, stamp: "old" } }), /executable changed/, true],
+      ["no primer", () => ({}), /could not prepare/, false],
+      ["no interpreter", badInterpreter, /could not be started/, true],
+    ] as const) {
+      const { id, launch } = register(change(), primer);
+      assert.equal(await launchRun(launch), route === "foreground" ? 127 : 1, `${route} ${name}`);
+      const text = message();
+      assert.ok(text.startsWith("agy session did not start.\n"), text);
+      assert.match(text, /Fix the cause, then start a new run\. PA checks a new run again and does not repeat this one/);
+      assert.doesNotMatch(text, /reconcile/);
+      envelope(text, id);
+      assert.match(text, reason, `${route} ${name}`);
+      assert.deepEqual(f.names(id), ["started", "crashed"], `${route} ${name}`);
+      assert.match(getDeploymentEvents(id)[1].error!, /agy did not start\.$/);
+      assert.equal(getDeploymentEvents(id)[1].exit_code, 127);
+      f.fake();
+    }
+    assert.deepEqual(f.native(), []);
+
+    // Unproven ownership: no terminal record, no native run, no claim that nothing started.
+    const claimed = register();
+    writeFileSync(join(claimed.dir, "agy-spawning"), "");
+    const other = register({ model: "N" });
+    for (const { id, launch } of [claimed, other, { ...claimed, launch: { ...claimed.launch, skipPermissions: "false" } as unknown as Launch }]) {
+      assert.equal(await launchRun(launch), 1);
+      const text = message();
+      assert.ok(text.startsWith("agy tracking state is uncertain.\n"), text);
+      assert.match(text, /Condition: PA could not confirm the launch for [\s\S]*reconcile its state before requesting a new launch/);
+      envelope(text, id);
+      assert.deepEqual(f.names(id), ["started"]);
+    }
+    assert.ok(!existsSync(join(other.dir, "agy-spawning")));
+    assert.deepEqual(f.native(), []);
+  }
+
+  // A supervisor that never existed is a settled no-start too.
+  const unsupervised = register(), node = process.execPath;
+  const withoutNode = async (launch: Launch) => {
+    process.execPath = join(f.dir, "absent-node");
+    try { return await detach(launch, "/private/headless.log"); } finally { process.execPath = node; }
+  };
+  assert.equal(await withoutNode(unsupervised.launch), 127);
+  const refused = message();
+  envelope(refused, unsupervised.id);
+  assert.match(refused, /^agy session did not start\.[\s\S]*supervisor startup failure[\s\S]*Fix the cause, then start a new run/);
+  assert.deepEqual(f.names(unsupervised.id), ["started", "crashed"]);
+  assert.deepEqual(f.native(), []);
+
+  // Without proven ownership it leaves the record alone, also while the owner still works.
+  const release = join(f.dir, "release");
+  f.fake(`const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(0); }, 20);`);
+  const owned = register(), mismatched = register({ model: "N" });
+  assert.equal(await detach(owned.launch, "/private/headless.log"), 0);
+  for (const { id, launch } of [owned, mismatched]) {
+    const events = f.names(id);
+    message();
+    assert.equal(await withoutNode(launch), 1);
+    const text = message();
+    assert.match(text, /^agy tracking state is uncertain\.[\s\S]*another launcher may own this run/);
+    assert.doesNotMatch(text, /session did not start|start a new run/);
+    envelope(text, id);
+    assert.deepEqual(f.names(id), events);
+  }
+  writeFileSync(release, "");
+  await f.settled(owned.id);
+  assert.deepEqual(f.names(owned.id), ["started", "pid", "completed"]);
+  rmSync(release);
+  f.fake();
+  writeFileSync(f.calls, "");
+
+  // The same marker allows one of two overlapping workers.
+  const shared = register();
+  const codes = await Promise.all([runForeground(shared.launch), detach(shared.launch, "/private/headless.log")]);
+  assert.equal(codes.filter(code => code === 0).length, 1, String(codes));
+  await f.settled(shared.id);
+  assert.equal(f.native().length, 1);
+  assert.deepEqual(f.names(shared.id), ["started", "pid", "completed"]);
+  message();
+
+  // Another writer settles first, or the settlement reply is lost. PA keeps the record and says so.
+  f.fake(`const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(Number(fs.readFileSync(${JSON.stringify(release)}, "utf8"))); }, 20);`);
+  const race = register();
+  const racing = runForeground(race.launch);
+  await f.until(() => f.names(race.id).includes("pid"), "native PID");
+  reconcileTerminalRegistryEventIfAbsent({ deployment_id: race.id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: "other owner" });
+  message();
+  writeFileSync(release, "");
+  assert.equal(await racing, 1);
+  let text = message();
+  const unsettled = /^agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for /;
+  assert.match(text, unsettled);
+  assert.doesNotMatch(text, /partial outcome/);
+  assert.deepEqual(f.names(race.id), ["started", "pid", "crashed"]);
+  assert.equal(getDeploymentEvents(race.id)[2].error, "other owner");
+
+  // Every record of an end has to match. PA confirms nothing from the first one alone.
+  const same = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "completed", timestamp: new Date().toISOString(), exit_code: 0,
+    status: "partial", summary: "agy exited normally. PA recorded a partial outcome because the result is unverified." });
+  const other = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: "other owner" });
+  for (const [ends, code] of [[[same], 0], [[same, same], 0], [[same, other], 1], [[other, same], 1]] as const) {
+    rmSync(release);
+    const { id, launch } = register(), running = runForeground(launch);
+    await f.until(() => f.names(id).includes("pid"), "native PID");
+    for (const end of ends) appendRegistryEvent(end(id));
+    const kept = getDeploymentEvents(id);
+    message();
+    writeFileSync(release, "");
+    assert.equal(await running, code);
+    text = message();
+    if (code) { assert.match(text, unsettled); envelope(text, id); } else assert.match(text, /^agy exited normally\. PA recorded a partial outcome/);
+    assert.deepEqual(getDeploymentEvents(id), kept);
+  }
+
+  // The kind of end is not enough. PA confirms another writer's record only if every detail is the same.
+  // The registry itself refuses an end from another team.
+  const failed = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 9, error: "The native agy process exited with code 9." });
+  for (const [end, exit, changes] of [
+    [same, 0, [{ status: "success" }, { exit_code: 3 }, { summary: "other" }]],
+    [failed, 9, [{}, { exit_code: 3 }, { error: "other" }]],
+  ] as const) for (const change of changes) {
+    rmSync(release);
+    const { id, launch } = register(), running = runForeground(launch), label = `${exit} ${JSON.stringify(change)}`;
+    await f.until(() => f.names(id).includes("pid"), "native PID");
+    appendRegistryEvent({ ...end(id), ...change });
+    const kept = getDeploymentEvents(id), changed = Object.keys(change).length > 0;
+    message();
+    writeFileSync(`${release}.new`, String(exit));
+    renameSync(`${release}.new`, release);
+    assert.equal(await running, changed ? 1 : exit, label);
+    assert.match(message(), changed ? unsettled : /^PA recorded an agy process failure/, label);
+    assert.deepEqual(getDeploymentEvents(id), kept, label);
+  }
+
+  rmSync(release);
+  const lost = register();
+  const losing = runForeground(lost.launch);
+  await f.until(() => f.names(lost.id).includes("pid"), "native PID");
+  const registry = process.env.PA_REGISTRY_DB;
+  closeDb();
+  process.env.PA_REGISTRY_DB = f.dir;
+  message();
+  writeFileSync(release, "");
+  assert.equal(await losing, 1);
+  text = message();
+  assert.match(text, unsettled);
+  envelope(text, lost.id);
+  closeDb();
+  process.env.PA_REGISTRY_DB = registry;
+  assert.deepEqual(f.names(lost.id), ["started", "pid"]);
+  assert.equal(f.native().length, 13);
+
+  // The same cases after an acknowledged background start. Nobody listens any more, so PA leaves a private notice.
+  const notice = /^PRIVATE native stderr\n\n(agy tracking state is uncertain\.\nCondition: PA could not confirm the final record for [\s\S]+)$/;
+  // A tool that outlives agy keeps the private log open. Its later output must not damage the notice.
+  const speak = join(f.dir, "speak"), tool = `const poll = setInterval(() => { if (!fs.existsSync(${JSON.stringify(speak)})) return;
+    process.stderr.write("late tool line\\n"); process.exit(0); }, 20); setTimeout(() => process.exit(1), 60000); const fs = require("node:fs");`;
+  f.fake(`require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(tool)}], { detached: true, stdio: "inherit" }).unref();
+    const poll = setInterval(() => { if (fs.existsSync(${JSON.stringify(release)})) process.exit(0); }, 20);`);
+  for (const outcome of ["refused", "other owner", "two records"]) {
+    rmSync(release);
+    rmSync(speak, { force: true });
+    const { id, dir, launch } = register(), log = join(dir, "headless.log");
+    assert.equal(await detach(launch, log), 0);
+    message();
+    if (outcome === "refused") getDb().exec("CREATE TRIGGER refuse_end BEFORE INSERT ON registry_events WHEN NEW.event = 'completed' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    else for (const end of outcome === "two records" ? [same, other] : [other]) appendRegistryEvent(end(id));
+    const kept = getDeploymentEvents(id);
+    writeFileSync(release, "");
+    text = await f.until(() => notice.exec(readFileSync(log, "utf8"))?.[1], "notice of an unconfirmed end");
+    envelope(text, id);
+    assert.match(text, /reconcile its state before requesting a new launch/);
+    assert.equal(statSync(log).mode & 0o777, 0o600);
+    const record = await f.until(() => readFileSync(join(dir, "activity.jsonl"), "utf8").split("\n").find(line => line.includes("final record")), "activity notice");
+    assert.ok(record.includes(id));
+    // pa status --activity shortens long texts. This one must arrive whole.
+    assert.ok(readDeploymentActivity(id).some(({ body }) => body === text));
+    assert.deepEqual(getDeploymentEvents(id), kept);
+    writeFileSync(speak, "");
+    const full = await f.until(() => { const now = readFileSync(log, "utf8"); return now.includes("late tool line\n") && now; }, "late tool output");
+    assert.equal(full, "PRIVATE native stderr\n\n" + text + "late tool line\n");
+    getDb().exec("DROP TRIGGER IF EXISTS refuse_end");
+  }
+  assert.equal(f.native().length, 16);
+});
+
+test("PAP-493 stops when agy changes between the support check and the start", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  for (const [mode, code] of [[[skip], 127], [[skip, "--headless"], 1], [[], 127], [["--headless"], 1]] as const) {
+    f.fake();
+    writeFileSync(f.calls, "");
+    const chosen = mode.some(arg => arg === skip);
+    // Preparation asks git about the checkout after the help check and before the start.
+    writeFileSync(join(f.dir, "git"), `#!/bin/sh\necho >> "${join(f.dir, "agy")}"\nexit 128\n`, { mode: 0o700 });
+    const result = await f.run(...mode, "--objective", "PRIVATE");
+    assert.deepEqual([result.status, result.stdout], [code, ""], result.stderr);
+    assert.deepEqual(f.log().map(call => call.args), chosen ? [["models"], ["--help"]] : [["models"]]);
+    const notice = result.stderr.indexOf(chosen ? warning : live.ordinary);
+    assert.ok(notice >= 0 && notice < result.stderr.indexOf("agy session did not start."));
+    assert.match(result.stderr, /The agy executable changed after PA checked it\. PA recorded the failure/);
+    assert.doesNotMatch(result.stderr, /PRIVATE|Started agy/);
+    const id = /for (d-[a-f0-9]{6})/.exec(result.stderr)![1];
+    assert.deepEqual(f.names(id), ["started", "crashed"]);
+    assert.equal(getDeploymentEvents(id)[1].exit_code, 127);
+  }
+});
+
+test("PAP-493 calls the state uncertain when the start acknowledgement is lost", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  f.fake('process.on("SIGTERM", () => {}); setTimeout(() => process.exit(9), 60000);');
+  const { register, message } = launches(t, f);
+  const uncertain = (text: string, id: string) => {
+    assert.match(text, new RegExp(`^agy tracking state is uncertain\\.\\n[\\s\\S]*${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.doesNotMatch(text, /did not start\.|Started agy|PRIVATE/);
+  };
+
+  // The worker holds the run but never answers. It either dies or outlasts the caller.
+  const silent = () => {
+    const launch = register({}, false);
+    assert.equal(spawnSync(mkfifo, [join(launch.dir, "primer.md")]).status, 0);
+    return launch;
+  };
+  const workerOf = async (dir: string) => {
+    await f.until(() => existsSync(join(dir, "agy-spawning")), "claimed run");
+    const workers = () => readFileSync(`/proc/self/task/${process.pid}/children`, "utf8").trim().split(" ").filter(Boolean).map(Number)
+      .filter(pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("agy-tracking"); } catch { return false; } });
+    return f.until(() => workers()[0], "worker");
+  };
+  for (const dies of [true, false]) {
+    const { id, dir, launch } = silent();
+    const answer = detach(launch, "/private/headless.log");
+    const worker = await workerOf(dir);
+    f.survivors.add(worker);
+    if (dies) process.kill(worker, "SIGKILL");
+    assert.equal(await answer, 1);
+    uncertain(message(), id);
+    assert.deepEqual(f.names(id), ["started"]);
+    if (!dies) process.kill(worker, "SIGKILL");
+  }
+  assert.deepEqual(f.native(), []);
+
+  // The caller gave up, and the run starts afterwards. It takes effect once and settles once.
+  f.fake();
+  const late = silent();
+  assert.equal(await detach(late.launch, "/private/headless.log"), 1);
+  uncertain(message(), late.id);
+  writeFileSync(join(late.dir, "primer.md"), "PRIVATE late prompt");
+  assert.equal((await f.settled(late.id)).status, "partial");
+  assert.deepEqual(f.names(late.id), ["started", "pid", "completed"]);
+  assert.deepEqual(f.native().map(call => call.args.at(-1)), ["PRIVATE late prompt"]);
+  f.fake('process.on("SIGTERM", () => {}); setTimeout(() => process.exit(9), 60000);');
+
+  // The native process exists, but its PID cannot be saved. PA stops it and never says that it did not start.
+  const refused = [register(), register()];
+  getDb().exec("CREATE TRIGGER refuse_pid BEFORE INSERT ON registry_events WHEN NEW.event = 'pid' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+  assert.equal(await runForeground(refused[0].launch), 137);
+  const text = message();
+  assert.match(text, new RegExp(`^PA recorded an agy process failure for ${refused[0].id}\\.`));
+  assert.doesNotMatch(text, /did not start|Started agy/);
+  assert.equal(await detach(refused[1].launch, "/private/headless.log"), 1);
+  uncertain(message(), refused[1].id);
+  for (const { id } of refused) {
+    await f.settled(id);
+    assert.deepEqual(f.names(id), ["started", "crashed"]);
+    // Exit code 137 is the end PA observed after it killed the native process.
+    const { error, exit_code } = getDeploymentEvents(id)[1];
+    assert.deepEqual([error, exit_code], ["PA could not confirm the native process record.", 137]);
+  }
+});
+
+test("PAP-493 starts nothing after someone else has ended or changed the run", { timeout: 60_000 }, async t => {
+  const f = skipFixture(t);
+  f.fake();
+  const { register, message } = launches(t, f);
+  const end = (id: string): RegistryEvent => ({ deployment_id: id, team: "unassigned", event: "crashed", timestamp: new Date().toISOString(), exit_code: 5, error: "other owner" });
+  const check = (id: string, ended = true) => {
+    assert.match(message(), new RegExp(`^agy tracking state is uncertain\\.\\nCondition: PA could not confirm the launch for ${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.deepEqual(f.names(id), ended ? ["started", "crashed"] : ["started"]);
+    if (ended) assert.equal(getDeploymentEvents(id)[1].error, "other owner");
+    assert.deepEqual(f.native(), []);
+  };
+  // A registered run that differs from this launch in one point belongs to someone else. PA does not even claim it.
+  for (const column of ["runtime", "team", "mode", "repo", "ticket_id", "models"]) {
+    const { id, dir, launch } = register();
+    getDb().prepare(`UPDATE deployments SET ${column} = ? WHERE deployment_id = ?`).run(column === "models" ? '{"agy":"N"}' : "other", id);
+    assert.equal(await runForeground(launch), 1, column);
+    check(id, false);
+    assert.ok(!existsSync(join(dir, "agy-spawning")), column);
+  }
+  for (const skipPermissions of [true, false]) {
+    // PA reads the permission choice after it has claimed the run. The other end arrives at that moment.
+    const { id, launch } = register();
+    Object.defineProperty(launch, "skipPermissions", { get: () => {
+      if (f.names(id).length === 1) appendRegistryEvent(end(id));
+      return skipPermissions;
+    } });
+    assert.equal(await runForeground(launch), 1);
+    check(id);
+
+    // The run still counts as running but no longer matches this launch. PA neither starts nor ends it.
+    const moved = register();
+    Object.defineProperty(moved.launch, "skipPermissions", { get: () => {
+      getDb().prepare("UPDATE deployments SET ticket_id = 'OTHER-1' WHERE deployment_id = ?").run(moved.id);
+      return skipPermissions;
+    } });
+    assert.equal(await runForeground(moved.launch), 1);
+    check(moved.id, false);
+
+    // The worker waits for its primer while the other end arrives.
+    const late = register({ skipPermissions }, false);
+    assert.equal(spawnSync(mkfifo, [join(late.dir, "primer.md")]).status, 0);
+    const answer = detach(late.launch, "/private/headless.log");
+    await f.until(() => existsSync(join(late.dir, "agy-spawning")), "claimed run");
+    appendRegistryEvent(end(late.id));
+    writeFileSync(join(late.dir, "primer.md"), "PRIVATE late prompt");
+    assert.equal(await answer, 1);
+    check(late.id);
+  }
+
+  // The same holds when the preparation itself fails. Someone moves the run first, so PA records no crash on it.
+  const move = (id: string) => getDb().prepare("UPDATE deployments SET ticket_id = 'OTHER-1' WHERE deployment_id = ?").run(id);
+  const agy = join(f.dir, "agy");
+  const failures = { choice: () => {}, change: () => appendFileSync(agy, "\n"), primer: () => {}, interpreter: () => {} };
+  for (const moves of [true, false]) for (const [name, fail] of Object.entries(failures)) {
+    f.fake();
+    if (name === "interpreter") writeFileSync(agy, "#!/absent/interpreter\n", { mode: 0o700 });
+    const { id, launch } = register({}, name !== "primer");
+    let act = () => { if (moves) move(id); fail(); };
+    Object.defineProperty(launch, "skipPermissions", { get: () => { act(); act = () => {}; return name === "choice" ? undefined : true; } });
+    // The system refuses this agy only after the last check, so the change comes after that too.
+    if (name === "interpreter") act = () => {};
+    const answer = runForeground(launch);
+    if (name === "interpreter" && moves) move(id);
+    assert.equal(await answer, moves ? 1 : 127, name);
+    if (moves) check(id, false);
+    else {
+      assert.match(message(), /^agy session did not start\./, name);
+      assert.deepEqual(f.names(id), ["started", "crashed"], name);
+    }
+  }
+
+  // The background worker stops the same way.
+  for (const moves of [true, false]) {
+    f.fake();
+    const { id, dir, launch } = register({}, false);
+    assert.equal(spawnSync(mkfifo, [join(dir, "primer.md")]).status, 0);
+    const answer = detach(launch, "/private/headless.log");
+    await f.until(() => existsSync(join(dir, "agy-spawning")), "claimed run");
+    if (moves) move(id);
+    appendFileSync(agy, "\n");
+    writeFileSync(join(dir, "primer.md"), "PRIVATE late prompt");
+    assert.equal(await answer, 1);
+    if (moves) check(id, false);
+    else {
+      assert.match(message(), /^agy session did not start\./);
+      assert.deepEqual(f.names(id), ["started", "crashed"]);
+    }
+  }
+});
+
+test("PAP-493 repeats nothing when the final record is saved but its confirmation is lost", { timeout: 120_000 }, async t => {
+  const f = skipFixture(t);
+  const { register, message } = launches(t, f);
+  // Every PA process that this test starts loses the reply right after an end was committed.
+  const lose = join(f.dir, "lose.mjs");
+  writeFileSync(lose, `import { createRequire } from "node:module";
+    const Database = createRequire(${JSON.stringify(import.meta.url)})("better-sqlite3"), real = Database.prototype.transaction;
+    Database.prototype.transaction = function (body) {
+      const run = real.call(this, body), { immediate } = run;
+      const lossy = (...args) => run(...args);
+      lossy.immediate = (...args) => {
+        const result = immediate(...args);
+        if (["completed", "crashed"].includes(result?.event?.event)) throw new Error("reply lost");
+        return result;
+      };
+      return lossy;
+    };`);
+  process.env.NODE_OPTIONS = `--import=${lose}`;
+  const uncertain = (text: string, id: string) => {
+    assert.match(text, new RegExp(`agy tracking state is uncertain\\.\\n[\\s\\S]*${id}[\\s\\S]*reconcile its state before requesting a new launch`));
+    assert.doesNotMatch(text, /did not start|partial outcome|process failure|PRIVATE objective/);
+  };
+  for (const mode of [[], ["--headless"]]) {
+    writeFileSync(f.calls, "");
+    const { status, stderr, stdout, id } = await f.run(skip, ...mode, "--objective", "PRIVATE objective");
+    assert.equal(status, mode.length ? 0 : 1, stderr + stdout);
+    const log = join(f.usage, "deployments", id, "headless.log");
+    uncertain(mode.length ? await f.until(() => { const text = readFileSync(log, "utf8"); return text.includes("uncertain") && text; }, "late notice") : stderr, id);
+    assert.deepEqual(f.names(id), ["started", "pid", "completed"]);
+    assert.equal(f.native().length, 1);
+  }
+  // The same loss before any start was acknowledged.
+  const { id, launch } = register({ skipPermissions: undefined });
+  assert.equal(await detach(launch, "/private/headless.log"), 1);
+  uncertain(message(), id);
+  assert.deepEqual(f.names(id), ["started", "crashed"]);
+  assert.equal(f.native().length, 1);
+});
+
+test("PAP-493 settles an interrupted run by what the launcher observed", { timeout: 180_000 }, async t => {
+  const f = skipFixture(t);
+  const descendant = join(f.dir, "descendant");
+  const parentOf = (pid: number) => Number(/\) \S (\d+)/.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))![1]);
+  // The native run starts a tool that outlives it, then waits. `trap` turns that signal into exit zero.
+  const body = (trap?: string) => `${trap ? `process.on("${trap}", () => process.exit(0));` : ""}
+    const tool = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    tool.unref(); fs.writeFileSync(${JSON.stringify(descendant)} + process.pid, String(tool.pid)); setTimeout(() => process.exit(9), 60000);`;
+  for (const mode of [[], ["--headless"]]) for (const [target, signal, trap, status, code] of [
+    ["launcher", "SIGTERM", false, "crashed", 143], ["launcher", "SIGTERM", true, "crashed", 143],
+    ["launcher", "SIGINT", true, "crashed", 130], ["launcher", "SIGHUP", true, "crashed", 129],
+    ["native", "SIGTERM", false, "crashed", 143], ["native", "SIGTERM", true, "partial", 0],
+  ] as const) {
+    f.fake(body(trap ? signal : undefined));
+    writeFileSync(f.calls, "");
+    const { child, done } = f.start(skip, ...mode, "--objective", "x");
+    const native = await f.until(() => f.native()[0], "native run");
+    const tool = await f.until(() => existsSync(descendant + native.pid) && Number(readFileSync(descendant + native.pid, "utf8")), "native tool");
+    f.survivors.add(tool);
+    const started = mode.length ? await done : undefined;
+    const launcher = mode.length ? parentOf(native.pid) : child.pid!;
+    const id = started?.id ?? await f.until(() => readdirSync(join(f.usage, "deployments")).find(name => queryDeploymentStatus(name)?.pid === native.pid), "PID record");
+    assert.equal(queryDeploymentStatus(id)?.status, "running");
+    process.kill(target === "native" ? native.pid : launcher, signal);
+    const label = [target, signal, trap, ...mode].join(" ");
+    assert.equal((await f.settled(id)).status, status, label);
+    if (!started) assert.equal((await done).status, code, label);
+    const events = getDeploymentEvents(id);
+    assert.deepEqual(events.map(event => event.event), ["started", "pid", status === "partial" ? "completed" : "crashed"], label);
+    assert.equal(events[2].exit_code, code, label);
+    // The record is about agy only. The surviving tool stays visible to the host, and PA claims nothing about it.
+    assert.doesNotThrow(() => process.kill(tool, 0), label);
+    assert.doesNotMatch(events[2].error ?? events[2].summary ?? "", /success|all tools|stopped every/i);
+    assert.equal(f.native().length, 1);
+    process.kill(tool, "SIGKILL");
+  }
+
+  // Nothing is passed on or recorded when the launcher is killed by force.
+  for (const mode of [[], ["--headless"]]) {
+    f.fake(body());
+    writeFileSync(f.calls, "");
+    const { child, done } = f.start(skip, ...mode, "--objective", "x");
+    const { pid } = await f.until(() => f.native()[0], "native run");
+    const tool = await f.until(() => existsSync(descendant + pid) && Number(readFileSync(descendant + pid, "utf8")), "native tool");
+    f.survivors.add(tool);
+    f.survivors.add(pid);
+    if (mode.length) await done;
+    const launcher = mode.length ? parentOf(pid) : child.pid!;
+    const id = await f.until(() => readdirSync(join(f.usage, "deployments")).find(name => queryDeploymentStatus(name)?.pid === pid), "PID record");
+    process.kill(launcher, "SIGKILL");
+    await f.until(() => parentOf(pid) !== launcher, "end of the launcher");
+    assert.deepEqual(f.names(id), ["started", "pid"]);
+    assert.equal(queryDeploymentStatus(id)?.status, "running");
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  }
+});
+
 test("agy tracking registers one private native run in each mode and settles only on exit", async t => {
   const dir = mkdtempSync(join(tmpdir(), "agy-tracking-"));
   const original = process.env;
@@ -207,9 +1119,9 @@ test("agy tracking registers one private native run in each mode and settles onl
   const calls = join(dir, "calls");
   const binary = join(dir, "agy");
   const objective = "PRIVATE objective\nReason: secret; $(touch absent)";
-  let runningPid: number | undefined;
+  const survivors = leftovers();
   t.after(() => {
-    if (runningPid) { try { process.kill(runningPid, "SIGKILL"); } catch { /* Already stopped. */ } }
+    survivors.stop();
     closeDb();
     process.env = original;
     rmSync(dir, { recursive: true, force: true });
@@ -320,7 +1232,7 @@ deploy_modes:
   assert.equal(active?.status, "running");
   assert.equal(active?.models?.agy, "gemini-4-neon-medium");
   assert.ok(active.pid);
-  runningPid = active.pid;
+  survivors.add(active.pid);
   const log = join(usage, "deployments", id, "headless.log");
   assert.equal(active.log_file, log);
   assert.match(background.stdout, /Private output: /);
@@ -338,7 +1250,6 @@ deploy_modes:
   const wait = core(["status", "--wait", id], true);
   writeFileSync(release, "");
   const terminal = await wait;
-  runningPid = undefined;
   assert.equal(terminal.code, 0);
   assert.match(terminal.text, /partial/);
   assert.doesNotMatch(terminal.text, /PRIVATE/);

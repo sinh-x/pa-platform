@@ -3,6 +3,7 @@ import { loadTeamConfig } from "../teams/index.js";
 import { resolveDeployMode } from "./control.js";
 import { currentInventory } from "./agy-inventory.js";
 import { agyIntent, selectAgyModel } from "./agy-model.js";
+import { agyArgv, checkSkipSupport, skipPermissions, skipWarning, type SkipSupport } from "./agy-permissions.js";
 import { parseAgyOptions, resultNotice, undeclared, validContext, type DeclarationOwner, type AgyOptions } from "./agy-options.js";
 
 const help = `Run a tracked Antigravity session in the current directory.
@@ -16,8 +17,16 @@ const help = `Run a tracked Antigravity session in the current directory.
   --model NAME         neon (default), carbon, hydrogen, helium or an exact listed variant.
   --effort LEVEL       low, medium (default), high, xhigh or max. A family may use a lower level.
   --tracking-only      Optional compatibility flag for a live session.
+  --dangerously-skip-permissions
+                       For this run only, ask agy to approve every tool permission request
+                       without prompting. Works interactive and headless. Tools can then change
+                       or expose anything agy can reach. PA adds --no-server to request a
+                       dedicated helper, which is not a sandbox. Use only in an environment
+                       you have isolated. PA does not check isolation. PA starts nothing
+                       unless agy lists both options.
 
-PA hooks are absent. Ordinary native permissions apply. Use pa status with the deployment ID.
+PA hooks are absent. Ordinary native permissions apply unless you choose to skip them.
+Use pa status with the deployment ID.
 Headless output goes to a private headless.log.
 ${undeclared}
 
@@ -54,6 +63,27 @@ function blocked(problem: keyof typeof problems, notice?: string) {
   return { error: "agy session did not start.\n" + diagnostic };
 }
 
+const supportProblems = {
+  changed: "The agy executable changed while PA checked it",
+  timeout: "agy did not answer the help query within five seconds",
+  failed: "The agy help query failed, or its output was over 64 KiB or not valid text",
+  layout: "PA does not recognise the layout of the agy help output",
+};
+
+// Takes the closed cause only. Probe output never reaches this message.
+function unsupported(support: Exclude<SkipSupport, "supported">) {
+  const cause = typeof support === "string" ? supportProblems[support]
+    : `The agy help output does not list ${support.missing.join(" or ")} in the form PA has verified`;
+  return { error: "agy session did not start.\n" + formatBoundedFiveFieldDiagnostic({
+    condition: "PA did not start an agy job",
+    source: "Permission option support",
+    reason: cause + `. PA cannot confirm support for ${skipPermissions}`,
+    correction: "Check the output of agy --help with the installation owner. Impact: read-only. Actor: operator. " +
+      "Approval: none. Prerequisite: access to the selected agy installation",
+    resumeAction: "Retry the command once support is confirmed. PA repeats every check",
+  }) };
+}
+
 function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: DeclarationOwner) {
   let notice;
   try { notice = resultNotice(options, owner); } catch { return blocked("result"); }
@@ -79,12 +109,17 @@ function prepareAgy(options: AgyOptions, action: "launch" | "preview", owner?: D
   let intent;
   try { intent = agyIntent(options, team, mode); } catch { return blocked("model"); }
   if (!intent) return blocked("model");
+  const skip = !!options["dangerously-skip-permissions"];
   let ids;
   try { ids = currentInventory(); } catch { return blocked("inventory"); }
   if (!ids) return blocked("inventory");
   const selected = selectAgyModel(intent, ids.ids);
   if (!selected) return blocked("selection");
-  return { team, mode, intent, selected, executable: ids.executable, notice };
+  if (skip) {
+    const support = checkSkipSupport(ids.executable);
+    if (support !== "supported") return unsupported(support);
+  }
+  return { team, mode, intent, selected, executable: ids.executable, notice, skip };
 }
 
 export function planAgy(args: readonly string[], owner?: DeclarationOwner): { output: string } | { error: string } {
@@ -93,8 +128,8 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
   if (!options) return blocked("options");
   const plan = prepareAgy(options, "preview", owner);
   if ("error" in plan) return plan;
-  const { team, intent, selected, notice } = plan;
-  const argv = ["agy", "--model", selected.model, options.headless ? "-p" : "-i", "<private prompt>"];
+  const { team, intent, selected, notice, skip } = plan;
+  const argv = ["agy", ...agyArgv(selected.model, !!options.headless, skip, "<private prompt>")];
   return { output: [
     `Proposed ${options.headless ? "headless" : "interactive"} agy session. No job started.`,
     notice,
@@ -104,7 +139,8 @@ export function planAgy(args: readonly string[], owner?: DeclarationOwner): { ou
     `Selected: ${selected.model}, effort ${selected.level}.`,
     ...(selected.level === intent.level ? [] : ["The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it."]),
     "Proposed command: " + argv.join(" "),
-    "Review the selection. Applied effort is unverified. A live run uses native permissions without PA hooks.",
+    "Review the selection. Applied effort is unverified. " +
+      (skip ? skipWarning : "A live run uses native permissions without PA hooks."),
   ].join("\n") };
 }
 
@@ -118,10 +154,10 @@ export async function runAgy(args: readonly string[]): Promise<number> {
   }
   const plan = prepareAgy(options, "launch");
   if ("error" in plan) { process.stderr.write(plan.error + "\n"); return 1; }
-  const { team, mode, intent, selected, executable, notice } = plan;
+  const { team, mode, intent, selected, executable, notice, skip } = plan;
   const { runAgyTracking } = await import("./agy-tracking.js");
   return runAgyTracking(options, executable, selected.model, [
-    "PA tracking only. PA hooks and protection are absent. Ordinary native permissions apply.",
+    "PA tracking only. " + (skip ? skipWarning : "PA hooks and protection are absent. Ordinary native permissions apply."),
     "PA records deployment activity and headless output. Managed workflows are unavailable.",
     notice,
     `Requested: ${intent.requested}, effort ${intent.level}. Selected: ${selected.model}, effort ${selected.level}.`,

@@ -52,7 +52,8 @@ mode. Some modes require a ticket. Pass `--ticket` or inherit a canonical
 `PA_TICKET_ID` from the calling session. Use `--model` and `--effort` to override
 the configured settings for this run.
 
-PA hooks are unavailable, and native Antigravity permissions apply. Managed,
+PA hooks are unavailable. Native Antigravity permissions apply unless you
+[skip them for one run](#skip-tool-permission-requests-for-one-run). Managed,
 profile and capability workflows, delegation, PA tasks, native argument
 passthrough, automatic token usage and verified results are unavailable.
 
@@ -75,6 +76,95 @@ launcher disappears, inspect the original deployment and its private files.
 Ask the PA owner to reconcile the original run before starting another.
 A missing PID or wait timeout cannot establish abandonment. Generic registry
 cleanup leaves these unresolved records for the owner.
+
+## Skip tool permission requests for one run
+
+`--dangerously-skip-permissions` asks Antigravity to approve every tool
+permission request in one tracked run, without prompting. It works with
+`pa run agy` and `pa-agy`, interactive and headless, with or without a team.
+No setting, environment variable or team file can turn it on. Any caller that
+can start a run can pass it, including automation, so the option does not prove
+that a person approved the run.
+
+**Isolate first.** Every tool can then change or expose anything that Antigravity
+can reach: files, credentials, PA data and the network. PA hooks are absent. PA
+does not provide isolation and does not check it. Prepare a disposable machine
+or virtual machine with a scoped account and restricted network access before
+you start. Keep a way to stop it from outside.
+
+```sh
+pa run agy --dry-run --dangerously-skip-permissions --objective 'Edit the scratch file'
+pa run agy --dangerously-skip-permissions --objective 'Edit the scratch file'
+pa-agy --headless --dangerously-skip-permissions --objective 'Edit the scratch file'
+```
+
+For such a run PA also passes the native `--no-server` option. It asks
+Antigravity to use its own helper process instead of a shared one. The helper is
+not a sandbox. PA has no separate option for it.
+
+Before a preview or a launch with this option, PA runs `agy --help` once and
+requires both native options in the exact form it has verified. A different
+layout or description, an error, no answer within five seconds, or a changed
+executable stops the request. PA never falls back to an ordinary run. Compare
+`agy --help` with the installation owner, then repeat the command.
+
+This check reads what the binary declares. It cannot show that a build honors
+the options. PA also stops when the help holds an extra note it can recognize.
+It cannot recognize a note written and aligned exactly like one more command or
+option, so read the help of a new build yourself. As of 2026-12-30 no
+Antigravity build is qualified for this option. The verified help text comes
+from version 1.6.3, which still needs trials on an isolated host. After any
+Antigravity update, treat the new build as unqualified, even with the same help
+text, until the runtime owner has repeated the trials. The runtime tool matrix,
+kept outside this repository, holds the current evidence. PA does not enforce
+it.
+
+### What you see
+
+PA prints one warning before it starts Antigravity and saves the same text in the
+private `primer.md`. The rest matches an ordinary run: one deployment ID, a
+private `headless.log` for headless work, and a partial outcome after a clean
+exit. PA does not carry the option over to another run.
+
+If PA has registered the run and can prove that Antigravity never started, it
+records one crash and prints "agy session did not start" with the original ID.
+Fix the reported cause before you start a new run. If PA cannot confirm the
+start or the final record, or if someone else ended or changed the run before
+Antigravity started, it says that the state is uncertain. For a background run
+that has already started, PA adds this notice to the private `headless.log` and
+to `pa status <id> --activity`. Both writes can fail. `pa status` can show
+`running`, an end that PA saved without a confirmation, or an end that someone
+else recorded. None of them proves what happened. Do not repeat the work until
+the original run is reconciled.
+
+Antigravity can resume a conversation outside PA with its own options. Nobody
+has verified yet whether a conversation from such a run then asks for permission
+again. Check that on the isolated host before you rely on it.
+
+### Stop unsafe work
+
+1. Contain the isolated environment first, including its storage and network.
+2. Match the deployment ID in `pa status` with the recorded native PID and its
+   start time. Do not signal a guessed or reused PID.
+3. Interrupt that process and leave the PA launcher running, so that it can
+   record the end.
+4. End the remaining tools through the host. A tool can outlive Antigravity, and
+   a PA record does not show that every tool has stopped.
+5. Confirm from outside that no process and no further writes remain. If you
+   cannot match the process, isolate the whole environment and ask its owner.
+
+Write down the stop time, the deployment ID, the action and what remained,
+separately from the PA record. That record depends on what you stopped:
+
+- **The PA launcher, with SIGINT, SIGTERM or SIGHUP:** once Antigravity runs, PA
+  passes the signal on. It records a crash when Antigravity ends, even if
+  Antigravity then exits normally.
+- **The PA launcher, by force:** nothing is passed on or recorded. The run stays
+  `running` in `pa status`, and Antigravity can keep working without prompts.
+- **Only Antigravity:** if it exits normally, PA cannot see the stop and records
+  a partial outcome. Otherwise it records a crash.
+
+Keep the private files and compare the real effects before you repeat anything.
 
 ## Read authorized saved usage
 

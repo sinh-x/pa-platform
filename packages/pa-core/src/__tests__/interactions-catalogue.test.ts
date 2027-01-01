@@ -606,6 +606,7 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
     ["context.local-git", "read", "context --view git --local"],
     ["run.agy-help", "read", "run agy --help"],
     ["run.agy-preview", "read", "run agy --dry-run"],
+    ["run.agy-preview", "read", "run agy --dry-run --dangerously-skip-permissions"],
     ["run.agy-launch", "launch", "run agy --team --objective"],
     ["run.agy-launch", "launch", "run agy --headless --team"],
     ["run.agy-launch", "launch", "pa-agy"],
@@ -632,6 +633,11 @@ test("PAP-419 distinguishes tracked launch, primer preview, local Git and non-ov
     assert.ok(validateInteractionCatalogue([{ ...row, effectClass: wrongEffect }]).includes("effect-regression"));
   }
   assert.match(operation("run.preview").reason, /Writes a private primer/);
+  assert.match(operation("run.agy-preview").reason, /Only --dangerously-skip-permissions adds a second metadata query, agy --help/);
+  assert.deepEqual(interactionCatalogue.filter(row => row.cliForms.some(form => form.includes("--dangerously-skip-permissions"))).map(row => row.operationId),
+    ["run.agy-preview", "run.agy-launch", "run.agy-tracking"]);
+  const manifest = JSON.parse(readFileSync(new URL("../interactions/source-inventory.json", import.meta.url), "utf8"));
+  assert.ok(Object.hasOwn(manifest.sources, "packages/pa-core/src/deploy/agy-permissions.ts"));
   assert.match(operation("sync.apply").reason, /Never replaces or removes an existing entry/);
 });
 

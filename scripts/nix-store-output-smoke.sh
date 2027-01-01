@@ -133,6 +133,21 @@ export PA_PLATFORM_CONFIG="$smoke_root/config" PA_PLATFORM_DATA="$smoke_root/dat
 export PI_OFFLINE=1 PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 NO_COLOR=1
 mkdir "$HOME" "$PI_CODING_AGENT_DIR" "$PA_PLATFORM_CONFIG" "$PA_PLATFORM_DATA"
 mkdir "$smoke_root/empty-bin" "$smoke_root/conflicting-bin"
+# Tracked runs without --team load Rogue-One, which this package does not contain.
+export PA_PLATFORM_TEAMS="$smoke_root/teams"
+mkdir "$PA_PLATFORM_TEAMS"
+cat > "$PA_PLATFORM_TEAMS/rogue-one.yaml" <<'SMOKE_TEAM'
+name: rogue-one
+description: Smoke fixture
+objective: Test.
+agents:
+  - name: test
+    role: Test
+default_mode: test
+deploy_modes:
+  - id: test
+    label: Test
+SMOKE_TEAM
 selected_output=${outputs[both]}
 actual_pi=$(command -v pi) || { echo "The runtime smoke needs pi on PATH." >&2; exit 1; }
 expected_pi_version=$("$actual_pi" --version)
@@ -197,12 +212,34 @@ for variant in "${variant_names[@]}"; do
   # Exercise pinned dispatch and the hook definition outside the source tree.
   (
     cd "$smoke_root"
+    # This disposable agy checks the packaged wrappers, not native permission behavior.
+    agy_bin="$smoke_root/$variant-agy"
+    mkdir "$agy_bin"
+    printf '#!%s\n' "$store_output/libexec/pa-platform-node" > "$agy_bin/agy"
+    cat >> "$agy_bin/agy" <<'FAKE_AGY'
+const fs = require("node:fs"), dir = require("node:path").dirname(process.argv[1]), args = process.argv.slice(2);
+fs.appendFileSync(dir + "/calls", (args.length > 1 ? args.slice(0, -1) : args).join(" ") + "\n");
+if (args[0] === "models") {
+  const ids = ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"];
+  for (const family of ["4-neon", "4-carbon", "4-hydrogen", "helium"]) for (const level of ["low", "medium", "high", "xhigh"])
+    if (family !== "4-carbon" || level !== "xhigh") ids.push(`gemini-${family}-${level}`);
+  process.stdout.write(ids.map(id => id + "\tName\n").join(""));
+} else if (args[0] === "--help") {
+  process.stderr.write("Usage of agy:\n" +
+    "  --dangerously-skip-permissions  Auto-approve all tool permission requests without prompting\n" +
+    (fs.existsSync(dir + "/old") ? "" : "  --no-server                     Run with an embedded language server instead of attaching to or starting a shared server\n") +
+    "\nAvailable subcommands:\n  models  List available models\n");
+}
+FAKE_AGY
+    printf '#!/bin/sh\n[ ! -e "%s/change" ] || echo >> "%s/agy"\nexit 128\n' "$agy_bin" "$agy_bin" > "$agy_bin/git"
+    chmod 700 "$agy_bin/agy" "$agy_bin/git"
     export PA_PLATFORM_CONFIG="$smoke_root/config"
     export PA_PLATFORM_HOME="$smoke_root"
     export PATH="$smoke_root/empty-bin"
     agy_help=$("$store_output/bin/pa-agy" --help)
     [[ "$agy_help" == "$("$store_output/bin/pa" run agy --help)" ]]
     [[ "$agy_help" == *"PA hooks are absent."* && "$agy_help" == *"--tracking-only"* ]]
+    [[ "$agy_help" == *"--dangerously-skip-permissions"* && "$agy_help" == *"PA does not check isolation."* ]]
     for agy_mode in foreground headless; do
       agy_args=()
       [[ "$agy_mode" != headless ]] || agy_args+=(--headless --objective test)
@@ -221,6 +258,50 @@ for variant in "${variant_names[@]}"; do
       fi
       [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Model inventory"* ]]
     done
+    (
+      # A caller from another PA build exports a SQLite addon that this output may not load.
+      unset PA_SQLITE_NATIVE_BINDING PA_TICKET_ID
+      # These runs are real records. Later checks need an empty shared registry.
+      export PATH="$agy_bin" PA_REGISTRY_DB="$agy_bin/registry.db" PA_AI_USAGE_HOME="$agy_bin/ai-usage"
+      skip=--dangerously-skip-permissions
+      skip_argv="--model gemini-4-neon-medium $skip --no-server"
+      warning="All tool permission requests will be auto-approved if agy honors this flag."
+      for refused in "$skip=true" "$skip $skip" "$skip --no-server" "$skip -- -p"; do
+        # shellcheck disable=SC2086
+        if "$store_output/bin/pa-agy" $refused > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then exit 1; fi
+        [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"Option check"* && ! -e "$agy_bin/calls" ]]
+      done
+      agy_preview=$("$store_output/bin/pa-agy" --dry-run "$skip")
+      [[ "$agy_preview" == "$("$store_output/bin/pa" run agy --dry-run "$skip")" ]]
+      [[ "$agy_preview" == *"Proposed command: agy $skip_argv -i <private prompt>"* && "$agy_preview" == *"$warning"* ]]
+      : > "$agy_bin/calls"
+      "$store_output/bin/pa-agy" "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"
+      [[ $(< "$smoke_root/agy.err") == *"$warning"*"Started agy tracking for d-"*"partial outcome"* ]]
+      [[ $(< "$agy_bin/calls") == $'models\n--help\n'"$skip_argv -i" ]]
+      : > "$agy_bin/calls"
+      "$store_output/bin/pa" run agy --headless "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"
+      [[ $(< "$smoke_root/agy.err") == *"$warning"* && $(< "$smoke_root/agy.out") =~ background\ for\ (d-[a-f0-9]{6}) ]]
+      agy_id=${BASH_REMATCH[1]}
+      agy_status=$("$store_output/bin/pa" status --wait "$agy_id")
+      [[ "$agy_status" == *partial* ]]
+      [[ $(< "$agy_bin/calls") == $'models\n--help\n'"$skip_argv -p" ]]
+      : > "$agy_bin/calls"
+      "$store_output/bin/pa-agy" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"
+      [[ $(< "$agy_bin/calls") == $'models\n--model gemini-4-neon-medium -i' && $(< "$smoke_root/agy.err") != *"$warning"* ]]
+      # Preparation calls git between the support check and the start. Change agy at that moment.
+      : > "$agy_bin/change"
+      for agy_wrapper in "pa-agy" "pa run agy --headless"; do
+        : > "$agy_bin/calls"
+        agy_code=0
+        # shellcheck disable=SC2086
+        "$store_output/bin/"$agy_wrapper "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err" || agy_code=$?
+        [[ $agy_code == $([[ $agy_wrapper == pa-agy ]] && echo 127 || echo 1) && ! -s "$smoke_root/agy.out" && $(< "$agy_bin/calls") == $'models\n--help' ]]
+        [[ $(< "$smoke_root/agy.err") == *"agy session did not start."*"did not start a native session for d-"*"executable changed after PA checked it"* ]]
+      done
+      : > "$agy_bin/old"
+      if "$store_output/bin/pa-agy" "$skip" --objective test > "$smoke_root/agy.out" 2> "$smoke_root/agy.err"; then exit 1; fi
+      [[ ! -s "$smoke_root/agy.out" && $(< "$smoke_root/agy.err") == *"does not list --no-server"* ]]
+    )
     "$store_output/bin/pa" run codex --help >/dev/null
     preview=$(PA_RUN_CONTEXT=1 "$store_output/bin/pa" run codex --auto --dry-run)
     # This package selects no hook release, so it must add no footer. The hook

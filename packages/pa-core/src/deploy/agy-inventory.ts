@@ -29,9 +29,10 @@ export function parseInventory(stdout: string): ReadonlySet<string> | undefined 
 
 export interface CurrentAgyInventory { executable: TrackedExecutable; ids: ReadonlySet<string> }
 
+export const bindAgy = () => bindTrackedExecutable("agy", "/", process.env, true);
+
 export function currentInventory(): CurrentAgyInventory | undefined {
-  const bind = () => bindTrackedExecutable("agy", "/", process.env, true);
-  const before = bind();
+  const before = bindAgy();
   if (!before) return;
   // Keep the native account home, with no inherited PA, prompt or shell settings.
   // A complete account inventory can take over 30 seconds on a slow connection.
@@ -41,7 +42,7 @@ export function currentInventory(): CurrentAgyInventory | undefined {
   });
   if (result.error || result.status !== 0 || result.signal ||
       !["", "Fetching available models..."].includes(result.stderr.trim())) return;
-  const after = bind();
+  const after = bindAgy();
   if (after?.path !== before.path || after.stamp !== before.stamp) return;
   const ids = parseInventory(result.stdout);
   if (ids) return { executable: before, ids };

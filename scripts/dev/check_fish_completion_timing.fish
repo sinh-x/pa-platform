@@ -228,14 +228,17 @@ __completion_expect_contains agy-model 'pa run agy --model ' carbon; or set fail
 __completion_expect_contains agy-result 'pa run agy --result ' answer-only; or set failed 1
 __completion_expect_contains agy-usage 'pa usage daily --runtime ' agy; or set failed 1
 __completion_expect_contains agy-file 'pa usage daily --agy-' --agy-usage-file; or set failed 1
-for option in --dry-run --tracking-only --headless --team --mode --ticket-worktree --model --effort --result
+for option in --dry-run --tracking-only --dangerously-skip-permissions --headless --team --mode --ticket-worktree --model --effort --result
     __completion_expect_contains agy-option 'pa run agy --' "$option"; or set failed 1
 end
-for option in --provider --auto --result-ref --runtime --objective-file
+for option in --provider --auto --result-ref --runtime --objective-file --no-server
     __completion_expect_not_contains agy-hidden 'pa run agy --' "$option"; or set failed 1
 end
 __completion_expect_not_contains agy-deploy 'pa deploy builder --runtime ' agy; or set failed 1
 __completion_expect_not_contains agy-native 'pa run agy -- --' --dry-run; or set failed 1
+for command_line in 'pa run --' 'pa run pi --' 'pa run claude --' 'pa run codex --' 'ppa run --' 'cpa run --'
+    __completion_expect_not_contains agy-only $command_line --dangerously-skip-permissions; or set failed 1
+end
 __pa_completion_check agy-preview 'pa run agy --' 1000; or set failed 1
 
 fish --no-config "$script_dir/check_fish_ticket_completion.fish"; or set failed 1
