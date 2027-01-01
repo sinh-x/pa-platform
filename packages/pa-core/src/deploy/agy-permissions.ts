@@ -22,6 +22,12 @@ const maxBytes = 65_536;
 
 export type SkipSupport = "supported" | "changed" | "timeout" | "failed" | "layout" | { missing: string[] };
 
+/** Rows of one block share a description column. A free note does not fit in. */
+function aligned(rows: string[], row: RegExp): boolean {
+  const columns = new Set(rows.map(line => row.exec(line)?.[0].length));
+  return columns.size === 1 && !columns.has(undefined);
+}
+
 /** Checks what the help declares. It says nothing about the version, trust or actual behaviour. */
 export function readDeclarations(stdout: string, stderr: string): SkipSupport {
   const text = stdout.trim() ? stdout : stderr;
@@ -29,12 +35,9 @@ export function readDeclarations(stdout: string, stderr: string): SkipSupport {
   const lines = text.split("\n");
   const end = lines.indexOf("");
   const options = lines.slice(1, end);
-  // One unbroken block of rows whose descriptions share a column. A free note does not fit in.
   const commands = lines.slice(end + 2, lines.at(-1) ? undefined : -1);
-  const columns = new Set(commands.map(line => /^  [a-z][\w-]* {2,}(?=\S)/.exec(line)?.[0].length));
-  if (lines[0] !== "Usage of agy:" || end < 2 || lines[end + 1] !== "Available subcommands:" ||
-      !options.every(line => /^  --?[A-Za-z][\w-]* {2,}\S/.test(line)) ||
-      columns.size !== 1 || columns.has(undefined)) return "layout";
+  if (lines[0] !== "Usage of agy:" || lines[end + 1] !== "Available subcommands:" ||
+      !aligned(options, /^  --?[A-Za-z][\w-]* {2,}(?=\S)/) || !aligned(commands, /^  [a-z][\w-]* {2,}(?=\S)/)) return "layout";
   const missing: string[] = [];
   for (const [name, row] of Object.entries(declarations)) {
     // Count every mention, including notes in other rows and spellings without dashes.

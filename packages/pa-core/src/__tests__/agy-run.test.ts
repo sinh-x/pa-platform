@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeploymentActivity } from "../activity/index.js";
 import { runCoreCommand } from "../cli/core-command.js";
 import { closeDb, getDb } from "../registry/db.js";
 import { appendRegistryEvent, getDeploymentEvents, getDeploymentsByTicketId, queryDeploymentStatus, reconcileTerminalRegistryEventIfAbsent } from "../registry/index.js";
@@ -233,6 +234,13 @@ test("PAP-493 accepts only the complete verified agy help layout", () => {
     assert.equal(readDeclarations("", help), "layout");
     assert.equal(readDeclarations(help, ""), "layout");
   }
+  // A note among the options must also share their column. One aligned like an option passes, see the guide.
+  const optionNote = (name: string, column: number) => captured.replace("\n\n", "\n" + `  ${name}`.padEnd(column) + "All options above are ignored in this build\n\n");
+  for (const [help, expected] of [[optionNote("--note", 10), "layout"], [optionNote("-n", 33), "layout"], [optionNote("--note", 35), "layout"],
+    [optionNote("--note", 34), "supported"]] as const) {
+    assert.equal(readDeclarations("", help), expected);
+    assert.equal(readDeclarations(help, ""), expected);
+  }
   const [options, commands] = nativeHelp.split("\n\n");
   for (const [name, stdout, stderr] of [
     ["empty", "", ""], ["both streams", nativeHelp, nativeHelp], ["split block", options + "\n", "\n" + commands],
@@ -247,15 +255,15 @@ test("PAP-493 accepts only the complete verified agy help layout", () => {
     ["note in another row", nativeHelp.replace("(fail if none is running)", "(replaces --no-server)"), ""],
     ["undashed note", nativeHelp.replace("Add a directory", "Add a directory (dangerously-skip-permissions is ignored)"), ""],
     ["note in other case", nativeHelp.replace("Add a directory", "Add a directory (see --No-Server)"), ""],
+    ["changed spacing", nativeHelp.replace("--no-server  ", "--no-server "), ""], ["no options", "Usage of agy:\n\n" + commands, ""],
     ["control character", nativeHelp.replace("List available", "List \x1b[31mavailable"), ""], ["carriage return", nativeHelp.replaceAll("\n", "\r\n"), ""],
   ] as const) assert.equal(readDeclarations(stdout, stderr), "layout", name);
   for (const [name, help, missing] of [
     ["skip absent", nativeHelp.replace(skipRow, ""), [skip]], ["server absent", nativeHelp.replace(serverRow, ""), ["--no-server"]],
     ["both absent", nativeHelp.replace(skipRow + serverRow, ""), [skip, "--no-server"]],
-    ["lookalike option", nativeHelp.replace("--no-server ", "--no-server-cache "), ["--no-server"]],
+    ["lookalike option", nativeHelp.replace("--no-server      ", "--no-server-cache"), ["--no-server"]],
     ["longer description", nativeHelp.replace("a shared server\n", "a shared server (deprecated)\n"), ["--no-server"]],
     ["changed description", nativeHelp.replace("Auto-approve all", "Auto-approve some"), [skip]],
-    ["changed spacing", nativeHelp.replace("--no-server  ", "--no-server "), ["--no-server"]],
   ] as const) assert.deepEqual(readDeclarations("", help), { missing }, name);
 });
 
@@ -385,7 +393,7 @@ if (process.argv[2] === "models") process.stdout.write(${JSON.stringify(listing)
     ['console.error("PRIVATE"); process.exit(3);', /query failed/],
     [say("PRIVATE\n" + nativeHelp), /does not recognise the layout/],
     [say(nativeHelp + "  Note: all options above are ignored in this build\n"), /does not recognise the layout/],
-    [say(nativeHelp.replace("--no-server ", "--no-server-cache ")), /does not list --no-server in the form/],
+    [say(nativeHelp.replace("--no-server      ", "--no-server-cache")), /does not list --no-server in the form/],
     [say(nativeHelp.replace(skipRow, "")), /does not list --dangerously-skip-permissions in the form/],
     [say(nativeHelp.replace(skipRow + serverRow, "")), /does not list --dangerously-skip-permissions or --no-server in the form/],
     [say(nativeHelp) + 'fs.appendFileSync(process.argv[1], " ");', /executable changed/],
@@ -821,6 +829,8 @@ test("PAP-493 reports a confirmed no-start and keeps uncertain records untouched
     assert.equal(statSync(log).mode & 0o777, 0o600);
     const record = await f.until(() => readFileSync(join(dir, "activity.jsonl"), "utf8").split("\n").find(line => line.includes("final record")), "activity notice");
     assert.ok(record.includes(id));
+    // pa status --activity shortens long texts. This one must arrive whole.
+    assert.ok(readDeploymentActivity(id).some(({ body }) => body === text));
     assert.deepEqual(getDeploymentEvents(id), kept);
     writeFileSync(speak, "");
     const full = await f.until(() => { const now = readFileSync(log, "utf8"); return now.includes("late tool line\n") && now; }, "late tool output");
