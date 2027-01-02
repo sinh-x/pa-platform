@@ -1506,25 +1506,26 @@ test("PAP-511 needs no roster, order or minimum and keeps nothing from another l
   assert.deepEqual([preview(capturedModels), preview(failed), preview(capturedModels)],
     [["gemini-4-neon-medium", 1], ["Model inventory", 1], ["gemini-4-neon-medium", 1]]);
 
-  // Neither query answers before both have started.
+  // Neither query answers before both have started. One whose partner never starts ends by itself.
   const homes = ["one", "two"].map(name => join(dir, name));
   fake(`fs.writeFileSync(home + "/started", "");
-while (!${JSON.stringify(homes)}.every(path => fs.existsSync(path + "/started"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);`);
+const end = Date.now() + 15000;
+while (!${JSON.stringify(homes)}.every(path => fs.existsSync(path + "/started"))) if (Date.now() > end) process.exit(1); else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);`);
   const lists = [without("gemini-4-carbon-high"), without("gemini-4-carbon-medium")];
   for (const [i, path] of homes.entries()) {
     mkdirSync(path);
     save(lists[i], path);
   }
-  const found = await Promise.all(homes.map(async path => {
+  const ended = await Promise.all(homes.map(async path => {
     const child = spawn(process.execPath, command(["--model=carbon", "--effort=high"]),
       { cwd: dir, env: { ...process.env, HOME: path }, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
     const status = await new Promise<number | null>(done => child.once("close", done));
-    return read(status, stdout, stderr);
+    return [status, stdout, stderr] as const;
   }));
-  assert.deepEqual(found, ["gemini-4-carbon-medium < high", "gemini-4-carbon-high"]);
+  assert.deepEqual(ended.map(result => read(...result)), ["gemini-4-carbon-medium < high", "gemini-4-carbon-high"]);
   assert.deepEqual(readdirSync(home), ["models"]);
 });
 
