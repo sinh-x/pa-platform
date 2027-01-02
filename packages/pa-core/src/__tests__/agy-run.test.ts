@@ -1595,7 +1595,7 @@ test("PAP-511 starts agy with exactly the model selected from the live list", { 
     writeFileSync(f.calls, "");
     const result = await f.run(...args);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(f.log().map(call => call.args.slice(0, 3)), [["models"], ["--model", expected, "-i"]]);
+    assert.deepEqual(f.log().map(call => [call.args.length, ...call.args.slice(0, 3)]), [[1, "models"], [4, "--model", expected, "-i"]]);
     assert.equal(result.stderr.split("highest lower level").length, lowered ? 2 : 1);
     const primer = readFileSync(join(f.usage, "deployments", result.id, "primer.md"), "utf8");
     assert.doesNotMatch(JSON.stringify(f.log()) + result.stdout + result.stderr + primer, /claude-|orchestrator/i);
