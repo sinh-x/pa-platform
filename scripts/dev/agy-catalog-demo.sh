@@ -3,7 +3,7 @@
 # Every run uses a fake agy and its own empty folders. The real agy, the caller's PA data,
 # settings and ticket are never used.
 #
-#   agy-catalog-demo.sh create OUTPUT DIR   Write the demo launcher DIR/pap511-preview.
+#   agy-catalog-demo.sh create OUTPUT DIR   Write the demo launcher DIR/pap511-preview. DIR must not hold one yet.
 #   agy-catalog-demo.sh check OUTPUT DIR    Create it, then run every packaged case. Takes over a minute.
 #   agy-catalog-demo.sh short OUTPUT DIR    Run one positive case with each packaged command.
 set -Eeuo pipefail
@@ -14,6 +14,8 @@ action=$1 output=$2 base=$3
 shift 3
 [[ "$output" == /* && "$base" == /* ]] || fail "OUTPUT and DIR must be absolute paths."
 store="$base/pap511"
+# Where each run gets its own folders.
+runs=$store
 
 # Writes the fake agy, the real 23-row list and the launcher. The demo then no longer needs the repository.
 create() {
@@ -79,7 +81,7 @@ without() { # LIST ID...: drop exactly these rows
 # Sets $run to fresh private folders in the given state. The list is the real one or a stated edit of it.
 arena() {
   local state=$1 list
-  run=$(mktemp -d "$store/run.XXXXXX")
+  run=$(mktemp -d "$runs/run.XXXXXX")
   mkdir "$run/bin" "$run/home" "$run/usage" "$run/platform" "$run/config" "$run/data" "$run/teams"
   cp -- "$store/agy" "$store/git" "$store/models" "$run/bin/"
   list="$run/bin/models"
@@ -111,54 +113,6 @@ pa_run() {
     "$output/bin/$1" "${@:2}"
 }
 
-# --- The demo ---------------------------------------------------------------
-
-# Prints a command, its output as it came, and its exit code.
-show() { # EXPECTED-CODE COMMAND...
-  local expected=$1 code=0 text
-  shift
-  text=$(pa_run "$@" 2>&1) || code=$?
-  printf '$ %s\n%s\nExit code: %s\n\n' "$*" "$text" "$code"
-  [[ "$code" == "$expected" ]] || { echo "The demo expected exit code $expected." >&2; return 1; }
-}
-
-preview() {
-  local states='expanded, no-helium, no-high, restored, help, malformed, missing, timeout or unavailable' state=${1-} code=1 result=0
-  local carbon=(--dry-run --model carbon --effort high) literal=(--dry-run --model gemini-4-carbon-high)
-  [[ $# == 1 ]] || fail "Choose exactly one state: $states."
-  case "$state" in
-    expanded | no-helium | no-high | restored | help | malformed | missing | timeout | unavailable) ;;
-    *) fail "Choose exactly one state: $states." ;;
-  esac
-  ready
-  arena "$state"
-  trap 'rm -rf -- "$run"' EXIT
-  echo "State: $state. This uses a fake agy and private folders."
-  echo
-  case "$state" in
-    help)
-      show 0 pa run agy --help || result=1
-      show 0 pa-agy --help || result=1 ;;
-    expanded | no-helium | restored | no-high)
-      [[ "$state" == no-high ]] || code=0
-      show 0 pa run agy "${carbon[@]}" || result=1
-      show "$code" pa run agy "${literal[@]}" || result=1
-      show 0 pa-agy "${carbon[@]}" || result=1
-      show "$code" pa-agy "${literal[@]}" || result=1 ;;
-    timeout)
-      echo "Both commands wait for the full 60 seconds, at the same time."
-      echo
-      show 1 pa run agy "${carbon[@]}" > "$run/first" 2>&1 &
-      show 1 pa-agy "${carbon[@]}" > "$run/second" 2>&1 || result=1
-      wait "$!" || result=1
-      cat "$run/first" "$run/second" ;;
-    *)
-      show 1 pa run agy "${carbon[@]}" || result=1
-      show 1 pa-agy "${carbon[@]}" || result=1 ;;
-  esac
-  return "$result"
-}
-
 # --- The packaged checks ----------------------------------------------------
 
 snapshot() { (cd "$run" && find . -type d | sort && find . -type f ! -path './bin/calls' ! -path './bin/agy' -print0 | sort -z | xargs -0 sha256sum); }
@@ -166,24 +120,40 @@ snapshot() { (cd "$run" && find . -type d | sort && find . -type f ! -path './bi
 absent() { if grep -qE -- "$1" "${@:2}"; then return 1; fi; }
 calls() { paste -sd, "$run/bin/calls"; }
 
-# A preview or a refusal: streams, exit code, message, one query at most and no change in any private folder.
-still() { # STATE QUERIES EXPECTED-TEXT COMMAND...
-  local state=$1 queries=$2 expected=$3 code=0 before out err label
-  shift 3
-  arena "$state"
+# Runs one command in fresh folders of a state. Sets $run, $before, $asked and $code, which the caller declares.
+attempt() { # STATE COMMAND...
+  arena "$1"
+  shift
+  asked="$*"
   before=$(snapshot)
-  out="$run.out" err="$run.err"
-  (pa_run "$@") > "$out" 2> "$err" || code=$?
+  (pa_run "$@") > "$run.out" 2> "$run.err" || code=$?
+}
+
+# Help, a preview or a refusal: streams, exit code, message, the exact queries and no change in any private folder.
+judge() { # QUERIES EXPECTED-TEXT
+  local queries=$1 expected=$2 out="$run.out" err="$run.err" label lowered=1
   [[ "$(snapshot)" == "$before" && "$(calls)" == "$queries" ]]
   absent 'PRIVATE|REJECTED|[Cc]laude|'$'\x1b' "$out" "$err"
-  if [[ "$expected" == Selected:* ]]; then
+  if [[ "$asked" == *--help ]]; then
+    [[ "$code" == 0 && ! -s "$err" ]]
+    grep -qF -- "$expected" "$out"
+  elif [[ "$expected" == Selected:* ]]; then
     [[ "$code" == 0 && ! -s "$err" ]]
     grep -qxF -- "$expected" "$out"
+    # Every request here asks for high.
+    [[ "$expected" != *'effort high.' ]] || lowered=0
+    [[ "$(grep -c '^The requested level is unavailable' "$out" || true)" == "$lowered" ]]
   else
     [[ "$code" == 1 && ! -s "$out" && "$(wc -m < "$err")" -le 2000 && "$(head -n 1 "$err")" == "agy session did not start." ]]
     grep -qF -- "$expected" "$err"
     for label in Condition Source Reason Correction 'Resume Action'; do [[ "$(grep -o "$label: " "$err" | wc -l)" == 1 ]]; done
   fi
+}
+
+still() { # STATE QUERIES EXPECTED-TEXT COMMAND...
+  local code=0 before
+  attempt "$1" "${@:4}"
+  judge "$2" "$3"
 }
 
 # A live run: one query, one native start, and the same selected ID in the notice, primer, registry and arguments.
@@ -211,10 +181,10 @@ timed_out() {
   ((SECONDS - from >= 60 && SECONDS - from < 80))
 }
 
-demo_state() { # STATE EXPECTED-TEXT
+# The demo checks each of its commands itself and then ends with 0. This confirms what a person sees.
+demo_state() { # STATE EXPECTED-TEXT TIMES COMMANDS
   "$base/pap511-preview" "$1" > "$store/demo-$1.out" 2>&1
-  grep -qF -- "$2" "$store/demo-$1.out"
-  [[ "$(grep -c '^Exit code: ' "$store/demo-$1.out")" == "$3" ]]
+  [[ "$(grep -cF -- "$2" "$store/demo-$1.out")" == "$3" && "$(grep -c '^Exit code: ' "$store/demo-$1.out")" == "$4" ]]
   absent 'PRIVATE|REJECTED' "$store/demo-$1.out"
 }
 
@@ -243,8 +213,67 @@ finish() {
   echo "Packaged agy model list: ${#names[@]} cases passed."
 }
 
+# --- The demo ---------------------------------------------------------------
+
+# Shows one command, its output as it came and its exit code. Then checks it like a packaged case.
+show() { # STATE QUERIES EXPECTED-TEXT COMMAND...
+  local code=0 before
+  attempt "$1" "${@:4}"
+  printf '$ %s\n' "${*:4}"
+  cat "$run.out" "$run.err"
+  printf 'Exit code: %s\n\n' "$code"
+  judge "$2" "$3"
+}
+
+preview() {
+  local states='expanded, no-helium, no-high, restored, help, malformed, missing, timeout or unavailable' state=${1-} name first
+  local exact=$high close=$high queries=models text
+  [[ $# == 1 ]] || fail "Choose exactly one state: $states."
+  case "$state" in
+    expanded | no-helium | restored) ;;
+    no-high) close=$medium exact='Source: Model availability.' ;;
+    help) text=$help_text ;;
+    malformed) text='PA received an invalid model list' ;;
+    missing) queries='' text='PA could not locate a usable agy executable' ;;
+    timeout) text='The model query timed out at 60 seconds' ;;
+    unavailable) text='Source: Model availability.' ;;
+    *) fail "Choose exactly one state: $states." ;;
+  esac
+  ready
+  runs=$(mktemp -d "$store/demo.XXXXXX")
+  trap 'rm -rf -- "$runs"' EXIT
+  trap 'echo "The demo did not show the expected result." >&2' ERR
+  echo "State: $state. This uses a fake agy and private folders."
+  echo
+  case "$state" in
+    help)
+      show help '' "$text" pa run agy --help
+      show help '' "$text" pa-agy --help ;;
+    expanded | no-helium | restored | no-high)
+      for name in 'pa run agy' pa-agy; do
+        read -ra command <<< "$name"
+        show "$state" models "$close" "${command[@]}" "${family[@]}"
+        show "$state" models "$exact" "${command[@]}" "${literal[@]}"
+      done ;;
+    timeout)
+      echo "Both commands wait for the full 60 seconds, at the same time."
+      echo
+      show timeout models "$text" pa run agy "${family[@]}" > "$runs/first" 2>&1 &
+      first=$!
+      show timeout models "$text" pa-agy "${family[@]}" > "$runs/second" 2>&1 &
+      wait "$!" || state=failed
+      wait "$first" || state=failed
+      cat "$runs/first" "$runs/second"
+      [[ "$state" == timeout ]] ;;
+    *)
+      show "$state" "$queries" "$text" pa run agy "${family[@]}"
+      show "$state" "$queries" "$text" pa-agy "${family[@]}" ;;
+  esac
+}
+
 high='Selected: gemini-4-carbon-high, effort high.' medium='Selected: gemini-4-carbon-medium, effort medium.'
 family=(--dry-run --model carbon --effort high) literal=(--dry-run --model gemini-4-carbon-high)
+help_text='PA selects only supported variants of the four supported families.'
 limit=10
 
 check() {
@@ -262,7 +291,7 @@ check() {
     read -ra command <<< "$name"
     begin "$name: timeout" timed_out "${command[@]}" "${family[@]}"
   done
-  begin 'demo: timeout' demo_state timeout 'timed out at 60 seconds' 2
+  begin 'demo: timeout' demo_state timeout 'timed out at 60 seconds' 2 2
   for name in 'pa run agy' pa-agy; do
     read -ra command <<< "$name"
     for state in expanded 17-rows 24-rows reordered no-helium-family restored; do
@@ -281,19 +310,25 @@ check() {
     begin "$name: headless" launch no-high gemini-4-carbon-medium -p 1 "${command[@]}" --headless --objective test --model carbon --effort high
     begin "$name: tracking-only" launch no-high gemini-4-carbon-medium -i 1 "${command[@]}" --tracking-only --objective test --model carbon --effort high
   done
-  for state in expanded no-helium restored; do begin "demo: $state" demo_state "$state" "$high" 4; done
-  begin 'demo: no-high' demo_state no-high "$medium" 4
-  begin 'demo: help' demo_state help 'PA selects only supported variants of the four supported families.' 2
-  begin 'demo: malformed' demo_state malformed 'PA received an invalid model list' 2
-  begin 'demo: missing' demo_state missing 'PA could not locate a usable agy executable' 2
-  begin 'demo: unavailable' demo_state unavailable 'Source: Model availability.' 2
+  for state in expanded no-helium restored; do begin "demo: $state" demo_state "$state" "$high" 4 4; done
+  begin 'demo: no-high' demo_state no-high "$medium" 2 4
+  begin 'demo: help' demo_state help "$help_text" 2 2
+  begin 'demo: malformed' demo_state malformed 'PA received an invalid model list' 2 2
+  begin 'demo: missing' demo_state missing 'PA could not locate a usable agy executable' 2 2
+  begin 'demo: unavailable' demo_state unavailable 'Source: Model availability.' 2 2
   finish
 }
 
+# Each step stands alone. In "create && check" Bash would go on after an error inside create.
 case "$action" in
   preview) preview "$@" ;;
-  create) create && ready ;;
-  check) create && ready && check ;;
+  create)
+    create
+    ready ;;
+  check)
+    create
+    ready
+    check ;;
   short)
     create
     ready

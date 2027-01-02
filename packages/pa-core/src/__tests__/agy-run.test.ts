@@ -1787,6 +1787,10 @@ test("PAP-511 names the one proven cause of an unusable list and starts nothing"
     ["broken encoding", "malformed", 'say(); list(); list(Buffer.from("extra\\tPRIVATE\\xff\\n", "latin1"));'],
     ["invalid late row", "malformed", 'say(); list(); list("PRIVATE\\n");'],
     ["repeated late row", "malformed", 'say(); list(); list("gemini-4-neon-low\\tPRIVATE\\n");'],
+    // Several faults at once: the process comes before its diagnostic, the executable and the data.
+    ["exit, diagnostic, change and bad row", "command", 'say(); list(); say("PRIVATE\\n"); list("PRIVATE\\n"); fs.appendFileSync(process.argv[1], " "); process.exit(1);'],
+    ["diagnostic, change and bad row", "stderr", 'say(); list(); say("PRIVATE\\n"); list("PRIVATE\\n"); fs.appendFileSync(process.argv[1], " ");'],
+    ["change and bad row", "changed", 'say(); list(); list("PRIVATE\\n"); fs.appendFileSync(process.argv[1], " ");'],
     ["thrown failure", "unknown", "", "query-throws"],
     ["failure without a code", "unknown", "", "query-odd"],
     ["no candidate", "availability", a => a.list(offer(additions))],
@@ -1854,7 +1858,8 @@ test("PAP-511 keeps a timeout apart from its data at every step", { timeout: 60_
 test("PAP-511 applies the 32 KiB limit to both streams together", t => {
   const { fake, save } = catalog(t);
   const list = (size: number) => { const last = offer([extra], ""); return capturedModels + last.slice(0, -1) + "x".repeat(size - Buffer.byteLength(capturedModels) - last.length) + "\n"; };
-  for (const [said, size, passes] of [["", 32_768, true], ["", 32_769, false], [progress, 32_739, true], [progress, 32_740, false]] as const) {
+  for (const [said, size, passes] of [["", 32_768, true], ["", 32_769, false], [progress, 32_739, true], [progress, 32_740, false],
+    [progress, 32_768, false], [progress, 32_769, false]] as const) {
     assert.equal(Buffer.byteLength(list(size)), size);
     save(list(size));
     fake(`fs.writeSync(2, ${JSON.stringify(said)}); fs.writeSync(1, fs.readFileSync(home + "/models")); return;`);

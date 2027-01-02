@@ -2,8 +2,9 @@
 
 `pa run agy` starts a tracked Antigravity session. The Nix package includes
 `pa-agy` for the same command. Both use the native `agy` binary on PATH and its
-existing account and settings. PA asks `agy` for its model list once before each
-preview or launch. `pa run agy --help` works without the binary and asks nothing.
+existing account and settings. PA asks `agy` for its model list once for each
+preview or launch whose options and settings are valid. `pa run agy --help` works
+without the binary and asks nothing.
 
 ## Supported models
 
@@ -17,7 +18,7 @@ update:
   name one.
 - **A missing level** matters only to a request that needs it. A family request
   then uses the highest listed lower level of the same family, and PA says so
-  before anything starts. An exact variant is never replaced.
+  before the Antigravity session starts. An exact variant is never replaced.
 - **No listed level at or below the request**, or a missing exact variant, stops
   the request with the source "Model availability".
 
@@ -33,8 +34,8 @@ itself. Repeat the request once the cause is fixed.
 
 | What PA reports | What happened |
 | --- | --- |
-| No usable `agy` executable | The command search path holds none that PA can run. PA made no query. |
-| The executable changed | It was replaced, changed or removed during the query. |
+| No usable `agy` executable | PA could not find one it can use on the command search path. PA made no query. |
+| The same executable could not be confirmed | After the query PA could not verify it again. It may have been replaced, changed or removed. |
 | The query timed out | It took longer than 60 seconds. |
 | The query failed | It could not run, ended with an error or was stopped by a signal. |
 | The output limit was exceeded | The query wrote more than 32 KiB. |
