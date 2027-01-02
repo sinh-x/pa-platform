@@ -209,6 +209,14 @@ for variant in "${variant_names[@]}"; do
   if [[ "$variant" == neither ]]; then
     "$store_output/libexec/pa-platform-node" scripts/dev/check-ppa-api-boundary.mjs "$store_output/bin/ppa"
   fi
+  # The Antigravity model list: every case on the default output, one positive case on the others.
+  # The default output also leaves the private demo launcher $smoke_root/pap511-preview.
+  if [[ "$variant" == vim-only ]]; then
+    bash scripts/dev/agy-catalog-demo.sh check "$store_output" "$smoke_root"
+  else
+    mkdir "$smoke_root/$variant-catalog"
+    bash scripts/dev/agy-catalog-demo.sh short "$store_output" "$smoke_root/$variant-catalog"
+  fi
   # Exercise pinned dispatch and the hook definition outside the source tree.
   (
     cd "$smoke_root"

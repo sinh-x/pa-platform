@@ -2,10 +2,52 @@
 
 `pa run agy` starts a tracked Antigravity session. The Nix package includes
 `pa-agy` for the same command. Both use the native `agy` binary on PATH and its
-existing account and settings. PA checks the model listing before a preview or
-launch. `pa run agy --help` works without the binary. If the inventory check
-blocks, ask the installation owner to verify the binary and complete model
-listing before repeating the request.
+existing account and settings. For each preview or launch, PA first checks your
+options and settings and looks for the binary. Only then does it ask `agy` for its
+model list, once. `pa run agy --help` works without the binary and asks nothing.
+
+## Supported models
+
+PA selects only Neon, Carbon, Hydrogen, Helium and their supported exact
+variants: `gemini-4-neon-LEVEL`, `gemini-4-carbon-LEVEL`,
+`gemini-4-hydrogen-LEVEL` and `gemini-helium-LEVEL`, where `LEVEL` is `low`,
+`medium`, `high`, `xhigh` or `max`. The list can grow or shrink without a PA
+update:
+
+- **Other models in the list** are ignored. PA never selects them, also when you
+  name one.
+- **A missing level** matters only to a request that needs it. A family request
+  then uses the highest listed lower level of the same family, and PA says so
+  before the Antigravity session starts. An exact variant is never replaced.
+- **No listed level at or below the request**, or a missing exact variant, stops
+  the request with the source "Model availability".
+
+With authorized access to the same working installation, run `agy models`
+privately to inspect listed IDs. PA selects only supported variants of the four
+supported families. A separate query can differ.
+
+### When PA cannot use the list
+
+PA then stops with the source "Model inventory", names the cause it could prove
+and says whom to ask. It uses no part of that list and does not query again by
+itself. Repeat the request once the cause is fixed.
+
+| What PA reports | What happened |
+| --- | --- |
+| No usable `agy` executable | PA could not find one it can use on the command search path. PA made no query. |
+| The same executable could not be confirmed | After the query PA could not verify it again. It may have been replaced, changed or removed. |
+| The query timed out | It took longer than 60 seconds. |
+| The query failed | It could not run, ended with an error or was stopped by a signal. |
+| The output limit was exceeded | The query wrote more than 32 KiB. |
+| An unexpected diagnostic | The query wrote something other than its usual progress line to stderr. |
+| An invalid list | At least one row is damaged or repeated, also when PA would ignore that model. |
+| No entries | The query succeeded and listed nothing. |
+| The cause is unknown | PA could not tell why the check failed. |
+
+The source "Model settings" means that PA got no valid model and effort from the
+command, mode, team or PA settings. One of them is unsupported, a setting is
+invalid or unreadable, or `--effort` contradicts an exact variant. PA reports that
+before any query.
 
 ## Preview a session
 
@@ -16,11 +58,11 @@ pa-agy --dry-run --ticket PAP-464 --ticket-worktree --result answer-only
 ```
 
 The output shows the proposed session and checkout, requested and selected
-model and effort, and result intent. A family can select the highest available
-lower effort. An exact listed variant must match. Applied effort remains
-unverified. A ticket worktree needs an explicit ticket. A preview can check
-model metadata and does not create a job, primer, checkout change, or deployment
-record.
+model and effort, and result intent. If a family lacks the requested level, the
+preview shows the highest listed lower level and says so. An exact variant must
+be listed. Applied effort remains unverified. A ticket worktree needs an
+explicit ticket. A preview can check model metadata and does not create a job,
+primer, checkout change, or deployment record.
 
 Result options and ticket worktrees are preview-only. An answer-only declaration
 states the expected result, and a verified assignment can require two results
@@ -102,11 +144,12 @@ For such a run PA also passes the native `--no-server` option. It asks
 Antigravity to use its own helper process instead of a shared one. The helper is
 not a sandbox. PA has no separate option for it.
 
-Before a preview or a launch with this option, PA runs `agy --help` once and
-requires both native options in the exact form it has verified. A different
-layout or description, an error, no answer within five seconds, or a changed
-executable stops the request. PA never falls back to an ordinary run. Compare
-`agy --help` with the installation owner, then repeat the command.
+For a preview or a launch with this option, PA runs `agy --help` once after it has
+selected a model. It requires both native options in the exact form it has
+verified. A different layout or description, an error, no answer within five
+seconds, or a changed executable stops the request. PA never falls back to an
+ordinary run. Compare `agy --help` with the installation owner, then repeat the
+command.
 
 This check reads what the binary declares. It cannot show that a build honors
 the options. PA also stops when the help holds an extra note it can recognize.
