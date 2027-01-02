@@ -1967,6 +1967,8 @@ test("PAP-511 previews and starts the same selection in every form", { timeout: 
     ["unsupported only, skip", offer(additions), [...family, skip], "carbon", "high", undefined],
     ["no settings", capturedModels, [], "neon", "medium", ["gemini-4-neon-medium", "medium"]],
     ["team", noHigh, ["--team=analyst", "--model=gemini-4-carbon"], "gemini-4-carbon", "xhigh", medium],
+    ["mode", without("gemini-4-neon-high"), ["--team=builder", "--mode=manager", "--ticket=PAP-464"], "neon", "high", ["gemini-4-neon-medium", "medium"],
+      (a: Arena) => writeFileSync(join(a.teams, "builder.yaml"), builder)],
     ["external settings", capturedModels, [], "helium", "max", ["gemini-helium-xhigh", "xhigh"],
       (a: Arena) => writeFileSync(join(a.external, "config.yaml"), "defaults:\n  agy_model: helium\n  agy_reasoning_effort: max\n")],
     ["local over external settings", capturedModels, [], "hydrogen", "low", ["gemini-4-hydrogen-low", "low"], (a: Arena) => {

@@ -21,6 +21,7 @@ runs=$store
 create() {
   local here
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  [[ ! -e "$base/pap511-preview" && ! -L "$base/pap511-preview" ]] || fail "$base already holds a demo. Choose an empty folder."
   mkdir -m 700 "$store"
   cp -- "$here/packages/pa-core/src/__tests__/fixtures/agy-1.6.3-models.txt" "$store/models"
   cp -- "${BASH_SOURCE[0]}" "$store/demo.sh"
@@ -29,6 +30,12 @@ create() {
 // A stand-in for agy. It reads what to do from the files next to it and refuses every unexpected call.
 const fs = require("node:fs"), dir = require("node:path").dirname(process.argv[1]), args = process.argv.slice(2);
 const state = fs.readFileSync(dir + "/state", "utf8").trim(), log = text => fs.appendFileSync(dir + "/calls", text + "\n");
+// Every folder PA passes on must be the private one of this run. A model query gets HOME only, a launch also the PA data folders.
+const own = { HOME: "home", PA_AI_USAGE_HOME: "usage", PA_REGISTRY_DB: "usage/registry.db", PA_PLATFORM_HOME: "platform", PA_PLATFORM_CONFIG: "config", PA_PLATFORM_DATA: "data" };
+for (const [name, path] of Object.entries(own)) {
+  if (args[0] === "models" && name !== "HOME") continue;
+  if (process.env[name] !== require("node:path").join(dir, "..", path)) { log("REJECTED folder " + name); process.exit(64); }
+}
 if (args.length === 1 && args[0] === "models") {
   log("models");
   // PA passes HOME only. The packaged Node wrapper that runs this file adds the others.
@@ -131,7 +138,7 @@ attempt() { # STATE COMMAND...
 
 # Help, a preview or a refusal: streams, exit code, message, the exact queries and no change in any private folder.
 judge() { # QUERIES EXPECTED-TEXT
-  local queries=$1 expected=$2 out="$run.out" err="$run.err" label lowered=1
+  local queries=$1 expected=$2 out="$run.out" err="$run.err" label id
   [[ "$(snapshot)" == "$before" && "$(calls)" == "$queries" ]]
   absent 'PRIVATE|REJECTED|[Cc]laude|'$'\x1b' "$out" "$err"
   if [[ "$asked" == *--help ]]; then
@@ -139,10 +146,14 @@ judge() { # QUERIES EXPECTED-TEXT
     grep -qF -- "$expected" "$out"
   elif [[ "$expected" == Selected:* ]]; then
     [[ "$code" == 0 && ! -s "$err" ]]
-    grep -qxF -- "$expected" "$out"
-    # Every request here asks for high.
-    [[ "$expected" != *'effort high.' ]] || lowered=0
-    [[ "$(grep -c '^The requested level is unavailable' "$out" || true)" == "$lowered" ]]
+    # Exactly these lines, in this order. Every request here asks for high.
+    id=${expected#Selected: } id=${id%%,*}
+    [[ "$(grep -E '^(Requested|Selected|The requested level|Proposed command)' "$out")" == "$(
+      if [[ "$asked" == *'--model carbon '* ]]; then echo 'Requested: carbon, effort high.'; else echo "Requested: $id, effort high."; fi
+      echo "$expected"
+      [[ "$expected" == *'effort high.' ]] || echo 'The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it.'
+      echo "Proposed command: agy --model $id -i <private prompt>"
+    )" ]]
   else
     [[ "$code" == 1 && ! -s "$out" && "$(wc -m < "$err")" -le 2000 && "$(head -n 1 "$err")" == "agy session did not start." ]]
     grep -qF -- "$expected" "$err"

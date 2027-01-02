@@ -2,9 +2,9 @@
 
 `pa run agy` starts a tracked Antigravity session. The Nix package includes
 `pa-agy` for the same command. Both use the native `agy` binary on PATH and its
-existing account and settings. PA asks `agy` for its model list once for each
-preview or launch whose options and settings are valid. `pa run agy --help` works
-without the binary and asks nothing.
+existing account and settings. For each preview or launch, PA first checks your
+options and settings and looks for the binary. Only then does it ask `agy` for its
+model list, once. `pa run agy --help` works without the binary and asks nothing.
 
 ## Supported models
 
@@ -144,11 +144,12 @@ For such a run PA also passes the native `--no-server` option. It asks
 Antigravity to use its own helper process instead of a shared one. The helper is
 not a sandbox. PA has no separate option for it.
 
-Before a preview or a launch with this option, PA runs `agy --help` once and
-requires both native options in the exact form it has verified. A different
-layout or description, an error, no answer within five seconds, or a changed
-executable stops the request. PA never falls back to an ordinary run. Compare
-`agy --help` with the installation owner, then repeat the command.
+For a preview or a launch with this option, PA runs `agy --help` once after it has
+selected a model. It requires both native options in the exact form it has
+verified. A different layout or description, an error, no answer within five
+seconds, or a changed executable stops the request. PA never falls back to an
+ordinary run. Compare `agy --help` with the installation owner, then repeat the
+command.
 
 This check reads what the binary declares. It cannot show that a build honors
 the options. PA also stops when the help holds an extra note it can recognize.
