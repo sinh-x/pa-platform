@@ -237,7 +237,7 @@ show() { # STATE QUERIES EXPECTED-TEXT COMMAND...
 }
 
 preview() {
-  local states='expanded, no-helium, no-high, restored, help, malformed, missing, timeout or unavailable' state=${1-} name first
+  local states='expanded, no-helium, no-high, restored, help, malformed, missing, timeout or unavailable' state=${1-} name first removed
   local exact=$high close=$high queries=models text
   [[ $# == 1 ]] || fail "Choose exactly one state: $states."
   case "$state" in
@@ -261,6 +261,11 @@ preview() {
       show help '' "$text" pa run agy --help
       show help '' "$text" pa-agy --help ;;
     expanded | no-helium | restored | no-high)
+      # Read from the list this state really uses, so that a person can see what changed.
+      arena "$state"
+      removed=$({ grep -vxFf "$run/bin/models" "$store/models" || true; } | cut -f 1 | paste -sd ' ')
+      echo "Listed models: $(wc -l < "$run/bin/models") of $(wc -l < "$store/models"). Removed: ${removed:-none}."
+      echo
       for name in 'pa run agy' pa-agy; do
         read -ra command <<< "$name"
         show "$state" models "$close" "${command[@]}" "${family[@]}"

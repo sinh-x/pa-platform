@@ -1869,6 +1869,16 @@ test("PAP-511 applies the 32 KiB limit to both streams together", t => {
   assert.equal(Buffer.byteLength(progress), 29);
 });
 
+test("PAP-511 accepts the progress line with and without its line break", t => {
+  const { fake, save } = catalog(t);
+  save(capturedModels);
+  for (const said of ["", "\n", progress.trimEnd(), progress]) {
+    fake(`fs.writeSync(2, ${JSON.stringify(said)}); fs.writeSync(1, fs.readFileSync(home + "/models")); return;`);
+    const found = currentInventory();
+    assert.equal(typeof found === "string" ? found : found.ids.size, 17, JSON.stringify(said));
+  }
+});
+
 test("PAP-511 keeps every refusal whole and within 2,000 units whatever the input holds", { timeout: 120_000 }, async t => {
   const arena = arenas(t), a = arena();
   // Every fixed text arrives uncut. The formatter itself fills the space it is given and never more.
