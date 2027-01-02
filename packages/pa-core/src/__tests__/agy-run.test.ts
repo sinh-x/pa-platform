@@ -14,7 +14,7 @@ import { selectRun } from "../cli/launcher.js";
 import { planAgy } from "../deploy/agy-run.js";
 import { agyIntent, selectAgyModel } from "../deploy/agy-model.js";
 import { fileDigest, plan as planAssignment } from "../deploy/agy-assignment.js";
-import { parseInventory } from "../deploy/agy-inventory.js";
+import { currentInventory, parseInventory } from "../deploy/agy-inventory.js";
 import { parseAgyOptions, type DeclarationOwner } from "../deploy/agy-options.js";
 import { agyArgv, checkSkipSupport, readDeclarations } from "../deploy/agy-permissions.js";
 import { detach, runForeground, type Launch } from "../deploy/agy-tracking.js";
@@ -474,12 +474,12 @@ function skipFixture(t: TestContext) {
   writeFileSync(calls, "");
   process.env = { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home,
     PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: usage };
-  const fake = (body = "", help = nativeHelp) => writeFileSync(join(dir, "agy"), `#!${process.execPath}
+  const fake = (body = "", help = nativeHelp, models = listing) => writeFileSync(join(dir, "agy"), `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, pid: process.pid, cwd: process.cwd(), env: Object.keys(process.env),
   warned: !!process.env.LAUNCHER_STDERR && fs.readFileSync(process.env.LAUNCHER_STDERR, "utf8").includes(${JSON.stringify(warning)}) }) + "\\n");
-if (args[0] === "models") process.stdout.write(${JSON.stringify(listing)});
+if (args[0] === "models") process.stdout.write(${JSON.stringify(models)});
 else if (args[0] === "--help") process.stderr.write(${JSON.stringify(help)});
 else { process.stderr.write("PRIVATE native stderr\\n"); ${body} }
 `, { mode: 0o700 });
@@ -1347,4 +1347,261 @@ deploy_modes:
     assert.equal(getDeploymentEvents(failedId).filter(event => event.event === "crashed").length, 1);
     assert.doesNotMatch(JSON.stringify(getDeploymentEvents(failedId)), /PRIVATE/);
   }
+});
+
+// PAP-511: literal lists and expectations, written apart from the reader under test.
+const baseline = ["gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-4-carbon-medium",
+  "gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh",
+  "gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-xhigh",
+  "gemini-helium-high", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-xhigh",
+  "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"];
+const maxRows = ["gemini-4-carbon-max", "gemini-4-hydrogen-max", "gemini-4-neon-max", "gemini-helium-max"];
+const additions = ["claude-opus-5-5-high", "claude-opus-5-5-low", "claude-opus-5-5-medium",
+  "claude-sonnet-5-5-high", "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium"];
+const extra = "future.7_x-1";
+const offer = (ids: readonly string[], label = "Label") => ids.map(id => `${id}\t${label}\n`).join("");
+// The unchanged output of agy 1.6.3, captured from stdout on 2027-01-02.
+const capturedModels = readFileSync(new URL("./fixtures/agy-1.6.3-models.txt", import.meta.url), "utf8");
+const without = (...ids: string[]) => capturedModels.split("\n").filter(row => !ids.includes(row.split("\t")[0])).join("\n");
+
+/** A private home whose fake agy answers each query with the list saved in that home. */
+function catalog(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agy-models-"))), home = join(dir, "home"), calls = join(dir, "calls");
+  const original = process.env;
+  t.after(() => { process.env = original; rmSync(dir, { recursive: true, force: true }); });
+  mkdirSync(home);
+  const settings = (model: string, effort: string) => `agy_model: ${model}\nagy_reasoning_effort: ${effort}\n`;
+  writeFileSync(join(dir, "analyst.yaml"), teamYaml + settings("carbon", "high"));
+  writeFileSync(join(dir, "builder.yaml"), builder.replace("default_mode:", settings("neon", "medium") + "default_mode:")
+    .replace("reasoning_effort: high", "agy_reasoning_effort: high\n    require_ticket: true"));
+  process.env = { PATH: dir, HOME: home, NO_COLOR: "1", PA_PLATFORM_CONFIG: home, PA_PLATFORM_HOME: home, PA_PLATFORM_TEAMS: dir,
+    PA_REGISTRY_DB: join(home, "registry.db"), PA_AI_USAGE_HOME: join(home, "usage") };
+  const fake = (before = "") => writeFileSync(join(dir, "agy"), `#!${process.execPath}
+const fs = require("node:fs"), home = process.env.HOME;
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify([process.argv.slice(2), process.cwd(), Object.keys(process.env)]) + "\\n");
+${before}
+process.stderr.write("Fetching available models...\\n");
+process.stdout.write(fs.readFileSync(home + "/models"));`, { mode: 0o700 });
+  fake();
+  const save = (models: string | Buffer, to = home) => writeFileSync(join(to, "models"), models);
+  /** The recognized IDs of one real query in this process, sorted. */
+  const live = (models: string | Buffer) => {
+    save(models);
+    const found = currentInventory();
+    return found && [...found.ids].sort();
+  };
+  const built = fileURLToPath(new URL("../../dist/cli/launcher.js", import.meta.url));
+  const launcher = existsSync(built) ? [built] :
+    ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../cli/launcher.ts", import.meta.url))];
+  const command = (args: readonly string[]) => [...launcher, "run", "agy", "--dry-run", ...args];
+  /** The selected ID, with "<" and the requested level after a downgrade, or the source of a refusal. */
+  const read = (status: number | null, stdout: string, stderr: string) => {
+    assert.doesNotMatch(stdout + stderr, /[Cc]laude|future|[Oo]rchestrator|lookalike|PRIVATE|\x1b/);
+    if (status !== 0) {
+      assert.deepEqual([status, stdout], [1, ""]);
+      diagnostic(stderr);
+      return /Source: (\w+ \w+)/.exec(stderr)![1];
+    }
+    assert.equal(stderr, "");
+    const requested = /^Requested: \S+, effort (\w+)\.$/m.exec(stdout)![1];
+    const [, model, level] = /^Selected: (\S+), effort (\w+)\.$/m.exec(stdout)!;
+    assert.ok(model.endsWith("-" + level));
+    assert.ok(stdout.split("\n").includes(`Proposed command: agy --model ${model} -i <private prompt>`), stdout);
+    assert.equal(stdout.split("highest lower level").length, level === requested ? 1 : 2);
+    return level === requested ? model : `${model} < ${requested}`;
+  };
+  /** One preview by the launcher against `models`, with the number of queries it made. */
+  const preview = (models: string | Buffer, ...args: string[]) => {
+    save(models);
+    writeFileSync(calls, "");
+    const result = spawnSync(process.execPath, command(args), { cwd: dir, encoding: "utf8" });
+    assert.ifError(result.error);
+    const log = readFileSync(calls, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+    for (const call of log) assert.deepEqual(call, [["models"], "/", ["HOME"]]);
+    return [read(result.status, result.stdout, result.stderr), log.length];
+  };
+  return { dir, home, fake, save, live, preview, command, read };
+}
+
+test("PAP-511 reads the supported IDs from every well-formed live list", t => {
+  const { live } = catalog(t);
+  assert.equal(capturedModels.split("\n").length, 24);
+  const middle = (row: string) => capturedModels.replace("gemini-helium-high\t", row + "gemini-helium-high\t");
+  const added = offer([extra]);
+  for (const models of [offer(baseline), capturedModels, added + capturedModels, middle(added), capturedModels + added]) {
+    assert.deepEqual(live(models), baseline);
+  }
+  for (const optional of ["gemini-4-carbon-xhigh", ...maxRows]) {
+    const expected = [...baseline, optional].sort();
+    assert.deepEqual(live(offer(expected)), expected);
+    assert.deepEqual(live(capturedModels + offer([optional])), expected);
+    assert.deepEqual([...parseInventory(offer(expected))!].sort(), expected);
+  }
+  const all = [...baseline, "gemini-4-carbon-xhigh", ...maxRows].sort();
+  assert.equal(all.length, 22);
+  assert.deepEqual(live(offer(all)), all);
+  assert.deepEqual([...parseInventory(offer(all))!].sort(), all);
+});
+
+test("PAP-511 keeps the saved-inventory reader strict about the same lists", () => {
+  for (const id of [...additions, extra]) assert.equal(parseInventory(offer([...baseline, id])), undefined, id);
+  for (const id of baseline) assert.equal(parseInventory(offer(baseline.filter(other => other !== id))), undefined, id);
+  assert.equal(parseInventory(capturedModels), undefined);
+  assert.deepEqual([...parseInventory(offer(baseline))!].sort(), baseline);
+});
+
+test("PAP-511 checks every live row, also the ones it ignores", t => {
+  const { live, preview } = catalog(t);
+  const long = "a".repeat(128), good = offer([extra]);
+  for (const id of ["a", "7", long, "a.b_c-D", "Gemini-4-carbon-high"]) {
+    assert.deepEqual(live(capturedModels + offer([id])), baseline, id);
+    assert.deepEqual(live(offer([id])), [], id);
+  }
+  const broken: (string | Buffer)[] = ["\n", "\tPRIVATE\n", "a\n", "a PRIVATE\n", "a\t\n", "a\t \n", "a\tPRIVATE\r\n", "a\tPRIVATE\tb\n", "a\tPRIVATE\t\n",
+    "a\tPRIVATE\x1b[31m\n", "a\tPRIVATE\u200b\n", "a\tPRIVATE\uFFFD\n", Buffer.from("a\tPRIVATE\xff\n", "latin1"), Buffer.from("a\xff\tPRIVATE\n", "latin1"),
+    ...[long + "a", "-x", " a", "a b", "a\x07", "a/b", "a:b", "\u00e9", "\ufeffa", "gemini-4-carbon-high "].map(id => id + "\tPRIVATE\n")];
+  for (const row of broken) {
+    const name = JSON.stringify(row.toString()), list = Buffer.from(capturedModels), added = Buffer.from(row);
+    for (const models of [added, Buffer.concat([list, added]), Buffer.concat([added, list])]) assert.equal(live(models), undefined, name);
+  }
+  assert.equal(live(""), undefined);
+  assert.equal(live(capturedModels.slice(0, -1)), undefined);
+  assert.equal(live(capturedModels.replace("gemini-helium-high\t", "\ngemini-helium-high\t")), undefined);
+  for (const id of ["gemini-4-carbon-high", "claude-opus-5-5-high"]) assert.equal(live(capturedModels + offer([id], "PRIVATE")), undefined, id);
+
+  // A match or a fallback candidate earlier in the list does not excuse a later row.
+  for (const [args, expected] of [
+    [["--model=gemini-4-carbon-high"], "gemini-4-carbon-high"], [["--model=carbon", "--effort=xhigh"], "gemini-4-carbon-high < xhigh"],
+  ] as const) {
+    const match = offer(["gemini-4-carbon-high"]);
+    assert.deepEqual(preview(match + good, ...args), [expected, 1]);
+    for (const rest of [good + offer([extra], "PRIVATE"), offer(["-PRIVATE"]), "PRIVATE\n", good.slice(0, -1)]) {
+      assert.deepEqual(preview(match + rest, ...args), ["Model inventory", 1], rest);
+    }
+  }
+});
+
+test("PAP-511 needs no roster, order or minimum and keeps nothing from another list", async t => {
+  const { dir, home, fake, save, live, preview, command, read } = catalog(t);
+  const rows = capturedModels.slice(0, -1).split("\n");
+  assert.equal(rows.length, 23);
+  for (const row of rows) {
+    const id = row.split("\t")[0];
+    assert.deepEqual(live(without(id)), baseline.filter(other => other !== id), id);
+  }
+  assert.deepEqual(live(capturedModels), baseline);
+  for (const order of [[...rows].reverse(), [...rows].sort(), [...rows.slice(9), ...rows.slice(0, 9)]]) {
+    assert.deepEqual(live(order.join("\n") + "\n"), baseline);
+  }
+  assert.deepEqual(live(offer(["gemini-helium-low"])), ["gemini-helium-low"]);
+  assert.deepEqual(live(offer(additions)), []);
+  assert.deepEqual(preview(offer(["gemini-helium-low"]), "--model=helium"), ["gemini-helium-low < medium", 1]);
+  assert.deepEqual(preview(offer(additions)), ["Model availability", 1]);
+  assert.deepEqual(preview(""), ["Model inventory", 1]);
+
+  // A failed query between two good ones leaves nothing behind, in one process and between launches.
+  const failed = offer(["gemini-4-neon-high"]) + "PRIVATE\n";
+  assert.deepEqual([live(capturedModels), live(failed), live(offer(["gemini-4-neon-low"])), live(capturedModels)],
+    [baseline, undefined, ["gemini-4-neon-low"], baseline]);
+  assert.deepEqual([preview(capturedModels), preview(failed), preview(capturedModels)],
+    [["gemini-4-neon-medium", 1], ["Model inventory", 1], ["gemini-4-neon-medium", 1]]);
+
+  // Neither query answers before both have started.
+  const homes = ["one", "two"].map(name => join(dir, name));
+  fake(`fs.writeFileSync(home + "/started", "");
+while (!${JSON.stringify(homes)}.every(path => fs.existsSync(path + "/started"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);`);
+  const lists = [without("gemini-4-carbon-high"), without("gemini-4-carbon-medium")];
+  for (const [i, path] of homes.entries()) {
+    mkdirSync(path);
+    save(lists[i], path);
+  }
+  const found = await Promise.all(homes.map(async path => {
+    const child = spawn(process.execPath, command(["--model=carbon", "--effort=high"]),
+      { cwd: dir, env: { ...process.env, HOME: path }, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    const status = await new Promise<number | null>(done => child.once("close", done));
+    return read(status, stdout, stderr);
+  }));
+  assert.deepEqual(found, ["gemini-4-carbon-medium < high", "gemini-4-carbon-high"]);
+  assert.deepEqual(readdirSync(home), ["models"]);
+});
+
+test("PAP-511 selects only a listed level at or below the request in the same family", t => {
+  const { preview } = catalog(t);
+  const high = "gemini-4-carbon-high", xhigh = offer(["gemini-4-carbon-xhigh"]), carbon = ["--model=carbon", "--effort=xhigh"];
+  const manager = ["--team=builder", "--mode=manager", "--ticket=PAP-464"];
+  for (const [args, expected] of [
+    [[], "gemini-4-neon-medium"], [["--team=analyst"], high], [["--team=builder", "--ticket=PAP-464"], "gemini-4-neon-medium"],
+    [manager, "gemini-4-neon-high"], [["--model=" + high], high], [carbon, high + " < xhigh"],
+    // The command wins over mode and team, and the mode over its team.
+    [[...manager, "--model=helium"], "gemini-helium-high"], [["--team=analyst", "--effort=low"], "gemini-4-carbon-low"],
+  ] as const) assert.deepEqual(preview(capturedModels, ...args), [expected, 1], args.join(" "));
+  assert.deepEqual(preview(capturedModels + xhigh, ...carbon), ["gemini-4-carbon-xhigh", 1]);
+
+  // Carbon High requested as a family and as an exact ID.
+  const family = ["--team=analyst"], literal = ["--model=" + high];
+  const helium = ["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"];
+  const lower = ["gemini-4-carbon-medium", "gemini-4-carbon-low"];
+  for (const [models, byFamily, byLiteral] of [
+    [without(...helium), high, high],
+    [without(high), "gemini-4-carbon-medium < high", "Model availability"],
+    [without(high, "gemini-4-carbon-medium"), "gemini-4-carbon-low < high", "Model availability"],
+    [without(high, ...lower) + xhigh + offer(["gemini-4-carbon-max"]), "Model availability", "Model availability"],
+    [without(high, ...lower), "Model availability", "Model availability"],
+    // Labels never decide. Only the identical ID matches.
+    [capturedModels.replace("Gemini Carbon (High)", "Gemini Carbon (Low) lookalike"), high, high],
+    [without(high) + offer([high + "-lookalike", "Gemini-4-carbon-high"], "Gemini Carbon (High)"), "gemini-4-carbon-medium < high", "Model availability"],
+  ] as const) {
+    assert.deepEqual(preview(models, ...family), [byFamily, 1]);
+    assert.deepEqual(preview(models, ...literal), [byLiteral, 1]);
+  }
+
+  const max = ["--model=neon", "--effort=max"], exact = ["--model=gemini-4-neon-max"];
+  for (const models of [offer([...baseline, "gemini-4-neon-max"]), offer([...baseline, "gemini-4-carbon-xhigh", ...maxRows])]) {
+    for (const args of [max, exact]) assert.deepEqual(preview(models, ...args), ["gemini-4-neon-max", 1]);
+  }
+  assert.deepEqual(preview(offer(baseline), ...max), ["gemini-4-neon-xhigh < max", 1]);
+  assert.deepEqual(preview(offer(baseline), ...exact), ["Model availability", 1]);
+});
+
+test("PAP-511 refuses an absent literal after the query and unsupported settings before it", t => {
+  const { preview } = catalog(t);
+  assert.deepEqual(preview(capturedModels, "--model=gemini-4-carbon-xhigh"), ["Model availability", 1]);
+  assert.deepEqual(preview(capturedModels, "--model=gemini-4-carbon-high", "--effort=medium"), ["Model settings", 0]);
+  for (const id of [...additions, "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"]) {
+    assert.deepEqual(preview(capturedModels, "--model=" + id), ["Model settings", 0], id);
+  }
+});
+
+test("PAP-511 starts agy with exactly the model selected from the live list", { timeout: 120_000 }, async t => {
+  const f = skipFixture(t), teams = join(f.dir, "home/teams");
+  writeFileSync(join(teams, "analyst.yaml"), teamYaml + "agy_model: carbon\nagy_reasoning_effort: high\n");
+  writeFileSync(join(teams, "builder.yaml"), builder.replace("default_mode:", "agy_model: neon\nagy_reasoning_effort: medium\ndefault_mode:")
+    .replace("reasoning_effort: high", "agy_reasoning_effort: high"));
+  const high = "gemini-4-carbon-high", carbon = ["--model=carbon", "--effort=xhigh", "--objective=x"];
+  for (const [models, args, expected, lowered] of [
+    [capturedModels, ["--objective=x"], "gemini-4-neon-medium", false],
+    [capturedModels, ["--team=analyst"], high, false],
+    [capturedModels, ["--team=builder", "--ticket=PAP-464"], "gemini-4-neon-medium", false],
+    [capturedModels, ["--team=builder", "--mode=manager", "--ticket=PAP-464"], "gemini-4-neon-high", false],
+    [capturedModels, ["--model=" + high, "--objective=x"], high, false],
+    [capturedModels, carbon, high, true],
+    [capturedModels + offer(["gemini-4-carbon-xhigh"]), carbon, "gemini-4-carbon-xhigh", false],
+  ] as const) {
+    f.fake("", nativeHelp, models);
+    writeFileSync(f.calls, "");
+    const result = await f.run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.log().map(call => call.args.slice(0, 3)), [["models"], ["--model", expected, "-i"]]);
+    assert.equal(result.stderr.split("highest lower level").length, lowered ? 2 : 1);
+    const primer = readFileSync(join(f.usage, "deployments", result.id, "primer.md"), "utf8");
+    assert.doesNotMatch(JSON.stringify(f.log()) + result.stdout + result.stderr + primer, /claude-|orchestrator/i);
+  }
+  f.fake("", nativeHelp, offer(additions));
+  writeFileSync(f.calls, "");
+  const refused = await f.run("--objective=x");
+  assert.deepEqual([refused.status, f.log().map(call => call.args)], [1, [["models"]]]);
+  assert.match(refused.stderr, /Model availability/);
 });

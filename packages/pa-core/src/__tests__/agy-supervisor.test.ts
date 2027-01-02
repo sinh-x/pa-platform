@@ -67,13 +67,14 @@ function fixture(t: TestContext, pane = false) {
     current: () => launch, acknowledged: () => rows[0], registered: () => rows, running: () => exit ? undefined : rows[0],
     announce: (_, notice) => notices.push(notice), exit: () => exit, read: () => evidence,
   };
-  function connect() {
+  function open() {
     const db = new Database(join(root, "private.db"), process.env.PA_SQLITE_NATIVE_BINDING
       ? { nativeBinding: process.env.PA_SQLITE_NATIVE_BINDING } : {});
     t.after(() => db.close());
-    return supervisor(db, host);
+    return db;
   }
-  const s = connect();
+  const connect = () => supervisor(open(), host);
+  const db = open(), s = supervisor(db, host);
   function reserve() {
     const key = s.reserve(launch);
     rows.push({ child: "d-222222", pid: 17, process: "17-start", runtime: a.child, job: launch.job,
@@ -115,7 +116,7 @@ function fixture(t: TestContext, pane = false) {
     evidence.effects = new Map([[effect.id, { state, receipt: current.operation }]]);
     return proof;
   }
-  return { launch, a, intent, s, connect, reserve, begin, finish, fix, git, host, evidence, rows, notices };
+  return { launch, a, intent, db, s, connect, reserve, begin, finish, fix, git, host, evidence, rows, notices };
 }
 
 for (const pane of [false, true]) {
@@ -182,6 +183,51 @@ for (const pane of [false, true]) {
     assert.deepEqual(f.notices, []);
   });
 }
+
+test("PAP-511 the saved inventory stays strict at reservation and at takeover", t => {
+  const row = (id: string) => id + "\tDisplay\n";
+  const additions = ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high"].map(row);
+  const unproven = (saved: string) => [saved + additions.join(""), ...additions.map(added => saved + added),
+    saved.replace(row("gemini-helium-low"), ""), saved.replace(row("gemini-pro-orchestrator"), "")];
+
+  // Each refused launch differs from the accepted one in its inventory only.
+  const first = fixture(t), { inventory } = first.launch;
+  for (const changed of unproven(inventory)) {
+    assert.notEqual(changed, inventory);
+    first.launch.inventory = changed;
+    assert.throws(() => first.s.reserve(first.launch));
+  }
+  first.launch.inventory = inventory;
+  // An altered snapshot can be valid by itself. It still has to equal the current one.
+  const altered = inventory.replace("Display", "Other label");
+  assert.throws(() => first.s.reserve({ ...first.launch, inventory: altered }));
+  first.s.reserve(first.launch);
+  const other = fixture(t);
+  other.launch.inventory = altered;
+  other.s.reserve(other.launch);
+
+  const f = fixture(t);
+  f.reserve();
+  f.s.register(f.intent);
+  const store = (saved: string) => {
+    const { claim } = f.s.read(f.intent);
+    claim.launch.inventory = saved;
+    f.db.prepare("UPDATE agy_claims SET value=? WHERE intent=?").run(JSON.stringify(claim), f.intent);
+  };
+  // The saved and the current launch agree, so only the strict reader can refuse them.
+  for (const changed of unproven(inventory)) {
+    f.launch.inventory = changed;
+    store(changed);
+    assert.throws(() => f.s.takeover(f.intent));
+  }
+  store(inventory);
+  f.launch.inventory = altered;
+  assert.throws(() => f.s.takeover(f.intent));
+  assert.deepEqual(f.notices, []);
+  f.launch.inventory = inventory;
+  assert.deepEqual(f.s.takeover(f.intent).native, ["--model", "gemini-4-carbon-high", "-p"]);
+});
 
 for (const child of ["agy", "codex"] as const) {
   test(`Builder objective limit counts UTF-16 units for an ${child} child`, t => {
