@@ -51,6 +51,8 @@ if (args.length === 1 && args[0] === "models") {
   if (state === "timeout") setTimeout(() => process.exit(0), 90000);
 } else if (fs.existsSync(dir + "/launch") && args.length === 4 && args[0] === "--model" && ["-i", "-p"].includes(args[2])) {
   log(args.slice(0, 3).join(" "));
+  // PA must have told the caller about the choice before this start. The caller writes its errors next to its folder.
+  if (!fs.readFileSync(require("node:path").dirname(dir) + ".err", "utf8").includes("Selected: " + args[1] + ", effort ")) log("REJECTED start before the notice");
 } else {
   log("REJECTED " + args[0]);
   process.exit(64);
@@ -85,9 +87,36 @@ without() { # LIST ID...: drop exactly these rows
   done
 }
 
+# Writes the settings of one source into the private folders of $run. Each source names another choice.
+settings() { # SOURCE
+  local defaults='defaults:\n  agy_model: %s\n  agy_reasoning_effort: %s\n'
+  local team='name: %s\ndescription: Demo\nobjective: Demo\nagents: []\nagy_model: %s\nreasoning_effort: %s\n'
+  local mode='default_mode: implement\ndeploy_modes:\n  - id: implement\n    label: Implement\n  - id: manager\n    label: Manager\n    agy_model: %s\n    agy_reasoning_effort: %s\n'
+  # shellcheck disable=SC2059 # The formats are the constants above.
+  case "$1" in
+    none) ;;
+    external) printf "$defaults" helium max > "$run/platform/config.yaml" ;;
+    local)
+      settings external
+      printf "$defaults" hydrogen low > "$run/config/config.yaml" ;;
+    team)
+      settings local
+      printf "$team" analyst carbon xhigh > "$run/teams/analyst.yaml" ;;
+    mode)
+      settings local
+      { printf "$team" builder neon low && printf "$mode" hydrogen high; } > "$run/teams/builder.yaml" ;;
+    lower)
+      printf "$defaults" neon low | tee "$run/platform/config.yaml" > "$run/config/config.yaml"
+      { printf "$team" builder neon low && printf "$mode" neon low; } > "$run/teams/builder.yaml" ;;
+    *) fail "Unknown settings: $1" ;;
+  esac
+}
+
 # Sets $run to fresh private folders in the given state. The list is the real one or a stated edit of it.
+# STATE+SOURCE also writes settings.
 arena() {
-  local state=$1 list
+  local state=${1%%+*} source=none list
+  [[ "$1" != *+* ]] || source=${1#*+}
   run=$(mktemp -d "$runs/run.XXXXXX")
   mkdir "$run/bin" "$run/home" "$run/usage" "$run/platform" "$run/config" "$run/data" "$run/teams"
   cp -- "$store/agy" "$store/git" "$store/models" "$run/bin/"
@@ -110,6 +139,7 @@ arena() {
     empty | overflow | stderr | change | exit | timeout) echo "$state" > "$run/bin/state" ;;
     *) fail "Unknown list state: $state" ;;
   esac
+  settings "$source"
 }
 
 # Runs one packaged command in $run. Nothing of the caller's environment is passed on.
@@ -136,41 +166,98 @@ attempt() { # STATE COMMAND...
   (pa_run "$@") > "$run.out" 2> "$run.err" || code=$?
 }
 
+# The complete message for each refusal, written here apart from the product text.
+refusal() { # CAUSE
+  local source='Model inventory' reason ask impact=none need='original request' retry more=''
+  local private='If authorized, run agy models privately. '
+  case "$1" in
+    unavailable)
+      reason='PA could not locate a usable agy executable, so it could not request models'
+      ask='Ask the installation owner to check the agy installation and command search path'
+      retry='Retry once the owner confirms PA can find agy' ;;
+    changed)
+      reason='PA could no longer verify the same agy executable after the query, so it discarded the list'
+      ask='Ask the installation owner to check whether the active agy installation changed'
+      retry='Retry once the owner confirms the same installation is available throughout the check' ;;
+    timeout)
+      reason='The model query timed out at 60 seconds, so PA has no verified list'
+      ask='Ask the service owner to investigate model list response time'
+      retry='Retry once the owner confirms the listing completes within 60 seconds' more=$private ;;
+    command)
+      reason='The model query failed, so PA could not verify the list'
+      ask='Ask the installation owner to investigate why the model query failed'
+      retry='Retry once the query can complete successfully' more=$private ;;
+    oversize)
+      reason='The model query exceeded the 32 KiB output limit, so PA discarded the result'
+      ask='Ask the PA maintainer to review the output size and supported limit'
+      retry='Retry once the maintainer confirms the output fits the supported limit' ;;
+    stderr)
+      reason='The model query wrote an unexpected diagnostic, so PA could not verify the list'
+      ask='Ask the installation owner to review why the model query emitted an unexpected diagnostic'
+      retry='Retry once the command returns only expected diagnostics' ;;
+    malformed)
+      reason='PA received an invalid model list, so it could not verify the selection'
+      ask='Ask the PA maintainer to check the model list format and duplicate entries'
+      retry='Retry once the maintainer confirms the list is valid' more=$private ;;
+    empty)
+      reason='The model query returned no entries, so PA cannot select a model'
+      ask='Ask the installation owner to check why the model list is empty'
+      retry='Retry once the model query returns a valid list' more=$private ;;
+    settings)
+      source='Model settings' impact=read-only need='the original request'
+      reason='PA could not read a valid model and effort pair from the command, mode, team or PA settings. Use neon, carbon, hydrogen, helium or their supported exact variants. An explicit effort must match an exact ID'
+      ask='Check the request and selected settings with the configuration owner. Compare with pa run agy --help for supported names and effort levels'
+      retry='Retry after the settings are readable and supported' ;;
+    availability)
+      source='Model availability' impact=read-only need='access to the same installation'
+      reason='The exact variant is absent or this family has no listed level at or below your request'
+      ask="${private}Compare only the listed variants of neon, carbon, hydrogen or helium with the intended ID and effort"
+      retry='Retry when the intended choice is available' ;;
+    *) fail "Unknown cause: $1" ;;
+  esac
+  [[ -z "$more" ]] || more=" ${more}Impact: read-only. Actor: operator. Approval: none. Prerequisite: same installation."
+  printf 'agy session did not start.\nCondition: PA did not start an agy job. Source: %s. Reason: %s. ' "$source" "$reason"
+  printf 'Correction: %s. Impact: %s. Actor: operator. Approval: none. Prerequisite: %s.%s ' "$ask" "$impact" "$need" "$more"
+  printf 'Resume Action: %s. PA checks again.\n' "$retry"
+}
+
 # Help, a preview or a refusal: streams, exit code, message, the exact queries and no change in any private folder.
-judge() { # QUERIES EXPECTED-TEXT
-  local queries=$1 expected=$2 out="$run.out" err="$run.err" label id
+# EXPECTED is help, the cause of a refusal, or a selection: REQUESTED LEVEL ID APPLIED.
+judge() { # QUERIES EXPECTED
+  local queries=$1 expected=$2 out="$run.out" err="$run.err" requested level id applied flag=-i
   [[ "$(snapshot)" == "$before" && "$(calls)" == "$queries" ]]
   absent 'PRIVATE|REJECTED|[Cc]laude|'$'\x1b' "$out" "$err"
-  if [[ "$asked" == *--help ]]; then
+  if [[ "$expected" == help ]]; then
+    [[ "$code" == 0 && ! -s "$err" && "$(< "$out")" == *"$help_models"*"$help_list"* ]]
+  elif [[ "$expected" == *' '* ]]; then
+    read -r requested level id applied <<< "$expected"
+    [[ "$asked" != *--headless* ]] || flag=-p
     [[ "$code" == 0 && ! -s "$err" ]]
-    grep -qF -- "$expected" "$out"
-  elif [[ "$expected" == Selected:* ]]; then
-    [[ "$code" == 0 && ! -s "$err" ]]
-    # Exactly these lines, in this order. Every request here asks for high.
-    id=${expected#Selected: } id=${id%%,*}
+    # Exactly these lines, in this order.
     [[ "$(grep -E '^(Requested|Selected|The requested level|Proposed command)' "$out")" == "$(
-      if [[ "$asked" == *'--model carbon '* ]]; then echo 'Requested: carbon, effort high.'; else echo "Requested: $id, effort high."; fi
-      echo "$expected"
-      [[ "$expected" == *'effort high.' ]] || echo 'The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it.'
-      echo "Proposed command: agy --model $id -i <private prompt>"
+      echo "Requested: $requested, effort $level."
+      echo "Selected: $id, effort $applied."
+      [[ "$level" == "$applied" ]] || echo 'The requested level is unavailable. Preview uses the highest lower level in this family. Check the selection before relying on it.'
+      echo "Proposed command: agy --model $id $flag <private prompt>"
     )" ]]
   else
-    [[ "$code" == 1 && ! -s "$out" && "$(wc -m < "$err")" -le 2000 && "$(head -n 1 "$err")" == "agy session did not start." ]]
-    grep -qF -- "$expected" "$err"
-    for label in Condition Source Reason Correction 'Resume Action'; do [[ "$(grep -o "$label: " "$err" | wc -l)" == 1 ]]; done
+    [[ "$code" == 1 && ! -s "$out" && "$(wc -m < "$err")" -le 2000 ]]
+    # The whole message, with its last line break.
+    refusal "$expected" | cmp -s - "$err"
   fi
 }
 
-still() { # STATE QUERIES EXPECTED-TEXT COMMAND...
+still() { # STATE QUERIES EXPECTED COMMAND...
   local code=0 before
   attempt "$1" "${@:4}"
   judge "$2" "$3"
 }
 
 # A live run: one query, one native start, and the same selected ID in the notice, primer, registry and arguments.
-launch() { # STATE ID FLAG LOWERED COMMAND...
-  local state=$1 id=$2 flag=$3 lowered=$4 deployment status
-  shift 4
+launch() { # STATE EXPECTED FLAG COMMAND...
+  local state=$1 flag=$3 requested level id applied deployment status file lines
+  read -r requested level id applied <<< "$2"
+  shift 3
   arena "$state"
   : > "$run/bin/launch"
   (pa_run "$@") > "$run.out" 2> "$run.err"
@@ -178,17 +265,36 @@ launch() { # STATE ID FLAG LOWERED COMMAND...
   [[ "$deployment" =~ ^d-[a-f0-9]{6}$ ]]
   status=$(pa_run pa status --wait "$deployment")
   [[ "$status" == *partial* ]]
-  status=$(pa_run pa registry list --json)
-  [[ "$status" == *"$deployment"* && "$status" == *"$id"* ]]
+  pa_run pa registry list --json > "$run.registry"
+  "$output/libexec/pa-platform-node" -e '
+    const [file, deployment, agy] = process.argv.slice(1);
+    const rows = JSON.parse(require("node:fs").readFileSync(file, "utf8")).map(row => [row.deploy_id, row.status, row.models]);
+    require("node:assert/strict").deepEqual(rows, [[deployment, "partial", { agy }]]);
+  ' "$run.registry" "$deployment" "$id"
   [[ "$(sed '/^git$/d' "$run/bin/calls" | paste -sd,)" == "models,--model $id $flag" ]]
-  grep -qF "Selected: $id, effort " "$run.err"
-  grep -qF "Selected: $id, effort " "$run/usage/deployments/$deployment/primer.md"
-  [[ "$(grep -c 'PA selected the highest lower level' "$run.err" || true)" == "$lowered" ]]
+  lines="Requested: $requested, effort $level. Selected: $id, effort $applied."
+  [[ "$level" == "$applied" ]] || lines+=$'\nThe requested level is unavailable. PA selected the highest lower level in the same family.'
+  for file in "$run.err" "$run/usage/deployments/$deployment/primer.md"; do
+    [[ "$(grep -E '^(Requested:|The requested level)' "$file")" == "$lines" ]]
+    absent 'PRIVATE|REJECTED|[Ff]uture|orchestrator|claude-(fable|opus|sonnet|haiku)|'$'\x1b' "$file"
+  done
+}
+
+# One selection in one form of the command.
+selects() { # STATE EXPECTED FORM COMMAND...
+  local state=$1 expected=$2
+  case "$3" in
+    dry-run) still "$state" models "$expected" "${@:4}" --dry-run ;;
+    foreground) launch "$state" "$expected" -i "${@:4}" --objective test ;;
+    headless) launch "$state" "$expected" -p "${@:4}" --headless --objective test ;;
+    tracking-only) launch "$state" "$expected" -i "${@:4}" --tracking-only --objective test ;;
+    *) fail "Unknown form: $3" ;;
+  esac
 }
 
 timed_out() {
   local from=$SECONDS
-  still timeout models 'The model query timed out at 60 seconds' "$@"
+  still timeout models timeout "$@"
   ((SECONDS - from >= 60 && SECONDS - from < 80))
 }
 
@@ -227,7 +333,7 @@ finish() {
 # --- The demo ---------------------------------------------------------------
 
 # Shows one command, its output as it came and its exit code. Then checks it like a packaged case.
-show() { # STATE QUERIES EXPECTED-TEXT COMMAND...
+show() { # STATE QUERIES EXPECTED COMMAND...
   local code=0 before
   attempt "$1" "${@:4}"
   printf '$ %s\n' "${*:4}"
@@ -238,16 +344,14 @@ show() { # STATE QUERIES EXPECTED-TEXT COMMAND...
 
 preview() {
   local states='expanded, no-helium, no-high, restored, help, malformed, missing, timeout or unavailable' state=${1-} name first removed
-  local exact=$high close=$high queries=models text
+  local exact=$same close=$high queries=models cause
   [[ $# == 1 ]] || fail "Choose exactly one state: $states."
   case "$state" in
     expanded | no-helium | restored) ;;
-    no-high) close=$medium exact='Source: Model availability.' ;;
-    help) text=$help_text ;;
-    malformed) text='PA received an invalid model list' ;;
-    missing) queries='' text='PA could not locate a usable agy executable' ;;
-    timeout) text='The model query timed out at 60 seconds' ;;
-    unavailable) text='Source: Model availability.' ;;
+    no-high) close=$medium exact=availability ;;
+    help | malformed | timeout) cause=$state ;;
+    missing) queries='' cause=unavailable ;;
+    unavailable) cause=availability ;;
     *) fail "Choose exactly one state: $states." ;;
   esac
   ready
@@ -258,8 +362,8 @@ preview() {
   echo
   case "$state" in
     help)
-      show help '' "$text" pa run agy --help
-      show help '' "$text" pa-agy --help ;;
+      show help '' help pa run agy --help
+      show help '' help pa-agy --help ;;
     expanded | no-helium | restored | no-high)
       # Read from the list this state really uses, so that a person can see what changed.
       arena "$state"
@@ -274,32 +378,51 @@ preview() {
     timeout)
       echo "Both commands wait for the full 60 seconds, at the same time."
       echo
-      show timeout models "$text" pa run agy "${family[@]}" > "$runs/first" 2>&1 &
+      show timeout models "$cause" pa run agy "${family[@]}" > "$runs/first" 2>&1 &
       first=$!
-      show timeout models "$text" pa-agy "${family[@]}" > "$runs/second" 2>&1 &
+      show timeout models "$cause" pa-agy "${family[@]}" > "$runs/second" 2>&1 &
       wait "$!" || state=failed
       wait "$first" || state=failed
       cat "$runs/first" "$runs/second"
       [[ "$state" == timeout ]] ;;
     *)
-      show "$state" "$queries" "$text" pa run agy "${family[@]}"
-      show "$state" "$queries" "$text" pa-agy "${family[@]}" ;;
+      show "$state" "$queries" "$cause" pa run agy "${family[@]}"
+      show "$state" "$queries" "$cause" pa-agy "${family[@]}" ;;
   esac
 }
 
-high='Selected: gemini-4-carbon-high, effort high.' medium='Selected: gemini-4-carbon-medium, effort medium.'
-family=(--dry-run --model carbon --effort high) literal=(--dry-run --model gemini-4-carbon-high)
-help_text='PA selects only supported variants of the four supported families.'
+# Selections: the requested name and level, then the selected ID and its level.
+high='carbon high gemini-4-carbon-high high' medium='carbon high gemini-4-carbon-medium medium'
+same='gemini-4-carbon-high high gemini-4-carbon-high high'
+carbon=(--model carbon --effort high) exactly=(--model gemini-4-carbon-high)
+family=(--dry-run "${carbon[@]}") literal=(--dry-run "${exactly[@]}")
+help_models='  --model NAME         neon (default), carbon, hydrogen, helium or a supported exact variant:
+                       gemini-4-neon-LEVEL, gemini-4-carbon-LEVEL, gemini-4-hydrogen-LEVEL
+                       or gemini-helium-LEVEL.
+  --effort LEVEL       low, medium (default), high, xhigh or max. A family may use a lower level.
+'
+help_list='
+With authorized access to the same working installation, run agy models privately to
+inspect listed IDs. PA selects only supported variants of the four supported families.
+A separate query can differ.
+'
 limit=10
 
 check() {
-  local command name state text form
+  local command name state cause queries form expected
+  local -a request
   local unusable=(
-    'missing||PA could not locate a usable agy executable' 'change|models|PA could no longer verify the same agy executable'
-    'late-row|models|PA received an invalid model list' 'malformed|models|PA received an invalid model list'
-    'overflow|models|exceeded the 32 KiB output limit' 'stderr|models|wrote an unexpected diagnostic'
-    'empty|models|returned no entries' 'exit|models|The model query failed' 'unsupported|models|Source: Model availability.'
-    'unavailable|models|Source: Model availability.'
+    'missing||unavailable' 'change|models|changed' 'late-row|models|malformed' 'malformed|models|malformed' 'overflow|models|oversize'
+    'stderr|models|stderr' 'empty|models|empty' 'exit|models|command' 'unsupported|models|availability' 'unavailable|models|availability'
+  )
+  # Without a model or level on the command line each source in turn decides. The last one is overruled by the command line.
+  local sources=(
+    'expanded|neon medium gemini-4-neon-medium medium|'
+    'expanded+external|helium max gemini-helium-xhigh xhigh|'
+    'expanded+local|hydrogen low gemini-4-hydrogen-low low|'
+    'expanded+team|carbon xhigh gemini-4-carbon-high high|--team analyst'
+    'expanded+mode|hydrogen high gemini-4-hydrogen-high high|--team builder --mode manager'
+    "24-rows+lower|$high|--team builder --mode manager ${carbon[*]}"
   )
   # The slow cases only wait, so they start first and do not count as load.
   limit=14
@@ -310,25 +433,39 @@ check() {
   begin 'demo: timeout' demo_state timeout 'timed out at 60 seconds' 2 2
   for name in 'pa run agy' pa-agy; do
     read -ra command <<< "$name"
-    for state in expanded 17-rows 24-rows reordered no-helium-family restored; do
+    for form in dry-run foreground headless tracking-only; do
+      for state in expanded 17-rows 24-rows reordered; do
+        begin "$name: $state, family, $form" selects "$state" "$high" "$form" "${command[@]}" "${carbon[@]}"
+      done
+      begin "$name: no-high, family, $form" selects no-high "$medium" "$form" "${command[@]}" "${carbon[@]}"
+      begin "$name: 24-rows, exact, $form" selects 24-rows "$same" "$form" "${command[@]}" "${exactly[@]}"
+      for expected in "${sources[@]}"; do
+        read -ra request <<< "${expected##*|}"
+        IFS='|' read -r state expected _ <<< "$expected"
+        begin "$name: $state, $form" selects "$state" "$expected" "$form" "${command[@]}" "${request[@]}"
+      done
+      case "$form" in
+        dry-run) request=(--dry-run) ;;
+        foreground) request=(--objective test) ;;
+        *) request=("--$form" --objective test) ;;
+      esac
+      for cause in "${unusable[@]}"; do
+        IFS='|' read -r state queries cause <<< "$cause"
+        begin "$name: $state, $form" still "$state" "$queries" "$cause" "${command[@]}" "${request[@]}" "${carbon[@]}"
+      done
+      begin "$name: no-high, exact, $form" still no-high models availability "${command[@]}" "${request[@]}" "${exactly[@]}"
+      begin "$name: settings, $form" still expanded '' settings "${command[@]}" "${request[@]}" --model claude-opus-5-5-high
+    done
+    for state in no-helium-family restored; do
       begin "$name: $state, family" still "$state" models "$high" "${command[@]}" "${family[@]}"
-      begin "$name: $state, exact" still "$state" models "$high" "${command[@]}" "${literal[@]}"
     done
-    begin "$name: no-high, family" still no-high models "$medium" "${command[@]}" "${family[@]}"
-    begin "$name: no-high, exact" still no-high models 'Source: Model availability.' "${command[@]}" "${literal[@]}"
-    for text in "${unusable[@]}"; do
-      IFS='|' read -r state form text <<< "$text"
-      begin "$name: $state" still "$state" "$form" "$text" "${command[@]}" "${family[@]}"
-      begin "$name: $state, headless" still "$state" "$form" "$text" "${command[@]}" --headless --objective test --model carbon --effort high
+    for state in expanded 17-rows reordered no-helium-family restored; do
+      begin "$name: $state, exact" still "$state" models "$same" "${command[@]}" "${literal[@]}"
     done
-    begin "$name: settings" still expanded '' 'Source: Model settings.' "${command[@]}" --dry-run --model claude-opus-5-5-high
-    begin "$name: foreground" launch expanded gemini-4-carbon-high -i 0 "${command[@]}" --objective test --model carbon --effort high
-    begin "$name: headless" launch no-high gemini-4-carbon-medium -p 1 "${command[@]}" --headless --objective test --model carbon --effort high
-    begin "$name: tracking-only" launch no-high gemini-4-carbon-medium -i 1 "${command[@]}" --tracking-only --objective test --model carbon --effort high
   done
-  for state in expanded no-helium restored; do begin "demo: $state" demo_state "$state" "$high" 4 4; done
-  begin 'demo: no-high' demo_state no-high "$medium" 2 4
-  begin 'demo: help' demo_state help "$help_text" 2 2
+  for state in expanded no-helium restored; do begin "demo: $state" demo_state "$state" 'Selected: gemini-4-carbon-high, effort high.' 4 4; done
+  begin 'demo: no-high' demo_state no-high 'Selected: gemini-4-carbon-medium, effort medium.' 2 4
+  begin 'demo: help' demo_state help 'PA selects only supported variants of the four supported families.' 2 2
   begin 'demo: malformed' demo_state malformed 'PA received an invalid model list' 2 2
   begin 'demo: missing' demo_state missing 'PA could not locate a usable agy executable' 2 2
   begin 'demo: unavailable' demo_state unavailable 'Source: Model availability.' 2 2
