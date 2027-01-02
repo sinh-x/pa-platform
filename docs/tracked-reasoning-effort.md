@@ -100,10 +100,11 @@ team launches, native permissions and recovery.
 ## Native controls and limits
 
 The PA choices are `low`, `medium`, `high`, `xhigh` and `max`. Pick a level your
-runtime **and model** support. PA rejects known mismatches when it has matching
-runtime and model evidence. With no reliable level information it passes the
-valid request as unverified; it never lowers the request or switches models to
-make it fit. Native policy, settings and model restrictions still apply.
+runtime **and model** support. For Claude Code, Pi and Codex, PA rejects known
+mismatches when it has matching runtime and model evidence. With no reliable
+level information it passes the valid request as unverified; it never lowers the
+request or switches models to make it fit. Antigravity follows the rules in the
+section above. Native policy, settings and model restrictions still apply.
 
 | Runtime | Native request | Limits and other native controls |
 | --- | --- | --- |

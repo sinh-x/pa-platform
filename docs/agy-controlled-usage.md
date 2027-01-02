@@ -44,9 +44,10 @@ itself. Repeat the request once the cause is fixed.
 | No entries | The query succeeded and listed nothing. |
 | The cause is unknown | PA could not tell why the check failed. |
 
-The source "Model settings" means that the model or effort in the command, mode,
-team or PA settings is unsupported or unreadable. PA reports that before any
-query.
+The source "Model settings" means that PA got no valid model and effort from the
+command, mode, team or PA settings. One of them is unsupported, a setting is
+invalid or unreadable, or `--effort` contradicts an exact variant. PA reports that
+before any query.
 
 ## Preview a session
 
