@@ -39,19 +39,30 @@ export interface CurrentAgyInventory { executable: TrackedExecutable; ids: Reado
 
 export const bindAgy = () => bindTrackedExecutable("agy", "/", process.env, true);
 
-export function currentInventory(): CurrentAgyInventory | undefined {
-  const before = bindAgy();
-  if (!before) return;
-  // Keep the native account home, with no inherited PA, prompt or shell settings.
-  // A complete account inventory can take over 30 seconds on a slow connection.
-  const result = spawnSync(before.path, ["models"], {
-    cwd: "/", env: { HOME: process.env.HOME }, shell: false, stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,
-  });
-  if (result.error || result.status !== 0 || result.signal ||
-      !["", "Fetching available models..."].includes(result.stderr.trim())) return;
-  const after = bindAgy();
-  if (after?.path !== before.path || after.stamp !== before.stamp) return;
-  const ids = parseLiveInventory(result.stdout);
-  if (ids) return { executable: before, ids };
+/** Why a query gave no usable list. A closed set: raw output and exception text never become a reason. */
+export type InventoryProblem = "unavailable" | "changed" | "timeout" | "command" | "oversize" | "stderr" | "malformed" | "empty" | "unknown";
+
+/** One query. The process is judged before its data, so a stopped or failed one never counts as a shorter list. */
+export function currentInventory(): CurrentAgyInventory | InventoryProblem {
+  try {
+    const before = bindAgy();
+    if (!before) return "unavailable";
+    // Keep the native account home, with no inherited PA, prompt or shell settings.
+    // A complete account inventory can take over 30 seconds on a slow connection.
+    const result = spawnSync(before.path, ["models"], {
+      cwd: "/", env: { HOME: process.env.HOME }, shell: false, stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32 * 1024,
+    });
+    if (result.error) {
+      const { code } = result.error as NodeJS.ErrnoException;
+      return code === "ETIMEDOUT" ? "timeout" : code === "ENOBUFS" ? "oversize" : code ? "command" : "unknown";
+    }
+    if (result.status !== 0 || result.signal) return "command";
+    if (!["", "Fetching available models..."].includes(result.stderr.trim())) return "stderr";
+    const after = bindAgy();
+    if (after?.path !== before.path || after.stamp !== before.stamp) return "changed";
+    if (!result.stdout) return "empty";
+    const ids = parseLiveInventory(result.stdout);
+    return ids ? { executable: before, ids } : "malformed";
+  } catch { return "unknown"; }
 }

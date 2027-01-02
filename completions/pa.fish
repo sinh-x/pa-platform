@@ -26,6 +26,6 @@ complete -c pa -n __pa_run_agy -l mode -x -a '(__pa_run_modes)' -d 'Select a mod
 complete -c pa -n __pa_run_agy -l ticket -x -a '(__pa_ticket_ids)' -d 'Link a ticket (required by some modes)'
 complete -c pa -n __pa_run_agy -l ticket-worktree -d 'Preview a ticket checkout (needs --dry-run and --ticket)'
 complete -c pa -n __pa_run_agy -l objective -x -d 'Session objective (headless needs a team or objective)'
-complete -c pa -n __pa_run_agy -l model -x -a 'neon carbon hydrogen helium' -d 'Model family or exact listed variant'
+complete -c pa -n __pa_run_agy -l model -x -a 'neon carbon hydrogen helium' -d 'Neon, Carbon, Hydrogen, Helium or their supported exact variants'
 complete -c pa -n __pa_run_agy -l effort -x -a 'low medium high xhigh max' -d 'Requested reasoning effort'
 complete -c pa -n __pa_run_agy -l result -x -a answer-only -d 'Preview an answer-only result'

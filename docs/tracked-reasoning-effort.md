@@ -76,10 +76,18 @@ normal launch checks still apply.
 ## Antigravity tracking and preview
 
 For Antigravity, `pa run agy --dry-run --model carbon --effort xhigh` checks
-the selected executable's model inventory. Requests for families use the
-highest listed effort at or below the requested level. Exact model variants
-require an exact inventory match. The preview shows both the request and the
-selection. Applied effort is unverified.
+the selected executable's current model list. Requests for families use the
+highest listed effort at or below the requested level, with a notice when it is
+lower. Exact model variants require an exact match. The preview shows both the
+request and the selection. Applied effort is unverified.
+
+Only Neon, Carbon, Hydrogen, Helium and their supported exact variants can be
+selected. Other listed models are ignored, and a removed model matters only to a
+request that needs it. A list that PA cannot verify stops the request, and so
+does a request without a listed match. With authorized access to the same
+working installation, run `agy models` privately to inspect listed IDs. PA
+selects only supported variants of the four supported families. A separate query
+can differ.
 
 Tracked Antigravity launches use the same model selection. The unscoped default
 is Neon with medium effort. Model and effort resolve independently, with
